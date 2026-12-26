@@ -210,15 +210,15 @@ export function LoginView({
                     disabled={localBusy}
                     onClick={() => void handleSsoClick()}
                     data-testid="login-sso-btn"
-                    className="w-full justify-center login-sso-connect"
+                    className="w-full justify-center login-sso-connect h-auto min-h-11 py-2.5 px-4 whitespace-normal text-center"
                   >
-                    <Lock className="h-4 w-4" aria-hidden="true" />
-                    <span>
+                    <Lock className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span className="min-w-0 leading-snug">
                       {ssoBusy
                         ? t("connectingProvider")
                         : `${t("signInWithSso")} ${ssoState.status.provider_label || "SSO"}`}
                     </span>
-                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                    <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
                   </Button>
                 </div>
               ) : null}

@@ -318,13 +318,22 @@ impl OriginalIpcFixture {
         endpoint.validate_at(&listener_root)?;
         // The retained socket is safe but has no listening FD. This probe
         // cannot emit a handshake or command, and pins the intended fault.
-        match endpoint.connect_checked(&listener_root).await {
-            Err(crate::broker::local_ipc::IpcError::Unavailable) => Ok(()),
-            Ok(stream) => {
-                drop(stream);
-                Err(EnforcerError::Conflict)
+        // Under parallel test execution, another test's fork()/execve() may
+        // transiently hold a SOCK_CLOEXEC copy of the listening FD for a few
+        // milliseconds before exec completes; retry briefly ONLY on Ok(stream).
+        let probe_deadline = std::time::Instant::now() + Duration::from_millis(500);
+        loop {
+            match endpoint.connect_checked(&listener_root).await {
+                Err(crate::broker::local_ipc::IpcError::Unavailable) => return Ok(()),
+                Ok(stream) => {
+                    drop(stream);
+                    if std::time::Instant::now() >= probe_deadline {
+                        return Err(EnforcerError::Conflict);
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Err(_) => return Err(EnforcerError::Conflict),
             }
-            Err(_) => Err(EnforcerError::Conflict),
         }
     }
     async fn raw(&self, command: FullCommand) -> EnforcerResult<FullReply> {

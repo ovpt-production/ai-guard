@@ -395,6 +395,13 @@ pub struct Store {
     fail_next_write_commit_for_test: AtomicBool,
 }
 
+#[cfg(test)]
+impl Store {
+    pub(crate) fn lock_db_for_test(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.db.lock().unwrap()
+    }
+}
+
 struct SupervisionOrigin {
     conversation_offers: conversation_capability::ConversationOffers,
     state: Mutex<SupervisionLease>,

@@ -1767,8 +1767,10 @@ fn m173_qa_demo_public_overlays_preserve_lan_routes_hardening_and_airgap_isolati
 /// - B2: zero `/bin/sh` / `/bin/bash` invocations across all homelab YAML manifests (distroless-ready).
 /// - B3: zero wildcard `podSelector: {}` in NetworkPolicies; Cloud has Cilium L7 `toFQDNs` (`api.typesafe.ai`)
 ///   + `egressDeny: [world]` on facades; Airgap has `egressDeny: [world]` and zero L4 port 53 (`CLD-011`).
-/// - B4: stateless exposed workloads (`ingress`, `dashboard`, `ai-guard-web-egress`, `warm-pool-controller`)
-///   declare `runtimeClassName: gvisor`.
+/// - B4: stateless exposed facades (`ingress`, `dashboard`) declare `runtimeClassName: gvisor`,
+///   while `control_fs.rs` private-file workloads (`gateway`, `ai-guard-web-egress`,
+///   `warm-pool-controller`, `audit-anchor-advance`, `ai-guard-mysql`) document their hardened
+///   `runc` exception (gVisor gofer `V9FS_MAGIC 0x01021997` rejected fail-closed by `control_fs`).
 /// - B5: every workload manifest declares `enableServiceLinks: false`, `readOnlyRootFilesystem: true`,
 ///   and `ephemeral-storage:` limits (0 warnings under `ValidatingAdmissionPolicy/ovpt-pod-runtime-hardening`).
 #[test]
@@ -1869,13 +1871,10 @@ fn m299_b1_to_b5_homelab_hardening_invariants() {
         "M299-B3/CLD-011: Airgap Cilium zero-internet policy must deny world without opening L4 DNS 53"
     );
 
-    // B4: stateless exposed workloads declare `runtimeClassName: gvisor`.
-    for gvisor_manifest in [
-        "base/dashboard.yaml",
-        "base/ingress-proxy.yaml",
-        "components/web-egress-mediator/deployment.yaml",
-        "components/warm-pool-controller/deployment.yaml",
-    ] {
+    // B4: stateless exposed facades declare `runtimeClassName: gvisor`; `control_fs.rs`
+    // workloads (`ai-guard-web-egress`, `warm-pool-controller`, `gateway`) stay on hardened
+    // `runc` with an explicit documented exception (gVisor gofer V9FS_MAGIC rejected fail-closed).
+    for gvisor_manifest in ["base/dashboard.yaml", "base/ingress-proxy.yaml"] {
         let body = strip_comments(&read_manifest(&format!(
             "deploy/kubernetes/homelab/{gvisor_manifest}"
         )));
@@ -1884,6 +1883,29 @@ fn m299_b1_to_b5_homelab_hardening_invariants() {
             "M299-B4: {gvisor_manifest} must set runtimeClassName: gvisor"
         );
     }
+    for runc_exception_manifest in [
+        "components/web-egress-mediator/deployment.yaml",
+        "components/warm-pool-controller/deployment.yaml",
+        "base/gateway.yaml",
+        "components/audit-anchor-cronjob/audit-anchor-cronjob.yaml",
+        "components/durable-mysql-storage/mysql-statefulset.yaml",
+    ] {
+        let raw = read_manifest(&format!(
+            "deploy/kubernetes/homelab/{runc_exception_manifest}"
+        ));
+        let body = strip_comments(&raw);
+        assert!(
+            !body.contains("runtimeClassName: gvisor"),
+            "M299-B4: {runc_exception_manifest} uses control_fs.rs/datastore and must stay on hardened runc"
+        );
+    }
+
+    // B2: control.Dockerfile pins distroless zero-shell base by digest.
+    let dockerfile = read_manifest("images/control.Dockerfile");
+    assert!(
+        dockerfile.contains("FROM gcr.io/distroless/cc-debian13:nonroot@sha256:"),
+        "M299-B2: images/control.Dockerfile must pin gcr.io/distroless/cc-debian13:nonroot by digest"
+    );
 
     // B5: every workload manifest satisfies VAP `ovpt-pod-runtime-hardening`.
     for workload in [
@@ -1910,6 +1932,10 @@ fn m299_b1_to_b5_homelab_hardening_invariants() {
         assert!(
             body.contains("ephemeral-storage:"),
             "M299-B5: {workload} missing resources.limits.ephemeral-storage"
+        );
+        assert!(
+            !body.contains("emptyDir: {}"),
+            "M299-B5: {workload} must bound every emptyDir with sizeLimit (no emptyDir: {{}})"
         );
     }
 }

@@ -87,8 +87,8 @@ export function EgressSimulatorCard({
         </div>
       </div>
 
-      <form onSubmit={(e) => void handleSubmit(e)} noValidate className="grid grid-cols-1 gap-3 sm:grid-cols-12">
-        <label className="sm:col-span-4 space-y-1">
+      <form onSubmit={(e) => void handleSubmit(e)} noValidate className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12">
+        <label className="sm:col-span-2 lg:col-span-4 space-y-1">
           <span className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
             {t("hostLabel")}
           </span>
@@ -107,7 +107,7 @@ export function EgressSimulatorCard({
           />
         </label>
 
-        <label className="sm:col-span-2 space-y-1">
+        <label className="lg:col-span-2 space-y-1">
           <span className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
             {t("portLabel")}
           </span>
@@ -126,7 +126,7 @@ export function EgressSimulatorCard({
           />
         </label>
 
-        <label className="sm:col-span-2 space-y-1">
+        <label className="lg:col-span-2 space-y-1">
           <span className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
             {t("protocolLabel")}
           </span>
@@ -142,7 +142,7 @@ export function EgressSimulatorCard({
           </select>
         </label>
 
-        <label className="sm:col-span-2 space-y-1">
+        <label className="sm:col-span-2 lg:col-span-2 space-y-1">
           <span className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
             {t("sessionIdLabel")}
           </span>
@@ -161,7 +161,7 @@ export function EgressSimulatorCard({
           </select>
         </label>
 
-        <div className="sm:col-span-2 flex items-end">
+        <div className="sm:col-span-2 lg:col-span-2 flex items-end">
           <Button
             type="submit"
             variant="primary"

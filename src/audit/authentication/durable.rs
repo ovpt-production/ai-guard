@@ -5,6 +5,8 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
+#[cfg(test)]
+use std::sync::atomic::AtomicU64;
 use std::{
     sync::{
         Mutex,
@@ -13,9 +15,17 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(super) struct CachedReplay {
+    data_version: i64,
+    total_changes: u64,
+    review_mode: bool,
+    replay: format::Replay,
+}
+
 pub(super) struct LiveState {
     pub db: Connection,
     pub floor: AuthenticationReceiptV1,
+    pub(super) cached: Option<CachedReplay>,
 }
 
 pub(super) struct DurableAuthenticationAudit {
@@ -32,6 +42,9 @@ pub(super) struct DurableAuthenticationAudit {
     /// Test-only: refuse every append as if the ledger were full.
     #[cfg(test)]
     pub(super) append_fault: AtomicBool,
+    /// Test-only: counts full SQLite authentication ledger replays.
+    #[cfg(test)]
+    pub(crate) replay_count: AtomicU64,
 }
 
 pub(super) fn connection(backing: &StoreStorage, read_only: bool) -> Result<Connection> {
@@ -202,6 +215,7 @@ impl DurableAuthenticationAudit {
             state: Mutex::new(LiveState {
                 db,
                 floor: checked.head,
+                cached: None,
             }),
             unhealthy: AtomicBool::new(false),
             review_source: None,
@@ -209,6 +223,8 @@ impl DurableAuthenticationAudit {
             postcommit_hook: Mutex::new(None),
             #[cfg(test)]
             append_fault: AtomicBool::new(false),
+            #[cfg(test)]
+            replay_count: AtomicU64::new(0),
         })
     }
 
@@ -237,6 +253,7 @@ impl DurableAuthenticationAudit {
             state: Mutex::new(LiveState {
                 db,
                 floor: verified.head,
+                cached: None,
             }),
             unhealthy: AtomicBool::new(false),
             review_source: None,
@@ -244,6 +261,8 @@ impl DurableAuthenticationAudit {
             postcommit_hook: Mutex::new(None),
             #[cfg(test)]
             append_fault: AtomicBool::new(false),
+            #[cfg(test)]
+            replay_count: AtomicU64::new(0),
         }
     }
 
@@ -275,6 +294,8 @@ impl DurableAuthenticationAudit {
         let result = (|| {
             self.healthy()?;
             self.backing.verify(db)?;
+            #[cfg(test)]
+            self.replay_count.fetch_add(1, Ordering::Relaxed);
             let replay = if access.is_some() {
                 format::replay_review(
                     db,
@@ -434,7 +455,8 @@ impl DurableAuthenticationAudit {
                 .lock()
                 .map_err(|_| anyhow::anyhow!("authentication audit lock poisoned"))?
         };
-        let LiveState { db, floor } = &mut *state;
+        let LiveState { db, floor, cached } = &mut *state;
+        *cached = None;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let replay = self.inspect_access(&tx, floor, access, true)?;
         // This prefix was fully validated before any write in our transaction.
@@ -595,17 +617,83 @@ impl DurableAuthenticationAudit {
                 .lock()
                 .map_err(|_| anyhow::anyhow!("authentication audit lock poisoned"))?
         };
-        let LiveState { db, floor } = &mut *state;
+        let LiveState { db, floor, cached } = &mut *state;
         let tx = db.transaction_with_behavior(TransactionBehavior::Deferred)?;
-        let replay = self.inspect_access(&tx, floor, access, false)?;
-        *floor = replay.verified.head.clone();
-        let result = read(&replay)?;
+        let current_version: i64 = tx.pragma_query_value(None, "data_version", |row| row.get(0))?;
+        let current_changes = tx.total_changes();
+        let review_mode = access.is_some();
+        let cache_hit = cached.as_ref().is_some_and(|entry| {
+            entry.data_version == current_version
+                && entry.total_changes == current_changes
+                && entry.review_mode == review_mode
+                && entry.replay.verified.head == *floor
+        });
+        if cache_hit {
+            let entry = cached.as_ref().expect("checked cache_hit");
+            let verify_hit = (|| -> Result<()> {
+                self.validate_context(&tx, access, false)?;
+                let inner = (|| -> Result<()> {
+                    self.healthy()?;
+                    self.backing.verify(&tx)?;
+                    format::validate_schema_mode(&tx, review_mode)?;
+                    if let Some(access) = access {
+                        entry
+                            .replay
+                            .authority
+                            .as_ref()
+                            .ok_or(source_authority::AuthenticationSourceFailure::Required)?
+                            .match_current(access.source())?;
+                        source_authority::clock(&entry.replay.wall_floor)?;
+                        access.check(false)?;
+                    }
+                    ensure!(
+                        entry.replay.verified.namespace_id == self.namespace_id,
+                        AuthenticationAuditFailureV1::Integrity
+                    );
+                    self.backing.verify(&tx)?;
+                    Ok(())
+                })();
+                if inner.as_ref().is_err_and(|e| {
+                    e.downcast_ref::<source_authority::AuthenticationSourceFailure>()
+                        == Some(&source_authority::AuthenticationSourceFailure::Mismatch)
+                }) && let Some(access) = access
+                {
+                    access.source().invalidate_authority(
+                        crate::human_authority::HumanAuthorityInvalidationReason::DurableAuthorityMismatch,
+                    );
+                }
+                if let Err(error) = &inner
+                    && !source_authority::admission_refusal(error)
+                    && !crate::audit::storage::descriptor_shortage(error)
+                {
+                    self.unhealthy.store(true, Ordering::Release);
+                }
+                inner
+            })();
+            if let Err(error) = verify_hit {
+                *cached = None;
+                return Err(error);
+            }
+        } else {
+            *cached = None;
+            let replay = self.inspect_access(&tx, floor, access, false)?;
+            *floor = replay.verified.head.clone();
+            *cached = Some(CachedReplay {
+                data_version: current_version,
+                total_changes: current_changes,
+                review_mode,
+                replay,
+            });
+        }
+        let replay = &cached.as_ref().expect("cached replay populated").replay;
+        let result = read(replay)?;
+        let wall_floor = replay.wall_floor.clone();
         self.validate_context(&tx, access, false)?;
         self.verify_backing(&tx)?;
         tx.commit()?;
         self.validate_context(db, access, false)?;
         if access.is_some() {
-            source_authority::clock(&replay.wall_floor)?;
+            source_authority::clock(&wall_floor)?;
         }
         self.verify_backing_and_access(db, access, false)?;
         Ok(result)
@@ -698,7 +786,8 @@ impl DurableAuthenticationAudit {
             .state
             .lock()
             .map_err(|_| anyhow::anyhow!("authentication audit lock poisoned"))?;
-        let LiveState { db, floor } = &mut *state;
+        let LiveState { db, floor, cached } = &mut *state;
+        *cached = None;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let replay = self.inspect(&tx, floor)?;
         *floor = replay.verified.head.clone();
@@ -750,7 +839,7 @@ impl DurableAuthenticationAudit {
                 .lock()
                 .map_err(|_| anyhow::anyhow!("authentication audit lock poisoned"))?
         };
-        let LiveState { db, floor } = &mut *state;
+        let LiveState { db, floor, .. } = &mut *state;
         // Keep one consistent source read snapshot through verification and
         // Backup, including when another legitimate handle appends in WAL.
         let source = db.transaction_with_behavior(TransactionBehavior::Deferred)?;
@@ -872,7 +961,8 @@ impl DurableAuthenticationAudit {
             .state
             .lock()
             .map_err(|_| anyhow::anyhow!("authentication audit lock poisoned"))?;
-        let LiveState { db, floor } = &mut *state;
+        let LiveState { db, floor, cached } = &mut *state;
+        *cached = None;
         // No writer can advance the head between this backup and the format
         // transition. Migration consumes no ledger entry or quota capacity.
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -932,5 +1022,71 @@ impl DurableAuthenticationAudit {
             AuthenticationAuditFailureV1::Format
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod p1_05_replay_cache_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn p1_05_read_projection_caches_replay_and_invalidates_on_external_tamper() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir_canon = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::set_permissions(&dir_canon, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir_canon.join("auth-audit.sqlite");
+        let inst = Uuid::new_v4();
+        let audit = DurableAuthenticationAudit::init_new(
+            &path,
+            inst,
+            AuthenticationAuditPolicyV1 {
+                max_records: 1_000,
+                max_serialized_bytes: 1_048_576,
+                approved_clients: vec![ApprovedAuthenticationClientV1 {
+                    issuer: "https://identity.example.test/realm".into(),
+                    client_id: "public-client".into(),
+                }],
+            },
+            Redactor::new(Vec::new()),
+        )
+        .unwrap();
+
+        assert_eq!(audit.replay_count.load(Ordering::Relaxed), 0);
+        // 1st read: cache miss -> full replay
+        let r1 = audit.read_projection(|r| Ok(r.verified.records)).unwrap();
+        assert_eq!(r1, 1);
+        assert_eq!(audit.replay_count.load(Ordering::Relaxed), 1);
+
+        // 2nd & 3rd reads with unchanged DB: cache hit -> zero additional replays
+        let r2 = audit.read_projection(|r| Ok(r.verified.records)).unwrap();
+        let r3 = audit.read_projection(|r| Ok(r.verified.records)).unwrap();
+        assert_eq!(r2, 1);
+        assert_eq!(r3, 1);
+        assert_eq!(
+            audit.replay_count.load(Ordering::Relaxed),
+            1,
+            "unchanged authentication ledger MUST hit LiveState replay cache"
+        );
+
+        // External SQLite modification advances PRAGMA data_version -> cache invalidates fail-closed
+        let ext = Connection::open(&path).unwrap();
+        ext.execute(
+            "UPDATE authentication_entries SET hash = ?1 WHERE seq = 1",
+            params!["f".repeat(64)],
+        )
+        .unwrap();
+        drop(ext);
+
+        let tampered = audit.read_projection(|r| Ok(r.verified.records));
+        assert!(
+            tampered.is_err(),
+            "external tamper must invalidate cache via PRAGMA data_version and fail closed"
+        );
+        assert_eq!(
+            audit.replay_count.load(Ordering::Relaxed),
+            2,
+            "tampered DB must trigger a fresh replay and reject"
+        );
     }
 }
