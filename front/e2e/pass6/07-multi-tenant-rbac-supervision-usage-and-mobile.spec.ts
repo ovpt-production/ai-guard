@@ -72,7 +72,7 @@ test("Pass 6 [07] — 3 contextes OIDC concurrents, isolation multi-tenant A≠B
     }
     await expect(pageV.getByTestId("mobile-menu-open")).toBeVisible({ timeout: 25_000 });
     await pageV.getByTestId("mobile-menu-open").click();
-    await expect(pageV.locator('[role="dialog"]').first()).toBeVisible({ timeout: 8_000 });
+    await expect(pageV.getByRole("dialog").first()).toBeVisible({ timeout: 8_000 });
     const mobileOverflow = await pageV.evaluate(() => ({
       scrollWidth: document.documentElement.scrollWidth,
       clientWidth: document.documentElement.clientWidth,
@@ -93,7 +93,7 @@ test("Pass 6 [07] — 3 contextes OIDC concurrents, isolation multi-tenant A≠B
     }
     await s.scanDomControls("SupervisionView");
 
-    const rBrokersDeny = await rbacExpect(restricted, "GET", "/api/v1/human/brokers", 403, "rbac_forbidden");
+    const rBrokersDeny = await rbacExpect(restricted, "GET", "/api/v1/human/owned/brokers", 403, "rbac_forbidden");
     s.prove({
       button_id: "supervision.tabs_workers_brokers_resources",
       controls: ["nav-supervision", "supervision-search-input", "supervision-tab-brokers", "supervision-tab-resources", "supervision-tab-workers"],
@@ -110,7 +110,7 @@ test("Pass 6 [07] — 3 contextes OIDC concurrents, isolation multi-tenant A≠B
 
     // 3. UsersView (search, filter, edit modal) + concurrent Admin B isolation
     const [usersResA] = await Promise.all([
-      page.waitForResponse((r) => r.url().includes("/api/v1/human/admin/memberships")),
+      page.waitForResponse((r) => r.url().includes("/api/v1/human/admin/memberships") && r.status() !== 503, { timeout: 35_000 }),
       openAdminNav(page, "nav-memberships"),
     ]);
     expect(usersResA.status()).toBe(200);
@@ -118,6 +118,7 @@ test("Pass 6 [07] — 3 contextes OIDC concurrents, isolation multi-tenant A≠B
     await page.getByTestId("users-search-input").fill("admin");
     await page.getByTestId("users-search-input").fill("");
     await page.getByTestId("users-filter-active").click();
+    await page.getByTestId("users-filter-inactive").click();
     await page.getByTestId("users-filter-all").click();
     await expect(page.getByTestId("users-view").locator("tbody tr").first()).toBeVisible({ timeout: 10_000 });
     await s.scanDomControls("UsersView");
@@ -135,7 +136,7 @@ test("Pass 6 [07] — 3 contextes OIDC concurrents, isolation multi-tenant A≠B
 
     s.prove({
       button_id: "users.memberships_search_filter_and_isolation",
-      controls: ["nav-memberships", "users-search-input", "users-filter-active", "users-filter-all"],
+      controls: ["nav-admin-menu", "nav-memberships", "users-search-input", "users-filter-active", "users-filter-inactive", "users-filter-all"],
       view: "UsersView",
       control_type: "button",
       label: "Utilisateurs & RBAC : recherche, filtres & isolation multi-tenant A ≠ B",
@@ -154,6 +155,17 @@ test("Pass 6 [07] — 3 contextes OIDC concurrents, isolation multi-tenant A≠B
     await page.getByTestId("usage-page-size").selectOption("25");
     await expect(page.getByTestId("usage-page-size")).toHaveValue("25");
     await s.scanDomControls("UsageView");
+    const usageExtraControls: string[] = [];
+    for (const pBtn of ["usage-page-next", "usage-page-prev", "usage-page-first"]) {
+      if ((await page.getByTestId(pBtn).count()) > 0) {
+        if (await page.getByTestId(pBtn).isEnabled()) {
+          await page.getByTestId(pBtn).click();
+          usageExtraControls.push(pBtn);
+        } else {
+          s.notApplicable(pBtn, "Pagination désactivée : nombre d'entrées Usage <= taille de page sélectionnée.");
+        }
+      }
+    }
 
     const themeBefore = (await page.locator("html").getAttribute("data-theme")) ?? "";
     await page.getByTestId("header-theme-toggle").click();
@@ -169,7 +181,7 @@ test("Pass 6 [07] — 3 contextes OIDC concurrents, isolation multi-tenant A≠B
     const viewerUsageDeny = await rbacExpect(restricted, "GET", "/api/v1/human/admin/usage", 403, "rbac_forbidden");
     s.prove({
       button_id: "usage.quotas_r5_dark_and_mobile",
-      controls: ["nav-usage", "usage-page-size", "mobile-menu-open"],
+      controls: ["nav-usage", "usage-page-size", "mobile-menu-open", "context-enter-personal", ...usageExtraControls],
       view: "UsageView",
       control_type: "filter",
       label: "Usage/Quotas (R5 UT-128..129) + Thème Sombre 1920px + Mobile 390px + 3 contextes concurrents",

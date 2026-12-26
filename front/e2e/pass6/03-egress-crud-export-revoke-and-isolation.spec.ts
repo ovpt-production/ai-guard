@@ -41,7 +41,7 @@ test("Pass 6 [03] — Cycle complet politique Egress : CRUD 3 étapes, recherche
   await expect(page.getByTestId("egress-wizard-bulk-panel")).toBeVisible();
   await page
     .getByTestId("egress-wizard-bulk-input")
-    .fill("pypi.org:443\ndocs.rs:443\nregistry.npmjs.org:443\ncrates.io:443\napi.github.com:443\nhuggingface.co:443");
+    .fill("pypi.org:443\ndocs.rs:443\nregistry.npmjs.org:443\ncrates.io:443\napi.github.com:443\nhuggingface.co:443\ngithub.com:443");
   await page.getByTestId("egress-wizard-bulk-apply").click();
   await expect(page.getByTestId("egress-wizard-dest-filter")).toBeVisible({ timeout: 5_000 });
   await page.getByTestId("egress-wizard-dest-filter").fill("docs.rs");
@@ -137,9 +137,9 @@ test("Pass 6 [03] — Cycle complet politique Egress : CRUD 3 étapes, recherche
 
   await page.getByTestId("egress-policy-actions-menu").first().click();
   await page.getByTestId("egress-inspect-btn").first().click();
-  await expect(page.locator('[role="dialog"]').first()).toBeVisible({ timeout: 8_000 });
+  await expect(page.getByRole("dialog").first()).toBeVisible({ timeout: 8_000 });
   await page.keyboard.press("Escape");
-  await expect(page.locator('[role="dialog"]')).toHaveCount(0, { timeout: 8_000 });
+  await expect(page.getByRole("dialog")).toHaveCount(0, { timeout: 8_000 });
 
   await page.getByTestId("egress-policy-actions-menu").first().click();
   await page.getByTestId("egress-duplicate-btn").first().click();

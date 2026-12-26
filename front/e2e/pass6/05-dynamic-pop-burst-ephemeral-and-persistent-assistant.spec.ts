@@ -110,8 +110,17 @@ test("Pass 6 [05] — Pop Dynamique : Burst 5 éphémères + Kill-Switch chirurg
     await s.scanDomControls("SessionsView:ephemeral-burst");
 
     await page.getByTestId("ephemeral-sandbox-inspect-btn").first().click();
-    await expect(page.locator('[role="dialog"]').first()).toBeVisible({ timeout: 8_000 });
+    await expect(page.getByRole("dialog").first()).toBeVisible({ timeout: 8_000 });
     await page.keyboard.press("Escape");
+
+    for (const fId of ["ephemeral-filter-active", "ephemeral-filter-awaiting", "ephemeral-filter-destroyed", "ephemeral-filter-all"]) {
+      await page.getByTestId(fId).click();
+      await expect(page.getByTestId(fId)).toHaveAttribute("aria-selected", "true");
+    }
+    if ((await page.getByTestId("sessions-personal-launch-toggle").count()) > 0) {
+      await page.getByTestId("sessions-personal-launch-toggle").click();
+      await page.getByTestId("sessions-personal-launch-toggle").click();
+    }
 
     const refEph = await waitForJsonResponse(
       page,
@@ -187,7 +196,18 @@ test("Pass 6 [05] — Pop Dynamique : Burst 5 éphémères + Kill-Switch chirurg
     const vlBurst = killRid ? await probeVictoriaLogsCorrelation(profile, killRid, [profile.namespace], s.secrets) : undefined;
     s.prove({
       button_id: "sessions.ephemeral_burst_and_surgical_kill",
-      controls: ["nav-sessions", "ephemeral-sandbox-inspect-btn", "ephemeral-sandboxes-refresh-btn", "ephemeral-sandbox-kill-btn", "ephemeral-kill-reason-input"],
+      controls: [
+        "nav-sessions",
+        "ephemeral-sandbox-inspect-btn",
+        "ephemeral-sandboxes-refresh-btn",
+        "ephemeral-sandbox-kill-btn",
+        "ephemeral-kill-reason-input",
+        "ephemeral-filter-all",
+        "ephemeral-filter-active",
+        "ephemeral-filter-awaiting",
+        "ephemeral-filter-destroyed",
+        "sessions-personal-launch-toggle",
+      ],
       view: "SessionsView",
       control_type: "button",
       label: `Burst Pop ${burstCount} éphémères + Kill-Switch chirurgical + teardown 0 résidu`,
@@ -258,6 +278,30 @@ test("Pass 6 [05] — Pop Dynamique : Burst 5 éphémères + Kill-Switch chirurg
     await page.getByTestId("nav-sessions").click();
     await expect(page.getByTestId("persistent-unleash-workspaces-card")).toBeVisible({ timeout: 20_000 });
     await expect(page.getByTestId(`pw-row-${createdPwId}`)).toBeVisible({ timeout: 15_000 });
+    const pwControls = ["persistent-unleash-workspaces-card"];
+    if ((await page.getByTestId(`pw-inspect-${createdPwId}`).count()) > 0) {
+      await page.getByTestId(`pw-inspect-${createdPwId}`).click();
+      await expect(page.getByRole("dialog").first()).toBeVisible({ timeout: 8_000 });
+      await page.keyboard.press("Escape");
+      pwControls.push(`pw-inspect-${createdPwId}`);
+    }
+    const pwFilterBtns = page.locator('[data-testid^="pw-ws-filter-"]');
+    const pwFilterCount = await pwFilterBtns.count();
+    for (let i = 0; i < Math.min(pwFilterCount, 2); i += 1) {
+      const tid = await pwFilterBtns.nth(i).getAttribute("data-testid");
+      await pwFilterBtns.nth(i).click();
+      if (tid) pwControls.push(tid);
+    }
+    if ((await page.getByTestId("pw-ws-filter-all").count()) > 0) {
+      await page.getByTestId("pw-ws-filter-all").click();
+      pwControls.push("pw-ws-filter-all");
+    }
+    for (const actionPrefix of ["pw-open-ui", "pw-pause", "pw-kill"]) {
+      if ((await page.getByTestId(`${actionPrefix}-${createdPwId}`).count()) > 0) {
+        await expect(page.getByTestId(`${actionPrefix}-${createdPwId}`)).toBeVisible();
+        pwControls.push(`${actionPrefix}-${createdPwId}`);
+      }
+    }
 
     const ticket = await adminA.request("POST", `/api/v1/human/persistent-workspaces/${createdPwId}/ui-ticket`, { body: {} });
     expect(ticket.status).toBe(200);
@@ -312,7 +356,7 @@ test("Pass 6 [05] — Pop Dynamique : Burst 5 éphémères + Kill-Switch chirurg
     const vlPw = killPw.requestId ? await probeVictoriaLogsCorrelation(profile, killPw.requestId, [profile.namespace], s.secrets) : undefined;
     s.prove({
       button_id: "sessions.persistent_agent_assistant_lifecycle",
-      controls: ["persistent-unleash-workspaces-card"],
+      controls: pwControls,
       view: "SessionsView",
       control_type: "button",
       label: "Agent Assistant persistant (mémoire PVC -> F5 -> Pause/Resume Pod -> Kill 0 résidu Pod/PVC/NetPol/Secret)",
