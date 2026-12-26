@@ -1450,7 +1450,7 @@ impl OwnedHumanGateway {
                 before_commit,
             )
         })
-        .map_err(human::store_failure)
+        .map_err(human::guard_decision_change_failure)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1478,7 +1478,7 @@ impl OwnedHumanGateway {
                 before_commit,
             )
         })
-        .map_err(human::store_failure)
+        .map_err(human::guard_decision_change_failure)
     }
 
     #[allow(clippy::too_many_arguments)]

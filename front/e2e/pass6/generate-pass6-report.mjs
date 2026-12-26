@@ -56,6 +56,14 @@ const summary = {
 if (vttFiles.length > 0) summary.failures.push(`Forbidden subtitle files found: ${vttFiles.join(", ")}`);
 if (devMp4Files.length > 0) summary.failures.push(`Forbidden dev-* MP4 files found: ${devMp4Files.join(", ")}`);
 
+function normId(id) {
+  return String(id)
+    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, "{id}")
+    .replace(/^journal-ws-filter-(?!all$).+$/, "journal-ws-filter-{ws}")
+    .replace(/^approvals?-ws-filter-(?!all$).+$/, "approvals-ws-filter-{ws}")
+    .replace(/^pw-(inspect|open-ui|pause|kill|ws-filter|row)-.+$/, "pw-$1-{id}");
+}
+
 for (const camp of campaigns) {
   const dir = join(ROOT, camp);
   if (!existsSync(dir)) continue;
@@ -69,6 +77,7 @@ for (const camp of campaigns) {
     proof_count: 0,
     controls_proved: new Set(),
     controls_observed: new Set(),
+    controls_na: new Set(),
     toast_only: 0,
     failed_scenarios: [],
   };
@@ -82,6 +91,9 @@ for (const camp of campaigns) {
       summary.failures.push(`${camp}/${doc.scenario} verdict=${doc.verdict}`);
     }
     const proofs = doc.button_proofs ?? [];
+    const naSet = new Set(
+      (doc.not_applicable_controls ?? []).map((x) => (typeof x === "string" ? x : x?.testId)).filter(Boolean),
+    );
     for (const p of proofs) {
       summary.totals.proofs += 1;
       campEntry.proof_count += 1;
@@ -91,11 +103,12 @@ for (const camp of campaigns) {
         summary.totals.toast_only += 1;
         campEntry.toast_only += 1;
       }
-      for (const c of p.controls ?? []) campEntry.controls_proved.add(c);
+      for (const c of p.controls ?? []) campEntry.controls_proved.add(normId(c));
     }
     for (const o of doc.observed_dom_controls ?? []) {
-      if (o.testId) campEntry.controls_observed.add(o.testId);
+      if (o.testId) campEntry.controls_observed.add(normId(o.testId));
     }
+    for (const na of naSet) campEntry.controls_na.add(normId(na));
     if (doc.video) {
       summary.totals.subtitle_streams += Number(doc.video.subtitle_streams ?? 0);
       if (!doc.video.pass || doc.video.subtitle_streams !== 0) {
@@ -110,8 +123,16 @@ for (const camp of campaigns) {
       verdict: doc.verdict,
       proofs: proofs.length,
       video_pass: doc.video ? doc.video.pass : null,
-      har_requests: doc.har?.total_entries ?? doc.network?.total_requests ?? 0,
+      har_requests: doc.network?.har_entries ?? doc.har?.total_entries ?? doc.network?.total_tracked_requests ?? 0,
     });
+  }
+
+  const unverifiedList = [...campEntry.controls_observed]
+    .filter((id) => !campEntry.controls_proved.has(id) && !campEntry.controls_na.has(id))
+    .sort();
+  summary.totals.unverified_controls += unverifiedList.length;
+  if (unverifiedList.length > 0) {
+    summary.failures.push(`${camp} unverified_controls=${unverifiedList.length}: ${unverifiedList.join(", ")}`);
   }
 
   summary.campaigns[camp] = {
@@ -119,6 +140,9 @@ for (const camp of campaigns) {
     proof_count: campEntry.proof_count,
     controls_proved_count: campEntry.controls_proved.size,
     controls_observed_count: campEntry.controls_observed.size,
+    controls_na_count: campEntry.controls_na.size,
+    unverified_controls_count: unverifiedList.length,
+    unverified_controls: unverifiedList,
     toast_only: campEntry.toast_only,
     failed_scenarios: campEntry.failed_scenarios,
   };

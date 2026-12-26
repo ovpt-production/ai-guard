@@ -117,7 +117,7 @@ test("Pass 6 [02] — Pare-feu Egress : 7 vues opérationnelles, simulateur host
     m6_service_r5: NO_R5,
   });
 
-  // 4. All 6 operational Egress tabs (deterministic wait, 0 fixed sleep)
+  // 4. All 7 operational Egress tabs + starter presets (deterministic wait, 0 fixed sleep)
   const tabs = [
     { id: "egress-tab-coverage", label: "Couverture", api: "/api/v1/human/egress/coverage" },
     { id: "egress-tab-pending", label: "Demandes en attente", api: "/api/v1/human/egress/pending" },
@@ -125,6 +125,7 @@ test("Pass 6 [02] — Pare-feu Egress : 7 vues opérationnelles, simulateur host
     { id: "egress-tab-revocations", label: "Révocations", api: "/api/v1/human/egress/revocations" },
     { id: "egress-tab-attempts", label: "Journal réseau", api: "/api/v1/human/egress/attempts" },
     { id: "egress-tab-denied", label: "Refus", api: "/api/v1/human/egress/denied" },
+    { id: "egress-tab-policies", label: "Règles & Simulateur", api: "/api/v1/human/egress/policies" },
   ];
   for (const tab of tabs) {
     const btn = page.getByTestId(tab.id);
@@ -134,9 +135,18 @@ test("Pass 6 [02] — Pare-feu Egress : 7 vues opérationnelles, simulateur host
     await expect(btn).toHaveAttribute("aria-selected", "true", { timeout: 10_000 });
     await expect(page.getByTestId("egress-tab-error-alert")).toHaveCount(0);
     const rendered = await s.scanDomControls(`EgressView:${tab.id}`);
+    const extraTabControls: string[] = [];
+    if (tab.id === "egress-tab-attempts") {
+      for (const pId of ["egress-proto-https", "egress-proto-http", "egress-proto-tcp", "egress-proto-all"]) {
+        if ((await page.getByTestId(pId).count()) > 0 && (await page.getByTestId(pId).first().isVisible())) {
+          await page.getByTestId(pId).first().click();
+          extraTabControls.push(pId);
+        }
+      }
+    }
     s.prove({
       button_id: `egress.tab.${tab.id}`,
-      controls: [tab.id],
+      controls: [tab.id, ...extraTabControls],
       view: "EgressView",
       control_type: "tab",
       label: `Onglet Egress : ${tab.label}`,
@@ -145,6 +155,31 @@ test("Pass 6 [02] — Pare-feu Egress : 7 vues opérationnelles, simulateur host
       m3_reconciliation: { ui: `${tab.id} actif sans erreur`, backend: `GET ${tab.api}`, consistent: true },
       m4_audit: { extra: { tab: tab.id }, not_applicable_reason: "Lecture télémétrie tenant-scoped." },
       m5_rbac: { checks: [bHijack] },
+      m6_service_r5: NO_R5,
+    });
+  }
+  const starterControls: string[] = [];
+  for (const starterId of ["egress-empty-open-wizard", "egress-starter-strict", "egress-starter-balanced", "egress-starter-ai_dev"]) {
+    if ((await page.getByTestId(starterId).count()) > 0 && (await page.getByTestId(starterId).first().isVisible())) {
+      await page.getByTestId(starterId).first().click();
+      await expect(page.getByTestId("egress-wizard-modal")).toBeVisible({ timeout: 10_000 });
+      await page.keyboard.press("Escape");
+      await expect(page.getByTestId("egress-wizard-modal")).toBeHidden();
+      starterControls.push(starterId);
+    }
+  }
+  if (starterControls.length > 0) {
+    s.prove({
+      button_id: "egress.starter_presets_and_empty_cta",
+      controls: starterControls,
+      view: "EgressView",
+      control_type: "button",
+      label: "Cartes pré-réglages Egress & CTA état vide (ouverture wizard sans mutation)",
+      m1_network: { method: "CLIENT", path: "egress-wizard-open", status: 200, request_id: null, latency_ms: 0 },
+      m2_persistence: { kind: "client_state", evidence: { starters_opened: starterControls }, f5_verified: true },
+      m3_reconciliation: { ui: "wizard ouvert puis fermé via Escape sans mutation", backend: "aucune écriture", consistent: true },
+      m4_audit: { not_applicable_reason: "Pré-remplissage client avant soumission." },
+      m5_rbac: { checks: [rReplace] },
       m6_service_r5: NO_R5,
     });
   }

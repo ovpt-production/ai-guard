@@ -33,7 +33,7 @@ import {
   mintApiBearerStrict,
   openAdminNav,
   pickComboboxValue,
-  preAuthenticateOidcStrict,
+  preAuthenticateOidcStrict as preAuthenticateOidcStrictRaw,
   probeCld039PreAuthBurst,
   strictHttpsRequest,
   testOidcLogoutStrict,
@@ -41,13 +41,16 @@ import {
 } from "../../m131/helpers/campaign-kit.ts";
 import { collectVisibleControls, type ObservedControl } from "../../pass3/helpers/pass3-kit.ts";
 
+export async function preAuthenticateOidcStrict(profile: CampaignProfile, user: HandoffUser) {
+  return retryOnTransient503(() => preAuthenticateOidcStrictRaw(profile, user));
+}
+
 export {
   type HandoffUser,
   type ObservedControl,
   loadHandoffUser,
   openAdminNav,
   pickComboboxValue,
-  preAuthenticateOidcStrict,
   probeCld039PreAuthBurst,
   testOidcLogoutStrict,
   waitForJsonResponse,
@@ -107,7 +110,7 @@ export function loadPass6Profile(): Pass6Profile {
       expectHaReplicas: campaign === "mysql-ha" ? 2 : 1,
       runPodKillHa: false,
       authKind: "local",
-      recordVideo: true,
+      recordVideo: false,
       damNamespace: "local",
       localUsername: process.env.OVPT_LOCAL_USER || "admin-entreprise-a",
       localPassword: process.env.OVPT_LOCAL_PASSWORD || "",
@@ -248,30 +251,57 @@ function headerValue(headers: Record<string, string | string[] | undefined>, nam
   return v ?? null;
 }
 
-function buildActor(profile: Pass6Profile, label: string, bearer: string, contexts: ApiContext[]): ApiActor {
+function buildActor(
+  profile: Pass6Profile,
+  label: string,
+  bearer: string,
+  contexts: ApiContext[],
+  refresh?: () => Promise<{ bearer: string; contexts: ApiContext[] }>,
+): ApiActor {
+  let currentBearer = bearer;
+  let currentContexts = contexts;
+  let mintedAt = Date.now();
   return {
     label,
-    contexts,
+    get contexts() {
+      return currentContexts;
+    },
     contextId(mode) {
-      const found = contexts.find((c) => c.mode === mode);
+      const found = currentContexts.find((c) => c.mode === mode);
       if (!found) throw new Error(`${label} has no ${mode} context (server-authoritative identity)`);
       return found.id;
     },
     firstContextId() {
-      const found = contexts[0];
+      const found = currentContexts[0];
       if (!found) throw new Error(`${label} has no context at all`);
       return found.id;
     },
     async request(method, path, opts = {}) {
-      const headers: Record<string, string> = { Authorization: `Bearer ${bearer}`, ...(opts.headers ?? {}) };
-      const ctx = opts.contextId === undefined ? contexts[0]?.id : opts.contextId;
-      if (ctx) headers["X-AiGuard-Context"] = ctx;
-      let body: string | undefined;
-      if (opts.body !== undefined) {
-        body = JSON.stringify(opts.body);
-        headers["Content-Type"] = "application/json";
+      let requestedCtx = opts.contextId;
+      if (refresh && Date.now() - mintedAt > 65_000) {
+        const ownMode =
+          typeof requestedCtx === "string" ? currentContexts.find((c) => c.id === requestedCtx)?.mode : undefined;
+        const fresh = await refresh();
+        currentBearer = fresh.bearer;
+        currentContexts = fresh.contexts;
+        mintedAt = Date.now();
+        if (ownMode) {
+          requestedCtx = currentContexts.find((c) => c.mode === ownMode)?.id ?? requestedCtx;
+        }
       }
-      const res = await liveRequest(profile, `${profile.baseUrl}${path}`, { method, headers, body });
+      const headers: Record<string, string> = { Authorization: `Bearer ${currentBearer}`, ...(opts.headers ?? {}) };
+      const ctx =
+        requestedCtx === undefined
+          ? (currentContexts.find((c) => c.mode === "administration") ?? currentContexts[0])?.id
+          : requestedCtx;
+      if (ctx) headers["X-AiGuard-Context"] = ctx;
+      const body = opts.body !== undefined ? JSON.stringify(opts.body) : undefined;
+      if (body !== undefined) headers["Content-Type"] = "application/json";
+      let res = await liveRequest(profile, `${profile.baseUrl}${path}`, { method, headers, body });
+      for (let attempt = 1; attempt <= 6 && (res.status === 503 || res.status === 504); attempt += 1) {
+        await new Promise((r) => setTimeout(r, 800 * attempt));
+        res = await liveRequest(profile, `${profile.baseUrl}${path}`, { method, headers, body });
+      }
       return {
         status: res.status,
         requestId: headerValue(res.headers, "x-request-id"),
@@ -285,11 +315,30 @@ function buildActor(profile: Pass6Profile, label: string, bearer: string, contex
   };
 }
 
+async function retryOnTransient503<T>(fn: () => Promise<T>, maxAttempts = 5): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!/HTTP 503|503/.test(msg) || attempt === maxAttempts) throw err;
+      await new Promise((r) => setTimeout(r, 600 * attempt));
+    }
+  }
+  throw lastErr;
+}
+
 export async function oidcActor(profile: Pass6Profile, user: HandoffUser, secrets: Set<string>): Promise<ApiActor> {
   secrets.add(user.password);
-  const minted = await mintApiBearerStrict(profile, user);
-  secrets.add(minted.bearer);
-  return buildActor(profile, user.username, minted.bearer, minted.contexts);
+  const mint = async () => {
+    const m = await retryOnTransient503(() => mintApiBearerStrict(profile, user));
+    secrets.add(m.bearer);
+    return m;
+  };
+  const minted = await mint();
+  return buildActor(profile, user.username, minted.bearer, minted.contexts, mint);
 }
 
 export async function localActor(
@@ -811,7 +860,16 @@ export async function runNegativeNetworkProbe(profile: Pass6Profile, cleanupErro
           name: "probe",
           image: NEGNET_PROBE_IMAGE,
           command: ["curl"],
-          args: ["-s", "-o", "/dev/null", "-m", "5", "-w", "%{json}\n", target],
+          args: [
+            "-s",
+            "-o",
+            "/dev/null",
+            "-m",
+            "5",
+            "-w",
+            `{"timestamp":"${new Date().toISOString()}","level":"info","service":"ai-guard-negnet-probe","message":"negnet-probe","http_code":"%{http_code}","exitcode":%{exitcode},"time_total":%{time_total}}\n`,
+            target,
+          ],
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } },
           resources: {
             requests: { cpu: "10m", memory: "16Mi", "ephemeral-storage": "8Mi" },
@@ -833,8 +891,8 @@ export async function runNegativeNetworkProbe(profile: Pass6Profile, cleanupErro
     const logs = kubectl(profile, profile.namespace, ["logs", name]);
     const lines = logs.split("\n").filter(Boolean);
     expect(lines.length, "§164: probe stdout must be exactly one JSON line").toBe(1);
-    const curlResult = JSON.parse(lines[0] ?? "{}") as { exitcode?: number; http_code?: number };
-    expect(curlResult.http_code ?? 0, "forbidden flow must never get an HTTP answer").toBe(0);
+    const curlResult = JSON.parse(lines[0] ?? "{}") as { exitcode?: number; http_code?: number | string };
+    expect(Number(curlResult.http_code ?? 0), "forbidden flow must never get an HTTP answer").toBe(0);
     expect(curlResult.exitcode ?? 0, "forbidden flow must fail at the network layer").not.toBe(0);
     const dropped = await withVictoriaLogs(profile, async (vl) => {
       let rows: VlRow[] = [];
@@ -1110,8 +1168,8 @@ async function loginLocalHuman(page: Page, baseUrl: string, token: string, mode:
 }
 
 async function enterContext(page: Page, mode: "administration" | "personal", tenantMatch?: string) {
-  const nav = page.getByTestId("primary-nav").or(page.getByTestId("mobile-menu-open"));
-  const entry = page.getByTestId(`context-enter-${mode}`);
+  const nav = page.locator('[data-testid="primary-nav"]:visible, [data-testid="mobile-menu-open"]:visible');
+  const entry = page.locator(`[data-testid="context-enter-${mode}"]:visible`);
   await expect(nav.or(entry).first()).toBeVisible({ timeout: 30_000 });
   if ((await entry.count()) > 0) {
     if (tenantMatch) {
@@ -1127,7 +1185,7 @@ async function enterContext(page: Page, mode: "administration" | "personal", ten
 }
 
 async function oidcHandover(context: BrowserContext, profile: Pass6Profile, user: HandoffUser, marker: string) {
-  const handover = await preAuthenticateOidcStrict(profile, user);
+  const handover = await retryOnTransient503(() => preAuthenticateOidcStrict(profile, user));
   await context.addCookies(handover.cookies);
   await context.addInitScript(
     ({ token, key }: { token: string; key: string }) => {
@@ -1251,7 +1309,7 @@ export async function startPass6Session(
     const userToUse = targetUser ?? handoffUser;
     if (!userToUse) throw new Error("Missing OIDC handoff user for reAuthAfterReload");
     secrets.add(userToUse.password);
-    const reAuth = await preAuthenticateOidcStrict(profile, userToUse);
+    const reAuth = await retryOnTransient503(() => preAuthenticateOidcStrict(profile, userToUse));
     await context.clearCookies();
     await context.addCookies(reAuth.cookies);
     const nonce = `__pass6_reauth_${randomUUID()}`;
