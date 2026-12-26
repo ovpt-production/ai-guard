@@ -23,7 +23,12 @@ spec:
         app.kubernetes.io/name: ai-guard
         app.kubernetes.io/component: warm-pool-controller
     spec:
-      runtimeClassName: gvisor
+      # M299-B4 documented `runc` hardened exception (verified live DEV 2026-12-26):
+      # `warm-pool-controller` opens its staged private config/authority/token files via
+      # `src/control_fs.rs::PrivateFile::open` (`fstatfs` local POSIX-ACL allowlist),
+      # which fails closed on gVisor `runsc` gofer mounts (`V9FS_MAGIC 0x01021997`).
+      # Kept on hardened `runc` + distroless zero-shell without weakening `control_fs.rs`,
+      # while every warm-pool worker Pod it schedules enforces `runtimeClassName: gvisor`.
       serviceAccountName: ai-guard-warm-pool-controller
       automountServiceAccountToken: false
       enableServiceLinks: false

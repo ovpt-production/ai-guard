@@ -100,6 +100,7 @@ declare module "node:child_process" {
     stderr?: ChildStream | null;
     kill(signal?: string): boolean;
     once(event: "exit", listener: () => void): this;
+    on(event: "exit", listener: (code: number | null) => void): this;
   }
   export function spawnSync(
     command: string,
@@ -206,6 +207,11 @@ declare module "node:https" {
   export interface HttpsRequestOptions extends RequestOptions {
     ca?: string | Buffer;
     rejectUnauthorized?: boolean;
+    /** Pass 6 strict mTLS client (gateway-mtls via kubectl port-forward). */
+    host?: string;
+    servername?: string;
+    cert?: string | Buffer;
+    key?: string | Buffer;
   }
   export interface HttpsServer {
     once(event: "error", listener: (err: Error) => void): this;

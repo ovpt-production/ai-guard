@@ -360,6 +360,7 @@ const CONFIG_VALUE_LABELS: Record<Locale, Record<string, string>> = {
     latched: "Verrouillé",
     deny_by_default: "Refus par défaut",
     mediated: "Médié par le contrôle",
+    mediated_web_and_default_deny: "Web médié et refus par défaut",
   },
   en: {
     owned_sources: "Native registry (V1)",
@@ -397,6 +398,7 @@ const CONFIG_VALUE_LABELS: Record<Locale, Record<string, string>> = {
     latched: "Latched",
     deny_by_default: "Deny by default",
     mediated: "Control-mediated",
+    mediated_web_and_default_deny: "Mediated web, default deny",
   },
 };
 

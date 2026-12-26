@@ -1,0 +1,76 @@
+// Ordered navigation destinations offered by the Rust operation catalogue of one context.
+// Pure: no DOM, no network, no clock. The order is the visible order of the navigation bar, so the
+// default landing view after a context selection is always a destination the bar actually shows
+// (never a view the context cannot read, which would only produce refused reads).
+import type { HumanContext } from "./human-model.ts";
+import { adminDestinationState, can } from "./access-model.ts";
+import { sessionLaunchAvailable } from "./session-launch-model.ts";
+import { sessionMessageAvailable } from "./session-message-model.ts";
+
+export type NavDestination =
+  | "overview"
+  | "sessions"
+  | "approvals"
+  | "egress"
+  | "journal"
+  | "supervision"
+  | "memberships"
+  | "usage"
+  | "configuration";
+
+export interface NavDestinations {
+  primary: NavDestination[];
+  admin: NavDestination[];
+}
+
+const EGRESS_READS = [
+  "egress_policies_read",
+  "egress_attempts_read",
+  "egress_grants_read",
+  "egress_coverage_read",
+  "egress_summary_read",
+  "egress_grant_approve",
+  "egress_grant_revoke",
+] as const;
+
+/** Destinations in navigation order; `persistentSessionsEnabled` comes from the served runtime capabilities. */
+export function navDestinations(context: HumanContext | null, persistentSessionsEnabled = false): NavDestinations {
+  if (!context) return { primary: [], admin: [] };
+  const isAdmin = context.mode === "administration";
+  const primary: NavDestination[] = [];
+  const admin: NavDestination[] = [];
+
+  if (can(context, "summary_read")) primary.push("overview");
+  if (
+    sessionLaunchAvailable(context) ||
+    sessionMessageAvailable(context) ||
+    can(context, "workers_read") ||
+    can(context, "resources_read") ||
+    persistentSessionsEnabled
+  ) {
+    primary.push("sessions");
+  }
+  if (can(context, "launch_approve") || isAdmin) primary.push("approvals");
+  if (isAdmin || EGRESS_READS.some((operation) => can(context, operation))) primary.push("egress");
+  if (can(context, "events_read_metadata")) primary.push("journal");
+
+  if (isAdmin && (can(context, "brokers_read") || can(context, "workers_read"))) admin.push("supervision");
+  if (adminDestinationState(context, "memberships") === "view") admin.push("memberships");
+  if (adminDestinationState(context, "usage") === "view") admin.push("usage");
+  if (adminDestinationState(context, "configuration") === "view") admin.push("configuration");
+
+  return { primary, admin };
+}
+
+/**
+ * First destination the navigation shows for this context. Returns null when the context offers
+ * no destination at all: the caller then keeps the workspace chooser instead of opening a view
+ * whose reads would all be refused.
+ */
+export function defaultViewForContext(
+  context: HumanContext | null,
+  persistentSessionsEnabled = false,
+): NavDestination | null {
+  const { primary, admin } = navDestinations(context, persistentSessionsEnabled);
+  return primary[0] ?? admin[0] ?? null;
+}

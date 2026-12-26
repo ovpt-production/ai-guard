@@ -334,7 +334,8 @@ impl AuthenticationReviewStartup {
             .state
             .try_lock()
             .map_err(|_| AuthenticationSourceFailure::Busy)?;
-        let LiveState { db, floor } = &mut *state;
+        let LiveState { db, floor, cached } = &mut *state;
+        *cached = None;
         authority::physical(&self.audit.backing, db, source)?;
         epoch.validate_source(source)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Deferred)?;
@@ -386,7 +387,8 @@ impl AuthenticationReviewStartup {
             .state
             .try_lock()
             .map_err(|_| AuthenticationSourceFailure::Busy)?;
-        let LiveState { db, floor } = &mut *state;
+        let LiveState { db, floor, cached } = &mut *state;
+        *cached = None;
         authority::physical(&self.audit.backing, db, source)?;
         epoch.validate_source(source)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -485,7 +487,8 @@ impl AuthenticationReviewStartup {
                 .state
                 .try_lock()
                 .map_err(|_| AuthenticationSourceFailure::Busy)?;
-            let LiveState { db, floor } = &mut *state;
+            let LiveState { db, floor, cached } = &mut *state;
+            *cached = None;
             let tx = db.transaction_with_behavior(TransactionBehavior::Deferred)?;
             authority::physical(&self.audit.backing, &tx, source)?;
             let got = format::replay_review(

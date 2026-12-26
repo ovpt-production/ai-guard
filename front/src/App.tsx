@@ -27,6 +27,7 @@ import type { DeploymentMode, HumanCapabilitiesV1 } from "./capabilities-model.t
 import { OidcSession, OidcSessionError } from "./oidc-session.ts";
 import { translateControlMessage } from "./human-messages.ts";
 import { adminDestinationState, can } from "./access-model.ts";
+import { defaultViewForContext } from "./nav-model.ts";
 import { sessionLaunchAvailable } from "./session-launch-model.ts";
 import { sessionMessageAvailable } from "./session-message-model.ts";
 import {
@@ -293,6 +294,7 @@ function WorkspaceApp() {
       const client = new HumanApiClient(bearer, {
         onAuthentication: (err) => {
           if (apiRef.current !== client) return;
+          if (oidcRef.current?.renewing) return;
           if (oidcRef.current) {
             const session = oidcRef.current;
             oidcRef.current = null;
@@ -359,7 +361,7 @@ function WorkspaceApp() {
           const only = id.contexts[0]!;
           const selected = client.selectContext(only.id);
           setContext(selected);
-          navigateView(can(selected, "summary_read") ? "overview" : "sessions", false);
+          navigateView(defaultViewForContext(selected, Boolean(runtimeCaps?.features.persistent_sessions_enabled)) ?? "contexts", false);
         } else {
           setContext(null);
           setViewState("contexts");
@@ -382,6 +384,11 @@ function WorkspaceApp() {
     if (window.location.pathname !== "/auth/oidc/complete") return;
     let hasConnectedOnce = false;
     const session = new OidcSession(fetch, {
+      onBeforeRefresh: () => {
+        if (oidcRef.current !== session) return;
+        capsAbortRef.current?.abort();
+        apiRef.current?.close();
+      },
       onChange: () => {
         const token = session.accessToken;
         if (token && oidcRef.current === session) {
@@ -470,7 +477,7 @@ function WorkspaceApp() {
       toast.clear();
       setContext(selected);
       setUsageNavigation(INITIAL_USAGE_NAVIGATION);
-      navigateView(can(selected, "summary_read") ? "overview" : "sessions", true);
+      navigateView(defaultViewForContext(selected, Boolean(runtimeCaps?.features.persistent_sessions_enabled)) ?? "contexts", true);
     } catch (err) {
       toast.error(errorMessage(err, locale));
     }
@@ -844,7 +851,7 @@ function WorkspaceApp() {
               onClick={toggleLocale}
               aria-label={t("switchLanguage")}
               data-testid="header-lang-toggle"
-              className="hidden sm:inline-flex px-2"
+              className={context ? "hidden sm:inline-flex px-2" : "inline-flex px-2"}
             >
               <Globe className="h-4 w-4" aria-hidden="true" />
               <span className="uppercase">{locale}</span>
@@ -856,7 +863,7 @@ function WorkspaceApp() {
               onClick={() => setDark((d) => !d)}
               aria-label={dark ? t("lightTheme") : t("darkTheme")}
               data-testid="header-theme-toggle"
-              className="hidden sm:inline-flex"
+              className={context ? "hidden sm:inline-flex" : "inline-flex"}
             >
               {dark ? <Sun className="h-4 w-4" aria-hidden="true" /> : <Moon className="h-4 w-4" aria-hidden="true" />}
             </Button>

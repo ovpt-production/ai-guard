@@ -23,7 +23,12 @@ spec:
         app.kubernetes.io/name: ai-guard-web-egress
         app.kubernetes.io/component: web-egress-mediator
     spec:
-      runtimeClassName: gvisor
+      # M299-B4 documented `runc` hardened exception (verified live DEV 2026-12-26):
+      # `web-egress-mediator` loads its private config & mTLS secrets through
+      # `src/control_fs.rs` (`fstatfs` local POSIX-ACL allowlist), which fails closed
+      # on gVisor `runsc` gofer mounts (`V9FS_MAGIC 0x01021997`). Preserving the
+      # `control_fs` invariant keeps this pod on hardened `runc` + distroless zero-shell
+      # + `readOnlyRootFilesystem: true` + `seccompProfile: RuntimeDefault` + Cilium L3/L4.
       serviceAccountName: ai-guard-web-egress
       automountServiceAccountToken: true
       enableServiceLinks: false

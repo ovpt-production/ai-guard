@@ -1970,6 +1970,222 @@ async fn approval_decide_preflight_never_blocks_concurrent_capabilities_reads_an
     );
 }
 
+#[test]
+fn p1_02_read_scoped_reacquired_epoch_after_legitimate_delegated_change_returns_busy_without_rebuild()
+ {
+    let (_fixture, state) = fixture();
+    let owned = state.owned_human.as_ref().unwrap().clone();
+    let tenant_idx = state
+        .tenants
+        .iter()
+        .position(|t| t.tenant_id == "B")
+        .expect("tenant B index");
+    let store = state.tenants[tenant_idx].store.sqlite().unwrap().clone();
+
+    let (hook_entered_tx, hook_entered_rx) = std::sync::mpsc::channel::<()>();
+    let owned_for_hook = owned.clone();
+
+    let writer_handle: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> =
+        std::sync::Mutex::new(None);
+    let blocker_handle: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> =
+        std::sync::Mutex::new(None);
+
+    let read_result = owned.read_scoped(tenant_idx, &store, false, |_access| {
+        // 1. Install a one-shot hook that holds `store.db` lock via `store.integrity()` until
+        //    the delegated writer is queued and `read_scoped` hits `is_in_process_store_busy`
+        //    on its post-check, forcing `drop(epoch)` + epoch reacquisition.
+        let store_for_blocker = store.clone();
+        let tx_blocker = hook_entered_tx.clone();
+        let owned_blocker = owned_for_hook.clone();
+        *blocker_handle.lock().unwrap() = Some(std::thread::spawn(move || {
+            let _guard = store_for_blocker.lock_db_for_test();
+            let _ = tx_blocker.send(());
+            let wait_writer = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while !owned_blocker.owner.has_writer_waiting()
+                && std::time::Instant::now() < wait_writer
+            {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(35));
+        }));
+        hook_entered_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("blocker acquired store.db lock");
+
+        // 2. Spawn a legitimate in-process delegated writer (`change_delegated_identity`)
+        //    which blocks on `writer_epoch` until `read_scoped` drops its read epoch.
+        let owned_for_writer = owned.clone();
+        let store_for_writer = store.clone();
+        *writer_handle.lock().unwrap() = Some(std::thread::spawn(move || {
+            owned_for_writer
+                .change_delegated_identity(
+                    tenant_idx,
+                    human::store_failure,
+                    |epoch, source, _expected| {
+                        let access = HumanSourceAccess::write(epoch, source)?;
+                        let digest = NativeFixture::bearer_digest("B");
+                        let mut binding = store_for_writer
+                            .local_credential_binding_scoped(&access, &digest)?
+                            .expect("tenant B local credential binding");
+                        binding.revision += 1;
+                        store_for_writer.mutate_identity_scoped(
+                            epoch,
+                            source,
+                            &IdentityMutationV1 {
+                                version: 1,
+                                operation_id: uuid::Uuid::new_v4().to_string(),
+                                actor: PrincipalRefV1::trusted_control(
+                                    owned_for_writer.owner.closure().installation_id,
+                                    crate::identity::TrustedControlComponentV1::Installer,
+                                ),
+                                change: IdentityChangeV1::Credential {
+                                    expected_revision: 1,
+                                    binding,
+                                },
+                            },
+                        )?;
+                        let next_gen = store_for_writer.modern_discovery_generation(&access)?;
+                        Ok(((), Some(next_gen)))
+                    },
+                )
+                .expect("legitimate delegated change must succeed");
+        }));
+
+        let wait_writer = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !owned.owner.has_writer_waiting() && std::time::Instant::now() < wait_writer {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(
+            owned.owner.has_writer_waiting(),
+            "writer must be queued before work returns"
+        );
+        Ok(42usize)
+    });
+
+    if let Some(h) = blocker_handle.lock().unwrap().take() {
+        h.join().unwrap();
+    }
+    if let Some(h) = writer_handle.lock().unwrap().take() {
+        h.join().unwrap();
+    }
+
+    let (status, Json(body)) = read_result.expect_err("stale post-check read must not return Ok");
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(
+        body["error"]["code"], "identity_unavailable",
+        "transient busy uses closed identity_unavailable code: {body}"
+    );
+    assert_eq!(
+        body["error"]["retry_action"], "retry",
+        "legitimate concurrent delegated generation advance across reacquired epoch must return retryable busy(), not permanent rebuild: {body}"
+    );
+    assert_eq!(
+        owned.coverage.load(Ordering::Acquire),
+        COMPLETE,
+        "gateway coverage MUST remain COMPLETE (never permanently poisoned to REBUILD_REQUIRED)"
+    );
+    assert!(
+        owned.check().is_ok(),
+        "subsequent gateway health check must still pass"
+    );
+}
+
+#[test]
+fn p1_02_read_scoped_reacquired_epoch_after_untracked_mutation_still_requires_rebuild() {
+    let (_fixture, state) = fixture();
+    let owned = state.owned_human.as_ref().unwrap().clone();
+    let tenant_idx = state
+        .tenants
+        .iter()
+        .position(|t| t.tenant_id == "B")
+        .expect("tenant B index");
+    let store = state.tenants[tenant_idx].store.sqlite().unwrap().clone();
+
+    let (hook_entered_tx, hook_entered_rx) = std::sync::mpsc::channel::<()>();
+    let owned_for_hook = owned.clone();
+
+    let writer_handle: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> =
+        std::sync::Mutex::new(None);
+    let blocker_handle: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> =
+        std::sync::Mutex::new(None);
+
+    let read_result = owned.read_scoped(tenant_idx, &store, false, |_access| {
+        let store_for_blocker = store.clone();
+        let tx_blocker = hook_entered_tx.clone();
+        let owned_blocker = owned_for_hook.clone();
+        *blocker_handle.lock().unwrap() = Some(std::thread::spawn(move || {
+            let _guard = store_for_blocker.lock_db_for_test();
+            let _ = tx_blocker.send(());
+            let wait_writer = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while !owned_blocker.owner.has_writer_waiting()
+                && std::time::Instant::now() < wait_writer
+            {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(35));
+        }));
+        hook_entered_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("blocker acquired store.db lock");
+
+        // Untracked/external mutation: advances SQLite discovery generation WITHOUT
+        // publishing to `owned.discovery_generations[tenant_idx]`.
+        let owned_for_writer = owned.clone();
+        let store_for_writer = store.clone();
+        *writer_handle.lock().unwrap() = Some(std::thread::spawn(move || {
+            let epoch = writer_epoch(&owned_for_writer.owner).unwrap();
+            let source = &owned_for_writer.sources[tenant_idx];
+            let access = HumanSourceAccess::write(&epoch, source).unwrap();
+            let digest = NativeFixture::bearer_digest("B");
+            let mut binding = store_for_writer
+                .local_credential_binding_scoped(&access, &digest)
+                .unwrap()
+                .unwrap();
+            binding.revision += 1;
+            store_for_writer
+                .mutate_identity_scoped(
+                    &epoch,
+                    source,
+                    &IdentityMutationV1 {
+                        version: 1,
+                        operation_id: uuid::Uuid::new_v4().to_string(),
+                        actor: PrincipalRefV1::trusted_control(
+                            owned_for_writer.owner.closure().installation_id,
+                            crate::identity::TrustedControlComponentV1::Installer,
+                        ),
+                        change: IdentityChangeV1::Credential {
+                            expected_revision: 1,
+                            binding,
+                        },
+                    },
+                )
+                .unwrap();
+        }));
+
+        let wait_writer = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !owned.owner.has_writer_waiting() && std::time::Instant::now() < wait_writer {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        Ok(42usize)
+    });
+
+    if let Some(h) = blocker_handle.lock().unwrap().take() {
+        h.join().unwrap();
+    }
+    if let Some(h) = writer_handle.lock().unwrap().take() {
+        h.join().unwrap();
+    }
+
+    let (status, Json(body)) = read_result.expect_err("untracked SQLite mutation must fail closed");
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["error"]["code"], "identity_unavailable", "{body}");
+    assert_eq!(
+        owned.coverage.load(Ordering::Acquire),
+        REBUILD_REQUIRED,
+        "untracked SQLite mutation MUST still require rebuild"
+    );
+}
+
 #[path = "recent_tests.rs"]
 mod recent_contract_tests;
 

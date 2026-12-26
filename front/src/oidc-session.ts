@@ -9,7 +9,7 @@ export interface OidcLogout {
   provider_logout: "accepted" | "failed" | "unavailable" | "unsupported" | "not_attempted";
   audit: "recorded" | "unavailable";
 }
-interface SessionEvents { onChange?: () => void; onClose?: (message: string) => void }
+interface SessionEvents { onChange?: () => void; onClose?: (message: string) => void; onBeforeRefresh?: () => void }
 const errors: Record<string, string> = {
   oidc_not_configured: "La connexion SSO n’est pas activée sur ce contrôle.",
   authentication_required: "Connectez-vous de nouveau au fournisseur d’identité.",
@@ -86,6 +86,7 @@ export class OidcSession {
   #generation = 0;
   #scope = new AbortController();
   #renewal: Promise<void> | null = null;
+  #renewing = false;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #status: OidcStatus | null = null;
   constructor(
@@ -178,12 +179,15 @@ export class OidcSession {
     this.#timer = setTimeout(() => { if (tokens.refresh_token) void this.refresh().catch(() => {}); else this.close(errors.credential_expired); }, delay);
     this.#events.onChange?.();
   }
+  get renewing(): boolean { return this.#renewing; }
   refresh(): Promise<void> {
     if (this.#renewal) return this.#renewal;
     const current = this.#tokens; const generation = this.#generation;
     if (this.#closed || !current?.refresh_token || current.generation >= 4294967295 || Date.parse(current.expires_at) <= Date.now()) {
       this.close(errors.credential_expired); return Promise.reject(new OidcSessionError("credential_expired"));
     }
+    this.#renewing = true;
+    try { this.#events.onBeforeRefresh?.(); } catch {}
     this.#renewal = (async () => {
       try {
         const next = tokenDelivery(await this.#request("refresh", "POST", { version: 1, authentication_id: current.authentication_id,
@@ -192,7 +196,7 @@ export class OidcSession {
         if (next.authentication_id !== current.authentication_id || next.generation !== current.generation + 1) throw new OidcSessionError("session_conflict");
         this.#install(next);
       } catch (error) { this.close(error instanceof OidcSessionError ? error.message : undefined); throw error; }
-      finally { this.#renewal = null; }
+      finally { this.#renewing = false; this.#renewal = null; }
     })(); return this.#renewal;
   }
   async logout(): Promise<OidcLogout> {
@@ -206,7 +210,7 @@ export class OidcSession {
   }
   close(message = errors.session_closed): void {
     if (this.#closed) return;
-    this.#closed = true; this.#tokens = null; this.#generation++; clearTimeout(this.#timer); this.#scope.abort();
+    this.#closed = true; this.#renewing = false; this.#tokens = null; this.#generation++; clearTimeout(this.#timer); this.#scope.abort();
     try { this.#storage?.removeItem(CORRELATION_KEY); } catch {}
     this.#events.onClose?.(message!);
   }

@@ -991,6 +991,10 @@ pub fn build_kubernetes_workspace_network_policy_for_peers(
     let mut np_labels = serde_json::Map::from_iter([
         ("app.kubernetes.io/managed-by".into(), json!("ai-guard")),
         (
+            "ai-guard.ovpt.io/component".into(),
+            json!("persistent-unleash-workspace"),
+        ),
+        (
             "ai-guard.ovpt.io/workspace-id".into(),
             json!(record.workspace_id.to_string()),
         ),
@@ -2468,6 +2472,7 @@ impl KubernetesPersistentWorkspaceBackend {
                 "namespace": &self.namespace,
                 "labels": {
                     "app.kubernetes.io/managed-by": "ai-guard",
+                    "ai-guard.ovpt.io/component": "persistent-unleash-workspace",
                     "ai-guard.ovpt.io/workspace-id": record.workspace_id.to_string(),
                 }
             },
@@ -2556,6 +2561,9 @@ impl KubernetesPersistentWorkspaceBackend {
         }
 
         // Create Pod (brief retry if apiserver reports 409 immediately after delete).
+        // On creation failure, best-effort rollback the newly applied per-workspace
+        // NetworkPolicy and HMAC Secret so failed starts leave zero control-plane leaks.
+        let mut create_err: Option<PersistentWorkspaceBackendError> = None;
         let mut created = false;
         for attempt in 0..4 {
             match self.transport.post_json(&pod_collection, &pod).await {
@@ -2567,19 +2575,28 @@ impl KubernetesPersistentWorkspaceBackend {
                     tokio::time::sleep(self.ready_poll_interval).await;
                 }
                 Ok((status, _)) => {
-                    return Err(PersistentWorkspaceBackendError::new(
+                    create_err = Some(PersistentWorkspaceBackendError::new(
                         format!("k8s create pod returned HTTP {status}"),
                         true,
                     ));
+                    break;
                 }
-                Err(e) => return Err(map_k8s_backend_err("create pod", e)),
+                Err(e) => {
+                    create_err = Some(map_k8s_backend_err("create pod", e));
+                    break;
+                }
             }
         }
         if !created {
-            return Err(PersistentWorkspaceBackendError::new(
-                "k8s create pod conflicted repeatedly",
-                true,
-            ));
+            let _ = self
+                .delete_ignore_not_found(&np_item, "networkpolicy", None)
+                .await;
+            let _ = self
+                .delete_ignore_not_found(&sec_item, "secret", None)
+                .await;
+            return Err(create_err.unwrap_or_else(|| {
+                PersistentWorkspaceBackendError::new("k8s create pod conflicted repeatedly", true)
+            }));
         }
 
         // 5. OPUS-038: Wait until Pod condition Ready=True AND a valid `.status.podIP` is assigned.
@@ -2827,8 +2844,9 @@ impl PersistentWorkspaceBackend for KubernetesPersistentWorkspaceBackend {
             "/api/v1/namespaces/{}/persistentvolumeclaims?{SELECTOR}",
             self.namespace
         );
+        const NETPOL_SELECTOR: &str = "labelSelector=app.kubernetes.io%2Fmanaged-by%3Dai-guard";
         let netpols_url = format!(
-            "/apis/networking.k8s.io/v1/namespaces/{}/networkpolicies?{SELECTOR}",
+            "/apis/networking.k8s.io/v1/namespaces/{}/networkpolicies?{NETPOL_SELECTOR}",
             self.namespace
         );
         let namespace = self.namespace.clone();
@@ -3926,5 +3944,566 @@ mod proxy_key_rotation_tests {
                 "must refuse unsafe output filename: {bad_out}"
             );
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod p1_01_orphan_reconciler_tests {
+    use super::*;
+    use crate::runtime::kubernetes::{KubernetesAuthorityV1, KubernetesCredentials};
+    use sha2::Sha256;
+    use std::collections::{HashMap, HashSet};
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::Mutex;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+    use tokio_rustls::TlsAcceptor;
+    use tokio_rustls::rustls::{
+        self,
+        pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
+    };
+
+    const TEST_TOKEN: &str = "p1-01-k8s-bearer-token-0000000000000000000000001";
+    const TEST_NS: &str = "ai-guard";
+
+    fn sample_record(ws_id: Uuid, workload_name: &str) -> PersistentWorkspaceRecordV1 {
+        PersistentWorkspaceRecordV1 {
+            schema_version: PERSISTENT_WORKSPACE_SCHEMA_V1.into(),
+            workspace_id: ws_id,
+            installation_id: Uuid::new_v4(),
+            tenant_id: Uuid::new_v4(),
+            data_workspace_id: None,
+            data_workspace_slug: None,
+            owner_principal_id: "alice@asterive".into(),
+            owner_display_name: "Alice Martin".into(),
+            label: "P1-01 workspace".into(),
+            state: PersistentWorkspaceStateV1::Stopped,
+            generation: 1,
+            runtime_kind: PersistentWorkspaceRuntimeKindV1::Kubernetes,
+            image_digest: format!("sha256:{}", "a".repeat(64)),
+            image_ref: "registry.k8s.home.arpa/dev/unleash@sha256:aaaa".into(),
+            volume_name: format!("aig-pw-vol-{}", &ws_id.simple().to_string()[..12]),
+            workload_name: workload_name.into(),
+            internal_ui_endpoint: None,
+            ui_base_path: format!("/ui-proxy/workspaces/{ws_id}"),
+            resources: PersistentWorkspaceResourcesV1 {
+                cpu_millicores: 500,
+                memory_mib: 512,
+                storage_gib: 2,
+                pids_limit: 128,
+            },
+            idle_sleep_secs: 600,
+            ttl_secs: 3600,
+            c14_relay_config: PersistentWorkspaceC14RelayConfigV1 {
+                relay_url: "https://engine-v1.ovpt-aifm.svc.cluster.local:8447".into(),
+                model_profile_id: "local-nemotron".into(),
+                mtls_secret_name: None,
+                guardport_url: "https://gateway-mtls.ai-guard.svc.cluster.local:8443".into(),
+                return_url: None,
+                internal_ui_port: 3000,
+            },
+            latest_checkpoint_sha256: None,
+            latest_checkpoint_bytes: None,
+            storage_bytes_used: 0,
+            created_at: 1_700_000_000,
+            updated_at: 1_700_000_000,
+            last_active_at: 1_700_000_000,
+            expires_at: 1_700_086_400,
+            killed_at: None,
+            kill_reason: None,
+        }
+    }
+
+    #[derive(Default)]
+    struct MockApiState {
+        calls: Vec<(String, String)>,
+        netpols: Vec<Value>,
+        secrets: HashMap<String, Value>,
+        posted_secrets: Vec<Value>,
+        posted_netpols: Vec<Value>,
+        deleted_paths: Vec<String>,
+        fail_pod_create: bool,
+    }
+
+    fn generate_loopback_tls(dir: &std::path::Path) -> (PathBuf, PathBuf, PathBuf, String) {
+        let ca_key = dir.join("ca.key");
+        let ca_crt = dir.join("ca.crt");
+        let srv_key = dir.join("srv.key");
+        let srv_csr = dir.join("srv.csr");
+        let srv_crt = dir.join("srv.crt");
+        let srv_ext = dir.join("srv.ext");
+        std::fs::write(
+            &srv_ext,
+            "subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n",
+        )
+        .unwrap();
+        let run = |args: &[&str]| {
+            let out = std::process::Command::new("openssl")
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "openssl failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run(&[
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-keyout",
+            ca_key.to_str().unwrap(),
+            "-out",
+            ca_crt.to_str().unwrap(),
+            "-days",
+            "2",
+            "-subj",
+            "/CN=p1-01-k8s-test-ca",
+            "-addext",
+            "basicConstraints=critical,CA:TRUE",
+            "-addext",
+            "keyUsage=critical,keyCertSign,cRLSign",
+        ]);
+        run(&[
+            "req",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-keyout",
+            srv_key.to_str().unwrap(),
+            "-out",
+            srv_csr.to_str().unwrap(),
+            "-subj",
+            "/CN=127.0.0.1",
+        ]);
+        run(&[
+            "x509",
+            "-req",
+            "-in",
+            srv_csr.to_str().unwrap(),
+            "-CA",
+            ca_crt.to_str().unwrap(),
+            "-CAkey",
+            ca_key.to_str().unwrap(),
+            "-CAcreateserial",
+            "-extfile",
+            srv_ext.to_str().unwrap(),
+            "-out",
+            srv_crt.to_str().unwrap(),
+            "-days",
+            "2",
+        ]);
+        std::fs::set_permissions(&ca_crt, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let ca_bytes = std::fs::read(&ca_crt).unwrap();
+        let ca_sha256 = hex::encode(Sha256::digest(&ca_bytes));
+        (ca_crt, srv_crt, srv_key, ca_sha256)
+    }
+
+    fn matches_label_selector(item: &Value, query: &str) -> bool {
+        let Some(sel) = query
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("labelSelector="))
+        else {
+            return true;
+        };
+        let decoded = sel
+            .replace("%2F", "/")
+            .replace("%2f", "/")
+            .replace("%3D", "=")
+            .replace("%3d", "=");
+        let Some((k, v)) = decoded.split_once('=') else {
+            return false;
+        };
+        item["metadata"]["labels"][k].as_str() == Some(v)
+    }
+
+    fn spawn_mock_k8s(
+        dir: &std::path::Path,
+        state: Arc<Mutex<MockApiState>>,
+    ) -> (
+        KubernetesPersistentWorkspaceBackend,
+        std::thread::JoinHandle<()>,
+    ) {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let dir_canon = std::fs::canonicalize(dir).unwrap();
+        let dir = dir_canon.as_path();
+        let (ca_path, srv_crt, srv_key, ca_sha256) = generate_loopback_tls(dir);
+        let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(&srv_crt)
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let key = PrivateKeyDer::from_pem_file(&srv_key).unwrap();
+        let cfg = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .unwrap();
+        let acceptor = TlsAcceptor::from(Arc::new(cfg));
+        let std_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        std_listener.set_nonblocking(true).unwrap();
+        let addr = std_listener.local_addr().unwrap();
+
+        let srv_state = Arc::clone(&state);
+        let thread = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async move {
+                let listener = TcpListener::from_std(std_listener).unwrap();
+                while let Ok((tcp, _)) = listener.accept().await {
+                    let acceptor = acceptor.clone();
+                    let srv_state = Arc::clone(&srv_state);
+                    tokio::spawn(async move {
+                        let Ok(tls) = acceptor.accept(tcp).await else {
+                            return;
+                        };
+                        let mut reader = BufReader::new(tls);
+                        loop {
+                            let mut request_line = String::new();
+                            let Ok(n) = reader.read_line(&mut request_line).await else {
+                                return;
+                            };
+                            if n == 0 {
+                                return;
+                            }
+                            let mut parts = request_line.split_whitespace();
+                            let method = parts.next().unwrap_or("").to_owned();
+                            let target = parts.next().unwrap_or("").to_owned();
+                            let mut content_length: usize = 0;
+                            loop {
+                                let mut hdr = String::new();
+                                if reader.read_line(&mut hdr).await.unwrap_or(0) == 0
+                                    || hdr == "\r\n"
+                                    || hdr == "\n"
+                                {
+                                    break;
+                                }
+                                if let Some((k, v)) = hdr.split_once(':')
+                                    && k.trim().eq_ignore_ascii_case("content-length")
+                                {
+                                    content_length = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                            let mut body = vec![0u8; content_length];
+                            if content_length > 0 && reader.read_exact(&mut body).await.is_err() {
+                                return;
+                            }
+                            let (path, query) = target.split_once('?').unwrap_or((&target, ""));
+                            let (status, resp_json): (u16, Value) = {
+                                let mut st = srv_state.lock().unwrap();
+                                st.calls.push((method.clone(), target.clone()));
+                                if method == "GET" && path == "/apis/node.k8s.io/v1/runtimeclasses/gvisor" {
+                                    (200, json!({ "metadata": { "name": "gvisor" }, "handler": "runsc" }))
+                                } else if method == "GET" && path == "/apis/storage.k8s.io/v1/storageclasses/ws-sc" {
+                                    (
+                                        200,
+                                        json!({
+                                            "metadata": {
+                                                "name": "ws-sc",
+                                                "labels": { "ovtp.io/purpose": "ai-guard-workspaces" }
+                                            },
+                                            "provisioner": "truenas.csi/dedicated",
+                                            "reclaimPolicy": "Delete"
+                                        }),
+                                    )
+                                } else if method == "GET"
+                                    && (path == format!("/api/v1/namespaces/{TEST_NS}/pods")
+                                        || path
+                                            == format!(
+                                                "/api/v1/namespaces/{TEST_NS}/persistentvolumeclaims"
+                                            ))
+                                {
+                                    (200, json!({ "items": [] }))
+                                } else if method == "GET" && path == format!("/apis/networking.k8s.io/v1/namespaces/{TEST_NS}/networkpolicies") {
+                                    let items: Vec<Value> = st
+                                        .netpols
+                                        .iter()
+                                        .filter(|np| matches_label_selector(np, query))
+                                        .cloned()
+                                        .collect();
+                                    (200, json!({ "items": items }))
+                                } else if method == "GET" && path.starts_with(&format!("/api/v1/namespaces/{TEST_NS}/secrets/")) {
+                                    let name = path.rsplit('/').next().unwrap_or("");
+                                    if let Some(doc) = st.secrets.get(name) {
+                                        (200, doc.clone())
+                                    } else {
+                                        (404, json!({ "status": "Failure" }))
+                                    }
+                                } else if method == "POST" && path == format!("/api/v1/namespaces/{TEST_NS}/secrets") {
+                                    let doc: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
+                                    st.posted_secrets.push(doc.clone());
+                                    (201, doc)
+                                } else if method == "POST" && path == format!("/api/v1/namespaces/{TEST_NS}/persistentvolumeclaims") {
+                                    (201, json!({}))
+                                } else if method == "POST" && path == format!("/apis/networking.k8s.io/v1/namespaces/{TEST_NS}/networkpolicies") {
+                                    let doc: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
+                                    st.posted_netpols.push(doc.clone());
+                                    (201, doc)
+                                } else if method == "POST" && path == format!("/api/v1/namespaces/{TEST_NS}/pods") {
+                                    if st.fail_pod_create {
+                                        (422, json!({ "status": "Failure", "message": "simulated admission failure" }))
+                                    } else {
+                                        (201, json!({}))
+                                    }
+                                } else if method == "DELETE" {
+                                    st.deleted_paths.push(path.to_owned());
+                                    (200, json!({ "status": "Success" }))
+                                } else {
+                                    (404, json!({ "status": "Failure" }))
+                                }
+                            };
+                            let resp_body = serde_json::to_vec(&resp_json).unwrap();
+                            let resp = format!(
+                                "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
+                                resp_body.len()
+                            );
+                            let inner = reader.get_mut();
+                            if inner.write_all(resp.as_bytes()).await.is_err()
+                                || inner.write_all(&resp_body).await.is_err()
+                                || inner.flush().await.is_err()
+                            {
+                                return;
+                            }
+                        }
+                    });
+                }
+            });
+        });
+
+        let token_path = dir.join("sa.token");
+        std::fs::write(&token_path, TEST_TOKEN).unwrap();
+        std::fs::set_permissions(&token_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::set_permissions(&ca_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let authority = KubernetesAuthorityV1::new(
+            Uuid::new_v4(),
+            &format!("https://127.0.0.1:{}", addr.port()),
+            "11111111-1111-4111-8111-111111111111",
+            TEST_NS,
+            "22222222-2222-4222-8222-222222222222",
+            &ca_sha256,
+        )
+        .unwrap();
+        let creds = KubernetesCredentials::bearer(
+            crate::control_fs::PrivateFile::open(&ca_path, 65_536).unwrap(),
+            crate::control_fs::PrivateFile::open(&token_path, 65_536).unwrap(),
+        );
+        let backend = KubernetesPersistentWorkspaceBackend::connect(
+            &authority,
+            creds,
+            TEST_NS.into(),
+            "ws-sc".into(),
+            "ai-guard-unleash-workspace-worker".into(),
+            "gvisor".into(),
+            None,
+        )
+        .unwrap();
+        (backend, thread)
+    }
+
+    #[test]
+    fn p1_01_netpol_manifest_carries_workspace_component_label() {
+        let ws_id = Uuid::new_v4();
+        let rec = sample_record(ws_id, "aig-pw-ws-labeled00001");
+        let np = build_kubernetes_workspace_network_policy_for_peers(
+            TEST_NS,
+            &rec,
+            "ai-guard",
+            "ovpt-aifm",
+        );
+        assert_eq!(
+            np["metadata"]["labels"]["ai-guard.ovpt.io/component"],
+            json!("persistent-unleash-workspace"),
+            "workspace NetworkPolicy MUST carry ai-guard.ovpt.io/component=persistent-unleash-workspace"
+        );
+        assert_eq!(
+            np["metadata"]["labels"]["app.kubernetes.io/managed-by"],
+            json!("ai-guard")
+        );
+    }
+
+    #[test]
+    fn p1_01_orphan_reconciler_cleans_legacy_and_labeled_netpols_and_derived_hmac_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy_ws = Uuid::new_v4();
+        let labeled_ws = Uuid::new_v4();
+        let active_ws = Uuid::new_v4();
+        let legacy_base = workspace_workload_name(legacy_ws);
+        let labeled_base = workspace_workload_name(labeled_ws);
+        let active_base = workspace_workload_name(active_ws);
+
+        let state = Arc::new(Mutex::new(MockApiState {
+            netpols: vec![
+                // Legacy NetPol created before P1-01: lacks component label, only managed-by=ai-guard
+                json!({
+                    "metadata": {
+                        "name": format!("{legacy_base}-netpol"),
+                        "labels": {
+                            "app.kubernetes.io/managed-by": "ai-guard",
+                            "ai-guard.ovpt.io/workspace-id": legacy_ws.to_string()
+                        }
+                    }
+                }),
+                // New NetPol with both labels
+                json!({
+                    "metadata": {
+                        "name": format!("{labeled_base}-netpol"),
+                        "labels": {
+                            "app.kubernetes.io/managed-by": "ai-guard",
+                            "ai-guard.ovpt.io/component": "persistent-unleash-workspace",
+                            "ai-guard.ovpt.io/workspace-id": labeled_ws.to_string()
+                        }
+                    }
+                }),
+                // Active workspace NetPol: MUST NOT be deleted
+                json!({
+                    "metadata": {
+                        "name": format!("{active_base}-netpol"),
+                        "labels": {
+                            "app.kubernetes.io/managed-by": "ai-guard",
+                            "ai-guard.ovpt.io/component": "persistent-unleash-workspace",
+                            "ai-guard.ovpt.io/workspace-id": active_ws.to_string()
+                        }
+                    }
+                }),
+                // Non-workspace managed NetPol: MUST NOT be touched
+                json!({
+                    "metadata": {
+                        "name": "ai-guard-gateway-custom",
+                        "labels": { "app.kubernetes.io/managed-by": "ai-guard" }
+                    }
+                }),
+            ],
+            secrets: HashMap::from([
+                (
+                    format!("{legacy_base}-hmac"),
+                    json!({
+                        "metadata": {
+                            "name": format!("{legacy_base}-hmac"),
+                            "labels": {
+                                "app.kubernetes.io/managed-by": "ai-guard",
+                                "ai-guard.ovpt.io/workspace-id": legacy_ws.to_string()
+                            }
+                        }
+                    }),
+                ),
+                (
+                    format!("{labeled_base}-hmac"),
+                    json!({
+                        "metadata": {
+                            "name": format!("{labeled_base}-hmac"),
+                            "labels": {
+                                "app.kubernetes.io/managed-by": "ai-guard",
+                                "ai-guard.ovpt.io/component": "persistent-unleash-workspace",
+                                "ai-guard.ovpt.io/workspace-id": labeled_ws.to_string()
+                            }
+                        }
+                    }),
+                ),
+            ]),
+            ..Default::default()
+        }));
+
+        let (backend, _srv) = spawn_mock_k8s(dir.path(), Arc::clone(&state));
+        let active_ids = HashSet::from([active_ws]);
+        let report = backend
+            .scan_and_reconcile_orphans(&active_ids)
+            .expect("orphan reconciliation");
+
+        assert!(
+            report
+                .cleaned_network_policies
+                .contains(&format!("{legacy_base}-netpol")),
+            "legacy orphan NetPol must be discovered and deleted: {report:?}"
+        );
+        assert!(
+            report
+                .cleaned_network_policies
+                .contains(&format!("{labeled_base}-netpol")),
+            "labeled orphan NetPol must be discovered and deleted: {report:?}"
+        );
+        assert!(
+            !report
+                .cleaned_network_policies
+                .contains(&format!("{active_base}-netpol")),
+            "active workspace NetPol must not be deleted"
+        );
+        assert!(
+            report
+                .cleaned_secrets
+                .contains(&format!("{legacy_base}-hmac")),
+            "derived legacy orphan HMAC secret must be deleted: {report:?}"
+        );
+        assert!(
+            report
+                .cleaned_secrets
+                .contains(&format!("{labeled_base}-hmac")),
+            "derived labeled orphan HMAC secret must be deleted: {report:?}"
+        );
+        let st = state.lock().unwrap();
+        assert!(
+            !st.calls.iter().any(|(m, p)| m == "GET"
+                && p.starts_with(&format!("/api/v1/namespaces/{TEST_NS}/secrets?"))
+                || (m == "GET" && p == &format!("/api/v1/namespaces/{TEST_NS}/secrets"))),
+            "reconciler must NEVER call list secrets (M299-B5)"
+        );
+        assert!(
+            !st.deleted_paths
+                .iter()
+                .any(|p| p.contains("ai-guard-gateway-custom")),
+            "non-workspace NetworkPolicy must never be deleted"
+        );
+    }
+
+    #[test]
+    fn p1_01_start_workspace_rolls_back_netpol_and_hmac_secret_on_pod_create_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws_id = Uuid::new_v4();
+        let workload_name = workspace_workload_name(ws_id);
+        let rec = sample_record(ws_id, &workload_name);
+        let state = Arc::new(Mutex::new(MockApiState {
+            fail_pod_create: true,
+            ..Default::default()
+        }));
+        let (backend, _srv) = spawn_mock_k8s(dir.path(), Arc::clone(&state));
+        let err = backend
+            .start_workspace(&rec, &[0x42u8; 32])
+            .expect_err("pod creation failure must fail start_workspace");
+        assert!(
+            err.message.contains("422"),
+            "unexpected error: {}",
+            err.message
+        );
+
+        let st = state.lock().unwrap();
+        assert_eq!(st.posted_secrets.len(), 1);
+        assert_eq!(
+            st.posted_secrets[0]["metadata"]["labels"]["ai-guard.ovpt.io/component"],
+            json!("persistent-unleash-workspace"),
+            "workspace HMAC secret MUST carry ai-guard.ovpt.io/component=persistent-unleash-workspace"
+        );
+        let expected_np_del = format!(
+            "/apis/networking.k8s.io/v1/namespaces/{TEST_NS}/networkpolicies/{workload_name}-netpol"
+        );
+        let expected_sec_del = format!("/api/v1/namespaces/{TEST_NS}/secrets/{workload_name}-hmac");
+        assert!(
+            st.deleted_paths.contains(&expected_np_del),
+            "start_workspace must roll back NetworkPolicy on pod failure; deleted={:?}",
+            st.deleted_paths
+        );
+        assert!(
+            st.deleted_paths.contains(&expected_sec_del),
+            "start_workspace must roll back HMAC Secret on pod failure; deleted={:?}",
+            st.deleted_paths
+        );
+        assert!(
+            !st.deleted_paths
+                .iter()
+                .any(|p| p.contains("persistentvolumeclaims")),
+            "rollback must preserve persistent PVC data; deleted={:?}",
+            st.deleted_paths
+        );
     }
 }

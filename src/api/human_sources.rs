@@ -1087,6 +1087,7 @@ impl OwnedHumanGateway {
                 Err(unavailable())
             }
         };
+        let mut reacquired_after_drop = false;
         loop {
             let observed = match HumanSourceAccess::read(&epoch, source) {
                 Ok(access) => store.modern_discovery_generation(&access),
@@ -1094,6 +1095,9 @@ impl OwnedHumanGateway {
             };
             let error = match observed {
                 Ok(current) if current != expected => {
+                    if reacquired_after_drop && self.discovery_generation(index) == Some(current) {
+                        return Err(busy());
+                    }
                     self.require_rebuild();
                     return Err(unavailable());
                 }
@@ -1131,6 +1135,7 @@ impl OwnedHumanGateway {
             let next = self.acquire_read_epoch(index, true, post_deadline)?;
             epoch = next.0;
             source = next.1;
+            reacquired_after_drop = true;
         }
     }
     pub(super) fn authenticate(
