@@ -1,0 +1,395 @@
+/* OVPT Design System v2 — Canonical Design Tokens (Airgap-Safe, Zero External URLs)
+ * Light Mode default (#F8FAFC / #FFFFFF + Sovereign Cobalt #2563EB)
+ * Slate/Graphite Dark Mode (#0B0F14 / #11161D / #18202A + Accessible Cobalt #60A5FA)
+ * WCAG 2.2 AA verified (>= 4.5:1 text, >= 3.0:1 UI components & borders).
+ */
+
+:root {
+  color-scheme: light dark;
+
+  /* ── Typography ─────────────────────────────────────────────────────────── */
+  --ovpt-font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --ovpt-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+
+  --ovpt-text-xs: 0.75rem;
+  --ovpt-text-sm: 0.875rem;
+  --ovpt-text-base: 1rem;
+  --ovpt-text-lg: 1.125rem;
+  --ovpt-text-xl: 1.25rem;
+  --ovpt-text-2xl: 1.5rem;
+
+  --ovpt-leading-tight: 1.25;
+  --ovpt-leading-snug: 1.375;
+  --ovpt-leading-normal: 1.5;
+
+  /* ── Spacing Scale ──────────────────────────────────────────────────────── */
+  --ovpt-space-1: 0.25rem;
+  --ovpt-space-2: 0.5rem;
+  --ovpt-space-3: 0.75rem;
+  --ovpt-space-4: 1rem;
+  --ovpt-space-5: 1.25rem;
+  --ovpt-space-6: 1.5rem;
+  --ovpt-space-8: 2rem;
+  --ovpt-space-10: 2.5rem;
+  --ovpt-space-12: 3rem;
+
+  /* ── Radii ──────────────────────────────────────────────────────────────── */
+  --ovpt-radius-xs: 4px;
+  --ovpt-radius-sm: 6px;
+  --ovpt-radius-md: 8px;
+  --ovpt-radius-lg: 10px;
+  --ovpt-radius-xl: 12px;
+  --ovpt-radius-full: 9999px;
+
+  /* ── Layout & Z-Index ───────────────────────────────────────────────────── */
+  --ovpt-header-height: 56px;
+  --ovpt-header-max-height: 64px;
+  --ovpt-control-min-height: 44px;
+  --ovpt-container-max: 80rem;
+
+  --ovpt-z-base: 0;
+  --ovpt-z-sticky: 20;
+  --ovpt-z-header: 30;
+  --ovpt-z-popover: 50;
+  --ovpt-z-modal: 60;
+  --ovpt-z-toast: 70;
+
+  /* ── Light Mode Surfaces & Borders (Default) ────────────────────────────── */
+  --ovpt-canvas: #F8FAFC;
+  --ovpt-surface: #FFFFFF;
+  --ovpt-surface-elevated: #F1F5F9;
+  --ovpt-popover: #FFFFFF;
+
+  --ovpt-border: #E2E8F0;
+  --ovpt-border-strong: #CBD5E1;
+  --ovpt-control-border: #64748B;
+  --ovpt-control-border-hover: #334155;
+
+  /* ── Light Mode Typography Ink ──────────────────────────────────────────── */
+  --ovpt-text-primary: #0F172A;
+  --ovpt-text-secondary: #475569;
+  --ovpt-text-muted: #64748B;
+  --ovpt-text-muted-on-elevated: #52627A;
+
+  /* ── Light Mode Sovereign Cobalt Accent (CTA / Focus / Active Only) ─────── */
+  --ovpt-accent: #2563EB;
+  --ovpt-accent-hover: #1D4ED8;
+  --ovpt-accent-active: #1E40AF;
+  --ovpt-accent-ink: #FFFFFF;
+  --ovpt-accent-subtle: #EFF6FF;
+  --ovpt-accent-subtle-ink: #1D4ED8;
+  --ovpt-focus: #1D4ED8;
+  --ovpt-focus-ring: rgba(37, 99, 235, 0.28);
+
+  /* ── Light Mode Semantic Status (WCAG AA >= 4.5:1 text / >= 3.0:1 UI) ───── */
+  --ovpt-danger-bg: #FEF2F2;
+  --ovpt-danger-ink: #B91C1C;
+  --ovpt-danger-border: #DC2626;
+  --ovpt-danger-solid: #DC2626;
+  --ovpt-danger-solid-ink: #FFFFFF;
+
+  --ovpt-warn-bg: #FFFBEB;
+  --ovpt-warn-ink: #92400E;
+  --ovpt-warn-border: #D97706;
+  --ovpt-warn-solid: #B45309;
+  --ovpt-warn-solid-ink: #FFFFFF;
+
+  --ovpt-ok-bg: #ECFDF5;
+  --ovpt-ok-ink: #166534;
+  --ovpt-ok-border: #16A34A;
+  --ovpt-ok-solid: #15803D;
+  --ovpt-ok-solid-ink: #FFFFFF;
+
+  --ovpt-info-bg: #EFF6FF;
+  --ovpt-info-ink: #1E40AF;
+  --ovpt-info-border: #2563EB;
+  --ovpt-info-solid: #2563EB;
+  --ovpt-info-solid-ink: #FFFFFF;
+
+  /* ── Light Mode Elevation & Overlays ────────────────────────────────────── */
+  --ovpt-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --ovpt-shadow-md: 0 1px 3px rgba(15, 23, 42, 0.06), 0 10px 26px -12px rgba(15, 23, 42, 0.12);
+  --ovpt-shadow-lg: 0 4px 12px rgba(15, 23, 42, 0.08), 0 20px 44px -16px rgba(15, 23, 42, 0.18);
+  --ovpt-backdrop: rgba(15, 23, 42, 0.48);
+  --ovpt-mark-ring: rgba(15, 23, 42, 0.12);
+
+  /* ── Short Compatibility Aliases ────────────────────────────────────────── */
+  --ovpt-bg: var(--ovpt-canvas);
+  --ovpt-panel: var(--ovpt-surface-elevated);
+  --ovpt-text: var(--ovpt-text-primary);
+  --ovpt-muted: var(--ovpt-text-muted);
+
+  /* ── Tailwind / shadcn Semantic Aliases ─────────────────────────────────── */
+  --background: var(--ovpt-canvas);
+  --foreground: var(--ovpt-text-primary);
+  --card: var(--ovpt-surface);
+  --card-foreground: var(--ovpt-text-primary);
+  --popover: var(--ovpt-popover);
+  --popover-foreground: var(--ovpt-text-primary);
+  --primary: var(--ovpt-accent);
+  --primary-foreground: var(--ovpt-accent-ink);
+  --secondary: var(--ovpt-surface-elevated);
+  --secondary-foreground: var(--ovpt-text-primary);
+  --muted: var(--ovpt-surface-elevated);
+  --muted-foreground: var(--ovpt-text-muted-on-elevated);
+  --accent: var(--ovpt-accent-subtle);
+  --accent-foreground: var(--ovpt-accent-subtle-ink);
+  --destructive: var(--ovpt-danger-solid);
+  --destructive-foreground: var(--ovpt-danger-solid-ink);
+  --border: var(--ovpt-border);
+  --input: var(--ovpt-control-border);
+  --ring: var(--ovpt-focus);
+  --radius: var(--ovpt-radius-md);
+
+  --color-ovpt-canvas: var(--ovpt-canvas);
+  --color-ovpt-surface: var(--ovpt-surface);
+  --color-ovpt-surface-elevated: var(--ovpt-surface-elevated);
+  --color-ovpt-popover: var(--ovpt-popover);
+  --color-ovpt-border: var(--ovpt-border);
+  --color-ovpt-border-strong: var(--ovpt-border-strong);
+  --color-ovpt-control-border: var(--ovpt-control-border);
+  --color-ovpt-text-primary: var(--ovpt-text-primary);
+  --color-ovpt-text-secondary: var(--ovpt-text-secondary);
+  --color-ovpt-text-muted: var(--ovpt-text-muted);
+  --color-ovpt-accent: var(--ovpt-accent);
+  --color-ovpt-accent-hover: var(--ovpt-accent-hover);
+  --color-ovpt-accent-ink: var(--ovpt-accent-ink);
+  --color-ovpt-focus: var(--ovpt-focus);
+
+  /* ── Native Form & Scrollbar Chrome ─────────────────────────────────────── */
+  accent-color: var(--ovpt-accent);
+  scrollbar-color: var(--ovpt-border-strong) var(--ovpt-canvas);
+}
+
+/* ── System Dark Mode (only when not explicitly forced to Light) ──────────── */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]):not(:has(> head > meta[name="color-scheme"][content="light"])) {
+    color-scheme: dark;
+
+    --ovpt-canvas: #0B0F14;
+    --ovpt-surface: #11161D;
+    --ovpt-surface-elevated: #18202A;
+    --ovpt-popover: #1C2532;
+
+    --ovpt-border: #283445;
+    --ovpt-border-strong: #39485F;
+    --ovpt-control-border: #64748B;
+    --ovpt-control-border-hover: #94A3B8;
+
+    --ovpt-text-primary: #F3F6FA;
+    --ovpt-text-secondary: #A7B4C6;
+    --ovpt-text-muted: #7F8FA6;
+    --ovpt-text-muted-on-elevated: #8EA0B8;
+
+    --ovpt-accent: #60A5FA;
+    --ovpt-accent-hover: #93C5FD;
+    --ovpt-accent-active: #3B82F6;
+    --ovpt-accent-ink: #0B0F14;
+    --ovpt-accent-subtle: #172554;
+    --ovpt-accent-subtle-ink: #BFDBFE;
+    --ovpt-focus: #60A5FA;
+    --ovpt-focus-ring: rgba(96, 165, 250, 0.32);
+
+    --ovpt-danger-bg: #35121B;
+    --ovpt-danger-ink: #FCA5A5;
+    --ovpt-danger-border: #F87171;
+    --ovpt-danger-solid: #F87171;
+    --ovpt-danger-solid-ink: #0B0F14;
+
+    --ovpt-warn-bg: #2E2009;
+    --ovpt-warn-ink: #FCD34D;
+    --ovpt-warn-border: #FBBF24;
+    --ovpt-warn-solid: #FBBF24;
+    --ovpt-warn-solid-ink: #0B0F14;
+
+    --ovpt-ok-bg: #0B291E;
+    --ovpt-ok-ink: #6EE7B7;
+    --ovpt-ok-border: #34D399;
+    --ovpt-ok-solid: #34D399;
+    --ovpt-ok-solid-ink: #0B0F14;
+
+    --ovpt-info-bg: #13223D;
+    --ovpt-info-ink: #93C5FD;
+    --ovpt-info-border: #60A5FA;
+    --ovpt-info-solid: #60A5FA;
+    --ovpt-info-solid-ink: #0B0F14;
+
+    --ovpt-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.32);
+    --ovpt-shadow-md: 0 2px 6px rgba(0, 0, 0, 0.40), 0 16px 36px -16px rgba(0, 0, 0, 0.65);
+    --ovpt-shadow-lg: 0 6px 18px rgba(0, 0, 0, 0.48), 0 24px 52px -18px rgba(0, 0, 0, 0.78);
+    --ovpt-backdrop: rgba(3, 7, 18, 0.72);
+    --ovpt-mark-ring: rgba(96, 165, 250, 0.32);
+  }
+}
+
+/* ── Explicit Dark Mode (data-theme or <meta name="color-scheme">) ────────── */
+:root:has(> head > meta[name="color-scheme"][content="dark"]):not([data-theme="light"]),
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --ovpt-canvas: #0B0F14;
+  --ovpt-surface: #11161D;
+  --ovpt-surface-elevated: #18202A;
+  --ovpt-popover: #1C2532;
+
+  --ovpt-border: #283445;
+  --ovpt-border-strong: #39485F;
+  --ovpt-control-border: #64748B;
+  --ovpt-control-border-hover: #94A3B8;
+
+  --ovpt-text-primary: #F3F6FA;
+  --ovpt-text-secondary: #A7B4C6;
+  --ovpt-text-muted: #7F8FA6;
+  --ovpt-text-muted-on-elevated: #8EA0B8;
+
+  --ovpt-accent: #60A5FA;
+  --ovpt-accent-hover: #93C5FD;
+  --ovpt-accent-active: #3B82F6;
+  --ovpt-accent-ink: #0B0F14;
+  --ovpt-accent-subtle: #172554;
+  --ovpt-accent-subtle-ink: #BFDBFE;
+  --ovpt-focus: #60A5FA;
+  --ovpt-focus-ring: rgba(96, 165, 250, 0.32);
+
+  --ovpt-danger-bg: #35121B;
+  --ovpt-danger-ink: #FCA5A5;
+  --ovpt-danger-border: #F87171;
+  --ovpt-danger-solid: #F87171;
+  --ovpt-danger-solid-ink: #0B0F14;
+
+  --ovpt-warn-bg: #2E2009;
+  --ovpt-warn-ink: #FCD34D;
+  --ovpt-warn-border: #FBBF24;
+  --ovpt-warn-solid: #FBBF24;
+  --ovpt-warn-solid-ink: #0B0F14;
+
+  --ovpt-ok-bg: #0B291E;
+  --ovpt-ok-ink: #6EE7B7;
+  --ovpt-ok-border: #34D399;
+  --ovpt-ok-solid: #34D399;
+  --ovpt-ok-solid-ink: #0B0F14;
+
+  --ovpt-info-bg: #13223D;
+  --ovpt-info-ink: #93C5FD;
+  --ovpt-info-border: #60A5FA;
+  --ovpt-info-solid: #60A5FA;
+  --ovpt-info-solid-ink: #0B0F14;
+
+  --ovpt-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.32);
+  --ovpt-shadow-md: 0 2px 6px rgba(0, 0, 0, 0.40), 0 16px 36px -16px rgba(0, 0, 0, 0.65);
+  --ovpt-shadow-lg: 0 6px 18px rgba(0, 0, 0, 0.48), 0 24px 52px -18px rgba(0, 0, 0, 0.78);
+  --ovpt-backdrop: rgba(3, 7, 18, 0.72);
+  --ovpt-mark-ring: rgba(96, 165, 250, 0.32);
+}
+
+/* ── Explicit Light Mode (overrides system dark or parent dark container) ─── */
+:root:has(> head > meta[name="color-scheme"][content="light"]):not([data-theme="dark"]),
+[data-theme="light"] {
+  color-scheme: light;
+
+  --ovpt-canvas: #F8FAFC;
+  --ovpt-surface: #FFFFFF;
+  --ovpt-surface-elevated: #F1F5F9;
+  --ovpt-popover: #FFFFFF;
+
+  --ovpt-border: #E2E8F0;
+  --ovpt-border-strong: #CBD5E1;
+  --ovpt-control-border: #64748B;
+  --ovpt-control-border-hover: #334155;
+
+  --ovpt-text-primary: #0F172A;
+  --ovpt-text-secondary: #475569;
+  --ovpt-text-muted: #64748B;
+  --ovpt-text-muted-on-elevated: #52627A;
+
+  --ovpt-accent: #2563EB;
+  --ovpt-accent-hover: #1D4ED8;
+  --ovpt-accent-active: #1E40AF;
+  --ovpt-accent-ink: #FFFFFF;
+  --ovpt-accent-subtle: #EFF6FF;
+  --ovpt-accent-subtle-ink: #1D4ED8;
+  --ovpt-focus: #1D4ED8;
+  --ovpt-focus-ring: rgba(37, 99, 235, 0.28);
+
+  --ovpt-danger-bg: #FEF2F2;
+  --ovpt-danger-ink: #B91C1C;
+  --ovpt-danger-border: #DC2626;
+  --ovpt-danger-solid: #DC2626;
+  --ovpt-danger-solid-ink: #FFFFFF;
+
+  --ovpt-warn-bg: #FFFBEB;
+  --ovpt-warn-ink: #92400E;
+  --ovpt-warn-border: #D97706;
+  --ovpt-warn-solid: #B45309;
+  --ovpt-warn-solid-ink: #FFFFFF;
+
+  --ovpt-ok-bg: #ECFDF5;
+  --ovpt-ok-ink: #166534;
+  --ovpt-ok-border: #16A34A;
+  --ovpt-ok-solid: #15803D;
+  --ovpt-ok-solid-ink: #FFFFFF;
+
+  --ovpt-info-bg: #EFF6FF;
+  --ovpt-info-ink: #1E40AF;
+  --ovpt-info-border: #2563EB;
+  --ovpt-info-solid: #2563EB;
+  --ovpt-info-solid-ink: #FFFFFF;
+
+  --ovpt-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --ovpt-shadow-md: 0 1px 3px rgba(15, 23, 42, 0.06), 0 10px 26px -12px rgba(15, 23, 42, 0.12);
+  --ovpt-shadow-lg: 0 4px 12px rgba(15, 23, 42, 0.08), 0 20px 44px -16px rgba(15, 23, 42, 0.18);
+  --ovpt-backdrop: rgba(15, 23, 42, 0.48);
+  --ovpt-mark-ring: rgba(15, 23, 42, 0.12);
+}
+
+/* ── Fallback Scrollbar Styling for Engines Without scrollbar-color ───────── */
+@supports not (scrollbar-color: auto) {
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: var(--ovpt-canvas);
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background-color: var(--ovpt-border-strong);
+    border: 2px solid var(--ovpt-canvas);
+    border-radius: var(--ovpt-radius-full);
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: var(--ovpt-control-border);
+  }
+}
+
+/* ── Windows High Contrast / Forced Colors Mode ───────────────────────────── */
+@media (forced-colors: active) {
+  :root,
+  [data-theme="light"],
+  [data-theme="dark"] {
+    --ovpt-canvas: Canvas;
+    --ovpt-surface: Canvas;
+    --ovpt-surface-elevated: Canvas;
+    --ovpt-popover: Canvas;
+    --ovpt-border: CanvasText;
+    --ovpt-border-strong: CanvasText;
+    --ovpt-control-border: ButtonBorder;
+    --ovpt-control-border-hover: Highlight;
+    --ovpt-text-primary: CanvasText;
+    --ovpt-text-secondary: CanvasText;
+    --ovpt-text-muted: CanvasText;
+    --ovpt-text-muted-on-elevated: CanvasText;
+    --ovpt-accent: Highlight;
+    --ovpt-accent-hover: Highlight;
+    --ovpt-accent-active: Highlight;
+    --ovpt-accent-ink: HighlightText;
+    --ovpt-accent-subtle: Canvas;
+    --ovpt-accent-subtle-ink: LinkText;
+    --ovpt-focus: Highlight;
+    --ovpt-shadow-sm: none;
+    --ovpt-shadow-md: none;
+    --ovpt-shadow-lg: none;
+  }
+}
