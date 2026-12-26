@@ -55,9 +55,35 @@ test("Pass 6 [06] — Journal d'audit, Unicode/FIAB-046, exports CSV/MD 0 secret
   await expect(page.getByTestId("journal-search-input")).toHaveValue("egress");
   await page.getByTestId("journal-search-input").fill("");
 
+  const journalFilterControls: string[] = [];
+  for (const fId of ["journal-filter-allow", "journal-filter-review", "journal-filter-deny", "journal-filter-none", "journal-filter-all"]) {
+    if ((await page.getByTestId(fId).count()) > 0) {
+      await page.getByTestId(fId).click();
+      await expect(page.getByTestId(fId)).toHaveAttribute("aria-pressed", "true");
+      journalFilterControls.push(fId);
+    }
+  }
+  for (const tId of ["journal-trend-1h", "journal-trend-6h", "journal-trend-7d", "journal-trend-24h"]) {
+    if ((await page.getByTestId(tId).count()) > 0) {
+      await page.getByTestId(tId).click();
+      await expect(page.getByTestId(tId)).toHaveAttribute("aria-pressed", "true");
+      journalFilterControls.push(tId);
+    }
+  }
+  const jWsBtns = page.locator('[data-testid^="journal-ws-filter-"]');
+  const jWsCount = await jWsBtns.count();
+  for (let i = 0; i < jWsCount; i += 1) {
+    const tid = await jWsBtns.nth(i).getAttribute("data-testid");
+    await jWsBtns.nth(i).click();
+    if (tid) journalFilterControls.push(tid);
+  }
+  if ((await page.getByTestId("journal-ws-filter-all").count()) > 0) {
+    await page.getByTestId("journal-ws-filter-all").click();
+  }
+
   await expect(page.getByTestId("journal-inspect-btn").first()).toBeVisible({ timeout: 10_000 });
   await page.getByTestId("journal-inspect-btn").first().click();
-  await expect(page.locator('[role="dialog"]').first()).toBeVisible({ timeout: 8_000 });
+  await expect(page.getByRole("dialog").first()).toBeVisible({ timeout: 8_000 });
   await page.keyboard.press("Escape");
 
   // Service R5 proof (HORS-136..140): check journal-load-older if present + locale switch preserves filter/stability
@@ -94,7 +120,7 @@ test("Pass 6 [06] — Journal d'audit, Unicode/FIAB-046, exports CSV/MD 0 secret
 
   s.prove({
     button_id: "journal.search_inspect_export_and_r5_pagination",
-    controls: ["nav-journal", "journal-search-input", "journal-inspect-btn", "journal-export-menu", "journal-export-csv", "journal-export-md"],
+    controls: ["nav-journal", "journal-search-input", "journal-inspect-btn", "journal-export-menu", "journal-export-csv", "journal-export-md", ...journalFilterControls],
     view: "JournalView",
     control_type: "menu_item",
     label: "Journal d'audit : recherche, inspection, exports CSV/MD 0 secret, pagination R5 & VictoriaLogs",

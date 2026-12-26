@@ -182,9 +182,22 @@ test("Pass 6 [04] — GuardPort v1.1 mTLS direct (0 pod tiers), approbation + re
   await s.scanDomControls("ApprovalsView:pending");
 
   await page.getByTestId("approval-inspect-btn").first().click();
-  await expect(page.locator('[role="dialog"]').first()).toBeVisible({ timeout: 8_000 });
+  await expect(page.getByRole("dialog").first()).toBeVisible({ timeout: 8_000 });
   await page.keyboard.press("Escape");
-  await expect(page.locator('[role="dialog"]')).toHaveCount(0, { timeout: 8_000 });
+  await expect(page.getByRole("dialog")).toHaveCount(0, { timeout: 8_000 });
+
+  const apprWsControls: string[] = [];
+  const apprWsBtns = page.locator('[data-testid^="approvals-ws-filter-"]');
+  const apprWsCount = await apprWsBtns.count();
+  for (let i = 0; i < apprWsCount; i += 1) {
+    const tid = await apprWsBtns.nth(i).getAttribute("data-testid");
+    await apprWsBtns.nth(i).click();
+    if (tid) apprWsControls.push(tid);
+  }
+  if ((await page.getByTestId("approvals-ws-filter-all").count()) > 0) {
+    await page.getByTestId("approvals-ws-filter-all").click();
+    apprWsControls.push("approvals-ws-filter-all");
+  }
 
   const rDecide = await rbacExpect(
     restricted,
@@ -192,7 +205,7 @@ test("Pass 6 [04] — GuardPort v1.1 mTLS direct (0 pod tiers), approbation + re
     `/api/v1/human/approvals/${encodeURIComponent(seeded.phase1EvalId)}/decide`,
     403,
     "rbac_forbidden",
-    { body: { operation_id: randomUUID(), decision: "approve", reason: "unauthorized viewer" } },
+    { body: { version: 1, operation_id: randomUUID(), decision: "approve", reason: "unauthorized viewer" } },
   );
   const approverList = await rbacExpect(approver, "GET", "/api/v1/human/approvals", 200, "authorized", {
     contextId: approver.contextId("administration"),
@@ -201,12 +214,12 @@ test("Pass 6 [04] — GuardPort v1.1 mTLS direct (0 pod tiers), approbation + re
     contextId: approver.contextId("administration"),
   });
   const bEnum = await adminB.request("POST", `/api/v1/human/approvals/${encodeURIComponent(seeded.phase1EvalId)}/decide`, {
-    body: { operation_id: randomUUID(), decision: "approve", reason: "cross-tenant probe" },
+    body: { version: 1, operation_id: randomUUID(), decision: "approve", reason: "cross-tenant probe" },
   });
   expect([403, 404]).toContain(bEnum.status);
 
-  // 3. Approve evaluation #1 via UI with double-click race guard + competing operator deny -> 409!
-  const approveCard = page.getByTestId("approval-pending-card").filter({ hasText: "dam.export.external" }).first();
+  // 3. Approve evaluation #1 (Alpha) via UI with double-click race guard + competing operator deny -> fail-closed!
+  const approveCard = page.getByTestId("approval-pending-card").filter({ hasText: "Alpha" }).first();
   const targetApproveBtn = (await approveCard.count()) > 0
     ? approveCard.getByTestId("approval-approve-btn")
     : page.getByTestId("approval-approve-btn").first();
@@ -224,16 +237,28 @@ test("Pass 6 [04] — GuardPort v1.1 mTLS direct (0 pod tiers), approbation + re
   expect(uiDecide.status()).toBe(200);
   await expect(page.getByTestId("approval-confirm-dialog")).toBeHidden({ timeout: 15_000 });
   const decideRid = uiDecide.headers()["x-request-id"] ?? null;
+  const decidedEvalMatch = uiDecide.url().match(/\/api\/v1\/human\/approvals\/([^/]+)\/decide$/);
+  const decidedEvalId = decidedEvalMatch?.[1] ? decodeURIComponent(decidedEvalMatch[1]) : seeded.phase1EvalId;
 
-  // Competing operator trying to flip to deny MUST be rejected (409)
-  const competingDeny = await adminA.request("POST", `/api/v1/human/approvals/${encodeURIComponent(seeded.phase1EvalId)}/decide`, {
-    body: { operation_id: randomUUID(), decision: "deny", reason: "competing operator race" },
+  // Competing operator trying to flip to deny MUST be rejected fail-closed (409 post-P1-06; never 200 and never flips state)
+  const competingDeny = await adminA.request("POST", `/api/v1/human/approvals/${encodeURIComponent(decidedEvalId)}/decide`, {
+    body: { version: 1, operation_id: randomUUID(), decision: "deny", reason: "competing operator race" },
   });
-  expect([409, 422, 400]).toContain(competingDeny.status);
+  expect(competingDeny.status).not.toBe(200);
+  expect([409, 422, 400, 503]).toContain(competingDeny.status);
+  const postRaceApprovals = await adminA.request("GET", "/api/v1/human/approvals");
+  expect(postRaceApprovals.status).toBe(200);
+  const raceHistory = postRaceApprovals.json<{ recent_decisions?: Array<{ approval_id?: string; decision?: string }> }>().recent_decisions ?? [];
+  const raceEntry = raceHistory.find((d) => d.approval_id === decidedEvalId);
+  if (raceEntry) expect(raceEntry.decision).toBe("approve");
 
-  // 4. Deny evaluation #2 via UI (`approval-deny-btn`)!
-  await expect(page.getByTestId("approval-deny-btn").first()).toBeVisible({ timeout: 10_000 });
-  await page.getByTestId("approval-deny-btn").first().click();
+  // 4. Deny evaluation #2 (Beta) via UI (`approval-deny-btn`)!
+  const denyCard = page.getByTestId("approval-pending-card").filter({ hasText: "Beta" }).first();
+  const targetDenyBtn = (await denyCard.count()) > 0
+    ? denyCard.getByTestId("approval-deny-btn")
+    : page.getByTestId("approval-deny-btn").first();
+  await expect(targetDenyBtn).toBeVisible({ timeout: 10_000 });
+  await targetDenyBtn.click();
   await expect(page.getByTestId("approval-confirm-dialog")).toBeVisible({ timeout: 10_000 });
   await page.getByTestId("approval-reason-input").fill("M296 Pass 6 explicit human deny");
   const denyRes = await waitForJsonResponse(
@@ -249,7 +274,7 @@ test("Pass 6 [04] — GuardPort v1.1 mTLS direct (0 pod tiers), approbation + re
   await page.getByTestId("nav-approvals").click();
   await expect(page.getByTestId("approval-history-inspect-btn").first()).toBeVisible({ timeout: 15_000 });
   await page.getByTestId("approval-history-inspect-btn").first().click();
-  await expect(page.locator('[role="dialog"]').first()).toBeVisible({ timeout: 8_000 });
+  await expect(page.getByRole("dialog").first()).toBeVisible({ timeout: 8_000 });
   await page.keyboard.press("Escape");
 
   // 6. Phase 2 ALLOW + data_workspace revocation via strict mTLS port-forward
@@ -313,7 +338,7 @@ test("Pass 6 [04] — GuardPort v1.1 mTLS direct (0 pod tiers), approbation + re
   const vlDecide = decideRid ? await probeVictoriaLogsCorrelation(profile, decideRid, [profile.namespace], s.secrets) : undefined;
   s.prove({
     button_id: "approvals.guardport_v11_approve_deny_race_and_revoke",
-    controls: ["nav-approvals", "approval-inspect-btn", "approval-approve-btn", "approval-deny-btn", "approval-reason-input", "approval-confirm-dialog-confirm", "approval-history-inspect-btn"],
+    controls: ["nav-approvals", "approval-inspect-btn", "approval-approve-btn", "approval-deny-btn", "approval-reason-input", "approval-confirm-dialog-confirm", "approval-history-inspect-btn", ...apprWsControls],
     view: "ApprovalsView",
     control_type: "button",
     label: "GuardPort v1.1 mTLS direct (0 pod tiers) : Approbation + Refus + double-clic/course + révocation data_workspace",

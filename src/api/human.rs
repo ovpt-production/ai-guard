@@ -253,6 +253,14 @@ pub(super) fn grant_change_failure(error: anyhow::Error) -> (StatusCode, Json<Va
     )
 }
 
+pub(super) fn guard_decision_change_failure(error: anyhow::Error) -> (StatusCode, Json<Value>) {
+    identity_change_failure(
+        error,
+        "This approval or egress decision was already recorded or expired. Re-read pending items before deciding again.",
+        guard_telemetry::invalid_approval_decide_request,
+    )
+}
+
 fn conversation_negotiation_failure(
     error: &crate::audit::conversation_capability::ConversationNegotiationError,
 ) -> (StatusCode, Json<Value>) {
@@ -3425,5 +3433,21 @@ mod admission_tests {
             blocker.await.unwrap();
             drop(held_discovery);
         });
+    }
+
+    #[test]
+    fn p1_06_guard_decision_conflict_maps_to_http_409() {
+        let (status, Json(body)) =
+            guard_decision_change_failure(IdentityFailureV1::Conflict.into());
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error"]["code"], "conflict");
+        assert_eq!(body["error"]["retry_action"], "reread");
+
+        let (denied_status, _) =
+            guard_decision_change_failure(IdentityFailureV1::PermissionDenied.into());
+        assert_eq!(denied_status, StatusCode::FORBIDDEN);
+
+        let (missing_status, _) = guard_decision_change_failure(IdentityFailureV1::NotFound.into());
+        assert_eq!(missing_status, StatusCode::NOT_FOUND);
     }
 }
