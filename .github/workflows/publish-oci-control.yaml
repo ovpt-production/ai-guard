@@ -235,6 +235,7 @@ jobs:
           cache-to: ${{ runner.environment == 'github-hosted' && 'type=gha,mode=max,scope=ai-guard-control' || '' }}
           build-args: |
             AI_GUARD_VERSION=${{ steps.meta.outputs.version }}
+            AI_GUARD_BUILD_ID=${{ steps.meta.outputs.image_tag }}
             AI_GUARD_BUILD_REVISION=${{ github.sha }}
             CARGO_BUILD_JOBS=4
           labels: |
@@ -365,6 +366,7 @@ jobs:
           cache-from: ${{ runner.environment == 'github-hosted' && 'type=gha,scope=ai-guard-control' || '' }}
           build-args: |
             AI_GUARD_VERSION=${{ steps.meta.outputs.version }}
+            AI_GUARD_BUILD_ID=${{ steps.meta.outputs.image_tag }}
             AI_GUARD_BUILD_REVISION=${{ github.sha }}
             CARGO_BUILD_JOBS=4
           labels: |

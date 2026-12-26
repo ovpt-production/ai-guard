@@ -448,7 +448,7 @@ fn schema_version_mode(db: &Connection, modern: bool) -> Result<i64> {
         schema_version(db)
     }
 }
-fn validate_schema_mode(db: &Connection, modern: bool) -> Result<()> {
+pub(super) fn validate_schema_mode(db: &Connection, modern: bool) -> Result<()> {
     schema_version_mode(db, modern)?;
     let mut statement = db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema")?;
     let objects = statement

@@ -34,5 +34,5 @@ patches:
 images:
   - name: ghcr.io/ovpt-production/ai-guard-control
     newName: docker.io/dolicorp/ai-guard-control
-    newTag: sha-4bfcfac4037b
-    digest: sha256:dc2a5c43f2d894392527ef7db4acf3355c21a04378504d535ce416697b835b7b
+    newTag: sha-a629a0f35d8f
+    digest: sha256:9711e6ffb5eb576ba6eea20a7d787f22deda0f4bf28094bd08597bb394506890

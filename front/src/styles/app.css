@@ -238,7 +238,7 @@ dialog::backdrop {
   background: var(--surface-hover);
 }
 
-@container (max-width: 620px) {
+@container (max-width: 760px) {
   .ag-table-stack thead {
     display: none;
   }

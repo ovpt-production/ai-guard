@@ -662,9 +662,9 @@ for j in $(seq 1 6); do
 done
 # Wave C: after Wave A releases slots, fresh complete CONNECT -> clean HTTP/1.1 407 Proxy Authentication Required
 post=$(printf 'CONNECT example.com:443 HTTP/1.1\\r\\nHost: example.com:443\\r\\n\\r\\n' | nc -w 3 "$TARGET" "$PORT" | head -n 1 | tr -d '\\r')
-printf '{{"target_pod":"%s","wave_a_held":16,"wave_b_total":6,"wave_b_dropped_over_cap":%d,"wave_b_replied":%d,"post_burst_status":"%s"}}\\n' "{target_pod}" "$dropped" "$replied" "$post"
+printf '{{"timestamp":"2026-12-26T00:00:00Z","level":"info","service":"cld039-probe","message":"cld039_burst","target_pod":"%s","wave_a_held":16,"wave_b_total":6,"wave_b_dropped_over_cap":%d,"wave_b_replied":%d,"post_burst_status":"%s"}}\\n' "{target_pod}" "$dropped" "$replied" "$post"
 '''
-pod_name = f"e2e-p2-aiguard-cld039-{ctx}"
+pod_name = f"e2e-m296-ai-guard-cld039-{ctx}"
 pod_manifest = {
     "apiVersion": "v1",
     "kind": "Pod",
@@ -674,12 +674,13 @@ pod_manifest = {
         "labels": {
             "app.kubernetes.io/managed-by": "ai-guard",
             "ai-guard.ovpt.io/egress-mode": "c12-and-web-permits",
-            "e2e.ovpt.io/prefix": "e2e-p2-aiguard",
+            "e2e.ovpt.io/prefix": "e2e-m296-ai-guard",
         },
     },
     "spec": {
         "restartPolicy": "Never",
         "automountServiceAccountToken": False,
+        "enableServiceLinks": False,
         "securityContext": {"runAsNonRoot": True, "runAsUser": 100, "runAsGroup": 101, "seccompProfile": {"type": "RuntimeDefault"}},
         "containers": [{
             "name": "probe",
@@ -687,7 +688,7 @@ pod_manifest = {
             "command": ["/bin/sh", "-c", sh],
             "securityContext": {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True, "capabilities": {"drop": ["ALL"]}},
             "volumeMounts": [{"name": "tmp", "mountPath": "/tmp"}],
-            "resources": {"requests": {"cpu": "50m", "memory": "32Mi"}, "limits": {"cpu": "200m", "memory": "64Mi"}},
+            "resources": {"requests": {"cpu": "50m", "memory": "32Mi", "ephemeral-storage": "32Mi"}, "limits": {"cpu": "200m", "memory": "64Mi", "ephemeral-storage": "64Mi"}},
         }],
         "volumes": [{"name": "tmp", "emptyDir": {"sizeLimit": "4Mi"}}],
     },
@@ -755,7 +756,8 @@ def k(target_ns, args):
     cmd = f"source ~/homelab-k8s/env.sh >/dev/null 2>&1 && kubectl --context {env} -n {target_ns} " + " ".join(f"'{a}'" for a in args)
     return subprocess.check_output(["/bin/zsh", "-c", cmd], text=True)
 
-aifm_cfg = json.loads(k(ns, ["exec", "deploy/gateway", "--", "sh", "-c", "cat /run/aifm/aifm-config.json"]))
+aifm_cfg_b64 = k(ns, ["get", "secret", "ai-guard-aifm-config", "-o", "jsonpath={.data.aifm-config\\.json}"]).strip()
+aifm_cfg = json.loads(base64.b64decode(aifm_cfg_b64).decode("utf-8"))
 pw_cfg = aifm_cfg.get("persistent_workspaces") or {}
 
 ctx = ssl.create_default_context(cafile=ca)
