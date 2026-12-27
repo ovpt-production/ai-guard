@@ -34,6 +34,32 @@ function statusTone(status: PendingApprovalItem["status"]): BadgeTone {
   return "neutral";
 }
 
+function readApprovalsUrlParams(): { workspace: string; inspectId: string | null } {
+  if (typeof window === "undefined" || window.location.protocol === "about:") {
+    return { workspace: "all", inspectId: null };
+  }
+  const params = new URLSearchParams(window.location.search);
+  return {
+    workspace: params.get("workspace") || "all",
+    inspectId: params.get("inspect") || null,
+  };
+}
+
+function writeApprovalsUrlParams(workspace: string, inspectId: string | null): void {
+  if (typeof window === "undefined" || window.location.protocol === "about:") return;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (workspace && workspace !== "all") params.set("workspace", workspace);
+    else params.delete("workspace");
+    if (inspectId) params.set("inspect", inspectId);
+    else params.delete("inspect");
+    const qs = params.toString();
+    window.history.replaceState(window.history.state, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
+  } catch {
+    // Ignore in opaque-origin harnesses
+  }
+}
+
 export function ApprovalsView({
   api,
   refreshSignal,
@@ -49,18 +75,25 @@ export function ApprovalsView({
 }) {
   const { t, locale } = useI18n();
   const toast = useToast();
+  const initialUrl = useMemo(readApprovalsUrlParams, []);
+  const pendingInspectIdRef = useRef<string | null>(initialUrl.inspectId);
   const [items, setItems] = useState<PendingApprovalItem[]>([]);
   const [malformedCount, setMalformedCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [endpointPending, setEndpointPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dialog, setDialog] = useState<{ item: PendingApprovalItem; decision: "approve" | "deny" } | null>(null);
+  const [dialogError, setDialogError] = useState<string | null>(null);
   const [inspectItem, setInspectItem] = useState<PendingApprovalItem | null>(null);
   const [reason, setReason] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
-  const [workspaceFilter, setWorkspaceFilter] = useState<string>("all");
+  const [workspaceFilter, setWorkspaceFilter] = useState<string>(initialUrl.workspace);
   const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    writeApprovalsUrlParams(workspaceFilter, inspectItem?.approval_id ?? null);
+  }, [workspaceFilter, inspectItem]);
 
   const load = useCallback(async () => {
     abortRef.current?.abort();
@@ -73,6 +106,11 @@ export function ApprovalsView({
       if (controller.signal.aborted) return;
       setItems(page.items);
       setMalformedCount(page.malformed_count);
+      if (pendingInspectIdRef.current) {
+        const found = page.items.find((i) => i.approval_id === pendingInspectIdRef.current) ?? null;
+        pendingInspectIdRef.current = null;
+        if (found) setInspectItem(found);
+      }
       onCountChange?.(page.items.filter((i) => i.status === "pending").length);
     } catch (err) {
       if (controller.signal.aborted || err instanceof HumanSuperseded) return;
@@ -102,6 +140,7 @@ export function ApprovalsView({
     if (!dialog || submitting || submittingRef.current) return;
     submittingRef.current = true;
     setSubmitting(true);
+    setDialogError(null);
     try {
       await api.decideApproval(dialog.item.approval_id, {
         operation_id: crypto.randomUUID(),
@@ -110,12 +149,16 @@ export function ApprovalsView({
       });
       toast.success(t("approvalRecorded"));
       setDialog(null);
+      setDialogError(null);
       setReason("");
       await load();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("unavailable"));
+      const msg = err instanceof Error ? err.message : t("unavailable");
+      setDialogError(msg);
+      toast.error(msg);
       if (err instanceof HumanApiError && (err.status === 409 || err.status === 410)) {
         setDialog(null);
+        setDialogError(null);
         setReason("");
         await load();
       }
@@ -201,7 +244,7 @@ export function ApprovalsView({
             action={
               <div className="flex flex-wrap items-center justify-center gap-2.5">
                 {onOpenSimulator ? (
-                  <Button variant="accent" size="sm" onClick={onOpenSimulator} data-testid="approvals-empty-sim-btn">
+                  <Button variant="primary" size="sm" onClick={onOpenSimulator} data-testid="approvals-empty-sim-btn">
                     {locale === "fr" ? "Tester une action sensible" : "Simulate a sensitive action"}
                   </Button>
                 ) : null}
@@ -243,7 +286,7 @@ export function ApprovalsView({
             ].map((card) => (
               <Card key={card.step} className="p-5 space-y-2">
                 <div className="flex items-center gap-2">
-                  <span className="inline-flex h-6 w-6 items-center justify-center rounded-lg bg-[var(--accent)] text-[11px] font-bold text-[var(--accent-ink)]">
+                  <span className="inline-flex h-6 w-6 items-center justify-center rounded-lg border border-[var(--ovpt-border)] bg-[var(--ovpt-accent-subtle)] text-[11px] font-bold text-[var(--ovpt-accent-subtle-ink)]">
                     {card.step}
                   </span>
                   <h2 className="text-sm font-semibold text-[var(--ink)]">{card.title}</h2>
@@ -260,8 +303,8 @@ export function ApprovalsView({
           className="flex flex-wrap items-center gap-1.5"
           data-testid="approvals-workspace-filter-bar"
         >
-          <span className="text-xs font-medium text-[var(--ink-secondary)]">
-            {locale === "fr" ? "Workspace :" : "Workspace:"}
+          <span className="text-xs font-medium text-[var(--ovpt-text-secondary)]">
+            {locale === "fr" ? "Espace :" : "Workspace:"}
           </span>
           <button
             type="button"
@@ -365,6 +408,7 @@ export function ApprovalsView({
                           data-testid="approval-deny-btn"
                           onClick={() => {
                             setReason("");
+                            setDialogError(null);
                             setDialog({ item, decision: "deny" });
                           }}
                         >
@@ -372,11 +416,12 @@ export function ApprovalsView({
                           <span>{t("denyAction")}</span>
                         </Button>
                         <Button
-                          variant="accent"
+                          variant="primary"
                           size="sm"
                           data-testid="approval-approve-btn"
                           onClick={() => {
                             setReason("");
+                            setDialogError(null);
                             setDialog({ item, decision: "approve" });
                           }}
                         >
@@ -430,7 +475,11 @@ export function ApprovalsView({
                               </Badge>
                             ) : null}
                           </div>
-                          <p data-audit-user-text="true" className="text-xs text-[var(--ink-muted)] line-clamp-2 max-w-[220px] lg:max-w-md">
+                          <p
+                            data-audit-user-text="true"
+                            title={stripBidiControls(item.action_summary)}
+                            className="text-xs text-[var(--ovpt-text-secondary)] line-clamp-2 max-w-[220px] lg:max-w-md"
+                          >
                             {stripBidiControls(item.action_summary)}
                           </p>
                         </td>
@@ -511,22 +560,40 @@ export function ApprovalsView({
         techEntries={
           inspectItem
             ? [
-                { label: "Approval ID", value: inspectItem.approval_id },
-                { label: "Evaluation ID", value: inspectItem.evaluation_id },
+                {
+                  label: locale === "fr" ? "Identifiant d'approbation" : "Approval ID",
+                  value: inspectItem.approval_id,
+                },
+                {
+                  label: locale === "fr" ? "Identifiant d'évaluation" : "Evaluation ID",
+                  value: inspectItem.evaluation_id,
+                },
                 ...(inspectItem.data_workspace_id
                   ? [
                       {
-                        label: "Data Workspace ID",
+                        label: locale === "fr" ? "Identifiant d'espace de données" : "Data Workspace ID",
                         value: inspectItem.data_workspace_slug
                           ? `${inspectItem.data_workspace_slug} (${inspectItem.data_workspace_id})`
                           : inspectItem.data_workspace_id,
                       },
                     ]
                   : []),
-                { label: "Policy Version", value: inspectItem.policy_version },
-                { label: "Reason Code", value: inspectItem.reason_code },
-                { label: "Intent Digest", value: inspectItem.intent_digest },
-                { label: "Audit Hash (SHA-256)", value: inspectItem.audit_hash },
+                {
+                  label: locale === "fr" ? "Version de politique" : "Policy Version",
+                  value: inspectItem.policy_version,
+                },
+                {
+                  label: locale === "fr" ? "Code motif" : "Reason Code",
+                  value: inspectItem.reason_code,
+                },
+                {
+                  label: locale === "fr" ? "Empreinte d'intention" : "Intent Digest",
+                  value: inspectItem.intent_digest,
+                },
+                {
+                  label: locale === "fr" ? "Empreinte d'audit (SHA-256)" : "Audit Hash (SHA-256)",
+                  value: inspectItem.audit_hash,
+                },
               ]
             : []
         }
@@ -535,29 +602,46 @@ export function ApprovalsView({
 
       <ConfirmDialog
         open={dialog !== null}
-        onClose={() => setDialog(null)}
+        onClose={() => {
+          setDialogError(null);
+          setDialog(null);
+        }}
         onConfirm={() => void handleConfirmDecision()}
         loading={submitting}
         dataTestId="approval-confirm-dialog"
         title={dialog?.decision === "approve" ? t("confirmApproveTitle") : t("confirmDenyTitle")}
         body={dialog?.decision === "approve" ? t("confirmApproveBody") : t("confirmDenyBody")}
         confirmLabel={dialog?.decision === "approve" ? t("approve") : t("denyAction")}
-        confirmVariant={dialog?.decision === "approve" ? "accent" : "danger"}
+        confirmVariant={dialog?.decision === "approve" ? "primary" : "danger"}
       >
-        <div className="space-y-1.5">
-          <label htmlFor="approval-reason" className="block text-xs font-semibold text-[var(--ink)]">
-            {t("decisionReasonLabel")}
-          </label>
-          <input
-            id="approval-reason"
-            type="text"
-            maxLength={512}
-            value={reason}
-            onChange={(e) => setReason(e.target.value)}
-            data-testid="approval-reason-input"
-            placeholder={t("decisionReasonPlaceholder")}
-            className="h-9 w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg)] px-3 text-sm text-[var(--ink)]"
-          />
+        <div className="space-y-3">
+          {dialogError ? (
+            <div
+              role="alert"
+              data-testid="approval-dialog-error"
+              className="rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-3.5 py-2.5 text-xs text-[var(--rose-ink)]"
+            >
+              {dialogError}
+            </div>
+          ) : null}
+          <div className="space-y-1.5">
+            <label htmlFor="approval-reason" className="block text-xs font-semibold text-[var(--ovpt-text-primary)]">
+              {t("decisionReasonLabel")}
+            </label>
+            <input
+              id="approval-reason"
+              type="text"
+              maxLength={512}
+              value={reason}
+              onChange={(e) => {
+                setReason(e.target.value);
+                if (dialogError) setDialogError(null);
+              }}
+              data-testid="approval-reason-input"
+              placeholder={t("decisionReasonPlaceholder")}
+              className="h-9 w-full rounded-xl border border-[var(--ovpt-control-border)] bg-[var(--ovpt-surface)] px-3 text-sm text-[var(--ovpt-text-primary)]"
+            />
+          </div>
         </div>
       </ConfirmDialog>
     </div>

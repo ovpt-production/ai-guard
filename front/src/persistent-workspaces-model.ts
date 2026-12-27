@@ -14,6 +14,7 @@ export interface PersistentWorkspaceResourcesV1 {
   cpu_millicores: number;
   memory_mib: number;
   storage_gib: number;
+  storage_mib?: number;
   pids_limit: number;
 }
 
@@ -203,6 +204,9 @@ export function parsePersistentWorkspaceRecord(value: unknown): PersistentWorksp
       cpu_millicores: value.resources.cpu_millicores,
       memory_mib: value.resources.memory_mib,
       storage_gib: value.resources.storage_gib,
+      ...(typeof value.resources.storage_mib === "number" && value.resources.storage_mib > 0
+        ? { storage_mib: value.resources.storage_mib }
+        : {}),
       pids_limit: value.resources.pids_limit,
     },
     idle_sleep_secs: value.idle_sleep_secs,

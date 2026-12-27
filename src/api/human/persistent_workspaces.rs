@@ -1,7 +1,11 @@
-//! Authenticated human dashboard routes for Mode 2 Persistent Unleash Workspaces (Mandat 41):
+//! Authenticated human dashboard routes for Mode 2 Persistent Unleash Workspaces (Mandat 41 / UX-23):
 //! - `GET  /api/v1/human/persistent-workspaces`
+//! - `GET  /api/v1/human/persistent-workspaces/{workspace_id}/readiness`
+//! - `POST /api/v1/human/persistent-workspaces/{workspace_id}/start`
 //! - `POST /api/v1/human/persistent-workspaces/{workspace_id}/pause`
 //! - `POST /api/v1/human/persistent-workspaces/{workspace_id}/kill`
+//! - `POST /api/v1/human/persistent-workspaces/{workspace_id}/ui-ticket`
+//! - `POST /api/v1/human/persistent-workspaces/{workspace_id}/sync-skills`
 //!
 //! Security guarantees:
 //! - Tenant, principal, and capabilities come strictly from verified Rust human auth +
@@ -24,12 +28,18 @@ use crate::aifm::{
 use uuid::Uuid;
 
 pub(crate) const PERSISTENT_WORKSPACES_ROUTE: &str = "/human/persistent-workspaces";
+pub(crate) const PERSISTENT_WORKSPACE_READINESS_ROUTE: &str =
+    "/human/persistent-workspaces/{workspace_id}/readiness";
+pub(crate) const PERSISTENT_WORKSPACE_START_ROUTE: &str =
+    "/human/persistent-workspaces/{workspace_id}/start";
 pub(crate) const PERSISTENT_WORKSPACE_PAUSE_ROUTE: &str =
     "/human/persistent-workspaces/{workspace_id}/pause";
 pub(crate) const PERSISTENT_WORKSPACE_KILL_ROUTE: &str =
     "/human/persistent-workspaces/{workspace_id}/kill";
 pub(crate) const PERSISTENT_WORKSPACE_UI_TICKET_ROUTE: &str =
     "/human/persistent-workspaces/{workspace_id}/ui-ticket";
+pub(crate) const PERSISTENT_WORKSPACE_SYNC_SKILLS_ROUTE: &str =
+    "/human/persistent-workspaces/{workspace_id}/sync-skills";
 pub(crate) const DATA_WORKSPACE_KILL_SWITCH_ROUTE: &str =
     "/human/data-workspaces/{data_workspace_id}/kill-switch";
 
@@ -41,9 +51,12 @@ pub(in crate::api) fn is_persistent_workspace_human_template(template: &str) -> 
         template.strip_prefix(super::super::API_PREFIX),
         Some(
             PERSISTENT_WORKSPACES_ROUTE
+                | PERSISTENT_WORKSPACE_READINESS_ROUTE
+                | PERSISTENT_WORKSPACE_START_ROUTE
                 | PERSISTENT_WORKSPACE_PAUSE_ROUTE
                 | PERSISTENT_WORKSPACE_KILL_ROUTE
                 | PERSISTENT_WORKSPACE_UI_TICKET_ROUTE
+                | PERSISTENT_WORKSPACE_SYNC_SKILLS_ROUTE
                 | DATA_WORKSPACE_KILL_SWITCH_ROUTE
         )
     )
@@ -52,6 +65,15 @@ pub(in crate::api) fn is_persistent_workspace_human_template(template: &str) -> 
 pub(in crate::api) fn routes() -> Router<GatewayState> {
     Router::new()
         .route(PERSISTENT_WORKSPACES_ROUTE, get(list_workspaces))
+        .route(
+            PERSISTENT_WORKSPACE_READINESS_ROUTE,
+            get(workspace_readiness),
+        )
+        .route(
+            PERSISTENT_WORKSPACE_START_ROUTE,
+            post(start_workspace)
+                .layer(axum::extract::DefaultBodyLimit::max(CONTROL_BODY_MAX_BYTES)),
+        )
         .route(
             PERSISTENT_WORKSPACE_PAUSE_ROUTE,
             post(pause_workspace)
@@ -68,6 +90,11 @@ pub(in crate::api) fn routes() -> Router<GatewayState> {
                 .layer(axum::extract::DefaultBodyLimit::max(CONTROL_BODY_MAX_BYTES)),
         )
         .route(
+            PERSISTENT_WORKSPACE_SYNC_SKILLS_ROUTE,
+            post(sync_workspace_skills)
+                .layer(axum::extract::DefaultBodyLimit::max(CONTROL_BODY_MAX_BYTES)),
+        )
+        .route(
             DATA_WORKSPACE_KILL_SWITCH_ROUTE,
             post(kill_data_workspace)
                 .layer(axum::extract::DefaultBodyLimit::max(CONTROL_BODY_MAX_BYTES)),
@@ -79,6 +106,7 @@ struct HumanWorkspaceCaller {
     principal_id: String,
     is_admin: bool,
     can_stop: bool,
+    can_admin_write: bool,
 }
 
 fn canonical_human_principal_id(principal: &PrincipalRefV1) -> ApiResult<String> {
@@ -134,6 +162,11 @@ async fn resolve_caller(
         let principal_id = canonical_human_principal_id(scope.principal())?;
         let is_admin = scope.mode() == ContextModeV1::Administration;
         let can_stop = scope.has_capability(HumanCapabilityV1::StopSession);
+        let can_admin_write = is_admin
+            && (scope.has_capability(HumanCapabilityV1::ManageMemberships)
+                || scope.has_capability(HumanCapabilityV1::ManageGrants)
+                || scope.has_capability(HumanCapabilityV1::StopSession)
+                || scope.has_capability(HumanCapabilityV1::SettleExecution));
         if require_stop && !can_stop {
             return Err(failure(
                 StatusCode::FORBIDDEN,
@@ -149,6 +182,7 @@ async fn resolve_caller(
                 principal_id,
                 is_admin,
                 can_stop,
+                can_admin_write,
             },
         ))
     };
@@ -328,6 +362,197 @@ async fn list_workspaces(
         schema_version: resp.schema_version,
         items,
     }))
+}
+
+async fn workspace_readiness(
+    proof: VerifiedHuman,
+    State(state): State<GatewayState>,
+    Path(workspace_raw): Path<String>,
+    headers: HeaderMap,
+    request_uri: axum::http::Uri,
+) -> ApiResult<Json<crate::aifm::PersistentWorkspaceReadinessV1>> {
+    if request_uri.query().is_some() {
+        return Err(invalid_request());
+    }
+    let workspace_id = parse_workspace_id(&workspace_raw)?;
+    let (_context, caller) = resolve_caller(&state, &proof, &headers, false).await?;
+    let Some(service) = state.aifm.as_ref().cloned() else {
+        return Err(failure(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "Persistent workspaces are not active on this gateway.",
+            "none",
+        ));
+    };
+    let Some(tenant_uuid) = service.resolve_human_tenant_uuid(&caller.tenant_id) else {
+        return Err(failure(
+            StatusCode::FORBIDDEN,
+            "permission_denied",
+            "Tenant is not bound to this persistent workspace installation.",
+            "review_permissions",
+        ));
+    };
+    let required_owner = if caller.is_admin {
+        None
+    } else {
+        Some(caller.principal_id)
+    };
+    let ks = Arc::clone(state.kill_switch());
+    let allowed = proof.authorized_data_workspaces().cloned();
+    let readiness = tokio::task::spawn_blocking(move || {
+        service.persistent_workspace_readiness_for_human(
+            tenant_uuid,
+            workspace_id,
+            required_owner.as_deref(),
+            &ks,
+            &|id, slug| allowed.as_ref().is_none_or(|a| a.allows(id, slug)),
+        )
+    })
+    .await
+    .map_err(|_| {
+        failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "service_unavailable",
+            "Persistent workspace service unavailable.",
+            "retry",
+        )
+    })?
+    .map_err(map_aifm_error)?;
+    Ok(Json(readiness))
+}
+
+async fn start_workspace(
+    proof: VerifiedHuman,
+    State(state): State<GatewayState>,
+    Path(workspace_raw): Path<String>,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult<Json<crate::aifm::PersistentWorkspaceRecordV1>> {
+    let workspace_id = parse_workspace_id(&workspace_raw)?;
+    let (context, caller) = resolve_caller(&state, &proof, &headers, false).await?;
+    if caller.is_admin && !caller.can_admin_write {
+        return Err(failure(
+            StatusCode::FORBIDDEN,
+            "permission_denied",
+            "Read-only administration contexts cannot start persistent workspaces.",
+            "review_permissions",
+        ));
+    }
+    let _req: PersistentWorkspaceActionRequestV1 = read_optional_json(body).await?;
+    let Some(service) = state.aifm.as_ref().cloned() else {
+        return Err(failure(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "Persistent workspaces are not active on this gateway.",
+            "none",
+        ));
+    };
+    let Some(tenant_uuid) = service.resolve_human_tenant_uuid(&caller.tenant_id) else {
+        return Err(failure(
+            StatusCode::FORBIDDEN,
+            "permission_denied",
+            "Tenant is not bound to this persistent workspace installation.",
+            "review_permissions",
+        ));
+    };
+    // PNC-G4: verify active human context BEFORE mutating.
+    verify_still_active(&state, &proof, &headers, &context).await?;
+    let required_owner = if caller.is_admin {
+        None
+    } else {
+        Some(caller.principal_id.clone())
+    };
+    let actor_id = caller.principal_id;
+    let ks = Arc::clone(state.kill_switch());
+    let allowed = proof.authorized_data_workspaces().cloned();
+    let record = tokio::task::spawn_blocking(move || {
+        service.start_persistent_workspace_for_human(
+            tenant_uuid,
+            workspace_id,
+            &actor_id,
+            required_owner.as_deref(),
+            &ks,
+            &|id, slug| allowed.as_ref().is_none_or(|a| a.allows(id, slug)),
+        )
+    })
+    .await
+    .map_err(|_| {
+        failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "service_unavailable",
+            "Persistent workspace service unavailable.",
+            "retry",
+        )
+    })?
+    .map_err(map_aifm_error)?;
+    Ok(Json(record))
+}
+
+async fn sync_workspace_skills(
+    proof: VerifiedHuman,
+    State(state): State<GatewayState>,
+    Path(workspace_raw): Path<String>,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult<Json<crate::aifm::PersistentWorkspaceSkillsSyncResponseV1>> {
+    let workspace_id = parse_workspace_id(&workspace_raw)?;
+    let (context, caller) = resolve_caller(&state, &proof, &headers, false).await?;
+    if caller.is_admin && !caller.can_admin_write {
+        return Err(failure(
+            StatusCode::FORBIDDEN,
+            "permission_denied",
+            "Read-only administration contexts cannot trigger workspace skills sync.",
+            "review_permissions",
+        ));
+    }
+    let _req: PersistentWorkspaceActionRequestV1 = read_optional_json(body).await?;
+    let Some(service) = state.aifm.as_ref().cloned() else {
+        return Err(failure(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "Persistent workspaces are not active on this gateway.",
+            "none",
+        ));
+    };
+    let Some(tenant_uuid) = service.resolve_human_tenant_uuid(&caller.tenant_id) else {
+        return Err(failure(
+            StatusCode::FORBIDDEN,
+            "permission_denied",
+            "Tenant is not bound to this persistent workspace installation.",
+            "review_permissions",
+        ));
+    };
+    // PNC-G4: verify active human context BEFORE mutating.
+    verify_still_active(&state, &proof, &headers, &context).await?;
+    let required_owner = if caller.is_admin {
+        None
+    } else {
+        Some(caller.principal_id.clone())
+    };
+    let actor_id = caller.principal_id;
+    let ks = Arc::clone(state.kill_switch());
+    let allowed = proof.authorized_data_workspaces().cloned();
+    let resp = tokio::task::spawn_blocking(move || {
+        service.sync_persistent_workspace_skills_for_human(
+            tenant_uuid,
+            workspace_id,
+            &actor_id,
+            required_owner.as_deref(),
+            &ks,
+            &|id, slug| allowed.as_ref().is_none_or(|a| a.allows(id, slug)),
+        )
+    })
+    .await
+    .map_err(|_| {
+        failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "service_unavailable",
+            "Persistent workspace service unavailable.",
+            "retry",
+        )
+    })?
+    .map_err(map_aifm_error)?;
+    Ok(Json(resp))
 }
 
 async fn pause_workspace(

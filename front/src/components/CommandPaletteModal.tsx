@@ -27,7 +27,7 @@ export function CommandPaletteModal({
   const listRef = useRef<HTMLUListElement>(null);
   const listId = useId();
   const fieldRef = useRef<HTMLInputElement>(null);
-  const focusedRow = useRef<HTMLButtonElement | null>(null);
+  const focusedRow = useRef<HTMLLIElement | null>(null);
   const { t } = useI18n();
 
   useEffect(() => {
@@ -85,11 +85,14 @@ export function CommandPaletteModal({
       <div className="space-y-3">
         <div className="relative">
           <Search
-            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[var(--ink-muted)]"
+            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[var(--ovpt-text-secondary)]"
             aria-hidden="true"
           />
           <input
             type="search"
+            role="combobox"
+            aria-expanded={open}
+            aria-autocomplete="list"
             data-dialog-focus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -112,20 +115,25 @@ export function CommandPaletteModal({
             ref={fieldRef}
             aria-controls={listId}
             aria-activedescendant={activeOptionId}
-            className="h-10 w-full rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] pl-9 pr-3 text-sm text-[var(--ink)] placeholder:text-[var(--ink-muted)]"
+            className="h-10 w-full rounded-xl border border-[var(--ovpt-control-border)] bg-[var(--ovpt-surface)] pl-9 pr-3 text-sm text-[var(--ovpt-text-primary)] placeholder:text-[var(--ovpt-text-muted)]"
           />
         </div>
 
         <ul id={listId} ref={listRef} className="max-h-72 overflow-y-auto space-y-1" role="listbox" aria-label={t("searchShortcut")}>
           {filtered.length === 0 ? (
-            <li className="py-8 text-center text-xs text-[var(--ink-muted)]">{t("noResults")}</li>
+            <li className="py-8 text-center text-xs text-[var(--ovpt-text-secondary)]">{t("noResults")}</li>
           ) : (
-            filtered.map((item, idx) => (
-              <li key={item.id} id={`palette-opt-${item.id}`} role="option" aria-selected={idx === activeIndex}>
-                <button
-                  type="button"
+            filtered.map((item, idx) => {
+              const isActive = idx === activeIndex;
+              return (
+                <li
+                  key={item.id}
+                  id={`palette-opt-${item.id}`}
+                  role="option"
+                  aria-selected={isActive}
+                  tabIndex={isActive ? 0 : -1}
+                  data-testid={`palette-action-${item.id}`}
                   onClick={() => runSelected(item)}
-                  tabIndex={idx === activeIndex ? 0 : -1}
                   onFocus={(event) => {
                     focusedRow.current = event.currentTarget;
                     setActiveIndex(idx);
@@ -139,30 +147,39 @@ export function CommandPaletteModal({
                     }
                   }}
                   onKeyDown={(event) => {
-                    if (event.nativeEvent.isComposing || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
-                    event.preventDefault();
-                    const next = event.key === "ArrowUp" ? Math.max(0, idx - 1) : Math.min(lastIndex, idx + 1);
-                    listRef.current?.children[next]?.querySelector("button")?.focus();
+                    if (event.nativeEvent.isComposing) return;
+                    if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+                      event.preventDefault();
+                      const next = event.key === "ArrowUp" ? Math.max(0, idx - 1) : Math.min(lastIndex, idx + 1);
+                      (listRef.current?.children[next] as HTMLElement | undefined)?.focus();
+                    } else if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      runSelected(item);
+                    }
                   }}
-                  data-testid={`palette-action-${item.id}`}
                   className={cn(
-                    "flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-left text-sm transition-colors cursor-pointer",
-                    idx === activeIndex
-                      ? "bg-[var(--accent)] text-[var(--accent-ink)] font-medium"
-                      : "text-[var(--ink)] hover:bg-[var(--surface-hover)]",
+                    "flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-left text-sm transition-colors cursor-pointer outline-none",
+                    isActive
+                      ? "bg-[var(--ovpt-accent-subtle)] text-[var(--ovpt-accent-subtle-ink)] font-semibold border border-[var(--ovpt-accent)]"
+                      : "text-[var(--ovpt-text-primary)] border border-transparent hover:bg-[var(--ovpt-surface-elevated)]",
                   )}
                 >
                   <span className="flex items-center gap-2.5 min-w-0">
-                    {item.icon ? <span className="shrink-0 opacity-80">{item.icon}</span> : null}
+                    {item.icon ? <span className="shrink-0">{item.icon}</span> : null}
                     <span className="truncate">{item.label}</span>
                   </span>
-                  <span className="flex items-center gap-2 shrink-0 text-xs opacity-70">
+                  <span
+                    className={cn(
+                      "flex items-center gap-2 shrink-0 text-xs",
+                      isActive ? "text-[var(--ovpt-accent-subtle-ink)]" : "text-[var(--ovpt-text-secondary)]",
+                    )}
+                  >
                     <span>{item.group}</span>
-                    {idx === activeIndex ? <CornerDownLeft className="h-3.5 w-3.5" aria-hidden="true" /> : null}
+                    {isActive ? <CornerDownLeft className="h-3.5 w-3.5" aria-hidden="true" /> : null}
                   </span>
-                </button>
-              </li>
-            ))
+                </li>
+              );
+            })
           )}
         </ul>
       </div>

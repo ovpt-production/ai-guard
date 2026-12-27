@@ -5,12 +5,15 @@ import { HumanSuperseded } from "../human-api.ts";
 import { type HumanContext, validRegistryQuery } from "../human-model.ts";
 import type { Membership } from "../admin-model.ts";
 import {
+  CHOICE_REASON,
+  MEMBERSHIP_PROBLEM_TEXT,
   capabilityChoices,
   delegationOffers,
   membershipDraft,
   membershipProblems,
   toggleCapability,
   type MembershipDraft,
+  type MembershipProblem,
 } from "../delegation-model.ts";
 import { formatCount, humanCapabilityLabel, humanPrincipalAuthBadge, pluralize } from "../human-display.ts";
 import { useI18n } from "../i18n/index.tsx";
@@ -24,6 +27,46 @@ import { ToggleSwitch } from "../ui/RadixPrimitives.tsx";
 import { TechDetailsButton } from "../ui/TechDetailsDrawer.tsx";
 import { useToast } from "../ui/Toast.tsx";
 import { cn } from "../ui/cn.ts";
+
+const CHOICE_REASON_EN: Readonly<Record<"control_only" | "not_held", string>> = {
+  control_only: "Reserved to the control plane: it can be kept or removed, never added or reactivated here.",
+  not_held: "Your current context does not hold this capability and cannot grant it.",
+};
+
+const MEMBERSHIP_PROBLEM_EN: Readonly<Record<MembershipProblem, string>> = {
+  own: "Your own membership cannot be edited here: changes are reserved to the control plane.",
+  no_change: "No changes compared to the current revision.",
+  control_only_added: "A control-only capability cannot be added.",
+  not_held_added: "A capability not held by this context cannot be added.",
+  reactivation_control_only: "Reactivating this membership would reactivate a control-only capability: remove it first.",
+  reactivation_not_held: "Reactivating this membership would reactivate a capability not held by this context: remove it first.",
+};
+
+function readUsersUrlParams(): { q: string; status: "all" | "active" | "inactive" } {
+  if (typeof window === "undefined" || window.location.protocol === "about:") {
+    return { q: "", status: "all" };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const q = params.get("q") ?? "";
+  const rawStatus = params.get("status");
+  const status = rawStatus === "active" || rawStatus === "inactive" ? rawStatus : "all";
+  return { q, status };
+}
+
+function writeUsersUrlParams(q: string, status: "all" | "active" | "inactive"): void {
+  if (typeof window === "undefined" || window.location.protocol === "about:") return;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (q.trim()) params.set("q", q.trim());
+    else params.delete("q");
+    if (status !== "all") params.set("status", status);
+    else params.delete("status");
+    const qs = params.toString();
+    window.history.replaceState(window.history.state, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
+  } catch {
+    // Ignore in opaque-origin test harnesses
+  }
+}
 
 export function UsersView({
   api,
@@ -39,17 +82,26 @@ export function UsersView({
   const { t, locale } = useI18n();
   const toast = useToast();
   const canManage = delegationOffers(context).memberships;
+  const initialUrl = useMemo(readUsersUrlParams, []);
 
   const [items, setItems] = useState<Membership[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [position, setPosition] = useState({ query: "", cursors: [null] as (string | null)[] });
+  const [position, setPosition] = useState({
+    query: validRegistryQuery(initialUrl.q.trim()) ? initialUrl.q.trim() : "",
+    cursors: [null] as (string | null)[],
+  });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"all" | "active" | "inactive">("all");
+  const [search, setSearch] = useState(initialUrl.q);
+  const [statusFilter, setStatusFilter] = useState<"all" | "active" | "inactive">(initialUrl.status);
   const [editing, setEditing] = useState<{ member: Membership; draft: MembershipDraft } | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    writeUsersUrlParams(search, statusFilter);
+  }, [search, statusFilter]);
 
   const load = useCallback(async () => {
     abortRef.current?.abort();
@@ -100,6 +152,7 @@ export function UsersView({
     if (problems.length > 0) return;
     savingRef.current = true;
     setSaving(true);
+    setSaveError(null);
     const operationId = saveOpIdRef.current ?? crypto.randomUUID();
     saveOpIdRef.current = operationId;
     try {
@@ -115,12 +168,19 @@ export function UsersView({
       await load();
       onContextChanged();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("unavailable"));
+      const msg = err instanceof Error ? err.message : t("unavailable");
+      setSaveError(msg);
+      toast.error(msg);
     } finally {
       savingRef.current = false;
       setSaving(false);
     }
   };
+
+  const trimmedSearch = search.trim();
+  const searchQueryValid = validRegistryQuery(trimmedSearch);
+  const showInvalidQueryHint = trimmedSearch.length > 0 && !searchQueryValid;
+  const editingProblems = editing ? membershipProblems(context, editing.member, editing.draft) : [];
 
   return (
     <div className="space-y-6" data-testid="users-view">
@@ -144,11 +204,11 @@ export function UsersView({
               data-testid="users-search-input"
               placeholder={t("filterPlaceholder")}
               aria-label={t("filterPlaceholder")}
-              className="h-9 w-full rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] pl-9 pr-3 text-sm text-[var(--ink)] placeholder:text-[var(--ink-muted)]"
+              className="h-9 w-full rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] pl-9 pr-3 text-sm text-[var(--ovpt-text-primary)] placeholder:text-[var(--ovpt-text-muted)]"
             />
           </div>
 
-          <div role="group" aria-label={t("status")} className="inline-flex rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1">
+          <div role="group" aria-label={t("status")} className="inline-flex rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] p-1">
             {(
               [
                 ["all", `${t("allCategories")} (${items.length})`],
@@ -169,10 +229,10 @@ export function UsersView({
                 data-testid={`users-filter-${k}`}
                 onClick={() => setStatusFilter(k)}
                 className={cn(
-                  "rounded-lg px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors",
+                  "min-h-[26px] rounded-lg px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors",
                   statusFilter === k
                     ? "bg-[var(--primary)] text-[var(--primary-ink)]"
-                    : "text-[var(--ink-secondary)] hover:text-[var(--ink)]",
+                    : "text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]",
                 )}
               >
                 {label}
@@ -182,25 +242,82 @@ export function UsersView({
         </div>
       </div>
 
-      <nav className="flex flex-wrap gap-2" aria-label={t("usersTitle")}>
-        <Button size="sm" disabled={loading || !validRegistryQuery(search.trim())}
-          onClick={() => setPosition({ query: search.trim(), cursors: [null] })}>
-          {locale === "fr" ? "Rechercher sur le contrôle" : "Search on server"}
-        </Button>
-        {position.query && <Button size="sm" disabled={loading} onClick={() => {
-          setSearch("");
-          setPosition({ query: "", cursors: [null] });
-        }}>{locale === "fr" ? "Effacer la recherche" : "Clear search"}</Button>}
-        {position.cursors.length > 1 && <Button size="sm" disabled={loading}
-          onClick={() => setPosition({ ...position, cursors: position.cursors.slice(0, -1) })}>
-          {t("usagePrevPage")}
-        </Button>}
-        <span>{t("usagePageLabel")} {position.cursors.length}</span>
-        {!error && nextCursor && <Button size="sm" disabled={loading}
-          onClick={() => setPosition({ ...position, cursors: [...position.cursors, nextCursor] })}>
-          {t("next")}
-        </Button>}
-      </nav>
+      <div className="space-y-2">
+        <nav
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] px-4 py-2.5"
+          aria-label={t("usersTitle")}
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              disabled={loading || !searchQueryValid}
+              title={
+                trimmedSearch.length === 0
+                  ? locale === "fr"
+                    ? "Saisissez un filtre pour lancer une recherche serveur"
+                    : "Enter a filter term to search on the server"
+                  : showInvalidQueryHint
+                    ? locale === "fr"
+                      ? "Format de recherche non valide"
+                      : "Invalid search query format"
+                    : undefined
+              }
+              onClick={() => setPosition({ query: trimmedSearch, cursors: [null] })}
+            >
+              {locale === "fr" ? "Rechercher sur le contrôle" : "Search on server"}
+            </Button>
+            {position.query ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={loading}
+                onClick={() => {
+                  setSearch("");
+                  setPosition({ query: "", cursors: [null] });
+                }}
+              >
+                {locale === "fr" ? "Effacer la recherche" : "Clear search"}
+              </Button>
+            ) : null}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {position.cursors.length > 1 ? (
+              <Button
+                size="sm"
+                disabled={loading}
+                onClick={() => setPosition({ ...position, cursors: position.cursors.slice(0, -1) })}
+              >
+                {t("usagePrevPage")}
+              </Button>
+            ) : null}
+            <span className="inline-flex min-h-8 items-center px-2 text-xs font-medium text-[var(--ovpt-text-secondary)] tabular-nums">
+              {t("usagePageLabel")} {position.cursors.length}
+            </span>
+            {!error && nextCursor ? (
+              <Button
+                size="sm"
+                disabled={loading}
+                onClick={() => setPosition({ ...position, cursors: [...position.cursors, nextCursor] })}
+              >
+                {t("next")}
+              </Button>
+            ) : null}
+          </div>
+        </nav>
+
+        {showInvalidQueryHint ? (
+          <p
+            role="status"
+            data-testid="users-search-hint"
+            className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3.5 py-2 text-xs text-[var(--amber-ink)]"
+          >
+            {locale === "fr"
+              ? "Format de recherche serveur non accepté : utilisez uniquement des caractères imprimables sans caractères de contrôle (longueur bornée)."
+              : "Server search format not accepted: use printable characters without control characters within the allowed length."}
+          </p>
+        ) : null}
+      </div>
 
       {loading ? (
         <TableSkeleton rows={4} />
@@ -215,7 +332,40 @@ export function UsersView({
           </Button>
         </div>
       ) : filtered.length === 0 && (nextCursor || position.cursors.length > 1) ? (
-        <p>{locale === "fr" ? "Aucune correspondance sur cette page." : "No match on this page."}</p>
+        <EmptyState
+          icon={<Users className="h-6 w-6" />}
+          title={locale === "fr" ? "Aucune correspondance sur cette page." : "No match on this page."}
+          description={
+            locale === "fr"
+              ? "Affinez le filtre, effacez la recherche ou parcourez une autre page du registre."
+              : "Adjust the filter, clear the search, or browse another registry page."
+          }
+          action={
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {search || statusFilter !== "all" ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setSearch("");
+                    setStatusFilter("all");
+                  }}
+                >
+                  {locale === "fr" ? "Réinitialiser les filtres" : "Reset filters"}
+                </Button>
+              ) : null}
+              {position.cursors.length > 1 ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setPosition({ ...position, cursors: [null] })}
+                >
+                  {t("usageFirstPage")}
+                </Button>
+              ) : null}
+            </div>
+          }
+        />
       ) : filtered.length === 0 ? (
         <EmptyState icon={<Users className="h-6 w-6" />} title={t("noUsersTitle")} description={t("noUsersDesc")} />
       ) : (
@@ -239,16 +389,34 @@ export function UsersView({
                     .map((w) => w[0]?.toUpperCase() ?? "")
                     .join("");
                   const techEntries = [
-                    { label: "Membership ID", value: member.membership_id },
-                    { label: "Revision", value: member.revision },
+                    {
+                      label: locale === "fr" ? "Identifiant d'appartenance" : "Membership ID",
+                      value: member.membership_id,
+                    },
+                    {
+                      label: locale === "fr" ? "Révision" : "Revision",
+                      value: member.revision,
+                    },
                     ...(member.principal.kind === "human_oidc"
                       ? [
-                          { label: "OIDC Issuer", value: member.principal.issuer },
-                          { label: "OIDC Subject", value: member.principal.subject },
+                          {
+                            label: locale === "fr" ? "Émetteur OIDC" : "OIDC Issuer",
+                            value: member.principal.issuer,
+                          },
+                          {
+                            label: locale === "fr" ? "Sujet OIDC" : "OIDC Subject",
+                            value: member.principal.subject,
+                          },
                         ]
                       : [
-                          { label: "Installation ID", value: member.principal.installation_id },
-                          { label: "Account ID", value: member.principal.account_id },
+                          {
+                            label: locale === "fr" ? "Identifiant d'installation" : "Installation ID",
+                            value: member.principal.installation_id,
+                          },
+                          {
+                            label: locale === "fr" ? "Identifiant de compte" : "Account ID",
+                            value: member.principal.account_id,
+                          },
                         ]),
                   ];
                   return (
@@ -258,14 +426,19 @@ export function UsersView({
                         <div className="flex items-center gap-3">
                           <span
                             aria-hidden="true"
-                            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--bg-subtle)] border border-[var(--border)] text-xs font-bold text-[var(--ink)]"
+                            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--ovpt-surface-elevated)] border border-[var(--ovpt-border)] text-xs font-bold text-[var(--ovpt-text-primary)]"
                           >
                             {initials || <UserCheck className="h-4 w-4" />}
                           </span>
                           <div className="min-w-0">
                             <div className="flex items-center gap-2">
-                              <span className="font-semibold text-[var(--ink)] truncate">{member.display_name}</span>
-                              {member.own ? <Badge tone="accent">{t("youBadge")}</Badge> : null}
+                              <span
+                                className="font-semibold text-[var(--ovpt-text-primary)] truncate"
+                                title={member.display_name}
+                              >
+                                {member.display_name}
+                              </span>
+                              {member.own ? <Badge tone="indigo">{t("youBadge")}</Badge> : null}
                             </div>
                             <p className="text-xs text-[var(--ink-muted)]">
                               {humanPrincipalAuthBadge(member.principal, locale)}
@@ -302,7 +475,10 @@ export function UsersView({
                               variant="secondary"
                               size="sm"
                               data-testid="users-edit-btn"
-                              onClick={() => setEditing({ member, draft: membershipDraft(member) })}
+                              onClick={() => {
+                                setSaveError(null);
+                                setEditing({ member, draft: membershipDraft(member) });
+                              }}
                             >
                               {t("editMembership")}
                             </Button>
@@ -321,17 +497,27 @@ export function UsersView({
       {/* Edit Delegated Membership Dialog */}
       <NativeDialog
         open={editing !== null}
-        onClose={() => setEditing(null)}
+        onClose={() => {
+          setSaveError(null);
+          setEditing(null);
+        }}
         title={editing ? `${t("editMembership")} · ${editing.member.display_name}` : ""}
         footer={
           <>
-            <Button variant="secondary" onClick={() => setEditing(null)} disabled={saving}>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setSaveError(null);
+                setEditing(null);
+              }}
+              disabled={saving}
+            >
               {t("cancel")}
             </Button>
             <Button
               variant="primary"
               loading={saving}
-              disabled={editing ? membershipProblems(context, editing.member, editing.draft).length > 0 : true}
+              disabled={!editing || editingProblems.length > 0}
               onClick={() => void handleSave()}
             >
               {t("saveChanges")}
@@ -341,8 +527,44 @@ export function UsersView({
       >
         {editing ? (
           <div className="space-y-4">
-            <div className="flex items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-4 py-3">
-              <span className="text-sm font-medium text-[var(--ink)]">{t("active")}</span>
+            {saveError ? (
+              <div
+                role="alert"
+                data-testid="users-edit-save-error"
+                className="rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-3.5 py-2.5 text-xs text-[var(--rose-ink)]"
+              >
+                {saveError}
+              </div>
+            ) : null}
+
+            {editingProblems.length > 0 ? (
+              <div
+                role="alert"
+                data-testid="users-edit-problems"
+                className={cn(
+                  "rounded-xl border px-3.5 py-2.5 text-xs space-y-1",
+                  editingProblems.length === 1 && editingProblems[0] === "no_change"
+                    ? "border-[var(--amber-border)] bg-[var(--amber-bg)] text-[var(--amber-ink)]"
+                    : "border-[var(--rose-border)] bg-[var(--rose-bg)] text-[var(--rose-ink)]",
+                )}
+              >
+                <p className="font-semibold">
+                  {locale === "fr"
+                    ? "Impossible d'appliquer ce changement pour le moment :"
+                    : "Cannot apply this change yet:"}
+                </p>
+                <ul className="list-disc pl-4 space-y-0.5">
+                  {editingProblems.map((problem) => (
+                    <li key={problem}>
+                      {locale === "fr" ? MEMBERSHIP_PROBLEM_TEXT[problem] : MEMBERSHIP_PROBLEM_EN[problem]}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+
+            <div className="flex items-center justify-between rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-4 py-3">
+              <span className="text-sm font-medium text-[var(--ovpt-text-primary)]">{t("active")}</span>
               <ToggleSwitch
                 checked={editing.draft.active}
                 onCheckedChange={(checked) =>
@@ -352,21 +574,43 @@ export function UsersView({
               />
             </div>
 
-            <div className="space-y-2">
+            <div className="max-h-[48vh] overflow-y-auto space-y-2 pr-1">
               {(() => {
                 const selectedSet = new Set(editing.draft.capabilities);
                 return capabilityChoices(context, editing.member).map((choice) => {
                   const checked = selectedSet.has(choice.capability);
                   const disabled = !checked && !choice.addable;
+                  const reasonText =
+                    disabled && choice.reason
+                      ? locale === "fr"
+                        ? CHOICE_REASON[choice.reason]
+                        : CHOICE_REASON_EN[choice.reason]
+                      : null;
                   return (
                     <label
                       key={choice.capability}
                       className={cn(
-                        "flex items-center justify-between gap-3 rounded-xl border border-[var(--border)] px-3.5 py-2.5 text-sm",
-                        disabled ? "opacity-50" : "cursor-pointer hover:bg-[var(--surface-hover)]",
+                        "flex items-start justify-between gap-3 rounded-xl border border-[var(--ovpt-border)] px-3.5 py-2.5 text-sm",
+                        disabled
+                          ? "bg-[var(--ovpt-surface-elevated)] cursor-not-allowed"
+                          : "bg-[var(--ovpt-surface)] cursor-pointer hover:bg-[var(--surface-hover)]",
                       )}
                     >
-                      <span className="text-[var(--ink)]">{humanCapabilityLabel(choice.capability, locale)}</span>
+                      <span className="min-w-0 flex-1">
+                        <span
+                          className={cn(
+                            "block font-medium",
+                            disabled ? "text-[var(--ovpt-text-secondary)]" : "text-[var(--ovpt-text-primary)]",
+                          )}
+                        >
+                          {humanCapabilityLabel(choice.capability, locale)}
+                        </span>
+                        {reasonText ? (
+                          <span className="mt-0.5 block text-xs text-[var(--ovpt-text-secondary)]">
+                            {reasonText}
+                          </span>
+                        ) : null}
+                      </span>
                       <input
                         type="checkbox"
                         checked={checked}
@@ -381,7 +625,7 @@ export function UsersView({
                               : null,
                           )
                         }
-                        className="h-4 w-4 accent-[var(--primary)]"
+                        className="mt-0.5 h-[24px] w-[24px] min-h-[24px] min-w-[24px] shrink-0 accent-[var(--primary)] cursor-pointer disabled:cursor-not-allowed"
                       />
                     </label>
                   );

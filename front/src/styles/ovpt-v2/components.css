@@ -1,0 +1,782 @@
+/* OVPT Design System v2 — Core UI Components (Airgap-Safe, Zero External URLs)
+ * Requires: tokens.css loaded before this stylesheet.
+ * Implements UX-11 (native [popover]), UX-21 (native <details>), UX-24 (native <dialog>).
+ */
+
+/* ── Base Document Defaults ───────────────────────────────────────────────── */
+.ovpt-root,
+.ovpt-shell {
+  background-color: var(--ovpt-canvas);
+  color: var(--ovpt-text-primary);
+  font-family: var(--ovpt-font-sans);
+  line-height: var(--ovpt-leading-normal);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+.ovpt-shell *,
+.ovpt-shell *::before,
+.ovpt-shell *::after {
+  box-sizing: border-box;
+}
+
+:is(.ovpt-shell, .ovpt-card, .ovpt-panel, .ovpt-dialog, .ovpt-menu, .ovpt-popover)
+  :is(a, button, summary, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--ovpt-focus);
+  outline-offset: 2px;
+}
+
+/* ── App Shell & Compact Header (< 12% viewport, max 64px) ────────────────── */
+.ovpt-shell {
+  min-block-size: 100svh;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.ovpt-header {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: var(--ovpt-z-header);
+  min-block-size: 52px;
+  block-size: var(--ovpt-header-height);
+  max-block-size: var(--ovpt-header-max-height);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ovpt-space-4);
+  padding-inline: clamp(0.75rem, 2.5vw, 1.5rem);
+  background-color: var(--ovpt-surface);
+  color: var(--ovpt-text-primary);
+  border-block-end: 1px solid var(--ovpt-border);
+}
+
+.ovpt-header__brand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ovpt-space-2);
+  color: var(--ovpt-text-primary);
+  font-size: var(--ovpt-text-base);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  text-decoration: none;
+  flex-shrink: 0;
+  min-block-size: 40px;
+}
+
+.ovpt-header__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ovpt-space-2);
+  flex-shrink: 0;
+}
+
+.ovpt-nav {
+  display: flex;
+  align-items: center;
+  gap: var(--ovpt-space-1);
+  min-inline-size: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.ovpt-nav__link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ovpt-space-2);
+  min-block-size: 40px;
+  padding-inline: var(--ovpt-space-3);
+  padding-block: var(--ovpt-space-1);
+  border-radius: var(--ovpt-radius-sm);
+  color: var(--ovpt-text-secondary);
+  font-size: var(--ovpt-text-sm);
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.ovpt-nav__link:hover {
+  background-color: var(--ovpt-surface-elevated);
+  color: var(--ovpt-text-primary);
+}
+
+.ovpt-nav__link[aria-current="page"],
+.ovpt-nav__link.is-active {
+  background-color: var(--ovpt-accent-subtle);
+  color: var(--ovpt-accent-subtle-ink);
+  font-weight: 600;
+}
+
+.ovpt-main {
+  width: 100%;
+  max-inline-size: var(--ovpt-container-max);
+  margin-inline: auto;
+  padding-block: clamp(1rem, 2.5vw, 1.75rem);
+  padding-inline: clamp(0.75rem, 2.5vw, 1.5rem);
+  min-inline-size: 0;
+}
+
+/* ── Surfaces: Cards & Panels ─────────────────────────────────────────────── */
+.ovpt-card {
+  background-color: var(--ovpt-surface);
+  color: var(--ovpt-text-primary);
+  border: 1px solid var(--ovpt-border);
+  border-radius: var(--ovpt-radius-lg);
+  box-shadow: var(--ovpt-shadow-sm);
+  min-inline-size: 0;
+}
+
+.ovpt-card__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ovpt-space-3);
+  padding: var(--ovpt-space-4) var(--ovpt-space-5);
+  border-block-end: 1px solid var(--ovpt-border);
+}
+
+.ovpt-card__title {
+  margin: 0;
+  font-size: var(--ovpt-text-base);
+  font-weight: 650;
+  line-height: var(--ovpt-leading-tight);
+  color: var(--ovpt-text-primary);
+}
+
+.ovpt-card__body {
+  padding: var(--ovpt-space-5);
+}
+
+.ovpt-card__footer {
+  padding: var(--ovpt-space-3) var(--ovpt-space-5);
+  background-color: var(--ovpt-surface-elevated);
+  color: var(--ovpt-text-muted-on-elevated);
+  border-block-start: 1px solid var(--ovpt-border);
+  border-end-start-radius: calc(var(--ovpt-radius-lg) - 1px);
+  border-end-end-radius: calc(var(--ovpt-radius-lg) - 1px);
+}
+
+.ovpt-panel {
+  background-color: var(--ovpt-surface-elevated);
+  color: var(--ovpt-text-primary);
+  border: 1px solid var(--ovpt-border);
+  border-radius: var(--ovpt-radius-md);
+  padding: var(--ovpt-space-4);
+}
+
+.ovpt-panel .ovpt-muted {
+  color: var(--ovpt-text-muted-on-elevated);
+}
+
+/* ── Buttons (min 44px hit area, strict WCAG AA contrast) ─────────────────── */
+.ovpt-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--ovpt-space-2);
+  min-block-size: var(--ovpt-control-min-height);
+  min-inline-size: var(--ovpt-control-min-height);
+  padding-block: 0.5625rem;
+  padding-inline: 1rem;
+  border-radius: var(--ovpt-radius-sm);
+  border: 1px solid var(--ovpt-control-border);
+  background-color: var(--ovpt-surface);
+  color: var(--ovpt-text-primary);
+  font-family: var(--ovpt-font-sans);
+  font-size: var(--ovpt-text-sm);
+  font-weight: 600;
+  line-height: 1.25;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+}
+
+.ovpt-btn:hover:not(:disabled) {
+  background-color: var(--ovpt-surface-elevated);
+  border-color: var(--ovpt-control-border-hover);
+}
+
+.ovpt-btn:disabled,
+.ovpt-btn[aria-disabled="true"] {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ovpt-btn--primary {
+  background-color: var(--ovpt-accent);
+  color: var(--ovpt-accent-ink);
+  border-color: var(--ovpt-accent);
+}
+
+.ovpt-btn--primary:hover:not(:disabled) {
+  background-color: var(--ovpt-accent-hover);
+  color: var(--ovpt-accent-ink);
+  border-color: var(--ovpt-accent-hover);
+}
+
+.ovpt-btn--primary:active:not(:disabled) {
+  background-color: var(--ovpt-accent-active);
+  color: var(--ovpt-accent-ink);
+  border-color: var(--ovpt-accent-active);
+}
+
+.ovpt-btn--secondary {
+  background-color: var(--ovpt-surface-elevated);
+  color: var(--ovpt-text-primary);
+  border-color: var(--ovpt-control-border);
+}
+
+.ovpt-btn--secondary:hover:not(:disabled) {
+  background-color: var(--ovpt-border);
+  border-color: var(--ovpt-control-border-hover);
+}
+
+.ovpt-btn--ghost {
+  background-color: transparent;
+  color: var(--ovpt-text-primary);
+  border-color: transparent;
+}
+
+.ovpt-btn--ghost:hover:not(:disabled) {
+  background-color: var(--ovpt-surface-elevated);
+  border-color: var(--ovpt-border-strong);
+}
+
+.ovpt-btn--danger {
+  background-color: var(--ovpt-danger-solid);
+  color: var(--ovpt-danger-solid-ink);
+  border-color: var(--ovpt-danger-solid);
+}
+
+.ovpt-btn--danger:hover:not(:disabled) {
+  filter: brightness(0.94);
+}
+
+/* ── Form Controls (min 44px, >= 3:1 control border, clear focus ring) ────── */
+.ovpt-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+
+.ovpt-label {
+  font-size: var(--ovpt-text-sm);
+  font-weight: 600;
+  color: var(--ovpt-text-primary);
+}
+
+.ovpt-help {
+  font-size: var(--ovpt-text-xs);
+  color: var(--ovpt-text-muted);
+}
+
+.ovpt-error-text {
+  font-size: var(--ovpt-text-xs);
+  font-weight: 500;
+  color: var(--ovpt-danger-ink);
+}
+
+.ovpt-input,
+.ovpt-select,
+.ovpt-textarea {
+  inline-size: 100%;
+  min-block-size: var(--ovpt-control-min-height);
+  padding-block: 0.5625rem;
+  padding-inline: 0.75rem;
+  border: 1px solid var(--ovpt-control-border);
+  border-radius: var(--ovpt-radius-sm);
+  background-color: var(--ovpt-surface);
+  color: var(--ovpt-text-primary);
+  font-family: var(--ovpt-font-sans);
+  font-size: max(1rem, 1em);
+  line-height: 1.4;
+}
+
+.ovpt-textarea {
+  min-block-size: 6rem;
+  resize: vertical;
+}
+
+.ovpt-input::placeholder,
+.ovpt-textarea::placeholder {
+  color: var(--ovpt-text-muted);
+  opacity: 1;
+}
+
+.ovpt-input:hover:not(:disabled),
+.ovpt-select:hover:not(:disabled),
+.ovpt-textarea:hover:not(:disabled) {
+  border-color: var(--ovpt-control-border-hover);
+}
+
+.ovpt-input:focus-visible,
+.ovpt-select:focus-visible,
+.ovpt-textarea:focus-visible {
+  outline: none;
+  border-color: var(--ovpt-focus);
+  box-shadow: 0 0 0 3px var(--ovpt-focus-ring);
+}
+
+.ovpt-input[aria-invalid="true"],
+.ovpt-select[aria-invalid="true"],
+.ovpt-textarea[aria-invalid="true"] {
+  border-color: var(--ovpt-danger-border);
+}
+
+.ovpt-input:disabled,
+.ovpt-select:disabled,
+.ovpt-textarea:disabled {
+  background-color: var(--ovpt-surface-elevated);
+  color: var(--ovpt-text-muted-on-elevated);
+  border-color: var(--ovpt-border-strong);
+  cursor: not-allowed;
+}
+
+/* ── Responsive Tables ────────────────────────────────────────────────────── */
+.ovpt-table-wrap {
+  inline-size: 100%;
+  max-inline-size: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--ovpt-border);
+  border-radius: var(--ovpt-radius-md);
+  background-color: var(--ovpt-surface);
+}
+
+.ovpt-table {
+  inline-size: 100%;
+  border-collapse: collapse;
+  font-size: var(--ovpt-text-sm);
+  text-align: start;
+}
+
+.ovpt-table thead th {
+  padding: 0.75rem 1rem;
+  background-color: var(--ovpt-surface-elevated);
+  color: var(--ovpt-text-secondary);
+  font-size: var(--ovpt-text-xs);
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  border-block-end: 1px solid var(--ovpt-border);
+  white-space: nowrap;
+}
+
+.ovpt-table tbody td {
+  padding: 0.75rem 1rem;
+  color: var(--ovpt-text-primary);
+  border-block-end: 1px solid var(--ovpt-border);
+  vertical-align: middle;
+}
+
+.ovpt-table tbody tr:last-child td {
+  border-block-end: 0;
+}
+
+.ovpt-table tbody tr:hover {
+  background-color: var(--ovpt-surface-elevated);
+}
+
+/* ── Semantic Badges & Pills ──────────────────────────────────────────────── */
+.ovpt-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding-block: 0.2rem;
+  padding-inline: 0.6rem;
+  border-radius: var(--ovpt-radius-full);
+  border: 1px solid var(--ovpt-border-strong);
+  background-color: var(--ovpt-surface-elevated);
+  color: var(--ovpt-text-primary);
+  font-size: var(--ovpt-text-xs);
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.ovpt-badge--ok {
+  background-color: var(--ovpt-ok-bg);
+  color: var(--ovpt-ok-ink);
+  border-color: var(--ovpt-ok-border);
+}
+
+.ovpt-badge--warn {
+  background-color: var(--ovpt-warn-bg);
+  color: var(--ovpt-warn-ink);
+  border-color: var(--ovpt-warn-border);
+}
+
+.ovpt-badge--danger {
+  background-color: var(--ovpt-danger-bg);
+  color: var(--ovpt-danger-ink);
+  border-color: var(--ovpt-danger-border);
+}
+
+.ovpt-badge--info {
+  background-color: var(--ovpt-info-bg);
+  color: var(--ovpt-info-ink);
+  border-color: var(--ovpt-info-border);
+}
+
+.ovpt-badge--neutral {
+  background-color: var(--ovpt-surface-elevated);
+  color: var(--ovpt-text-secondary);
+  border-color: var(--ovpt-border-strong);
+}
+
+/* ── Empty / Loading / Error States ───────────────────────────────────────── */
+.ovpt-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: var(--ovpt-space-3);
+  padding: clamp(1.5rem, 4vw, 2.75rem);
+  border: 1px solid var(--ovpt-border);
+  border-radius: var(--ovpt-radius-lg);
+  background-color: var(--ovpt-surface);
+  color: var(--ovpt-text-primary);
+}
+
+.ovpt-state--error {
+  background-color: var(--ovpt-danger-bg);
+  border-color: var(--ovpt-danger-border);
+  color: var(--ovpt-danger-ink);
+}
+
+.ovpt-state__title {
+  margin: 0;
+  font-size: var(--ovpt-text-base);
+  font-weight: 650;
+  color: inherit;
+}
+
+.ovpt-state__description {
+  margin: 0;
+  max-inline-size: 34rem;
+  font-size: var(--ovpt-text-sm);
+  color: var(--ovpt-text-secondary);
+}
+
+.ovpt-state--error .ovpt-state__description {
+  color: var(--ovpt-danger-ink);
+}
+
+.ovpt-spinner {
+  inline-size: 1.75rem;
+  block-size: 1.75rem;
+  border-radius: var(--ovpt-radius-full);
+  border: 2.5px solid var(--ovpt-border-strong);
+  border-block-start-color: var(--ovpt-accent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ovpt-spinner {
+    animation: ovpt-spin 0.8s linear infinite;
+  }
+}
+
+@keyframes ovpt-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ── Native Popovers & Action Menus (UX-11) ───────────────────────────────── */
+/* Note: NEVER set unconditional display or inset:auto outside @supports! */
+[popover].ovpt-menu,
+[popover].ovpt-popover {
+  padding: 0.375rem;
+  min-inline-size: 12.5rem;
+  max-inline-size: min(22rem, calc(100vi - 1.5rem));
+  border: 1px solid var(--ovpt-border-strong);
+  border-radius: var(--ovpt-radius-md);
+  background-color: var(--ovpt-popover);
+  color: var(--ovpt-text-primary);
+  box-shadow: var(--ovpt-shadow-lg);
+  overflow: auto;
+}
+
+[popover].ovpt-popover {
+  padding: var(--ovpt-space-4);
+}
+
+[popover].ovpt-menu:is(:popover-open, .\:popover-open) {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
+[popover].ovpt-popover:is(:popover-open, .\:popover-open) {
+  display: block;
+}
+
+@supports (position-area: block-end) {
+  [popover].ovpt-menu,
+  [popover].ovpt-popover {
+    inset: auto;
+    margin: 0;
+    margin-block-start: 0.375rem;
+    position-area: block-end span-inline-end;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  }
+}
+
+@supports not (position-area: block-end) {
+  [popover].ovpt-menu,
+  [popover].ovpt-popover {
+    margin: auto;
+    max-block-size: min(75svh, 28rem);
+  }
+}
+
+[popover].ovpt-menu hr {
+  inline-size: 100%;
+  block-size: 1px;
+  border: 0;
+  margin-block: 0.25rem;
+  background-color: var(--ovpt-border);
+}
+
+.ovpt-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  inline-size: 100%;
+  min-block-size: 40px;
+  padding-block: 0.5rem;
+  padding-inline: 0.75rem;
+  border: 0;
+  border-radius: var(--ovpt-radius-xs);
+  background: transparent;
+  color: var(--ovpt-text-primary);
+  font-family: var(--ovpt-font-sans);
+  font-size: var(--ovpt-text-sm);
+  font-weight: 500;
+  text-align: start;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.ovpt-menu__item:hover:not(:disabled) {
+  background-color: var(--ovpt-surface-elevated);
+}
+
+.ovpt-menu__item--danger {
+  color: var(--ovpt-danger-ink);
+}
+
+.ovpt-menu__item--danger:hover:not(:disabled) {
+  background-color: var(--ovpt-danger-bg);
+}
+
+.ovpt-menu__icon {
+  inline-size: 1rem;
+  block-size: 1rem;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* ── Native Modals <dialog> (UX-24) ───────────────────────────────────────── */
+/* Note: NEVER set unconditional display on dialog — only on dialog[open]! */
+dialog.ovpt-dialog {
+  inline-size: min(36rem, calc(100vi - 2rem));
+  max-inline-size: 100%;
+  max-block-size: min(88svh, 48rem);
+  padding: 0;
+  margin: auto;
+  border: 1px solid var(--ovpt-border-strong);
+  border-radius: var(--ovpt-radius-xl);
+  background-color: var(--ovpt-surface);
+  color: var(--ovpt-text-primary);
+  box-shadow: var(--ovpt-shadow-lg);
+  overflow: hidden;
+}
+
+dialog.ovpt-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background-color: var(--ovpt-backdrop);
+}
+
+.ovpt-dialog__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ovpt-space-3);
+  padding: var(--ovpt-space-4) var(--ovpt-space-5);
+  border-block-end: 1px solid var(--ovpt-border);
+}
+
+.ovpt-dialog__title {
+  margin: 0;
+  font-size: var(--ovpt-text-lg);
+  font-weight: 650;
+  color: var(--ovpt-text-primary);
+}
+
+.ovpt-dialog__body {
+  padding: var(--ovpt-space-5);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  flex: 1 1 auto;
+}
+
+.ovpt-dialog__footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--ovpt-space-2);
+  padding: var(--ovpt-space-3) var(--ovpt-space-5);
+  background-color: var(--ovpt-surface-elevated);
+  border-block-start: 1px solid var(--ovpt-border);
+}
+
+/* ── Native Disclosures <details> (UX-21) ─────────────────────────────────── */
+details.ovpt-disclosure {
+  border: 1px solid var(--ovpt-border);
+  border-radius: var(--ovpt-radius-md);
+  background-color: var(--ovpt-surface);
+  color: var(--ovpt-text-primary);
+  overflow: clip;
+}
+
+details.ovpt-disclosure > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ovpt-space-3);
+  min-block-size: var(--ovpt-control-min-height);
+  padding: 0.625rem 1rem;
+  font-size: var(--ovpt-text-sm);
+  font-weight: 600;
+  color: var(--ovpt-text-primary);
+  cursor: pointer;
+  user-select: none;
+}
+
+details.ovpt-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+details.ovpt-disclosure > summary::after {
+  content: "";
+  inline-size: 0.5rem;
+  block-size: 0.5rem;
+  flex-shrink: 0;
+  border-inline-end: 2px solid var(--ovpt-text-secondary);
+  border-block-end: 2px solid var(--ovpt-text-secondary);
+  transform: rotate(45deg);
+}
+
+details.ovpt-disclosure[open] > summary {
+  border-block-end: 1px solid var(--ovpt-border);
+}
+
+details.ovpt-disclosure[open] > summary::after {
+  transform: rotate(225deg);
+}
+
+details.ovpt-disclosure::details-content {
+  background-color: var(--ovpt-surface);
+  color: var(--ovpt-text-secondary);
+}
+
+.ovpt-disclosure__body {
+  padding: 0.875rem 1rem;
+  font-size: var(--ovpt-text-sm);
+  color: var(--ovpt-text-secondary);
+}
+
+/* ── Motion Preferences ───────────────────────────────────────────────────── */
+@media (prefers-reduced-motion: no-preference) {
+  .ovpt-btn,
+  .ovpt-nav__link,
+  .ovpt-menu__item,
+  .ovpt-input,
+  .ovpt-select,
+  .ovpt-textarea {
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+  }
+
+  details.ovpt-disclosure > summary::after {
+    transition: transform 160ms ease;
+  }
+
+  details.ovpt-disclosure {
+    interpolate-size: allow-keywords;
+  }
+
+  details.ovpt-disclosure::details-content {
+    block-size: 0;
+    opacity: 0;
+    overflow: clip;
+    transition: block-size 200ms ease, opacity 180ms ease, content-visibility 200ms allow-discrete;
+  }
+
+  details.ovpt-disclosure[open]::details-content {
+    block-size: auto;
+    opacity: 1;
+  }
+}
+
+/* ── Coarse Pointer Touch Targets ─────────────────────────────────────────── */
+@media (pointer: coarse) {
+  .ovpt-btn,
+  .ovpt-input,
+  .ovpt-select,
+  .ovpt-menu__item,
+  details.ovpt-disclosure > summary {
+    min-block-size: 48px;
+  }
+}
+
+/* ── Windows High Contrast / Forced Colors Mode ───────────────────────────── */
+@media (forced-colors: active) {
+  .ovpt-header,
+  .ovpt-card,
+  .ovpt-panel,
+  .ovpt-btn,
+  .ovpt-input,
+  .ovpt-select,
+  .ovpt-textarea,
+  .ovpt-badge,
+  .ovpt-state,
+  .ovpt-table-wrap,
+  [popover].ovpt-menu,
+  [popover].ovpt-popover,
+  dialog.ovpt-dialog,
+  details.ovpt-disclosure {
+    border: 1px solid ButtonText;
+    box-shadow: none;
+  }
+
+  .ovpt-btn--primary {
+    background-color: Highlight;
+    color: HighlightText;
+    forced-color-adjust: none;
+  }
+
+  .ovpt-nav__link[aria-current="page"],
+  .ovpt-nav__link.is-active {
+    border: 1px solid Highlight;
+  }
+
+  :is(a, button, summary, input, select, textarea):focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}

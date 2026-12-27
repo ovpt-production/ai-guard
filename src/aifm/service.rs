@@ -27,9 +27,11 @@ use crate::{
             PERSISTENT_WORKSPACE_SCHEMA_V1, PersistentWorkspaceActionRequestV1,
             PersistentWorkspaceBackend, PersistentWorkspaceCheckpointResponseV1,
             PersistentWorkspaceDeleteResponseV1, PersistentWorkspaceListResponseV1,
-            PersistentWorkspaceRecordV1, PersistentWorkspaceStateV1, UI_PROXY_PATH_PREFIX,
-            UiProxyAccessError, UiTicketResponseV1, VerifiedUiProxySessionV1,
-            confine_checkpoint_path, generate_proxy_hmac_key, validate_checkpoint_archive_name,
+            PersistentWorkspaceReadinessV1, PersistentWorkspaceRecordV1,
+            PersistentWorkspaceSkillsSyncResponseV1, PersistentWorkspaceStateV1,
+            UI_PROXY_PATH_PREFIX, UiProxyAccessError, UiTicketResponseV1, VerifiedUiProxySessionV1,
+            confine_checkpoint_path, derive_aifm_internal_urls, generate_proxy_hmac_key,
+            is_valid_workspace_pvc_access_mode, validate_checkpoint_archive_name,
             validate_principal_id, workspace_checkpoint_target, workspace_volume_name,
             workspace_workload_name,
         },
@@ -322,6 +324,10 @@ pub enum PersistentWorkspaceBackendConfigV1 {
     Kubernetes {
         namespace: String,
         storage_class_name: String,
+        /// Optional single-writer PVC access mode (`ReadWriteOncePod` default, or `ReadWriteOnce`
+        /// for NFSv4.1 StorageClasses). Multi-writer modes such as `ReadWriteMany` are refused.
+        #[serde(default)]
+        pvc_access_mode: Option<String>,
         /// CLD-077: CSI provisioners the operator vouches enforce per-volume capacity.
         /// Shared-export drivers (`nfs.csi.k8s.io`, etc.) are rejected here; dedicated workspace
         /// classes instead rely on cluster-admin label `ovtp.io/purpose=ai-guard-workspaces`.
@@ -367,6 +373,7 @@ impl PersistentWorkspaceBackendConfigV1 {
             Self::Kubernetes {
                 namespace,
                 storage_class_name,
+                pvc_access_mode,
                 capacity_enforcing_provisioners,
                 service_account_name,
                 runtime_class_name,
@@ -374,6 +381,12 @@ impl PersistentWorkspaceBackendConfigV1 {
                 workspace_run_as_group,
                 ..
             } => {
+                if let Some(mode) = pvc_access_mode {
+                    ensure!(
+                        is_valid_workspace_pvc_access_mode(mode),
+                        "persistent_workspaces kubernetes pvc_access_mode must be ReadWriteOncePod or ReadWriteOnce"
+                    );
+                }
                 let unbounded = crate::aifm::persistent_workspaces::UNBOUNDED_VOLUME_PROVISIONERS;
                 ensure!(
                     capacity_enforcing_provisioners
@@ -1131,6 +1144,7 @@ impl AifmService {
                 PersistentWorkspaceBackendConfigV1::Kubernetes {
                     namespace,
                     storage_class_name,
+                    pvc_access_mode,
                     capacity_enforcing_provisioners,
                     service_account_name,
                     runtime_class_name,
@@ -1146,6 +1160,7 @@ impl AifmService {
                         runtime_class_name,
                         mtls_secret_name,
                     )
+                    .with_pvc_access_mode(pvc_access_mode)
                     .with_ui_proxy_origin(config.ui_proxy_origin.clone())
                     .with_capacity_enforcing_provisioners(capacity_enforcing_provisioners)
                     .with_peer_namespaces(peer_gateway_namespace, peer_aifm_namespace)
@@ -2519,6 +2534,335 @@ impl AifmService {
         Ok(PersistentWorkspaceListResponseV1 {
             schema_version: PERSISTENT_WORKSPACE_SCHEMA_V1.to_owned(),
             items,
+        })
+    }
+
+    /// Compute minimal non-sensitive readiness for a workspace record (`UX-23`).
+    fn compute_workspace_readiness(
+        &self,
+        record: &PersistentWorkspaceRecordV1,
+        kill_switch: &KillSwitchCoordinator,
+    ) -> std::result::Result<PersistentWorkspaceReadinessV1, AifmServiceError> {
+        let now = self.clock.now_unix();
+        let tenant_str = record.tenant_id.to_string();
+        let revoked = record.state == PersistentWorkspaceStateV1::Killed
+            || record.kill_reason.is_some()
+            || self.store.is_tenant_revoked(record.tenant_id)?
+            || kill_switch.is_tenant_revoked(&tenant_str).is_some()
+            || record.data_workspace_id.is_some_and(|dws_id| {
+                self.store
+                    .is_data_workspace_revoked(record.tenant_id, dws_id)
+                    .unwrap_or(true)
+                    || kill_switch
+                        .is_data_workspace_revoked(&tenant_str, dws_id)
+                        .is_some()
+            })
+            || kill_switch.is_egress_revoked(
+                &tenant_str,
+                &record.workspace_id.to_string(),
+                &record.workload_name,
+                None,
+            )
+            || workspace_ui_revoked(
+                kill_switch,
+                &tenant_str,
+                &record.owner_principal_id,
+                record.workspace_id,
+            );
+        if revoked {
+            return Ok(PersistentWorkspaceReadinessV1 {
+                state: PersistentWorkspaceStateV1::Killed,
+                ready: false,
+                stage: "pod_starting".to_owned(),
+            });
+        }
+        let transitioning = self
+            .workspace_transitions
+            .lock()
+            .is_ok_and(|active| active.contains_key(&record.workspace_id));
+        if transitioning && record.state != PersistentWorkspaceStateV1::Running {
+            let stage = if record.generation > 0 {
+                "workspace_mounting"
+            } else {
+                "pod_starting"
+            };
+            return Ok(PersistentWorkspaceReadinessV1 {
+                state: PersistentWorkspaceStateV1::Provisioning,
+                ready: false,
+                stage: stage.to_owned(),
+            });
+        }
+        match record.state {
+            PersistentWorkspaceStateV1::Running => {
+                if now >= record.expires_at {
+                    Ok(PersistentWorkspaceReadinessV1 {
+                        state: PersistentWorkspaceStateV1::Stopped,
+                        ready: false,
+                        stage: "pod_starting".to_owned(),
+                    })
+                } else if record.internal_ui_endpoint.is_some() {
+                    Ok(PersistentWorkspaceReadinessV1 {
+                        state: PersistentWorkspaceStateV1::Running,
+                        ready: true,
+                        stage: "ready".to_owned(),
+                    })
+                } else {
+                    Ok(PersistentWorkspaceReadinessV1 {
+                        state: PersistentWorkspaceStateV1::Running,
+                        ready: false,
+                        stage: "ui_booting".to_owned(),
+                    })
+                }
+            }
+            PersistentWorkspaceStateV1::Provisioning => Ok(PersistentWorkspaceReadinessV1 {
+                state: PersistentWorkspaceStateV1::Provisioning,
+                ready: false,
+                stage: if record.generation > 0 {
+                    "workspace_mounting".to_owned()
+                } else {
+                    "pod_starting".to_owned()
+                },
+            }),
+            other => Ok(PersistentWorkspaceReadinessV1 {
+                state: other,
+                ready: false,
+                stage: "pod_starting".to_owned(),
+            }),
+        }
+    }
+
+    /// Public same-origin readiness check for `GET /ui-proxy/workspaces/{id}/_auth/readiness` (`UX-23`).
+    /// Never returns secrets, internal IPs, tenant IDs, or owner identities.
+    pub fn persistent_workspace_readiness_public(
+        &self,
+        workspace_id: Uuid,
+        kill_switch: &KillSwitchCoordinator,
+    ) -> std::result::Result<PersistentWorkspaceReadinessV1, AifmServiceError> {
+        let Some(record) = self
+            .store
+            .get_persistent_workspace_by_id(self.installation_id, workspace_id)?
+        else {
+            return Err(AifmServiceError::new(AifmErrorCodeV1::NotFound));
+        };
+        self.compute_workspace_readiness(&record, kill_switch)
+    }
+
+    /// Human-authenticated readiness check scoped by tenant, owner/admin, and M54 data-workspace.
+    pub fn persistent_workspace_readiness_for_human(
+        &self,
+        tenant_id: Uuid,
+        workspace_id: Uuid,
+        required_owner: Option<&str>,
+        kill_switch: &KillSwitchCoordinator,
+        data_workspace_allowed: &(dyn Fn(Option<Uuid>, Option<&str>) -> bool + Sync),
+    ) -> std::result::Result<PersistentWorkspaceReadinessV1, AifmServiceError> {
+        if !self.is_allowed_tenant(tenant_id) {
+            return Err(AifmServiceError::new(AifmErrorCodeV1::Forbidden));
+        }
+        let Some(record) =
+            self.store
+                .get_persistent_workspace(self.installation_id, tenant_id, workspace_id)?
+        else {
+            return Err(AifmServiceError::new(AifmErrorCodeV1::NotFound));
+        };
+        if let Some(owner) = required_owner
+            && record.owner_principal_id != owner
+        {
+            return Err(AifmServiceError::new(AifmErrorCodeV1::Forbidden));
+        }
+        if !data_workspace_allowed(
+            record.data_workspace_id,
+            record.data_workspace_slug.as_deref(),
+        ) {
+            return Err(AifmServiceError::new(AifmErrorCodeV1::Forbidden));
+        }
+        self.compute_workspace_readiness(&record, kill_switch)
+    }
+
+    /// 1-click wake/start of a `PAUSED`/`STOPPED`/`PROVISIONING`/`ERROR` persistent workspace
+    /// by its owner or an authorized tenant administrator (`UX-23`), with durable audit-before-effect.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_persistent_workspace_for_human(
+        &self,
+        tenant_id: Uuid,
+        workspace_id: Uuid,
+        actor_id: &str,
+        required_owner: Option<&str>,
+        kill_switch: &KillSwitchCoordinator,
+        data_workspace_allowed: &(dyn Fn(Option<Uuid>, Option<&str>) -> bool + Sync),
+    ) -> std::result::Result<PersistentWorkspaceRecordV1, AifmServiceError> {
+        if !self.is_allowed_tenant(tenant_id) {
+            return Err(AifmServiceError::new(AifmErrorCodeV1::Forbidden));
+        }
+        let tenant_str = tenant_id.to_string();
+        if self.store.is_tenant_revoked(tenant_id)?
+            || kill_switch.is_tenant_revoked(&tenant_str).is_some()
+        {
+            return Err(AifmServiceError::new(AifmErrorCodeV1::Forbidden));
+        }
+        let start = WorkspaceTransition::reserve(&self.workspace_transitions, workspace_id)?;
+        let Some((record, proxy_hmac_key)) = self.store.get_persistent_workspace_with_hmac_key(
+            self.installation_id,
+            tenant_id,
+            workspace_id,
+        )?
+        else {
+            return Err(AifmServiceError::new(AifmErrorCodeV1::NotFound));
+        };
+        if let Some(owner) = required_owner
+            && record.owner_principal_id != owner
+        {
+            return Err(AifmServiceError::new(AifmErrorCodeV1::Forbidden));
+        }
+        if !data_workspace_allowed(
+            record.data_workspace_id,
+            record.data_workspace_slug.as_deref(),
+        ) {
+            return Err(AifmServiceError::new(AifmErrorCodeV1::Forbidden));
+        }
+        if let Some(dws_id) = record.data_workspace_id
+            && (self.store.is_data_workspace_revoked(tenant_id, dws_id)?
+                || kill_switch
+                    .is_data_workspace_revoked(&tenant_str, dws_id)
+                    .is_some())
+        {
+            return Err(AifmServiceError::new(AifmErrorCodeV1::Forbidden));
+        }
+        if kill_switch.is_egress_revoked(
+            &tenant_str,
+            &workspace_id.to_string(),
+            &record.workload_name,
+            None,
+        ) || workspace_ui_revoked(
+            kill_switch,
+            &tenant_str,
+            &record.owner_principal_id,
+            workspace_id,
+        ) {
+            return Err(AifmServiceError::new(AifmErrorCodeV1::Forbidden));
+        }
+        let now = self.clock.now_unix();
+        if record.state == PersistentWorkspaceStateV1::Running
+            && record.kill_reason.is_none()
+            && now < record.expires_at
+        {
+            return Ok(record);
+        }
+        if !record.can_start_at(now) {
+            return Err(AifmServiceError::new(AifmErrorCodeV1::Conflict));
+        }
+        let backend = self.require_persistent_workspace_backend()?;
+        let _ = self
+            .store
+            .record_persistent_workspace_start_intent_with_storage_budget(
+                self.installation_id,
+                tenant_id,
+                workspace_id,
+                actor_id,
+                self.max_total_workspace_storage_gib(),
+                now,
+            )?;
+        let destroy_launched = || {
+            if let Err(rollback_err) =
+                backend.kill_workspace(&record, start.volume_removal_requested())
+            {
+                crate::observability::gateway_warn_with(
+                    &format!(
+                        "human persistent workspace start rollback failed for workspace_id={} err={}",
+                        workspace_id, rollback_err
+                    ),
+                    Some(&tenant_str),
+                    record.data_workspace_id,
+                );
+            }
+        };
+        let endpoint = backend
+            .start_workspace(&record, &proxy_hmac_key)
+            .inspect_err(|_| destroy_launched())
+            .map_err(|_| AifmServiceError::new(AifmErrorCodeV1::ServiceUnavailable))?;
+        match self.store.mark_persistent_workspace_running(
+            self.installation_id,
+            tenant_id,
+            workspace_id,
+            &endpoint,
+            actor_id,
+            || self.clock.now_unix(),
+        ) {
+            Ok(updated) => Ok(updated),
+            Err(err) => {
+                destroy_launched();
+                Err(AifmServiceError::from(err))
+            }
+        }
+    }
+
+    /// Audited trigger recording an explicit AIFM skills synchronization request for a workspace (`UX-27`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn sync_persistent_workspace_skills_for_human(
+        &self,
+        tenant_id: Uuid,
+        workspace_id: Uuid,
+        actor_id: &str,
+        required_owner: Option<&str>,
+        kill_switch: &KillSwitchCoordinator,
+        data_workspace_allowed: &(dyn Fn(Option<Uuid>, Option<&str>) -> bool + Sync),
+    ) -> std::result::Result<PersistentWorkspaceSkillsSyncResponseV1, AifmServiceError> {
+        if !self.is_allowed_tenant(tenant_id) {
+            return Err(AifmServiceError::new(AifmErrorCodeV1::Forbidden));
+        }
+        let tenant_str = tenant_id.to_string();
+        if self.store.is_tenant_revoked(tenant_id)?
+            || kill_switch.is_tenant_revoked(&tenant_str).is_some()
+        {
+            return Err(AifmServiceError::new(AifmErrorCodeV1::Forbidden));
+        }
+        let Some(record) =
+            self.store
+                .get_persistent_workspace(self.installation_id, tenant_id, workspace_id)?
+        else {
+            return Err(AifmServiceError::new(AifmErrorCodeV1::NotFound));
+        };
+        if let Some(owner) = required_owner
+            && record.owner_principal_id != owner
+        {
+            return Err(AifmServiceError::new(AifmErrorCodeV1::Forbidden));
+        }
+        if !data_workspace_allowed(
+            record.data_workspace_id,
+            record.data_workspace_slug.as_deref(),
+        ) {
+            return Err(AifmServiceError::new(AifmErrorCodeV1::Forbidden));
+        }
+        if record.state == PersistentWorkspaceStateV1::Killed || record.kill_reason.is_some() {
+            return Err(AifmServiceError::new(AifmErrorCodeV1::Conflict));
+        }
+        let (aifm_skills_url, _) = derive_aifm_internal_urls(&record.c14_relay_config.relay_url);
+        let now = self.clock.now_unix();
+        let (audit_seq, audit_hash) = self.store.record_persistent_workspace_skills_sync(
+            self.installation_id,
+            tenant_id,
+            workspace_id,
+            actor_id,
+            &aifm_skills_url,
+            now,
+        )?;
+        let status = if record.state == PersistentWorkspaceStateV1::Running {
+            "scheduled_for_running_workspace"
+        } else {
+            "queued_for_next_start"
+        }
+        .to_owned();
+        let synced_at = chrono::DateTime::<chrono::Utc>::from_timestamp(now, 0)
+            .unwrap_or_else(chrono::Utc::now)
+            .to_rfc3339();
+        Ok(PersistentWorkspaceSkillsSyncResponseV1 {
+            schema_version: PERSISTENT_WORKSPACE_SCHEMA_V1.to_owned(),
+            workspace_id,
+            status,
+            aifm_skills_url,
+            synced_at,
+            audit_seq,
+            audit_hash,
         })
     }
 

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
   Clock,
@@ -54,7 +54,7 @@ function statusLabel(status: EphemeralSandboxDisplayStatusV1, locale: "fr" | "en
     PROVISIONING: { fr: "Préparation", en: "Provisioning" },
     RUNNING: { fr: "En cours", en: "Running" },
     AWAITING_APPROVAL: { fr: "Attente approbation", en: "Awaiting approval" },
-    RESUMING: { fr: "Reprise Pod 2", en: "Resuming Pod 2" },
+    RESUMING: { fr: "Reprise isolée", en: "Isolated resume" },
     DESTROYING: { fr: "Destruction", en: "Destroying" },
     DESTROYED: { fr: "Détruite", en: "Destroyed" },
   };
@@ -66,7 +66,7 @@ function stageShortLabel(stage: EphemeralSandboxDisplayStatusV1, locale: "fr" | 
     PROVISIONING: { fr: "Prép.", en: "Prov." },
     RUNNING: { fr: "Actif", en: "Run" },
     AWAITING_APPROVAL: { fr: "Valid.", en: "Appr." },
-    RESUMING: { fr: "Pod 2", en: "Pod 2" },
+    RESUMING: { fr: "Reprise", en: "Resume" },
     DESTROYING: { fr: "Arrêt", en: "Stop" },
     DESTROYED: { fr: "Détruit", en: "Done" },
   };
@@ -81,6 +81,38 @@ function formatRemainingTtl(expiresAtSec: number, locale: "fr" | "en"): string {
   const hours = Math.floor(mins / 60);
   const rem = mins % 60;
   return rem > 0 ? `${hours} h ${rem} min` : `${hours} h`;
+}
+
+function readEphemeralUrlState(): { filter: EphemeralFilter; ws: string; inspectId: string | null } {
+  if (typeof window === "undefined" || window.location.protocol === "about:") {
+    return { filter: "all", ws: "all", inspectId: null };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const rawFilter = params.get("eph_filter");
+  const filter: EphemeralFilter =
+    rawFilter === "active" || rawFilter === "awaiting" || rawFilter === "destroyed" ? rawFilter : "all";
+  return {
+    filter,
+    ws: params.get("eph_ws") || "all",
+    inspectId: params.get("eph_inspect") || null,
+  };
+}
+
+function writeEphemeralUrlState(filter: EphemeralFilter, ws: string, inspectId: string | null): void {
+  if (typeof window === "undefined" || window.location.protocol === "about:") return;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (filter !== "all") params.set("eph_filter", filter);
+    else params.delete("eph_filter");
+    if (ws !== "all") params.set("eph_ws", ws);
+    else params.delete("eph_ws");
+    if (inspectId) params.set("eph_inspect", inspectId);
+    else params.delete("eph_inspect");
+    const qs = params.toString();
+    window.history.replaceState(window.history.state, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
+  } catch {
+    // Ignore in opaque-origin test harnesses
+  }
 }
 
 export function EphemeralSandboxesPanel({
@@ -106,13 +138,27 @@ export function EphemeralSandboxesPanel({
   onKillDataWorkspace?: (workspace: DataWorkspaceOption) => void;
   onNavigateApprovals?: () => void;
 }) {
-  const [filter, setFilter] = useState<EphemeralFilter>("all");
-  const [workspaceFilter, setWorkspaceFilter] = useState<string>("all");
+  const initialUrl = useMemo(readEphemeralUrlState, []);
+  const pendingInspectRef = useRef<string | null>(initialUrl.inspectId);
+  const [filter, setFilter] = useState<EphemeralFilter>(initialUrl.filter);
+  const [workspaceFilter, setWorkspaceFilter] = useState<string>(initialUrl.ws);
   const [inspectTarget, setInspectTarget] = useState<EphemeralSandboxViewV1 | null>(null);
   const [killTarget, setKillTarget] = useState<EphemeralSandboxViewV1 | null>(null);
   const [killReason, setKillReason] = useState("");
 
-  const items = data?.items ?? [];
+  const items = useMemo(() => data?.items ?? [], [data]);
+
+  useEffect(() => {
+    if (pendingInspectRef.current && items.length > 0) {
+      const found = items.find((i) => i.operation_id === pendingInspectRef.current) ?? null;
+      pendingInspectRef.current = null;
+      if (found) setInspectTarget(found);
+    }
+  }, [items]);
+
+  useEffect(() => {
+    writeEphemeralUrlState(filter, workspaceFilter, inspectTarget?.operation_id ?? null);
+  }, [filter, workspaceFilter, inspectTarget]);
   const workspaceOptions = useMemo(() => collectDataWorkspaceOptions(items, locale), [items, locale]);
   const selectedWorkspaceOption = useMemo(
     () => workspaceOptions.find((opt) => opt.id === workspaceFilter) ?? null,
@@ -140,7 +186,7 @@ export function EphemeralSandboxesPanel({
   if (readFailed) {
     return (
       <div role="alert" data-testid="ephemeral-sandboxes-error"
-        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)]/60 px-4 py-3 text-xs text-[var(--rose-ink)]"
+        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-4 py-3 text-xs text-[var(--rose-ink)]"
       >
         <span>{locale === "fr" ? "Impossible de lire les sandboxes éphémères." : "Could not load ephemeral sandboxes."}</span>
         <Button size="sm" variant="secondary" onClick={onRefresh}>
@@ -196,33 +242,33 @@ export function EphemeralSandboxesPanel({
           className="grid grid-cols-2 lg:grid-cols-4 gap-3"
           data-testid="ephemeral-sandboxes-kpis"
         >
-          <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)]/70 p-3">
-            <p className="text-[11px] font-medium text-[var(--ink-secondary)]">
+          <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3">
+            <p className="text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
               {locale === "fr" ? "Sandboxes actives" : "Active sandboxes"}
             </p>
-            <p className="mt-1 text-xl font-semibold text-[var(--ink)] tabular-nums" data-testid="ephemeral-kpi-active">
+            <p className="mt-1 text-xl font-semibold text-[var(--ovpt-text-primary)] tabular-nums" data-testid="ephemeral-kpi-active">
               {activeCount}
             </p>
           </div>
-          <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)]/70 p-3">
-            <p className="text-[11px] font-medium text-[var(--ink-secondary)]">
+          <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3">
+            <p className="text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
               {locale === "fr" ? "En attente de validation" : "Awaiting approval"}
             </p>
             <p
               className={cn(
                 "mt-1 text-xl font-semibold tabular-nums",
-                awaitingCount > 0 ? "text-[var(--amber-ink)]" : "text-[var(--ink)]",
+                awaitingCount > 0 ? "text-[var(--amber-ink)]" : "text-[var(--ovpt-text-primary)]",
               )}
               data-testid="ephemeral-kpi-awaiting"
             >
               {awaitingCount}
             </p>
           </div>
-          <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)]/70 p-3">
-            <p className="text-[11px] font-medium text-[var(--ink-secondary)]">
+          <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3">
+            <p className="text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
               {locale === "fr" ? "Détruites vérifiées" : "Verified destroyed"}
             </p>
-            <p className="mt-1 text-xl font-semibold text-[var(--ink)] tabular-nums" data-testid="ephemeral-kpi-destroyed">
+            <p className="mt-1 text-xl font-semibold text-[var(--ovpt-text-primary)] tabular-nums" data-testid="ephemeral-kpi-destroyed">
               {destroyedCount}
             </p>
           </div>
@@ -230,8 +276,8 @@ export function EphemeralSandboxesPanel({
             className={cn(
               "rounded-xl border p-3",
               residualTotal === 0
-                ? "border-[var(--emerald-border)] bg-[var(--emerald-bg)]/50"
-                : "border-[var(--indigo-border)] bg-[var(--indigo-bg)]/40",
+                ? "border-[var(--emerald-border)] bg-[var(--emerald-bg)]"
+                : "border-[var(--indigo-border)] bg-[var(--indigo-bg)]",
             )}
           >
             <p className="text-[11px] font-medium text-[var(--ink-secondary)]">
@@ -271,8 +317,8 @@ export function EphemeralSandboxesPanel({
               className={cn(
                 "rounded-full border px-3 py-1 text-xs font-medium transition-colors cursor-pointer",
                 filter === tab.id
-                  ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-ink)]"
-                  : "border-[var(--border)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:text-[var(--ink)]",
+                  ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-ink)]"
+                  : "border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]",
               )}
             >
               {tab[locale]}
@@ -283,12 +329,12 @@ export function EphemeralSandboxesPanel({
         {/* Business Workspace filter & scoped Kill-Switch (Enterprise / Mode 2 only; hidden in local mode) */}
         {workspaceOptions.length > 0 ? (
           <div
-            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--bg)]/60 px-3 py-2"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3 py-2"
             data-testid="ephemeral-workspace-filter-bar"
           >
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] font-medium text-[var(--ink-secondary)]">
-                {locale === "fr" ? "Workspace :" : "Workspace:"}
+              <span className="text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
+                {locale === "fr" ? "Espace :" : "Workspace:"}
               </span>
               <button
                 type="button"
@@ -344,7 +390,7 @@ export function EphemeralSandboxesPanel({
         {filtered.length === 0 ? (
           <div
             data-testid="ephemeral-sandboxes-empty"
-            className="rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg)]/40 px-4 py-6 text-center text-xs text-[var(--ink-secondary)]"
+            className="rounded-xl border border-dashed border-[var(--ovpt-border-strong)] bg-[var(--ovpt-surface-elevated)] px-4 py-6 text-center text-xs text-[var(--ovpt-text-secondary)]"
           >
             {items.length === 0
               ? locale === "fr"
@@ -379,7 +425,7 @@ export function EphemeralSandboxesPanel({
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="text-sm font-semibold text-[var(--ink)] truncate">
+                        <h3 className="text-sm font-semibold text-[var(--ovpt-text-primary)] truncate" title={title}>
                           {title}
                         </h3>
                         <Badge tone={statusTone(sb.display_status)} dot={!isDestroyed}>
@@ -416,7 +462,7 @@ export function EphemeralSandboxesPanel({
                       </span>
                     </div>
                     <div
-                      className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg)] border border-[var(--border)]/60"
+                      className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--ovpt-surface-elevated)] border border-[var(--ovpt-border)]"
                       role="progressbar"
                       aria-valuenow={Math.max(1, stageIdx + 1)}
                       aria-valuemin={0}
@@ -470,14 +516,14 @@ export function EphemeralSandboxesPanel({
                                     : current
                                       ? "border-[var(--indigo-border)] bg-[var(--indigo-bg)] text-[var(--indigo-ink)] ring-1 ring-[var(--indigo-border)]"
                                       : reached
-                                        ? "border-[var(--border)] bg-[var(--bg)] text-[var(--ink)]"
-                                        : "border-transparent bg-[var(--bg)]/40 text-[var(--ink-muted)]",
+                                        ? "border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] text-[var(--ovpt-text-primary)]"
+                                        : "border-transparent bg-[var(--ovpt-surface-elevated)] text-[var(--ovpt-text-secondary)]",
                             )}
                             title={statusLabel(stage, locale)}
                           >
                             {current && !isDestroyed && (
                               <span
-                                className="h-1.5 w-1.5 shrink-0 rounded-full bg-current animate-pulse"
+                                className="h-1.5 w-1.5 shrink-0 rounded-full bg-current ag-pulse motion-reduce:animate-none"
                                 aria-hidden="true"
                               />
                             )}
@@ -490,34 +536,34 @@ export function EphemeralSandboxesPanel({
 
                   {/* Declared isolation settings */}
                   <div className="flex flex-wrap gap-1.5" data-testid="ephemeral-isolation-badges">
-                    <span className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]">
+                    <span className="inline-flex items-center gap-1 rounded-lg border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
                       <ShieldOff className="h-3 w-3 shrink-0" aria-hidden="true" />
                       {sb.isolation.egress_blocked
                         ? locale === "fr"
-                          ? "Egress bloqué par défaut"
+                          ? "Sorties réseau bloquées"
                           : "Default-deny egress"
                         : locale === "fr"
                           ? "Politique réseau non confirmée"
                           : "Network policy unconfirmed"}
                     </span>
-                    <span className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]">
+                    <span className="inline-flex items-center gap-1 rounded-lg border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
                       <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
                       {sb.isolation.zero_secret_c14_relay
                         ? locale === "fr" ? "Zéro secret (relais IA)" : "Zero-secret (AI relay)"
                         : locale === "fr" ? "Relais non confirmé" : "Relay unconfirmed"}
                     </span>
-                    <span className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]">
+                    <span className="inline-flex items-center gap-1 rounded-lg border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
                       <ShieldCheck className="h-3 w-3 shrink-0" aria-hidden="true" />
                       {sb.isolation.non_root_readonly_rootfs
-                        ? locale === "fr" ? "Non-root · Rootfs lecture seule" : "Non-root · Read-only rootfs"
+                        ? locale === "fr" ? "Non-root · Système lecture seule" : "Non-root · Read-only system"
                         : locale === "fr" ? "Restrictions système non confirmées" : "System restrictions unconfirmed"}
                     </span>
-                    <span className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]">
+                    <span className="inline-flex items-center gap-1 rounded-lg border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
                       <Cpu className="h-3 w-3 shrink-0" aria-hidden="true" />
                       {sb.isolation.runtime_class
-                        ? `Runtime ${sb.isolation.runtime_class}`
+                        ? `${locale === "fr" ? "Moteur" : "Runtime"} ${sb.isolation.runtime_class}`
                         : locale === "fr"
-                          ? "Runtime non renseigné"
+                          ? "Moteur non renseigné"
                           : "Runtime unspecified"}
                     </span>
                     {isDestroyed ? (
@@ -527,21 +573,21 @@ export function EphemeralSandboxesPanel({
                       >
                         <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
                         {locale === "fr"
-                          ? `Destruction vérifiée · ${sb.residual_pods} pod résiduel`
-                          : `Destruction verified · ${sb.residual_pods} residual pod`}
+                          ? `Destruction vérifiée · ${sb.residual_pods} ${sb.residual_pods > 1 ? "pods résiduels" : "pod résiduel"}`
+                          : `Destruction verified · ${sb.residual_pods} ${sb.residual_pods === 1 ? "residual pod" : "residual pods"}`}
                       </span>
                     ) : (
-                      <span className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]">
+                      <span className="inline-flex items-center gap-1 rounded-lg border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
                         <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
                         {locale === "fr"
-                          ? `TTL restant : ${formatRemainingTtl(sb.expires_at, locale)}`
-                          : `TTL left: ${formatRemainingTtl(sb.expires_at, locale)}`}
+                          ? `Expiration : ${formatRemainingTtl(sb.expires_at, locale)}`
+                          : `Expires in: ${formatRemainingTtl(sb.expires_at, locale)}`}
                       </span>
                     )}
                   </div>
 
                   {/* Operator Actions */}
-                  <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-[var(--border)]/70">
+                  <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-[var(--ovpt-border)]">
                     <Button
                       size="sm"
                       variant="ghost"
@@ -683,35 +729,63 @@ export function EphemeralSandboxesPanel({
         techEntries={
           inspectTarget
             ? [
-                { label: "Operation ID", value: inspectTarget.operation_id },
-                { label: "Mission ID", value: inspectTarget.mission_id },
+                {
+                  label: locale === "fr" ? "Identifiant d'opération" : "Operation ID",
+                  value: inspectTarget.operation_id,
+                },
+                {
+                  label: locale === "fr" ? "Identifiant de mission" : "Mission ID",
+                  value: inspectTarget.mission_id,
+                },
                 ...(inspectTarget.data_workspace_id
                   ? [
                       {
-                        label: "Data Workspace ID",
+                        label: locale === "fr" ? "Identifiant d'espace de données" : "Data Workspace ID",
                         value: inspectTarget.data_workspace_slug
                           ? `${inspectTarget.data_workspace_slug} (${inspectTarget.data_workspace_id})`
                           : inspectTarget.data_workspace_id,
                       },
                     ]
                   : []),
-                { label: "Raw State", value: inspectTarget.raw_state },
-                { label: "Cluster / Namespace", value: `${inspectTarget.isolation.cluster_id} / ${inspectTarget.isolation.namespace}` },
-                { label: "RuntimeClass", value: inspectTarget.isolation.runtime_class ?? (locale === "fr" ? "Non renseignée" : "Unspecified") },
-                { label: "Cleanup Confirmed", value: String(inspectTarget.cleanup_confirmed) },
-                { label: "Resources Absent", value: String(inspectTarget.resources_absent) },
-                ...(inspectTarget.pod_uid ? [{ label: "Pod UID", value: inspectTarget.pod_uid }] : []),
+                {
+                  label: locale === "fr" ? "État brut" : "Raw State",
+                  value: inspectTarget.raw_state,
+                },
+                {
+                  label: locale === "fr" ? "Cluster / Espace de noms" : "Cluster / Namespace",
+                  value: `${inspectTarget.isolation.cluster_id} / ${inspectTarget.isolation.namespace}`,
+                },
+                {
+                  label: locale === "fr" ? "Classe d'exécution" : "RuntimeClass",
+                  value: inspectTarget.isolation.runtime_class ?? (locale === "fr" ? "Non renseignée" : "Unspecified"),
+                },
+                {
+                  label: locale === "fr" ? "Nettoyage confirmé" : "Cleanup Confirmed",
+                  value: locale === "fr" ? (inspectTarget.cleanup_confirmed ? "oui" : "non") : String(inspectTarget.cleanup_confirmed),
+                },
+                {
+                  label: locale === "fr" ? "Ressources absentes" : "Resources Absent",
+                  value: locale === "fr" ? (inspectTarget.resources_absent ? "oui" : "non") : String(inspectTarget.resources_absent),
+                },
+                ...(inspectTarget.pod_uid
+                  ? [{ label: locale === "fr" ? "Identifiant de pod (UID)" : "Pod UID", value: inspectTarget.pod_uid }]
+                  : []),
                 ...(inspectTarget.previous_pod_uid
-                  ? [{ label: "Previous Pod UID (Pod 1)", value: inspectTarget.previous_pod_uid }]
+                  ? [
+                      {
+                        label: locale === "fr" ? "Identifiant du pod précédent" : "Previous Pod UID",
+                        value: inspectTarget.previous_pod_uid,
+                      },
+                    ]
                   : []),
                 ...(inspectTarget.approval_checkpoint
                   ? [
                       {
-                        label: "Checkpoint SHA-256",
+                        label: locale === "fr" ? "Empreinte de point de contrôle (SHA-256)" : "Checkpoint SHA-256",
                         value: inspectTarget.approval_checkpoint.checkpoint_sha256,
                       },
                       {
-                        label: "Approval Digest",
+                        label: locale === "fr" ? "Empreinte d'approbation" : "Approval Digest",
                         value: inspectTarget.approval_checkpoint.approval_digest,
                       },
                     ]

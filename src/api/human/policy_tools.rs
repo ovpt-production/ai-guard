@@ -451,6 +451,7 @@ async fn preflight_human_context(
     state: &GatewayState,
     proof: &VerifiedHuman,
     headers: &HeaderMap,
+    require_administration: bool,
 ) -> ApiResult<Redactor> {
     let preflight_selected = headers.clone();
     let preflight_headers = headers.clone();
@@ -459,7 +460,15 @@ async fn preflight_human_context(
         proof,
         Some(&preflight_selected),
         move |state, proof| {
-            let (_, tenant, _) = selected_context(&state, &proof, &preflight_headers)?;
+            let (_, tenant, scope) = selected_context(&state, &proof, &preflight_headers)?;
+            if require_administration && scope.mode() != ContextModeV1::Administration {
+                return Err(failure(
+                    StatusCode::FORBIDDEN,
+                    "permission_denied",
+                    "An Administration context is required to simulate or explain policies.",
+                    "review_permissions",
+                ));
+            }
             let redactor = match tenant.store.sqlite() {
                 Ok(store) => store.redactor_union(&proof.redactor),
                 Err(_) => state.redactor.union(&proof.redactor),
@@ -2191,8 +2200,8 @@ pub(super) async fn simulate(
     let proof = VerifiedHuman::from_request_parts(&mut parts, &state).await?;
     let headers = parts.headers.clone();
 
-    // Pre-body authorization check: missing/revoked context fails closed before polling body.
-    let preflight_redactor = preflight_human_context(&state, &proof, &headers).await?;
+    // UX-25: Pre-body authorization check — Administration context strictly required before polling body.
+    let preflight_redactor = preflight_human_context(&state, &proof, &headers, true).await?;
     if parts.uri.query().is_some() {
         return Err(invalid_policy_tool_request());
     }
@@ -2241,6 +2250,14 @@ pub(super) async fn simulate(
     let selected = headers.clone();
     run_human(&state, &proof, Some(&selected), move |state, proof| {
         let (context, tenant, scope) = selected_context(&state, &proof, &headers)?;
+        if scope.mode() != ContextModeV1::Administration {
+            return Err(failure(
+                StatusCode::FORBIDDEN,
+                "permission_denied",
+                "An Administration context is required to simulate policies.",
+                "review_permissions",
+            ));
+        }
         let owned = state
             .owned_human
             .as_ref()
@@ -2778,8 +2795,8 @@ pub(super) async fn explain(
     let proof = VerifiedHuman::from_request_parts(&mut parts, &state).await?;
     let headers = parts.headers.clone();
 
-    // Pre-body authorization check before polling the body or rejecting malformed queries.
-    let preflight_redactor = preflight_human_context(&state, &proof, &headers).await?;
+    // UX-25: Pre-body authorization check — Administration context strictly required before polling body.
+    let preflight_redactor = preflight_human_context(&state, &proof, &headers, true).await?;
     if parts.uri.query().is_some() {
         return Err(invalid_policy_tool_request());
     }
@@ -2846,6 +2863,14 @@ pub(super) async fn explain(
     let (context_id, context_version, store_ctx, store_redactor) =
         run_human(&state, &proof, Some(&selected), move |state, proof| {
             let (context, tenant, scope) = selected_context(&state, &proof, &headers_for_read)?;
+            if scope.mode() != ContextModeV1::Administration {
+                return Err(failure(
+                    StatusCode::FORBIDDEN,
+                    "permission_denied",
+                    "An Administration context is required to explain policies.",
+                    "review_permissions",
+                ));
+            }
             let owned = state
                 .owned_human
                 .as_ref()

@@ -1,4 +1,5 @@
-import { memo } from "react";
+import { memo, useState } from "react";
+import { ChevronDown } from "lucide-react";
 import {
   Bar,
   CartesianGrid,
@@ -11,6 +12,7 @@ import {
   YAxis,
 } from "recharts";
 import { useI18n } from "../../i18n/index.tsx";
+import { cn } from "../../ui/cn.ts";
 
 export interface ActivityLatencyPoint {
   label: string;
@@ -32,6 +34,7 @@ export const ActivityLatencyChart = memo(function ActivityLatencyChart({
   showLatency: boolean;
 }) {
   const { t, locale } = useI18n();
+  const [showBuckets, setShowBuckets] = useState(false);
   const numTag = locale === "fr" ? "fr-FR" : "en-US";
   const hasLatency = showLatency && points.some((p) => p.p50Ms != null || p.p95Ms != null);
   const hasIndeterminate = points.some((p) => p.indeterminate);
@@ -39,14 +42,19 @@ export const ActivityLatencyChart = memo(function ActivityLatencyChart({
 
   return (
     <div className="space-y-3">
-      <div className="h-56 w-full" role="img" aria-label={showLatency ? t("activityLatencyTitle") : t("activityOnlyTitle")}>
+      <div
+        className="h-56 w-full text-[var(--ovpt-text-primary)]"
+        role="img"
+        aria-label={showLatency ? t("activityLatencyTitle") : t("activityOnlyTitle")}
+      >
         <ResponsiveContainer width="100%" height="100%">
           <ComposedChart data={points} margin={{ top: 8, right: hasLatency ? 8 : 4, left: -16, bottom: 0 }}>
-            <CartesianGrid strokeDasharray="3 3" vertical={false} />
+            <CartesianGrid stroke="var(--ovpt-border)" strokeDasharray="3 3" vertical={false} />
             <XAxis
               dataKey="label"
               tickLine={false}
               axisLine={false}
+              tick={{ fill: "var(--ovpt-text-secondary)", fontSize: 11 }}
               minTickGap={20}
             />
             <YAxis
@@ -54,6 +62,7 @@ export const ActivityLatencyChart = memo(function ActivityLatencyChart({
               allowDecimals={false}
               tickLine={false}
               axisLine={false}
+              tick={{ fill: "var(--ovpt-text-secondary)", fontSize: 11 }}
             />
             {hasLatency ? (
               <YAxis
@@ -61,6 +70,7 @@ export const ActivityLatencyChart = memo(function ActivityLatencyChart({
                 orientation="right"
                 tickLine={false}
                 axisLine={false}
+                tick={{ fill: "var(--ovpt-text-secondary)", fontSize: 11 }}
                 unit=" ms"
                 width={48}
               />
@@ -71,8 +81,8 @@ export const ActivityLatencyChart = memo(function ActivityLatencyChart({
                 const row = payload[0]?.payload as ActivityLatencyPoint | undefined;
                 if (!row) return null;
                 return (
-                  <div className="rounded-xl border border-[var(--border-strong)] bg-[var(--surface-raised)] p-3 text-xs shadow-[var(--shadow-md)] space-y-1.5 min-w-[180px]">
-                    <p className="font-semibold text-[var(--ink)]">{row.rangeLabel}</p>
+                  <div className="rounded-xl border border-[var(--ovpt-border-strong)] bg-[var(--ovpt-popover)] text-[var(--ovpt-text-primary)] p-3 text-xs shadow-[var(--shadow-md)] space-y-1.5 min-w-[180px]">
+                    <p className="font-semibold text-[var(--ovpt-text-primary)]">{row.rangeLabel}</p>
                     {row.indeterminate ? (
                       <p className="text-[var(--amber-ink)]">{t("indeterminateCoverage")}</p>
                     ) : (
@@ -152,7 +162,7 @@ export const ActivityLatencyChart = memo(function ActivityLatencyChart({
                   dataKey="p50Ms"
                   stroke="var(--indigo-solid)"
                   strokeWidth={2}
-                  dot={{ r: 2 }}
+                  dot={{ r: 2, fill: "var(--indigo-solid)" }}
                   connectNulls={false}
                   isAnimationActive={false}
                 />
@@ -160,10 +170,10 @@ export const ActivityLatencyChart = memo(function ActivityLatencyChart({
                   yAxisId="ms"
                   type="monotone"
                   dataKey="p95Ms"
-                  stroke="var(--ink)"
+                  stroke="var(--ovpt-text-primary)"
                   strokeWidth={2}
                   strokeDasharray="4 3"
-                  dot={{ r: 2 }}
+                  dot={{ r: 2, fill: "var(--ovpt-text-primary)" }}
                   connectNulls={false}
                   isAnimationActive={false}
                 />
@@ -173,7 +183,7 @@ export const ActivityLatencyChart = memo(function ActivityLatencyChart({
         </ResponsiveContainer>
       </div>
 
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-[var(--ink-muted)]">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-[var(--ovpt-text-secondary)]">
         <span className="inline-flex items-center gap-1.5">
           <span className="h-2.5 w-2.5 rounded-sm bg-[var(--emerald-solid)]" aria-hidden="true" />
           {t("allow")}
@@ -193,7 +203,7 @@ export const ActivityLatencyChart = memo(function ActivityLatencyChart({
               p50 (ms)
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <span className="h-0.5 w-3.5 border-t-2 border-dashed border-[var(--ink)]" aria-hidden="true" />
+              <span className="h-0.5 w-3.5 border-t-2 border-dashed border-[var(--ovpt-text-primary)]" aria-hidden="true" />
               p95 (ms)
             </span>
           </>
@@ -210,11 +220,28 @@ export const ActivityLatencyChart = memo(function ActivityLatencyChart({
       </div>
 
       {!showLatency && (
-        <details className="text-sm">
-          <summary>{locale === "fr" ? "Consulter les tranches" : "Show time buckets"}</summary>
-          <div className="ag-table-wrap">
+        <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowBuckets((v) => !v)}
+            aria-expanded={showBuckets}
+            className="flex w-full min-h-10 items-center justify-between gap-2 px-4 py-2.5 text-left text-xs font-semibold text-[var(--ovpt-text-primary)] bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-accent-subtle-ink)] transition-colors cursor-pointer"
+          >
+            <span>{locale === "fr" ? "Consulter les tranches horaires" : "Show time buckets"}</span>
+            <ChevronDown
+              className={cn("h-4 w-4 shrink-0 text-[var(--ovpt-text-secondary)] transition-transform", showBuckets && "rotate-180")}
+              aria-hidden="true"
+            />
+          </button>
+          <div
+            hidden={!showBuckets}
+            className={cn("ag-table-wrap border-t border-[var(--ovpt-border)]", !showBuckets && "hidden")}
+            role="region"
+            tabIndex={0}
+            aria-label={t("activityOnlyTitle")}
+          >
             <table className="ag-table">
-              <caption>{t("activityOnlyTitle")}</caption>
+              <caption className="sr-only">{t("activityOnlyTitle")}</caption>
               <thead>
                 <tr>
                   <th scope="col">UTC</th>
@@ -227,15 +254,17 @@ export const ActivityLatencyChart = memo(function ActivityLatencyChart({
               <tbody>
                 {points.map((point, index) => (
                   <tr key={index}>
-                    <th scope="row">{point.rangeLabel}</th>
+                    <th scope="row" className="px-4 py-2.5 text-xs font-medium text-[var(--ovpt-text-primary)]">
+                      {point.rangeLabel}
+                    </th>
                     {point.indeterminate ? (
                       <td colSpan={4}>{t("indeterminateCoverage")}</td>
                     ) : (
                       <>
-                        <td>{point.allow.toLocaleString(numTag)}</td>
-                        <td>{point.review.toLocaleString(numTag)}</td>
-                        <td>{point.deny.toLocaleString(numTag)}</td>
-                        <td>{(point.unspecified ?? 0).toLocaleString(numTag)}</td>
+                        <td className="tabular-nums">{point.allow.toLocaleString(numTag)}</td>
+                        <td className="tabular-nums">{point.review.toLocaleString(numTag)}</td>
+                        <td className="tabular-nums">{point.deny.toLocaleString(numTag)}</td>
+                        <td className="tabular-nums">{(point.unspecified ?? 0).toLocaleString(numTag)}</td>
                       </>
                     )}
                   </tr>
@@ -243,7 +272,7 @@ export const ActivityLatencyChart = memo(function ActivityLatencyChart({
               </tbody>
             </table>
           </div>
-        </details>
+        </div>
       )}
     </div>
   );

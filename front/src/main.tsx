@@ -1,3 +1,6 @@
+import "./styles/ovpt-v2/tokens.css";
+import "./styles/ovpt-v2/components.css";
+import "./styles/ovpt-v2/auth-gate.css";
 import "./styles/app.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";

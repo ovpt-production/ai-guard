@@ -848,7 +848,8 @@ fn prepare_launch(root: &std::path::Path) -> anyhow::Result<(String, String)> {
     provider["mapping"]["default_capabilities"] = json!([]);
     provider["mapping"]["rules"] = json!([
         {"claim_path":["roles"],"equals":"reader","capabilities":["read_metadata"]},
-        {"claim_path":["roles"],"equals":"launcher","capabilities":["read_metadata","launch_session"]}
+        {"claim_path":["roles"],"equals":"launcher","capabilities":["read_metadata","launch_session"]},
+        {"claim_path":["roles"],"equals":"auditor","capabilities":["read_metadata","read_tenant_metadata"]}
     ]);
     let issuer = provider["provider"]["issuer"].as_str().unwrap().to_owned();
     let client = provider["provider"]["cli_client_id"]
@@ -863,7 +864,8 @@ fn prepare_launch(root: &std::path::Path) -> anyhow::Result<(String, String)> {
             {"tenant_id":"tenant-a","organization_id":"org-a","identities":[
                 identity("launcher", "Fixture Launcher", launch.clone()),
                 identity("second-launcher", "Fixture Second Launcher", launch.clone()),
-                identity("member", "Fixture Member", json!(["read_metadata"]))]},
+                identity("member", "Fixture Member", json!(["read_metadata"])),
+                identity("auditor", "Fixture Auditor", json!(["read_metadata", "read_tenant_metadata"]))]},
             {"tenant_id":"tenant-b","organization_id":"org-b","identities":[
                 identity("b-launcher", "Fixture B Launcher", launch)]}]});
     crate::setup::prepare_owned_gateway_fixture(root, manifest)?;
@@ -1529,7 +1531,13 @@ fn owned_oidc_allowlist_excludes_methods_and_reads_closed_by_contract() {
         );
         let administration =
             path.starts_with("/human/admin/") || path.starts_with("/human/owned/admin/");
-        if administration {
+        let documented_enterprise_write = matches!(
+            (method.as_str(), *path),
+            ("POST", "/human/admin/providers")
+                | ("PATCH", "/human/admin/providers/{provider_id}")
+                | ("PUT", "/human/admin/workspace-policy")
+        );
+        if administration && !documented_enterprise_write {
             assert_eq!(
                 method.as_str(),
                 "GET",
@@ -3704,13 +3712,48 @@ async fn admitted_oidc_bearer_serves_summary_and_session_stop_and_closes_on_logo
         .await?;
     fixture.provision_target(&["launcher"])?;
 
-    // 360° summary read works with an admitted OIDC proof.
-    let (status, summary) = call_with_context(
+    // UX-25: personal launcher context cannot inspect the tenant governance 360° summary,
+    // while an admitted OIDC Administration context (auditor) reads it cleanly.
+    let (launcher_summary_status, launcher_summary_err) = call_with_context(
         &fixture.public,
         "/api/v1/human/summary?window=24h",
         Some(&launcher),
         None,
         Some(&context),
+    )
+    .await?;
+    assert_eq!(
+        launcher_summary_status,
+        StatusCode::FORBIDDEN,
+        "{launcher_summary_err}"
+    );
+    assert_eq!(launcher_summary_err["error"]["code"], "permission_denied");
+
+    let auditor = fixture.bearer("auditor", &["auditor"], "parity-auditor");
+    admit_native_session(&fixture.public, &fixture.native, &auditor).await?;
+    let (id_status, auditor_identity) = call(
+        &fixture.public,
+        "/api/v1/human/identity",
+        Some(&auditor),
+        None,
+    )
+    .await?;
+    assert_eq!(id_status, StatusCode::OK, "{auditor_identity}");
+    let auditor_admin_context = auditor_identity["contexts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|ctx| ctx["mode"] == "administration")
+        .expect("auditor must have an administration context")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (status, summary) = call_with_context(
+        &fixture.public,
+        "/api/v1/human/summary?window=24h",
+        Some(&auditor),
+        None,
+        Some(&auditor_admin_context),
     )
     .await?;
     assert_eq!(status, StatusCode::OK, "{summary}");

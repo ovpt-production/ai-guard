@@ -158,9 +158,13 @@ test("AUD-P5-AIGUARD-015/016/021/026/028: structural guards for context keying, 
   );
 
   const sessionsSrc = readFileSync(join(FRONT_ROOT, "src", "views", "SessionsView.tsx"), "utf8");
+  const launchSrc = readFileSync(join(FRONT_ROOT, "src", "views", "WorkspaceLaunchView.tsx"), "utf8");
   assert.ok(
-    sessionsSrc.includes("issuePersistentWorkspaceUiTicket"),
-    "AUD-P5-AIGUARD-015: SessionsView must open workspace UI via authenticated ui-ticket exchange",
+    sessionsSrc.includes("/launch") &&
+      launchSrc.includes("issuePersistentWorkspaceUiTicket") &&
+      launchSrc.includes("_auth/launch") &&
+      launchSrc.includes("#ticket="),
+    "AUD-P5-AIGUARD-015 / UX-23: SessionsView must route via /workspaces/:id/launch and WorkspaceLaunchView must exchange ui-ticket via same-origin _auth/launch #ticket=",
   );
   assert.ok(
     sessionsSrc.includes("grid-cols-1") && sessionsSrc.includes("sm:grid-cols-5"),

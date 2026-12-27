@@ -117,13 +117,15 @@ impl Store {
         let current = identity::revalidate_scope_checked(tx, scope, &self.tenant_id)?;
         // A native Store16 serves its registries through its Store15 catalog.
         let version = super::fresh_tenant::inherited_format(tx)?;
-        let administration = current.mode() == ContextModeV1::Administration;
+        if current.mode() != ContextModeV1::Administration {
+            return Err(IdentityFailureV1::PermissionDenied.into());
+        }
         let has = |capability| current.has_capability(capability);
-        let metadata = has(HumanCapabilityV1::ReadMetadata)
-            || (administration && has(HumanCapabilityV1::ReadTenantMetadata));
-        let workers = administration && has(HumanCapabilityV1::ReadWorkerRegistry);
-        let brokers = administration && has(HumanCapabilityV1::ReadBrokerRegistry);
-        let members = administration && has(HumanCapabilityV1::ReadMemberships);
+        let metadata =
+            has(HumanCapabilityV1::ReadMetadata) || has(HumanCapabilityV1::ReadTenantMetadata);
+        let workers = has(HumanCapabilityV1::ReadWorkerRegistry);
+        let brokers = has(HumanCapabilityV1::ReadBrokerRegistry);
+        let members = has(HumanCapabilityV1::ReadMemberships);
         let now = chrono::Utc::now();
         let evaluated_at = crate::broker_registry::format_time(now);
         let from = window
@@ -863,6 +865,119 @@ mod tests {
             data.by_outcome["deny"], "1",
             "the in-window decision is in the older sequence"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn ux25_personal_context_is_refused_by_human_summary() -> anyhow::Result<()> {
+        use sha2::{Digest, Sha256};
+
+        let dir = tempfile::tempdir()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))?;
+        }
+        let store = Store::open_for_tenant(
+            &dir.path().join("summary-ux25.sqlite"),
+            "tenant-ux25",
+            Redactor::new(vec![]),
+            1000,
+        )?;
+        store.migrate_control_v3(&dir.path().join("before-v3"))?;
+        store.migrate_identity_v4(&dir.path().join("before-v4"))?;
+        store.migrate_human_access_v5(&dir.path().join("before-v5"))?;
+
+        let principal = PrincipalRefV1::HumanLocal {
+            installation_id: "00000000-0000-4000-8000-000000000011".into(),
+            account_id: "00000000-0000-4000-8000-000000000012".into(),
+        };
+        let operator = PrincipalRefV1::LegacyControl {
+            credential_id: "fixture-control-operator".into(),
+            role: LegacyControlRoleV1::Runner,
+        };
+        let account = HumanAccountV1 {
+            version: 1,
+            principal: principal.clone(),
+            display_name: "Michel".into(),
+            revision: 1,
+            active: true,
+        };
+        let membership = MembershipV1 {
+            version: 1,
+            membership_id: "00000000-0000-4000-8000-000000000013".into(),
+            principal: principal.clone(),
+            tenant_id: "tenant-ux25".into(),
+            organization_scope: "org-ux25".into(),
+            revision: 1,
+            active: true,
+            capabilities: [HumanCapabilityV1::ReadMetadata].into_iter().collect(),
+        };
+        let token = generate_local_credential()?;
+        let provision = LocalHumanProvisionV1 {
+            version: 1,
+            mutations: [
+                IdentityMutationV1 {
+                    version: 1,
+                    operation_id: "00000000-0000-4000-8000-000000000021".into(),
+                    actor: operator.clone(),
+                    change: IdentityChangeV1::Account {
+                        expected_revision: 0,
+                        account,
+                    },
+                },
+                IdentityMutationV1 {
+                    version: 1,
+                    operation_id: "00000000-0000-4000-8000-000000000022".into(),
+                    actor: operator.clone(),
+                    change: IdentityChangeV1::Credential {
+                        expected_revision: 0,
+                        binding: LocalCredentialV1 {
+                            version: 1,
+                            credential_id: "00000000-0000-4000-8000-000000000014".into(),
+                            principal: principal.clone(),
+                            sha256_digest: hex::encode(Sha256::digest(token.as_bytes())),
+                            revision: 1,
+                            active: true,
+                            expires_at: None,
+                        },
+                    },
+                },
+                IdentityMutationV1 {
+                    version: 1,
+                    operation_id: "00000000-0000-4000-8000-000000000023".into(),
+                    actor: operator,
+                    change: IdentityChangeV1::Membership {
+                        expected_revision: 0,
+                        membership: membership.clone(),
+                    },
+                },
+            ],
+        };
+        let receipts = store.provision_local_human(&provision)?;
+        let authorization_revision = receipts.last().unwrap().authorization_revision;
+
+        let scope = authorize_context(
+            &principal,
+            &membership,
+            ContextModeV1::Personal,
+            membership.revision,
+        )?
+        .at_authorization_revision(authorization_revision);
+        let frame = HumanSummaryFrameV1::new(&"a".repeat(64), &"b".repeat(64))?;
+        let err = store
+            .human_summary(
+                &scope,
+                &frame,
+                SummaryWindowV1::Day,
+                &QuotaPolicyV1::default(),
+                &Redactor::new(vec![]),
+            )
+            .expect_err("UX-25: personal context must be denied governance summary");
+        assert!(matches!(
+            err.downcast_ref::<IdentityFailureV1>(),
+            Some(IdentityFailureV1::PermissionDenied)
+        ));
         Ok(())
     }
 }

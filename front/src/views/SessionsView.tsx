@@ -142,6 +142,47 @@ function workerTone(state: HumanWorker["state"]): BadgeTone {
   return "indigo";
 }
 
+function formatSessionVcpu(cpuMillis: number, locale: "fr" | "en"): string {
+  const vcpu = cpuMillis / 1000;
+  return `${vcpu.toLocaleString(locale === "fr" ? "fr-FR" : "en-US", { maximumFractionDigits: 2 })} vCPU`;
+}
+
+function readSessionsUrlParams(): { ws: string; q: string } {
+  if (typeof window === "undefined" || window.location.protocol === "about:") {
+    return { ws: "all", q: "" };
+  }
+  const params = new URLSearchParams(window.location.search);
+  return {
+    ws: params.get("ws") || "all",
+    q: params.get("q") ?? "",
+  };
+}
+
+function writeSessionsUrlParams(ws: string, q: string): void {
+  if (typeof window === "undefined" || window.location.protocol === "about:") return;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (ws && ws !== "all") params.set("ws", ws);
+    else params.delete("ws");
+    if (q.trim()) params.set("q", q.trim());
+    else params.delete("q");
+    const qs = params.toString();
+    window.history.replaceState(window.history.state, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
+  } catch {
+    // Ignore in opaque-origin test harnesses
+  }
+}
+
+function navigateSpa(targetPath: string): void {
+  if (typeof window === "undefined" || window.location.protocol === "about:") return;
+  try {
+    window.history.pushState({}, "", targetPath);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  } catch {
+    // Ignore
+  }
+}
+
 export function SessionsView({
   api,
   context,
@@ -165,6 +206,7 @@ export function SessionsView({
 }) {
   const { t, locale } = useI18n();
   const toast = useToast();
+  const initialUrl = useMemo(readSessionsUrlParams, []);
   const offers = sessionLaunchOffers(context);
   const canMessage = sessionMessageAvailable(context);
   const canWorkers = can(context, "workers_read");
@@ -173,7 +215,6 @@ export function SessionsView({
   const persistentEnabled = capabilities?.features.persistent_sessions_enabled ?? false;
   const ephemeralBusyRef = useRef<Set<string>>(new Set());
   const wsBusyRef = useRef<Set<string>>(new Set());
-  const wsOpenUiBusyRef = useRef<Set<string>>(new Set());
   const dwsKillBusyRef = useRef(false);
   const psBusyRef = useRef(false);
   const stoppingRef = useRef(false);
@@ -211,7 +252,7 @@ export function SessionsView({
   const [psInspectRecord, setPsInspectRecord] = useState<PersistentSessionRecordV1 | null>(null);
   const [psRevokeTarget, setPsRevokeTarget] = useState<PersistentSessionRecordV1 | null>(null);
   const [psRevokeReason, setPsRevokeReason] = useState("");
-  const [psSearch, setPsSearch] = useState("");
+  const [psSearch, setPsSearch] = useState(initialUrl.q);
 
   // Mode 2 Persistent Unleash Workspaces state (Mandat 41)
   const [unleashWorkspaces, setUnleashWorkspaces] = useState<PersistentWorkspaceRecordV1[]>([]);
@@ -229,7 +270,11 @@ export function SessionsView({
   const [wsKillReason, setWsKillReason] = useState("");
   const [wsKillRemoveVolume, setWsKillRemoveVolume] = useState(false);
   const [wsInspectTarget, setWsInspectTarget] = useState<PersistentWorkspaceRecordV1 | null>(null);
-  const [wsDataWorkspaceFilter, setWsDataWorkspaceFilter] = useState<string>("all");
+  const [wsDataWorkspaceFilter, setWsDataWorkspaceFilter] = useState<string>(initialUrl.ws);
+
+  useEffect(() => {
+    writeSessionsUrlParams(wsDataWorkspaceFilter, psSearch);
+  }, [wsDataWorkspaceFilter, psSearch]);
   const [dwsKillTarget, setDwsKillTarget] = useState<DataWorkspaceOption | null>(null);
   const [dwsKillReason, setDwsKillReason] = useState("");
   const [dwsKillRemoveVolumes, setDwsKillRemoveVolumes] = useState(false);
@@ -842,53 +887,11 @@ export function SessionsView({
     }
   };
 
-  const handleOpenWorkspaceUi = async (ws: PersistentWorkspaceRecordV1) => {
-    if (wsOpenUiBusyRef.current.has(ws.workspace_id)) return;
-    wsOpenUiBusyRef.current.add(ws.workspace_id);
-    setWorkspaceBusy(ws.workspace_id, true);
-    try {
-      const issued = await api.issuePersistentWorkspaceUiTicket(ws.workspace_id);
-      const origin = (issued.ui_origin ?? ws.ui_origin ?? "").replace(/\/$/, "");
-      const basePath = issued.ui_base_path.replace(/\/$/, "");
-      if (!origin || !basePath.startsWith("/ui-proxy/workspaces/")) {
-        throw new Error(
-          locale === "fr"
-            ? "Origine d’interface workspace non configurée."
-            : "Workspace UI origin is not configured.",
-        );
-      }
-      // AUD-P5-AIGUARD-015: Exchange the single-use ticket via hidden POST form
-      // (zero ticket in URL/query/Referer) so ui-proxy sets the HttpOnly session
-      // cookie and 303-redirects cleanly into the authenticated workspace UI.
-      const form = document.createElement("form");
-      form.method = "POST";
-      form.action = `${origin}${basePath}/_exchange`;
-      form.target = "_blank";
-      form.rel = "noopener noreferrer";
-      form.style.display = "none";
-      const ticketInput = document.createElement("input");
-      ticketInput.type = "hidden";
-      ticketInput.name = "ticket";
-      ticketInput.value = issued.ticket;
-      form.appendChild(ticketInput);
-      if (ws.data_workspace_id) {
-        const dwsInput = document.createElement("input");
-        dwsInput.type = "hidden";
-        dwsInput.name = "data_workspace_id";
-        dwsInput.value = ws.data_workspace_id;
-        form.appendChild(dwsInput);
-      }
-      document.body.appendChild(form);
-      form.submit();
-      form.remove();
-    } catch (err) {
-      if (!(err instanceof HumanSuperseded)) {
-        toast.error(err instanceof Error ? err.message : String(err));
-      }
-    } finally {
-      wsOpenUiBusyRef.current.delete(ws.workspace_id);
-      setWorkspaceBusy(ws.workspace_id, false);
-    }
+  const handleOpenWorkspaceUi = (ws: PersistentWorkspaceRecordV1) => {
+    // UX-01 / PISTE-GUARD-04: Never submit a cross-origin POST form to /_exchange.
+    // Navigate via History API to the dedicated same-origin launch flow /workspaces/:id/launch
+    // which auto-wakes PAUSED/STOPPED workspaces and hands off safely via /_auth/launch.
+    navigateSpa(`/workspaces/${encodeURIComponent(ws.workspace_id)}/launch`);
   };
 
   const handleWorkspacePause = async (ws: PersistentWorkspaceRecordV1) => {
@@ -900,13 +903,13 @@ export function SessionsView({
       if (paused.state !== "PAUSED") {
         throw new Error(
           locale === "fr"
-            ? "L’arrêt du workspace n’est pas confirmé."
+            ? "L’arrêt de l’espace n’est pas confirmé."
             : "Workspace stop is not confirmed.",
         );
       }
       toast.success(
         locale === "fr"
-          ? `Workspace « ${ws.label} » mis en veille (volume préservé).`
+          ? `Espace « ${ws.label} » mis en veille (volume préservé).`
           : `Workspace "${ws.label}" paused (volume preserved).`,
       );
       await loadTargetsAndSessions();
@@ -973,7 +976,7 @@ export function SessionsView({
       );
       toast.success(
         locale === "fr"
-          ? `Arrêt d’urgence activé sur « ${target.label} » (${resp.killed_persistent_workspace_ids.length} atelier(s), ${resp.revoked_mission_ids.length} run(s), ${resp.ui_sessions_revoked} session(s) UI révoquée(s)).`
+          ? `Arrêt d’urgence activé sur « ${target.label} » (${resp.killed_persistent_workspace_ids.length} espace(s), ${resp.revoked_mission_ids.length} exécution(s), ${resp.ui_sessions_revoked} session(s) UI révoquée(s)).`
           : `Emergency stop activated on "${target.label}" (${resp.killed_persistent_workspace_ids.length} workspace(s), ${resp.revoked_mission_ids.length} run(s), ${resp.ui_sessions_revoked} UI session(s) revoked).`,
       );
       setDwsKillTarget(null);
@@ -1391,10 +1394,10 @@ export function SessionsView({
         <div
           role="alert"
           data-testid="pw-load-error"
-          className="flex flex-wrap items-center gap-3 rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)]/50 px-4 py-3 text-xs text-[var(--rose-ink)]"
+          className="flex flex-wrap items-center gap-3 rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-4 py-3 text-xs text-[var(--rose-ink)]"
         >
           <span>
-            {locale === "fr" ? "Lecture des workspaces impossible." : "Could not load workspaces."}
+            {locale === "fr" ? "Lecture des espaces impossible." : "Could not load workspaces."}
             {unleashWorkspaces.length > 0 &&
               (locale === "fr"
                 ? " Les dernières données affichées peuvent être périmées."
@@ -1422,13 +1425,13 @@ export function SessionsView({
           <CardHeader
             title={
               locale === "fr"
-                ? "Workspaces Unleash (Persistants)"
+                ? "Espaces Unleash (Persistants)"
                 : "Persistent Unleash Workspaces"
             }
             subtitle={
               locale === "fr"
-                ? "Workspaces interactifs confinés sans secret, supervisés en direct par ai-guard."
-                : "Zero-secret confined interactive workspaces supervised live by ai-guard."
+                ? "Espaces interactifs confinés sans secret, supervisés en direct par AI-Guard."
+                : "Zero-secret confined interactive workspaces supervised live by AI-Guard."
             }
             action={
               <Badge tone="indigo">
@@ -1439,12 +1442,12 @@ export function SessionsView({
           />
           {wsOptions.length > 0 ? (
             <div
-              className="mx-5 mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--bg)]/60 px-3 py-2"
+              className="mx-5 mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3 py-2"
               data-testid="pw-data-workspace-filter-bar"
             >
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] font-medium text-[var(--ink-secondary)]">
-                  {locale === "fr" ? "Workspace :" : "Workspace:"}
+                <span className="text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
+                  {locale === "fr" ? "Espace :" : "Workspace:"}
                 </span>
                 <button
                   type="button"
@@ -1455,7 +1458,7 @@ export function SessionsView({
                     "min-h-7 rounded-full border px-3 py-1 text-xs font-medium cursor-pointer transition-colors tabular-nums",
                     wsDataWorkspaceFilter === "all"
                       ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-ink)]"
-                      : "border-[var(--border)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:text-[var(--ink)]",
+                      : "border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]",
                   )}
                 >
                   {locale === "fr" ? `Tous (${unleashWorkspaces.length})` : `All (${unleashWorkspaces.length})`}
@@ -1471,7 +1474,7 @@ export function SessionsView({
                       "min-h-7 rounded-full border px-3 py-1 text-xs font-medium cursor-pointer transition-colors tabular-nums",
                       wsDataWorkspaceFilter === opt.id
                         ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-ink)]"
-                        : "border-[var(--border)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:text-[var(--ink)]",
+                        : "border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]",
                     )}
                   >
                     {opt.label} ({opt.count})
@@ -1499,21 +1502,29 @@ export function SessionsView({
               ) : null}
             </div>
           ) : null}
-          <div className="overflow-x-auto">
+          <div
+            className="ag-table-wrap"
+            tabIndex={0}
+            role="region"
+            aria-label={locale === "fr" ? "Espaces Unleash (Persistants)" : "Persistent Unleash Workspaces"}
+          >
             <table className="ag-table ag-table-stack">
               <thead>
                 <tr>
-                  <th>{locale === "fr" ? "Workspace" : "Workspace"}</th>
+                  <th>{locale === "fr" ? "Espace" : "Workspace"}</th>
                   <th>{locale === "fr" ? "Propriétaire" : "Owner"}</th>
                   <th>{t("status")}</th>
                   <th>{locale === "fr" ? "Ressources" : "Resources"}</th>
-                  <th>Runtime</th>
+                  <th>{locale === "fr" ? "Moteur" : "Runtime"}</th>
                   <th className="text-right">{locale === "fr" ? "Actions" : "Actions"}</th>
                 </tr>
               </thead>
               <tbody>
                 {visibleWorkspaces.map((ws) => {
                   const busy = wsReadFailed || wsBusyIds.has(ws.workspace_id);
+                  const canOpen =
+                    Boolean(ws.ui_origin) &&
+                    (ws.state === "RUNNING" || ws.state === "PAUSED" || ws.state === "STOPPED");
                   const canPause = canStop && ws.state === "RUNNING";
                   const canKill = canStop && ws.state !== "KILLED";
                   const dataWsLabel = formatDataWorkspaceLabel(
@@ -1523,23 +1534,23 @@ export function SessionsView({
                   );
                   return (
                     <tr key={ws.workspace_id} data-testid={`pw-row-${ws.workspace_id}`}>
-                      <td data-label="Workspace">
+                      <td data-label={locale === "fr" ? "Espace" : "Workspace"}>
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-medium text-[var(--ink)]">{ws.label}</span>
+                          <span className="font-medium text-[var(--ovpt-text-primary)]">{ws.label}</span>
                           {dataWsLabel ? (
                             <Badge tone="indigo" data-testid="persistent-workspace-data-badge">
                               {dataWsLabel}
                             </Badge>
                           ) : null}
                         </div>
-                        <div className="text-xs text-[var(--ink-muted)]">
+                        <div className="text-xs text-[var(--ovpt-text-secondary)]">
                           {locale === "fr" ? `Génération #${ws.generation}` : `Generation #${ws.generation}`}
                           {ws.latest_checkpoint_sha256
-                            ? ` · ${locale === "fr" ? "Snapshot vérifié" : "Verified checkpoint"}`
+                            ? ` · ${locale === "fr" ? "Sauvegarde vérifiée" : "Verified checkpoint"}`
                             : ""}
                         </div>
                       </td>
-                      <td data-label={locale === "fr" ? "Propriétaire" : "Owner"} className="text-sm text-[var(--ink-secondary)]">
+                      <td data-label={locale === "fr" ? "Propriétaire" : "Owner"} className="text-sm text-[var(--ovpt-text-secondary)]">
                         {ws.owner_display_name}
                       </td>
                       <td data-label={t("status")}>
@@ -1547,28 +1558,32 @@ export function SessionsView({
                           {persistentWorkspaceStateLabel(ws.state, locale)}
                         </Badge>
                       </td>
-                      <td data-label={locale === "fr" ? "Ressources" : "Resources"} className="tabular-nums text-xs text-[var(--ink-secondary)]">
+                      <td data-label={locale === "fr" ? "Ressources" : "Resources"} className="tabular-nums text-xs text-[var(--ovpt-text-secondary)]">
                         {formatWorkspaceResourcesSummary(ws.resources, locale)}
                       </td>
-                      <td data-label="Runtime" className="text-xs text-[var(--ink-secondary)]">
+                      <td data-label={locale === "fr" ? "Moteur" : "Runtime"} className="text-xs text-[var(--ovpt-text-secondary)]">
                         {ws.runtime_kind === "kubernetes" ? "Kubernetes" : "Docker"}
                       </td>
                       <td data-label="Actions">
                         <div className="flex flex-wrap justify-end gap-2">
-                          {ws.state === "RUNNING" &&
-                          typeof ws.ui_origin === "string" &&
-                          ws.ui_origin.length > 0 &&
-                          typeof ws.ui_base_path === "string" &&
-                          ws.ui_base_path.startsWith("/ui-proxy/workspaces/") ? (
+                          {canOpen ? (
                             <Button
-                              variant="secondary"
+                              variant="primary"
                               size="sm"
                               disabled={busy}
                               data-testid={`pw-open-ui-${ws.workspace_id}`}
-                              onClick={() => void handleOpenWorkspaceUi(ws)}
+                              onClick={() => handleOpenWorkspaceUi(ws)}
                             >
                               <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>{locale === "fr" ? "Ouvrir l’UI" : "Open UI"}</span>
+                              <span>
+                                {ws.state === "RUNNING"
+                                  ? locale === "fr"
+                                    ? "Ouvrir"
+                                    : "Open"
+                                  : locale === "fr"
+                                    ? "Ouvrir mon espace Unleash"
+                                    : "Open my Unleash workspace"}
+                              </span>
                             </Button>
                           ) : null}
                           <Button
@@ -1645,7 +1660,7 @@ export function SessionsView({
           />
           <div className="px-5 pb-5 space-y-4">
             {psReadFailed ? (
-              <div role="alert" data-testid="ps-load-error" className="flex flex-wrap items-center gap-3 rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)]/50 px-4 py-3 text-xs text-[var(--rose-ink)]">
+              <div role="alert" data-testid="ps-load-error" className="flex flex-wrap items-center gap-3 rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-4 py-3 text-xs text-[var(--rose-ink)]">
                 <span>
                   {locale === "fr"
                     ? "Impossible de charger les sessions isolées."
@@ -1661,17 +1676,17 @@ export function SessionsView({
                 </Button>
               </div>
             ) : psLoading && persistentSessions.length === 0 ? (
-              <p role="status" className="text-xs text-[var(--ink-muted)] py-4">
+              <p role="status" className="text-xs text-[var(--ovpt-text-secondary)] py-4">
                 {locale === "fr"
                   ? "Chargement des sessions isolées…"
                   : "Loading isolated sessions…"}
               </p>
             ) : persistentSessions.length === 0 ? (
               unleashWorkspaces.length > 0 && context.mode === "administration" ? (
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)]/50 px-4 py-3 text-xs text-[var(--ink-secondary)]">
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-4 py-3 text-xs text-[var(--ovpt-text-secondary)]">
                   <span>
                     {locale === "fr"
-                      ? "Aucune session isolée CLI active. Les workspaces Unleash ci-dessus sont supervisés en direct."
+                      ? "Aucune session isolée CLI active. Les espaces Unleash ci-dessus sont supervisés en direct."
                       : "No active CLI isolated sessions. The Unleash workspaces above are supervised live."}
                   </span>
                   {offers.prepare ? (
@@ -1687,7 +1702,7 @@ export function SessionsView({
                   title={locale === "fr" ? "Aucune session isolée active" : "No active isolated sessions"}
                   description={
                     locale === "fr"
-                      ? "Lancez une session isolée confinée avec le wizard guidé en 3 étapes."
+                      ? "Lancez une session isolée confinée avec l’assistant guidé en 3 étapes."
                       : "Launch a confined isolated session using the 3-step guided wizard."
                   }
                   action={
@@ -1734,7 +1749,7 @@ export function SessionsView({
                   <div
                     role="alert"
                     data-testid="ps-page-error"
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)]/50 px-4 py-3 text-xs text-[var(--rose-ink)]"
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-4 py-3 text-xs text-[var(--rose-ink)]"
                   >
                     <span>{psPageError}</span>
                     <Button
@@ -1752,7 +1767,7 @@ export function SessionsView({
                 {psPaginatedMode && (psHistoryPageIndex > 1 || psHistoryNext !== null || psActiveNext !== null) ? (
                   <div
                     data-testid="ps-pagination-bar"
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)]/40 px-3 py-2 text-xs text-[var(--ink-secondary)]"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3 py-2 text-xs text-[var(--ovpt-text-secondary)]"
                   >
                     <span data-testid="ps-page-scope" className="tabular-nums">
                       {locale === "fr"
@@ -1804,8 +1819,8 @@ export function SessionsView({
                       className={cn(
                         "ag-cv-auto rounded-xl border p-4 space-y-3 transition-colors",
                         selected
-                          ? "border-[var(--primary)] bg-[var(--surface)]"
-                          : "border-[var(--border)] bg-[var(--bg-subtle)]/40",
+                          ? "border-[var(--primary)] bg-[var(--ovpt-surface)]"
+                          : "border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)]",
                       )}
                     >
                       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -1814,7 +1829,7 @@ export function SessionsView({
                             <button
                               type="button"
                               onClick={() => setPsSelectedId(ps.session_id)}
-                              className="text-sm font-semibold text-[var(--ink)] hover:underline cursor-pointer"
+                              className="text-sm font-semibold text-[var(--ovpt-text-primary)] hover:underline cursor-pointer"
                             >
                               {locale === "fr" ? `Session isolée #${idx + 1}` : `Isolated Session #${idx + 1}`}
                             </button>
@@ -1823,10 +1838,19 @@ export function SessionsView({
                             </Badge>
                             <Badge tone="neutral">{ps.image_ref}</Badge>
                           </div>
-                          <p className="text-xs text-[var(--ink-muted)] tabular-nums">
-                            {ps.hardening.cpus_millicores} mCPU · {ps.hardening.memory_mb} {locale === "fr" ? "Mio" : "MiB"} RAM ·{" "}
-                            {ps.exec_count} exec · {ps.checkpoint_count}{" "}
-                            {locale === "fr" ? "sauvegardes" : "checkpoints"}
+                          <p
+                            className="text-xs text-[var(--ovpt-text-secondary)] tabular-nums"
+                            title={formatSessionVcpu(ps.hardening.cpus_millicores, locale)}
+                          >
+                            {ps.hardening.cpus_millicores} mCPU · {ps.hardening.memory_mb}{" "}
+                            {locale === "fr" ? "Mio" : "MiB"} RAM · {ps.exec_count}{" "}
+                            {locale === "fr" ? (ps.exec_count > 1 ? "commandes" : "commande") : "exec"} ·{" "}
+                            {ps.checkpoint_count}{" "}
+                            {locale === "fr"
+                              ? ps.checkpoint_count > 1
+                                ? "sauvegardes"
+                                : "sauvegarde"
+                              : "checkpoints"}
                           </p>
                         </div>
 
@@ -1933,7 +1957,7 @@ export function SessionsView({
                             className="h-9 flex-1 rounded-xl border border-[var(--border-strong)] bg-[var(--bg)] px-3 text-xs font-mono text-[var(--ink)]"
                           />
                           <Button
-                            variant="accent"
+                            variant="primary"
                             size="sm"
                             loading={psBusyId === ps.session_id}
                             disabled={busy || !psCmdDraft.trim()}
@@ -1997,7 +2021,7 @@ export function SessionsView({
                 ) : null}
 
                 {psLastCheckpoint && selectedPersistent && psLastCheckpoint.session_id === selectedPersistent.session_id ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--emerald-border)] bg-[var(--emerald-bg)]/50 px-3.5 py-2.5 text-xs text-[var(--emerald-ink)]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--emerald-border)] bg-[var(--emerald-bg)] px-3.5 py-2.5 text-xs text-[var(--emerald-ink)]">
                     <span className="font-medium">
                       {locale === "fr" ? "Dernière sauvegarde vérifiée" : "Latest verified checkpoint"} ·{" "}
                       {psLastCheckpoint.size_bytes.toLocaleString(locale === "fr" ? "fr-FR" : "en-US")}{" "}
@@ -2050,10 +2074,10 @@ export function SessionsView({
                     className={cn(
                       "rounded-xl border px-3 py-2 text-xs font-medium text-center transition-colors",
                       current
-                        ? "border-transparent bg-[var(--accent)] text-[var(--accent-ink)] font-semibold"
+                        ? "border-transparent bg-[var(--primary)] text-[var(--primary-ink)] font-semibold"
                         : done
                           ? "border-[var(--emerald-border)] bg-[var(--emerald-bg)] text-[var(--emerald-ink)]"
-                          : "border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--ink-muted)]",
+                          : "border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] text-[var(--ovpt-text-secondary)]",
                     )}
                   >
                     {stepLabel}
@@ -2091,7 +2115,15 @@ export function SessionsView({
                   options={targetOptions}
                   dataTestId="session-target-combobox"
                 />
-                {targetError && <p role="alert" data-testid="session-targets-error">{targetError}</p>}
+                {targetError ? (
+                  <div
+                    role="alert"
+                    data-testid="session-targets-error"
+                    className="rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-3.5 py-2.5 text-xs text-[var(--rose-ink)]"
+                  >
+                    {targetError}
+                  </div>
+                ) : null}
                 {targetNext && (
                   <Button data-testid="session-targets-more" size="sm" loading={targetsLoading}
                     disabled={launchBusy || prepareReceipt !== null} onClick={() => void loadMoreTargets()}>
@@ -2108,7 +2140,7 @@ export function SessionsView({
               </div>
 
               {!manual && selectedTarget?.conversation ? (
-                <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)]/60 px-3.5 py-2.5">
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3.5 py-2.5">
                   <div>
                     <label htmlFor="conv-v2-switch" className="text-xs font-medium text-[var(--ink)] cursor-pointer">
                       {t("enableConversation")}
@@ -2172,24 +2204,39 @@ export function SessionsView({
             ) : null}
 
             {prepareReceipt && !launchReceipt ? (
-              <div className="rounded-xl border border-[var(--emerald-border)] bg-[var(--emerald-bg)]/50 p-4 space-y-2.5 text-xs">
+              <div className="rounded-xl border border-[var(--emerald-border)] bg-[var(--emerald-bg)] p-4 space-y-2.5 text-xs">
                 <div className="flex items-center justify-between">
                   <Badge tone="emerald" dot>
                     {locale === "fr" ? "Préparation prête" : "Preparation ready"}
                   </Badge>
-                  <RelativeTime iso={prepareReceipt.expires_at} className="text-[var(--ink-muted)]" />
+                  <RelativeTime iso={prepareReceipt.expires_at} className="text-[var(--ovpt-text-secondary)]" />
                 </div>
-                <p className="text-[var(--ink-secondary)]">
+                <p className="text-[var(--ovpt-text-secondary)]">
                   {preparedTarget?.display_name ?? (locale === "fr" ? "Cible vérifiée" : "Verified target")} ·{" "}
                   {formatRevision(prepareReceipt.target_revision, locale)}
                 </p>
                 <TechDetailsInline
                   entries={[
-                    { label: "Preparation ID", value: prepareReceipt.preparation_id },
-                    { label: "Operation ID", value: prepareReceipt.operation_id },
-                    { label: "Input Hash (SHA-256)", value: prepareReceipt.input_hash },
-                    { label: "Audit Hash (SHA-256)", value: prepareReceipt.audit_hash },
-                    { label: "Target ID", value: prepareReceipt.launch_target_id },
+                    {
+                      label: locale === "fr" ? "Identifiant de préparation" : "Preparation ID",
+                      value: prepareReceipt.preparation_id,
+                    },
+                    {
+                      label: locale === "fr" ? "Identifiant d'opération" : "Operation ID",
+                      value: prepareReceipt.operation_id,
+                    },
+                    {
+                      label: locale === "fr" ? "Empreinte d'entrée (SHA-256)" : "Input Hash (SHA-256)",
+                      value: prepareReceipt.input_hash,
+                    },
+                    {
+                      label: locale === "fr" ? "Empreinte d'audit (SHA-256)" : "Audit Hash (SHA-256)",
+                      value: prepareReceipt.audit_hash,
+                    },
+                    {
+                      label: locale === "fr" ? "Identifiant de cible" : "Target ID",
+                      value: prepareReceipt.launch_target_id,
+                    },
                   ]}
                 />
               </div>
@@ -2203,9 +2250,18 @@ export function SessionsView({
                 </div>
                 <TechDetailsInline
                   entries={[
-                    { label: "Session ID", value: launchReceipt.session_id },
-                    { label: "Launch Operation ID", value: launchReceipt.operation_id },
-                    { label: "Audit Hash", value: launchReceipt.audit_hash },
+                    {
+                      label: locale === "fr" ? "Identifiant de session" : "Session ID",
+                      value: launchReceipt.session_id,
+                    },
+                    {
+                      label: locale === "fr" ? "Identifiant d'opération de lancement" : "Launch Operation ID",
+                      value: launchReceipt.operation_id,
+                    },
+                    {
+                      label: locale === "fr" ? "Empreinte d'audit" : "Audit Hash",
+                      value: launchReceipt.audit_hash,
+                    },
                   ]}
                 />
               </div>
@@ -2226,7 +2282,7 @@ export function SessionsView({
                 </Button>
               ) : !launchReceipt ? (
                 <Button
-                  variant="accent"
+                  variant="primary"
                   loading={launchBusy}
                   data-testid="session-launch-btn"
                   disabled={!offers.launch}
@@ -2283,25 +2339,43 @@ export function SessionsView({
           />
 
           <div className="px-5 pb-5 space-y-5 flex-1">
-            {resourceError && <p role="alert" data-testid="sessions-resources-error">{resourceError}</p>}
+            {resourceError ? (
+              <div
+                role="alert"
+                data-testid="sessions-resources-error"
+                className="rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-4 py-3 text-xs text-[var(--rose-ink)]"
+              >
+                {resourceError}
+              </div>
+            ) : null}
             {resourcePage && (resourcePage.next || resourcePage.index > 1) ? (
               <nav className="flex items-center gap-2" aria-label={locale === "fr" ? "Pages de ressources" : "Resource pages"}>
                 {resourcePage.index > 1 && <Button data-testid="sessions-resources-prev" loading={resourcePending} onClick={() => void navigateSessions("prev")}>
                   {locale === "fr" ? "Précédente" : "Previous"}
                 </Button>}
-                <span>Page {resourcePage.index}</span>
+                <span className="inline-flex min-h-8 items-center px-2 text-xs font-medium text-[var(--ovpt-text-secondary)] tabular-nums">
+                  Page {resourcePage.index}
+                </span>
                 {resourcePage.next && <Button data-testid="sessions-resources-next" loading={resourcePending} onClick={() => void navigateSessions("next")}>
                   {locale === "fr" ? "Suivante" : "Next"}
                 </Button>}
               </nav>
             ) : null}
             {sessionsLoading ? (
-              <p className="text-xs text-[var(--ink-muted)]">{t("loading")}</p>
+              <p className="text-xs text-[var(--ovpt-text-secondary)]">{t("loading")}</p>
             ) : !resourcePage ? null : sessions.length === 0 && (resourcePage.next || resourcePage.index > 1) ? (
-              <p>{locale === "fr" ? "Aucune session sur cette page." : "No sessions on this page."}</p>
+              <EmptyState
+                icon={<Terminal className="h-6 w-6" />}
+                title={locale === "fr" ? "Aucune session sur cette page" : "No sessions on this page"}
+                description={
+                  locale === "fr"
+                    ? "Parcourez les pages suivantes ou précédentes pour consulter les autres sessions."
+                    : "Browse the next or previous pages to inspect other sessions."
+                }
+              />
             ) : sessions.length === 0 ? (
               <div className="space-y-4" data-testid="sessions-empty-guide">
-                <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)]/60 p-4 space-y-3">
+                <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-4 space-y-3">
                   <div className="flex items-start gap-3">
                     <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--surface)] border border-[var(--border)] text-[var(--ink-secondary)]">
                       <Terminal className="h-4 w-4" aria-hidden="true" />
@@ -2401,14 +2475,14 @@ export function SessionsView({
                       >
                         <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>{label}</span>
-                        <span className="opacity-70">· {ownerName}</span>
+                        <span>· {ownerName}</span>
                       </button>
                     );
                   })}
                 </div>
 
                 {/* Delivery Stepper */}
-                <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)]/50 p-4 space-y-3">
+                <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-4 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <Badge tone={conversation?.status === "active" ? "emerald" : "neutral"} dot>
@@ -2463,15 +2537,28 @@ export function SessionsView({
                               : "border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)]",
                           )}
                         >
-                          <span className="block text-[10px] opacity-70">{i + 1}</span>
-                          <span className="block truncate">{humanDeliveryStep(stage, locale)}</span>
+                          <span className="block text-[10px] font-semibold">{i + 1}</span>
+                          <span
+                            className="block truncate"
+                            title={humanDeliveryStep(stage, locale)}
+                          >
+                            {humanDeliveryStep(stage, locale)}
+                          </span>
                         </li>
                       );
                     })}
                   </ol>
                 </div>
 
-                {convError ? <p className="text-xs text-[var(--ink-muted)]">{convError}</p> : null}
+                {convError ? (
+                  <div
+                    role="alert"
+                    data-testid="session-conv-error"
+                    className="rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-3.5 py-2.5 text-xs text-[var(--rose-ink)]"
+                  >
+                    {convError}
+                  </div>
+                ) : null}
 
                 {canMessage && conversation?.status === "active" ? (
                   <div className="space-y-2.5">
@@ -2508,7 +2595,7 @@ export function SessionsView({
                         {locale === "fr" ? "o" : "B"} UTF-8
                       </span>
                       <Button
-                        variant="accent"
+                        variant="primary"
                         loading={sendingMsg}
                         data-testid="session-send-instruction-btn"
                         disabled={!draft.trim() || draftBytes > SESSION_MESSAGE_CONTENT_BYTES}
@@ -2524,11 +2611,20 @@ export function SessionsView({
                 {selectedSessionId ? (
                   <TechDetailsInline
                     entries={[
-                      { label: "Session ID", value: selectedSessionId },
+                      {
+                        label: locale === "fr" ? "Identifiant de session" : "Session ID",
+                        value: selectedSessionId,
+                      },
                       ...(lastReceipt?.session_id === selectedSessionId && lastReceipt.input_epoch === conversation?.input_epoch
                         ? [
-                            { label: "Last Message ID", value: lastReceipt.message_id },
-                            { label: "Audit Hash", value: lastReceipt.audit_hash },
+                            {
+                              label: locale === "fr" ? "Identifiant du dernier message" : "Last Message ID",
+                              value: lastReceipt.message_id,
+                            },
+                            {
+                              label: locale === "fr" ? "Empreinte d'audit" : "Audit Hash",
+                              value: lastReceipt.audit_hash,
+                            },
                           ]
                         : []),
                     ]}
@@ -2599,9 +2695,9 @@ export function SessionsView({
             <table className="ag-table ag-table-stack">
               <thead>
                 <tr>
-                  <th>Worker</th>
+                  <th>{locale === "fr" ? "Instance" : "Worker"}</th>
                   <th>{t("status")}</th>
-                  <th>Runtime</th>
+                  <th>{locale === "fr" ? "Moteur" : "Runtime"}</th>
                   <th>CPU / RAM</th>
                   <th>{t("date")}</th>
                 </tr>
@@ -2609,7 +2705,7 @@ export function SessionsView({
               <tbody>
                 {workers.slice(0, 10).map((w, idx) => (
                   <tr key={w.worker_id}>
-                    <td data-label="Worker" className="font-medium text-[var(--ink)]">
+                    <td data-label={locale === "fr" ? "Instance" : "Worker"} className="font-medium text-[var(--ovpt-text-primary)]">
                       {humanWorkerLabel(w, idx, locale)}
                     </td>
                     <td data-label={t("status")}>
@@ -2623,15 +2719,18 @@ export function SessionsView({
                         <Badge tone="rose">{humanAttentionKind("worker_oom_killed", locale)}</Badge>
                       ) : null}
                     </td>
-                    <td data-label="Runtime">{humanRuntimeLabel(w.runtime_kind)}</td>
-                    <td data-label="CPU / RAM" className="tabular-nums text-xs text-[var(--ink-secondary)]">
-                      {w.cpu_millis.toLocaleString(locale === "fr" ? "fr-FR" : "en-US")} mCPU ·{" "}
-                      {formatGibibytes(w.memory_bytes, locale)}
+                    <td data-label={locale === "fr" ? "Moteur" : "Runtime"}>{humanRuntimeLabel(w.runtime_kind)}</td>
+                    <td
+                      data-label="CPU / RAM"
+                      title={`${w.cpu_millis.toLocaleString(locale === "fr" ? "fr-FR" : "en-US")} mCPU`}
+                      className="tabular-nums text-xs text-[var(--ovpt-text-secondary)]"
+                    >
+                      {formatSessionVcpu(w.cpu_millis, locale)} · {formatGibibytes(w.memory_bytes, locale)}
                     </td>
                     <td data-label={t("date")}>
                       <RelativeTime
                         iso={w.last_observation?.observed_at ?? null}
-                        className="text-xs text-[var(--ink-muted)]"
+                        className="text-xs text-[var(--ovpt-text-secondary)]"
                       />
                     </td>
                   </tr>
@@ -2669,10 +2768,26 @@ export function SessionsView({
         techEntries={
           psInspectRecord
             ? [
-                { label: "Session ID", value: psInspectRecord.session_id },
-                { label: "Container Name", value: psInspectRecord.container_name },
-                { label: "Workspace Volume", value: psInspectRecord.workspace_volume },
-                { label: "Schema Version", value: psInspectRecord.schema_version },
+                {
+                  label: locale === "fr" ? "Identifiant de session" : "Session ID",
+                  value: psInspectRecord.session_id,
+                },
+                {
+                  label: locale === "fr" ? "Nom du conteneur" : "Container Name",
+                  value: psInspectRecord.container_name,
+                },
+                {
+                  label: locale === "fr" ? "Volume d'espace" : "Workspace Volume",
+                  value: psInspectRecord.workspace_volume,
+                },
+                {
+                  label: locale === "fr" ? "Version de schéma" : "Schema Version",
+                  value: psInspectRecord.schema_version,
+                },
+                {
+                  label: "CPU (mCPU)",
+                  value: String(psInspectRecord.hardening.cpus_millicores),
+                },
               ]
             : []
         }
@@ -2789,12 +2904,12 @@ export function SessionsView({
         dataTestId="dws-kill-dialog"
         title={
           locale === "fr"
-            ? `Arrêt d’urgence Workspace — ${dwsKillTarget?.label ?? ""}`
+            ? `Arrêt d’urgence Espace — ${dwsKillTarget?.label ?? ""}`
             : `Workspace emergency stop — ${dwsKillTarget?.label ?? ""}`
         }
         body={
           locale === "fr"
-            ? "Révoque immédiatement tous les ateliers persistants, WebSockets/SSE actifs et runs éphémères de ce workspace métier sans affecter les autres workspaces du tenant."
+            ? "Révoque immédiatement tous les espaces persistants, connexions temps réel actives et exécutions éphémères de cet espace métier sans affecter les autres espaces de l’organisation."
             : "Immediately revokes all persistent workspaces, active WebSockets/SSE streams, and ephemeral runs in this business workspace without affecting sibling workspaces in the tenant."
         }
         confirmLabel={t("emergencyStopAction")}
@@ -2802,7 +2917,7 @@ export function SessionsView({
       >
         <div className="space-y-3">
           <div className="space-y-1.5">
-            <label htmlFor="dws-kill-reason" className="block text-xs font-semibold text-[var(--ink)]">
+            <label htmlFor="dws-kill-reason" className="block text-xs font-semibold text-[var(--ovpt-text-primary)]">
               {t("decisionReasonLabel")}
             </label>
             <textarea
@@ -2813,12 +2928,12 @@ export function SessionsView({
               onChange={(e) => setDwsKillReason(e.target.value)}
               data-testid="dws-kill-reason-input"
               placeholder={
-                locale === "fr" ? "Motif de l’arrêt d’urgence workspace…" : "Reason for workspace emergency stop…"
+                locale === "fr" ? "Motif de l’arrêt d’urgence de l’espace…" : "Reason for workspace emergency stop…"
               }
-              className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--ink)] resize-none"
+              className="w-full rounded-xl border border-[var(--ovpt-control-border)] bg-[var(--ovpt-surface)] px-3 py-2 text-sm text-[var(--ovpt-text-primary)] resize-none"
             />
           </div>
-          <label className="flex items-center gap-2 text-xs text-[var(--ink-secondary)]">
+          <label className="flex items-center gap-2 text-xs text-[var(--ovpt-text-secondary)]">
             <input
               type="checkbox"
               checked={dwsKillRemoveVolumes}
@@ -2826,7 +2941,7 @@ export function SessionsView({
               data-testid="dws-kill-remove-volumes"
             />
             {locale === "fr"
-              ? "Supprimer définitivement les volumes persistants /workspace de ce workspace"
+              ? "Supprimer définitivement les volumes persistants /workspace de cet espace"
               : "Permanently delete persistent /workspace volumes for this workspace"}
           </label>
         </div>
@@ -2836,7 +2951,7 @@ export function SessionsView({
       <InspectionDrawer
         open={wsInspectTarget !== null}
         onClose={() => setWsInspectTarget(null)}
-        title={wsInspectTarget?.label ?? (locale === "fr" ? "Détail du workspace" : "Workspace details")}
+        title={wsInspectTarget?.label ?? (locale === "fr" ? "Détail de l’espace" : "Workspace details")}
         subtitle={wsInspectTarget ? formatWorkspaceResourcesSummary(wsInspectTarget.resources, locale) : undefined}
         dataTestId="pw-inspection-drawer"
         summary={
@@ -2858,22 +2973,39 @@ export function SessionsView({
         techEntries={
           wsInspectTarget
             ? [
-                { label: "Workspace ID", value: wsInspectTarget.workspace_id },
+                {
+                  label: locale === "fr" ? "Identifiant d'espace" : "Workspace ID",
+                  value: wsInspectTarget.workspace_id,
+                },
                 ...(wsInspectTarget.data_workspace_id
                   ? [
                       {
-                        label: "Data Workspace ID",
+                        label: locale === "fr" ? "Identifiant d'espace de données" : "Data Workspace ID",
                         value: wsInspectTarget.data_workspace_slug
                           ? `${wsInspectTarget.data_workspace_slug} (${wsInspectTarget.data_workspace_id})`
                           : wsInspectTarget.data_workspace_id,
                       },
                     ]
                   : []),
-                { label: "UI Proxy Path", value: wsInspectTarget.ui_base_path },
-                { label: "Volume Name", value: wsInspectTarget.volume_name },
-                { label: "Workload Name", value: wsInspectTarget.workload_name },
+                {
+                  label: locale === "fr" ? "Chemin proxy UI" : "UI Proxy Path",
+                  value: wsInspectTarget.ui_base_path,
+                },
+                {
+                  label: locale === "fr" ? "Nom du volume" : "Volume Name",
+                  value: wsInspectTarget.volume_name,
+                },
+                {
+                  label: locale === "fr" ? "Nom de charge de travail" : "Workload Name",
+                  value: wsInspectTarget.workload_name,
+                },
                 ...(wsInspectTarget.latest_checkpoint_sha256
-                  ? [{ label: "Latest Checkpoint SHA-256", value: wsInspectTarget.latest_checkpoint_sha256 }]
+                  ? [
+                      {
+                        label: locale === "fr" ? "Empreinte dernière sauvegarde (SHA-256)" : "Latest Checkpoint SHA-256",
+                        value: wsInspectTarget.latest_checkpoint_sha256,
+                      },
+                    ]
                   : []),
               ]
             : []

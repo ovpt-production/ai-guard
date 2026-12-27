@@ -247,7 +247,12 @@ impl Scope {
                 .iter()
                 .any(|name| named(0, name)),
                 length => {
-                    named(0, "src") && ends(".rs")
+                    named(0, "src")
+                        && (ends(".rs")
+                            || length == 4
+                                && named(1, "api")
+                                && named(2, "ui_proxy")
+                                && (named(3, "launch.css") || named(3, "launch.js")))
                         || named(0, "schema") && ends(".sql")
                         || length == 2 && named(0, "policies") && ends(".json")
                         || length == 2
@@ -270,7 +275,22 @@ impl Scope {
                             && named(1, "public")
                             && (named(2, "favicon.svg")
                                 || named(2, "favicon.ico")
-                                || named(2, "apple-touch-icon.png"))
+                                || named(2, "favicon-16x16.png")
+                                || named(2, "favicon-32x32.png")
+                                || named(2, "apple-touch-icon.png")
+                                || named(2, "theme-init.js")
+                                || named(2, "theme-sync.js"))
+                        || length == 4
+                            && named(0, "front")
+                            && named(1, "public")
+                            && named(2, "logos")
+                            && (ends(".png") || ends(".webp"))
+                        || length == 5
+                            && named(0, "front")
+                            && named(1, "public")
+                            && named(2, "favicons")
+                            && named(3, "ai-guard")
+                            && (ends(".png") || ends(".ico") || ends(".svg"))
                         || length == 2
                             && named(0, "images")
                             && (ends(".Dockerfile") || ends(DOCKERFILE_IGNORE_SUFFIX))
@@ -313,7 +333,11 @@ impl Scope {
                     named(0, "src")
                         || named(0, "schema")
                         || named(0, "front") && named(1, "src")
-                        || length == 2 && named(0, "front") && named(1, "public")
+                        || named(0, "front")
+                            && named(1, "public")
+                            && (length == 2
+                                || length == 3 && (named(2, "logos") || named(2, "favicons"))
+                                || length == 4 && named(2, "favicons") && named(3, "ai-guard"))
                         || length == 2
                             && named(0, "images")
                             && (named(1, "provider-activity") || named(1, "unleash-guard-runner"))

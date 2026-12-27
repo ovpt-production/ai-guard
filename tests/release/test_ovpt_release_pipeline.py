@@ -22,7 +22,7 @@ RELEASE_WF_PATH = REPO_ROOT / ".github" / "workflows" / "release.yaml"
 OCI_WF_PATH = REPO_ROOT / ".github" / "workflows" / "publish-oci-control.yaml"
 
 CANONICAL_SCRIPT_SHA256 = (
-    "6f49355502f1aee1b78258b54df946017b3abf365033e658e98c335ba7bbdda2"
+    "ad354dd38c4a73d32257c61cde9a122dbd7de97d424199414db2cfbf82a013ee"
 )
 EXPECTED_RELEASE_LINUX_RUNNER = (
     "${{ vars.CI_RELEASE_RUNS_ON && !github.event.pull_request.head.repo.fork "

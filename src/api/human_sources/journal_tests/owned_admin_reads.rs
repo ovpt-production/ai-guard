@@ -614,18 +614,29 @@ async fn owned_worker_summary_on(format: u32) {
 
     let (status, broker_identity) = read(&router, &broker_admin, IDENTITY, None).await;
     assert_eq!(status, StatusCode::OK);
-    for (bearer, selected) in [
-        (&reader, context(&identity, "personal")),
-        (&broker_admin, context(&broker_identity, "administration")),
-    ] {
-        let (status, summary) = read(&router, bearer, SUMMARY, Some(selected)).await;
-        assert_eq!(status, StatusCode::OK);
-        for section in ["workers", "quota", "usage"] {
-            assert_eq!(
-                summary["sections"][section],
-                json!({"status":"not_granted"})
-            );
-        }
+    // M306 UX-25: personal contexts are strictly refused on /api/v1/human/summary (403 Forbidden).
+    let (personal_status, _) = read(
+        &router,
+        &reader,
+        SUMMARY,
+        Some(context(&identity, "personal")),
+    )
+    .await;
+    assert_eq!(personal_status, StatusCode::FORBIDDEN);
+    // Administration context without worker registry permission still receives 200 with not_granted sections.
+    let (status, summary) = read(
+        &router,
+        &broker_admin,
+        SUMMARY,
+        Some(context(&broker_identity, "administration")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    for section in ["workers", "quota", "usage"] {
+        assert_eq!(
+            summary["sections"][section],
+            json!({"status":"not_granted"})
+        );
     }
 }
 

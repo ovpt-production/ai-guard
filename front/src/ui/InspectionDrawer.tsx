@@ -26,10 +26,10 @@ export interface InspectionSummaryCard {
 }
 
 /**
- * Structured Inspection Modal/Drawer ("zero JSON de porc" & zero raw UUID on main facade):
- * - Top human summary card (Who / What / Decision / Reason + semantic badges + discreet "Copier l'ID")
+ * Structured Inspection Drawer (UX-52):
+ * - Top human summary card with opaque OVPT v2 surfaces
  * - Optional chronological human timeline
- * - Collapsed-by-default "Preuve cryptographique / JSON brut" expert accordion.
+ * - Collapsed-by-default "Détails techniques (audit)" section (hideable for standard users).
  */
 export function InspectionDrawer({
   open,
@@ -41,6 +41,7 @@ export function InspectionDrawer({
   children,
   techEntries,
   rawJson,
+  showTechDetails = true,
   dataTestId = "inspection-drawer",
 }: {
   open: boolean;
@@ -52,6 +53,7 @@ export function InspectionDrawer({
   children?: ReactNode;
   techEntries: TechDetailEntry[];
   rawJson?: unknown;
+  showTechDetails?: boolean;
   dataTestId?: string;
 }) {
   const { t, locale } = useI18n();
@@ -69,7 +71,7 @@ export function InspectionDrawer({
         {/* Top Human Summary Card */}
         <section
           aria-label={locale === "fr" ? "Résumé lisible" : "Human summary"}
-          className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 shadow-[var(--shadow-xs)] space-y-4"
+          className="rounded-2xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] p-4 shadow-[var(--ovpt-shadow-sm)] space-y-4"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
@@ -82,36 +84,40 @@ export function InspectionDrawer({
                 </Badge>
               ))}
             </div>
-            {summary.primaryRefId ? (
+            {showTechDetails && summary.primaryRefId ? (
               <CopyIdButton value={summary.primaryRefId} label={t("copyId")} />
             ) : null}
           </div>
 
           <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs">
-            <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)]/50 p-3">
-              <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+            <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3">
+              <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
                 {t("whoLabel")}
               </dt>
-              <dd className="mt-1 font-semibold text-[var(--ink)] break-words">{stripBidiControls(summary.who)}</dd>
+              <dd className="mt-1 font-semibold text-[var(--ovpt-text-primary)] break-words">
+                {stripBidiControls(summary.who)}
+              </dd>
             </div>
-            <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)]/50 p-3">
-              <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+            <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3">
+              <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
                 {t("whatLabel")}
               </dt>
-              <dd className="mt-1 font-semibold text-[var(--ink)] break-words">{stripBidiControls(summary.what)}</dd>
+              <dd className="mt-1 font-semibold text-[var(--ovpt-text-primary)] break-words">
+                {stripBidiControls(summary.what)}
+              </dd>
             </div>
-            <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)]/50 p-3 sm:col-span-2">
-              <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+            <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3 sm:col-span-2">
+              <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
                 {t("reasonLabel")}
               </dt>
-              <dd data-audit-user-text="true" className="mt-1 text-[var(--ink-secondary)] leading-relaxed break-words">
+              <dd data-audit-user-text="true" className="mt-1 text-[var(--ovpt-text-secondary)] leading-relaxed break-words">
                 {stripBidiControls(summary.reason)}
               </dd>
             </div>
           </dl>
 
           {summary.timestampIso ? (
-            <div className="flex items-center gap-1.5 text-xs text-[var(--ink-muted)]">
+            <div className="flex items-center gap-1.5 text-xs text-[var(--ovpt-text-secondary)]">
               <Clock className="h-3.5 w-3.5" aria-hidden="true" />
               <RelativeTime iso={summary.timestampIso} />
             </div>
@@ -121,18 +127,18 @@ export function InspectionDrawer({
         {/* Optional Human Timeline */}
         {timeline && timeline.length > 0 ? (
           <section aria-label={locale === "fr" ? "Chronologie" : "Timeline"} className="space-y-2.5">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
               {locale === "fr" ? "Chronologie" : "Timeline"}
-            </h3>
-            <ol className="space-y-2 border-l-2 border-[var(--border)] pl-4">
+            </h2>
+            <ol className="space-y-2 border-l-2 border-[var(--ovpt-border)] pl-4">
               {timeline.map((step, i) => (
                 <li key={`${step.label}-${i}`} className="relative space-y-0.5 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-semibold text-[var(--ink)]">{stripBidiControls(step.label)}</span>
-                    {step.at ? <RelativeTime iso={step.at} className="text-[var(--ink-muted)]" /> : null}
+                    <span className="font-semibold text-[var(--ovpt-text-primary)]">{stripBidiControls(step.label)}</span>
+                    {step.at ? <RelativeTime iso={step.at} className="text-[var(--ovpt-text-secondary)]" /> : null}
                   </div>
                   {step.detail ? (
-                    <p className="text-[var(--ink-secondary)]">{stripBidiControls(step.detail)}</p>
+                    <p className="text-[var(--ovpt-text-secondary)]">{stripBidiControls(step.detail)}</p>
                   ) : null}
                 </li>
               ))}
@@ -142,23 +148,27 @@ export function InspectionDrawer({
 
         {children}
 
-        {/* Collapsed-by-default Cryptographic Proof / Raw JSON expert accordion */}
-        <div data-testid={`${dataTestId}-crypto-proof`}>
-          <TechDetailsInline
-            label={t("cryptoProofTab")}
-            entries={techEntries}
-            rawJson={rawJson}
-          />
-        </div>
+        {/* Collapsed-by-default Technical Audit Details section (admin/expert only when gated) */}
+        {showTechDetails ? (
+          <>
+            <div data-testid={`${dataTestId}-crypto-proof`}>
+              <TechDetailsInline
+                label={t("rawAuditDetails")}
+                entries={techEntries}
+                rawJson={rawJson}
+              />
+            </div>
 
-        <p className="flex items-center gap-1.5 text-[11px] text-[var(--ink-muted)]">
-          <ShieldCheck className="h-3.5 w-3.5 text-[var(--emerald-solid)] shrink-0" aria-hidden="true" />
-          <span>
-            {locale === "fr"
-              ? "Identifiants techniques et preuve cryptographique disponibles dans la section repliée ci-dessus."
-              : "Technical identifiers and cryptographic proof remain available in the collapsed section above."}
-          </span>
-        </p>
+            <p className="flex items-center gap-1.5 text-[11px] text-[var(--ovpt-text-secondary)]">
+              <ShieldCheck className="h-3.5 w-3.5 text-[var(--ovpt-ok-solid)] shrink-0" aria-hidden="true" />
+              <span>
+                {locale === "fr"
+                  ? "Identifiants et détails techniques d’audit disponibles dans la section repliée ci-dessus."
+                  : "Technical identifiers and audit details remain available in the collapsed section above."}
+              </span>
+            </p>
+          </>
+        ) : null}
       </div>
     </NativeDialog>
   );
