@@ -210,7 +210,8 @@ const MAX_EXCHANGE_BODY_BYTES: usize = 4 * 1024;
 const MAX_PENDING_EXCHANGE_BODIES: usize = 64;
 const MAX_PROXY_BODY_BYTES: usize = 4 * 1024 * 1024;
 const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-const UPSTREAM_HTTP_TIMEOUT: Duration = Duration::from_secs(60);
+const UPSTREAM_HEADER_TIMEOUT: Duration = Duration::from_secs(30);
+const UPSTREAM_READ_TIMEOUT: Duration = Duration::from_secs(45);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -663,7 +664,6 @@ fn shared_proxy_http_client() -> Option<&'static reqwest::Client> {
             reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(UPSTREAM_CONNECT_TIMEOUT)
-                .timeout(UPSTREAM_HTTP_TIMEOUT)
                 .build()
                 .ok()
         })
@@ -1298,9 +1298,10 @@ async fn proxy_http_or_sse(
         _ = end.clone() => {
             return access_error_response(UiProxyAccessError::Forbidden("workspace_revoked"));
         }
-        res = builder.send() => match res {
-            Ok(resp) => resp,
-            Err(_) => return StatusCode::BAD_GATEWAY.into_response(),
+        res = tokio::time::timeout(UPSTREAM_HEADER_TIMEOUT, builder.send()) => match res {
+            Ok(Ok(resp)) => resp,
+            Ok(Err(_)) => return StatusCode::BAD_GATEWAY.into_response(),
+            Err(_) => return StatusCode::GATEWAY_TIMEOUT.into_response(),
         }
     };
 
@@ -1326,10 +1327,10 @@ async fn proxy_http_or_sse(
                 _ = upstream_end.clone() => {
                     break;
                 }
-                chunk = upstream_stream.next() => chunk,
+                chunk = tokio::time::timeout(UPSTREAM_READ_TIMEOUT, upstream_stream.next()) => chunk,
             };
             match chunk {
-                Some(Ok(bytes)) => {
+                Ok(Some(Ok(bytes))) => {
                     if !bytes.is_empty() {
                         let now = service.now_unix();
                         if now != last_touch_unix {
@@ -1348,7 +1349,20 @@ async fn proxy_http_or_sse(
                         break;
                     }
                 }
-                Some(Err(_)) | None => break,
+                Ok(Some(Err(err))) => {
+                    let _ = tx.send(Err(std::io::Error::other(err))).await;
+                    break;
+                }
+                Err(_) => {
+                    let _ = tx
+                        .send(Err(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "upstream stream idle timeout",
+                        )))
+                        .await;
+                    break;
+                }
+                Ok(None) => break,
             }
         }
     });
@@ -1693,3 +1707,7 @@ mod cldb_063_tests;
 #[cfg(test)]
 #[path = "cldb_109_tests.rs"]
 mod cldb_109_tests;
+
+#[cfg(test)]
+#[path = "cldb_182_tests.rs"]
+mod cldb_182_tests;
