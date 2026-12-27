@@ -426,3 +426,121 @@ async fn warm_pool_lease_election_prevents_split_brain_and_fails_over_on_leader_
         1
     );
 }
+
+#[tokio::test]
+async fn cldb_184_warm_pool_watch_reloads_rotated_token_after_http_401() {
+    const ROTATED_TOKEN: &str = "rotated-kubernetes-cli-fixture-token-999999999999";
+    let pki = Pki::new().await;
+    let server = Server::new(&pki, false).await;
+    server.state.lock().unwrap().warm_pool = Some(Fixture::default());
+    let authority = server.authority(&pki);
+    let config_file = pki.directory.join("warm-pool-rotate.json");
+    private_write(
+        &config_file,
+        &serde_json::to_vec(&json!({
+            "schema": "ai-guard.warm-pool-controller-config.v1",
+            "namespace": "tenant-a",
+            "runtime_class_name": "gvisor",
+            "expected_runtime_handler": "runsc",
+            "network_policy_name": "default-deny",
+            "image_ref": format!("worker@sha256:{}", "c".repeat(64)),
+            "min_ready": 1,
+            "max_ready": 1,
+            "virgin_pod_ttl_ms": 60000,
+            "reconcile_interval_secs": 1
+        }))
+        .unwrap(),
+    );
+    let ready_file = pki.directory.join("rotate.ready");
+
+    let mut cmd = command();
+    cmd.current_dir(&pki.directory)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .args([
+            "kubernetes",
+            "warm-pool-controller",
+            "--watch",
+            "--lease-name",
+            "ai-guard-warm-pool-leader",
+            "--lease-holder",
+            "warm-pool-controller-rot",
+            "--lease-duration-secs",
+            "4",
+            "--lease-renew-secs",
+            "1",
+            "--ready-file",
+        ])
+        .arg(&ready_file)
+        .arg("--authority-file")
+        .arg(&authority)
+        .arg("--ca-file")
+        .arg(&pki.ca)
+        .arg("--token-file")
+        .arg(&pki.token)
+        .arg("--config-file")
+        .arg(&config_file);
+    let mut child = cmd.spawn().expect("spawn warm-pool-controller --watch");
+
+    // 1. Wait until initial Lease acquisition + 1 virgin Pod created with initial TOKEN.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let rv_before = loop {
+        let ready_rv = {
+            let state = server.state.lock().unwrap();
+            let wp = state.warm_pool.as_ref().unwrap();
+            (wp.lease_rv >= 1 && wp.pods.len() == 1 && ready_file.exists()).then_some(wp.lease_rv)
+        };
+        if let Some(rv) = ready_rv {
+            break rv;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "warm-pool-controller did not acquire initial Lease in time"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+
+    // 2. Atomically swap the projected token file BEFORE invalidating the old token on the server
+    //    (matching kubelet's pre-expiry rotation order so the controller's 401-triggered reload
+    //    deterministically observes ROTATED_TOKEN without racing the test writer).
+    let tmp_tok = pki.token.with_extension("tmp");
+    private_write(&tmp_tok, ROTATED_TOKEN.as_bytes());
+    fs::rename(&tmp_tok, &pki.token).unwrap();
+    server.state.lock().unwrap().expected_token = Some(ROTATED_TOKEN.to_owned());
+
+    // 3. Controller must stay alive and keep renewing the Lease with ROTATED_TOKEN.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!(
+                "CLDB-184: warm-pool-controller exited unexpectedly after token rotation: {status}"
+            );
+        }
+        let rv_now = server
+            .state
+            .lock()
+            .unwrap()
+            .warm_pool
+            .as_ref()
+            .unwrap()
+            .lease_rv;
+        if rv_now >= rv_before + 2 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "CLDB-184: warm-pool-controller failed to renew Lease after token rotation (rv_before={rv_before}, rv_now={rv_now})"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(child.id().unwrap() as libc::pid_t, libc::SIGTERM);
+    }
+    let exit = tokio::time::timeout(Duration::from_secs(5), child.wait())
+        .await
+        .expect("warm-pool-controller exits promptly on SIGTERM")
+        .unwrap();
+    assert!(exit.success(), "controller must exit 0 on SIGTERM");
+}
