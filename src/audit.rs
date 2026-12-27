@@ -192,7 +192,7 @@ mod human_memberships;
 pub(crate) use human_configuration::HumanConfigurationStoreFactsV1;
 pub(crate) use human_grants::HumanGrantFrameV1;
 pub(crate) use human_memberships::{HumanMembershipFrameV1, HumanMembershipStorePageV1};
-mod human_rights;
+pub(crate) mod human_rights;
 mod human_summary;
 pub(crate) use human_summary::HumanSummaryFrameV1;
 mod human_usage;

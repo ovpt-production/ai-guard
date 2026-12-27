@@ -3982,9 +3982,7 @@ impl MysqlAuditStore {
                     HumanDiscoveryStale
                 );
                 let current = projection.revalidate_scope(scope, &self.tenant)?;
-                if current.mode() != ContextModeV1::Administration
-                    || !current.has_capability(HumanCapabilityV1::ReadConfiguration)
-                {
+                if !crate::audit::human_rights::read_action_permitted("integrity", &current) {
                     return Err(IdentityFailureV1::PermissionDenied.into());
                 }
                 let event_count = u64::try_from(head.seq).unwrap_or(0);
@@ -4533,6 +4531,10 @@ impl MysqlAuditStore {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "audit/cldb_363_tests.rs"]
+mod cldb_363_tests;
 
 #[cfg(test)]
 mod tests {
