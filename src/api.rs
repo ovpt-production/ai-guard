@@ -4029,6 +4029,7 @@ async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> A
             url.set_query(request.uri().query());
         }
     }
+    let is_head = *request.method() == axum::http::Method::HEAD;
     let stream_route = matches!(
         canonical_path.as_str(),
         "/api/stream" | "/api/human/stream" | "/api/export" | "/api/human/export"
@@ -4342,6 +4343,17 @@ async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> A
             response.headers_mut().insert(key, v.clone());
         }
     }
+    let forward_content_length = !streaming_response
+        && !is_head
+        && !status.is_informational()
+        && !matches!(status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED)
+        && !headers.contains_key(header::CONTENT_ENCODING)
+        && !headers.contains_key(header::TRANSFER_ENCODING);
+    if forward_content_length && let Some(v) = headers.get(header::CONTENT_LENGTH) {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_LENGTH, v.clone());
+    }
     if let Some(v) = headers.get(STREAM_TENANT_HEADER) {
         response.headers_mut().insert(
             header::HeaderName::from_static(STREAM_TENANT_HEADER),
@@ -4356,6 +4368,9 @@ async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> A
     }
     Ok(response)
 }
+
+#[cfg(test)]
+mod cldb_163_tests;
 
 fn acquire_dashboard_stream(
     state: &DashboardState,
