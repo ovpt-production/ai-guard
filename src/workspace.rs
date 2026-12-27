@@ -1014,6 +1014,38 @@ pub(crate) fn extract_new_export<R: Read>(
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ArchiveContentRefusal(pub(crate) &'static str, String);
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl std::fmt::Display for ArchiveContentRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.1)
+    }
+}
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl std::error::Error for ArchiveContentRefusal {}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn refuse_archive_content(
+    reason: &'static str,
+    msg: impl Into<String>,
+) -> anyhow::Error {
+    ArchiveContentRefusal(reason, msg.into()).into()
+}
+
+pub(crate) fn is_archive_content_refusal_reason(reason: &str) -> bool {
+    matches!(
+        reason,
+        "forbidden_entry_type"
+            | "invalid_path"
+            | "entry_limit_exceeded"
+            | "depth_limit_exceeded"
+            | "size_limit_exceeded"
+    )
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 struct ScannedArchive {
     report: ExportReport,
     directories: BTreeSet<String>,
@@ -1068,7 +1100,8 @@ fn read_workspace_archive_scanned<R: Read>(
         let mut entry = entry.context("invalid workspace archive")?;
         let path = {
             let raw_path_bytes = entry.path_bytes();
-            let path = validate_relative_path(&entry.path()?)?;
+            let path = validate_relative_path(&entry.path()?)
+                .map_err(|e| refuse_archive_content("invalid_path", e.to_string()))?;
             if scanner.check_path_bytes(&raw_path_bytes, &path) {
                 bail!("exported archive path contains a known session credential; export refused");
             }
@@ -1076,20 +1109,32 @@ fn read_workspace_archive_scanned<R: Read>(
         };
         let kind = entry.header().entry_type();
         if !kind.is_file() && !kind.is_dir() {
-            bail!("archive links, sparse files, and special files are forbidden");
+            return Err(refuse_archive_content(
+                "forbidden_entry_type",
+                "archive links, sparse files, and special files are forbidden",
+            ));
         }
         if path.as_os_str().is_empty() {
             if kind.is_dir() {
                 continue;
             }
-            bail!("empty archive filename");
+            return Err(refuse_archive_content(
+                "invalid_path",
+                "empty archive filename",
+            ));
         }
         entries += 1;
         if entries > limits.max_files {
-            bail!("export exceeds the entry limit");
+            return Err(refuse_archive_content(
+                "entry_limit_exceeded",
+                "export exceeds the entry limit",
+            ));
         }
         if path.components().count() > MAX_EXPORT_DEPTH {
-            bail!("export exceeds the path depth limit");
+            return Err(refuse_archive_content(
+                "depth_limit_exceeded",
+                "export exceeds the path depth limit",
+            ));
         }
         let directory = if kind.is_dir() {
             path.as_path()
@@ -1103,12 +1148,18 @@ fn read_workspace_archive_scanned<R: Read>(
             .filter(|path| !path.as_os_str().is_empty())
         {
             if !directories.contains(parent) && directories.len() >= limits.max_files {
-                bail!("export exceeds the directory limit including implicit parents");
+                return Err(refuse_archive_content(
+                    "entry_limit_exceeded",
+                    "export exceeds the directory limit including implicit parents",
+                ));
             }
             directories.insert(parent.to_path_buf());
         }
         if seen.insert(path.clone(), kind.is_dir()).is_some() {
-            bail!("duplicate archive path: {}", path.display());
+            return Err(refuse_archive_content(
+                "invalid_path",
+                format!("duplicate archive path: {}", path.display()),
+            ));
         }
         // Extraction also rejects these conflicts through filesystem creation.
         // Validate explicitly so read-only scans enforce the same archive shape.
@@ -1125,7 +1176,10 @@ fn read_workspace_archive_scanned<R: Read>(
                     .next()
                     .is_some_and(|(next, _)| next.starts_with(&path)))
         {
-            bail!("archive file conflicts with a directory path");
+            return Err(refuse_archive_content(
+                "invalid_path",
+                "archive file conflicts with a directory path",
+            ));
         }
         // Filtering must not bypass archive validation or quota accounting.
         // Read-only scans retain every observed file, including these names.
@@ -1143,11 +1197,17 @@ fn read_workspace_archive_scanned<R: Read>(
         }
         let size = entry.size();
         if size > limits.max_file_bytes {
-            bail!("exported file exceeds the byte limit");
+            return Err(refuse_archive_content(
+                "size_limit_exceeded",
+                "exported file exceeds the byte limit",
+            ));
         }
         total = total.checked_add(size).context("export size overflow")?;
         if total > limits.max_bytes {
-            bail!("export exceeds the total byte limit");
+            return Err(refuse_archive_content(
+                "size_limit_exceeded",
+                "export exceeds the total byte limit",
+            ));
         }
         let mut file = staging
             .filter(|_| !omitted)

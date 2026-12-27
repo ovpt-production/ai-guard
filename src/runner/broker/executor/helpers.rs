@@ -818,7 +818,7 @@ impl Execution<'_> {
                 ensure!(request.observation.exit_code == Some(0), "historical helper failed");
                 ensure!(purpose == HelperPurposeV1::Import,
                     "historical helper transport bytes are unknown; fresh verification or export is required");
-                return Ok(HelperPreparationPhase::Completed(Box::new(HelperCompletion { policy, arm: receipt, receipt: terminal_receipt, bytes: None, manifest: None })));
+                return Ok(HelperPreparationPhase::Completed(Box::new(HelperCompletion { policy, arm: receipt, receipt: terminal_receipt, bytes: None, manifest: None, scan_refusal: None })));
             }
             Ok(HelperPreparationPhase::Ready(Box::new(PreparedHelper {
                 worker,
@@ -961,7 +961,10 @@ impl Execution<'_> {
             let bytes = retained.result().stdout.bytes.clone();
             let manifest: Result<Option<workspace::Manifest>> =
                 if retained.result().stdout.truncated {
-                    Err(anyhow!("helper archive exceeded its bound"))
+                    Err(workspace::refuse_archive_content(
+                        "size_limit_exceeded",
+                        "helper archive exceeded its bound",
+                    ))
                 } else if purpose != HelperPurposeV1::Import {
                     let bytes = bytes.clone();
                     tokio::task::spawn_blocking(move || {
@@ -1049,7 +1052,17 @@ impl Execution<'_> {
             .await?;
             ensure!(removed, "helper cleanup requires reconciliation");
             ensure!(succeeded, "helper reported a nonzero exit status");
-            let manifest = manifest?;
+            let (manifest, scan_refusal) = match manifest {
+                Ok(manifest) => (manifest, None),
+                Err(err) if purpose == HelperPurposeV1::FinalScan => {
+                    if let Some(refusal) = err.downcast_ref::<workspace::ArchiveContentRefusal>() {
+                        (None, Some(refusal.0.to_owned()))
+                    } else {
+                        return Err(err);
+                    }
+                }
+                Err(err) => return Err(err),
+            };
             ensure!(
                 verified,
                 "import verification differs from its immutable source"
@@ -1060,6 +1073,7 @@ impl Execution<'_> {
                 receipt,
                 bytes: Some(bytes),
                 manifest,
+                scan_refusal,
             }))
         }
         .boxed()
@@ -1117,6 +1131,7 @@ pub(super) struct HelperCompletion {
     pub(super) receipt: MutationReceiptV1,
     pub(super) bytes: Option<Vec<u8>>,
     pub(super) manifest: Option<workspace::Manifest>,
+    pub(super) scan_refusal: Option<String>,
 }
 fn completed_helper(
     draft: &Draft,
@@ -1149,6 +1164,7 @@ fn completed_helper(
                 receipt: receipt.clone(),
                 bytes: None,
                 manifest: None,
+                scan_refusal: None,
             }));
         }
     }

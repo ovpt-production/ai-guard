@@ -28,6 +28,7 @@ pub(super) enum Case {
     TerminalCreatedOwned,
     TerminalCleanupRecovery,
     TerminalCleanupWithoutScan,
+    TerminalCleanupRefusedFinalScan,
     StillRunning,
     Full3WorkerClaim,
     Full3WorkerRunning { pending_stop: bool },
@@ -377,6 +378,7 @@ impl RecoveryFixture {
             Case::TerminalCreatedOwned
                 | Case::TerminalCleanupRecovery
                 | Case::TerminalCleanupWithoutScan
+                | Case::TerminalCleanupRefusedFinalScan
                 | Case::Full3WorkerClaim
                 | Case::Full3WorkerRunning { .. }
                 | Case::Full3ServiceRunning
@@ -545,7 +547,9 @@ impl RecoveryFixture {
         }
         let terminal_cleanup = matches!(
             case,
-            Case::TerminalCleanupRecovery | Case::TerminalCleanupWithoutScan
+            Case::TerminalCleanupRecovery
+                | Case::TerminalCleanupWithoutScan
+                | Case::TerminalCleanupRefusedFinalScan
         );
         if terminal_cleanup {
             let terminal = handle
@@ -588,6 +592,81 @@ impl RecoveryFixture {
         }
         if terminal_cleanup || active_full3_worker {
             fs::write(base.root.path().join("allow-fixture-cleanup"), b"").unwrap();
+        }
+        if matches!(case, Case::TerminalCleanupRefusedFinalScan) {
+            let mut builder = tar::Builder::new(Vec::new());
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Symlink);
+            header.set_size(0);
+            header.set_mode(0o777);
+            header.set_cksum();
+            builder
+                .append_link(
+                    &mut header,
+                    "node_modules/.bin/tsc",
+                    "../typescript/bin/tsc",
+                )
+                .unwrap();
+            fs::write(
+                base.root.path().join("helper-final-scan.tar"),
+                builder.into_inner().unwrap(),
+            )
+            .unwrap();
+            let helper_template = json!({
+                "Id": "e".repeat(64),
+                "Name": "/placeholder",
+                "Image": worker.launch.image_id,
+                "RestartCount": 0,
+                "State": {
+                    "Status": "created",
+                    "Running": false,
+                    "StartedAt": "0001-01-01T00:00:00Z",
+                    "FinishedAt": "0001-01-01T00:00:00Z",
+                    "ExitCode": 0,
+                    "OOMKilled": false
+                },
+                "Config": {
+                    "Labels": {},
+                    "User": "1000:1000",
+                    "WorkingDir": "/workspace",
+                    "Entrypoint": ["/bin/tar"],
+                    "Cmd": ["--create", "--file=-", "--directory=/workspace", "."],
+                    "Tty": false,
+                    "OpenStdin": false,
+                    "StdinOnce": false
+                },
+                "HostConfig": {
+                    "CpuQuota": 200000,
+                    "CpuPeriod": 100000,
+                    "Memory": 1_073_741_824,
+                    "PidsLimit": 256,
+                    "Privileged": false,
+                    "ReadonlyRootfs": true,
+                    "NetworkMode": "none",
+                    "CapDrop": ["ALL"],
+                    "CapAdd": [],
+                    "SecurityOpt": ["no-new-privileges"],
+                    "RestartPolicy": {"Name": "no"},
+                    "AutoRemove": false,
+                    "Tmpfs": {
+                        "/tmp": "rw,nosuid,nodev,noexec,size=256m,mode=1777",
+                        "/home/agent": "rw,nosuid,nodev,size=64m,uid=1000,gid=1000,mode=700"
+                    },
+                    "LogConfig": {"Type": "none", "Config": {}}
+                },
+                "Mounts": [{
+                    "Type": "volume",
+                    "Name": worker.attempt.volume_name,
+                    "Destination": "/workspace",
+                    "RW": true
+                }],
+                "NetworkSettings": {"Networks": {}}
+            });
+            fs::write(
+                base.root.path().join("helper-template.json"),
+                serde_json::to_vec(&helper_template).unwrap(),
+            )
+            .unwrap();
         }
         drop(execution);
         if !full3_worker_claim || active_full3_worker {
@@ -2389,11 +2468,13 @@ fn log(calls: &mut fs::File, line: fmt::Arguments<'_>) {
 fn main() {
     let root = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().to_owned();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let start = if args.first().map(String::as_str) == Some("--host")
-        && args.get(1).map(String::as_str) == Some("unix:///cancel-recovery-fixture.sock")
-    { 2 } else { 0 };
+    let mut start = 0;
+    while start + 1 < args.len() && (args[start] == "--host" || args[start] == "--config") {
+        start += 2;
+    }
     let args = &args[start..];
     let mut calls = fs::OpenOptions::new().append(true).create(true).open(root.join("calls")).unwrap();
+    let helper_cid = "e".repeat(64);
     match args.first().map(String::as_str) {
         Some("info") => {
             log(&mut calls, format_args!("info"));
@@ -2417,10 +2498,70 @@ fn main() {
             log(&mut calls, format_args!("image inspect"));
             println!("{}", args[4]);
         }
+        Some("ps") if root.join("helper-final-scan.tar").is_file() => {
+            log(&mut calls, format_args!("{}", args.join(" ")));
+        }
+        Some("create") if root.join("helper-final-scan.tar").is_file() => {
+            log(&mut calls, format_args!("create helper"));
+            let mut name = String::new();
+            let mut labels = Vec::new();
+            let mut i = 1;
+            while i < args.len() {
+                if args[i] == "--name" && i + 1 < args.len() {
+                    name = args[i + 1].clone();
+                    i += 2;
+                } else if args[i] == "--label" && i + 1 < args.len() {
+                    if let Some((k, v)) = args[i + 1].split_once('=') {
+                        labels.push(format!("\"{k}\":\"{v}\""));
+                    }
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            let tmpl = fs::read_to_string(root.join("helper-template.json")).unwrap();
+            let created = tmpl
+                .replace("\"/placeholder\"", &format!("\"/{name}\""))
+                .replace("\"Labels\":{}", &format!("\"Labels\":{{{}}}", labels.join(",")));
+            fs::write(root.join("helper-inspect.json"), &created).unwrap();
+            let _ = fs::remove_file(root.join("helper-exited"));
+            let _ = fs::remove_file(root.join("helper-missing"));
+            println!("{helper_cid}");
+        }
+        Some("start") if root.join("helper-final-scan.tar").is_file()
+            && args.last().map(String::as_str) == Some(helper_cid.as_str()) => {
+            log(&mut calls, format_args!("start {}", helper_cid));
+            fs::write(root.join("helper-exited"), "yes").unwrap();
+            let archive = fs::read(root.join("helper-final-scan.tar")).unwrap();
+            std::io::stdout().write_all(&archive).unwrap();
+        }
+        Some("inspect") if args.last().map(String::as_str) == Some(helper_cid.as_str())
+            && root.join("helper-inspect.json").is_file() => {
+            log(&mut calls, format_args!("inspect {}", helper_cid));
+            if fs::read_to_string(root.join("helper-missing")).is_ok_and(|v| v == "yes") {
+                std::process::exit(125);
+            }
+            let mut doc = fs::read_to_string(root.join("helper-inspect.json")).unwrap();
+            if fs::read_to_string(root.join("helper-exited")).is_ok_and(|v| v == "yes") {
+                doc = doc
+                    .replace("\"Status\":\"created\"", "\"Status\":\"exited\"")
+                    .replace("\"StartedAt\":\"0001-01-01T00:00:00Z\"", "\"StartedAt\":\"2026-10-30T12:00:03Z\"")
+                    .replace("\"FinishedAt\":\"0001-01-01T00:00:00Z\"", "\"FinishedAt\":\"2026-10-30T12:00:04Z\"");
+            }
+            print!("{doc}");
+        }
         Some("inspect") => {
             log(&mut calls, format_args!("inspect {}", args.last().unwrap()));
             if fs::read_to_string(root.join("missing")).is_ok_and(|v| v == "yes") {std::process::exit(125)}
             print!("{}",fs::read_to_string(root.join("inspect.json")).unwrap());
+        }
+        Some("rm") if args.len() == 2 && args[1] == helper_cid
+            && root.join("helper-inspect.json").is_file() => {
+            log(&mut calls, format_args!("rm {}", helper_cid));
+            if fs::read_to_string(root.join("helper-missing")).is_ok_and(|v| v == "yes") {
+                std::process::exit(125);
+            }
+            fs::write(root.join("helper-missing"), "yes").unwrap();
         }
         Some("rm") if args.len() == 2 && args[1] == "d".repeat(64)
             && root.join("allow-fixture-cleanup").is_file() => {

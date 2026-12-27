@@ -898,6 +898,20 @@ impl Execution<'_> {
             )
             .await?
         );
+        if let Some(reason) = completion.scan_refusal {
+            let facts = ScanFactsV1 {
+                version: 1,
+                worker_id: draft.worker()?.worker_id.clone(),
+                helper_id: completion.policy.helper_id,
+                manifest_digest: None,
+                changed_files: 0,
+                truncated: false,
+                changes: Vec::new(),
+                refused: Some(reason),
+            };
+            self.fact_event("broker.batch.scan", &facts).await?;
+            return Ok(ControlFlow::Continue(0));
+        }
         let manifest = completion
             .manifest
             .context("final scan bytes are unavailable")?;
@@ -913,7 +927,7 @@ impl Execution<'_> {
             version: 1,
             worker_id: draft.worker()?.worker_id.clone(),
             helper_id: completion.policy.helper_id,
-            manifest_digest: content_hash("ai-guard:workspace-manifest:v1", &manifest)?,
+            manifest_digest: Some(content_hash("ai-guard:workspace-manifest:v1", &manifest)?),
             changed_files,
             truncated: changed_files > 200,
             changes: changes
@@ -930,6 +944,7 @@ impl Execution<'_> {
                     after: change.after,
                 })
                 .collect(),
+            refused: None,
         };
         // Paths may themselves be long. Bound after redaction as well as by
         // count; the total count and the explicit truncated flag stay true.
@@ -1130,10 +1145,13 @@ struct ScanFactsV1 {
     version: u32,
     worker_id: String,
     helper_id: String,
-    manifest_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    manifest_digest: Option<String>,
     changed_files: usize,
     truncated: bool,
     changes: Vec<ChangeFactsV1>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refused: Option<String>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
