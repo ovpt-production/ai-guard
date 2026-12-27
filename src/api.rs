@@ -2747,6 +2747,8 @@ pub(super) fn stream_tenant_header_value(tenant_id: &str) -> HeaderValue {
 
 const MAX_DASHBOARD_STREAMS: usize = 48;
 const DASHBOARD_UNARY_TIMEOUT: Duration = Duration::from_secs(15);
+const DASHBOARD_PERSISTENT_EXEC_TIMEOUT_MULTIPLIER: u32 = 42;
+const DASHBOARD_PERSISTENT_OP_TIMEOUT_MULTIPLIER: u32 = 6;
 const DASHBOARD_STREAM_HEADER_TIMEOUT: Duration = Duration::from_secs(15);
 const DASHBOARD_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const DASHBOARD_STREAM_MAX_LIFETIME: Duration = Duration::from_secs(305);
@@ -4036,10 +4038,32 @@ async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> A
     } else {
         None
     };
+    let ps_exec_route = matches!(
+        change,
+        Some(DashboardHumanChange::PersistentSession(
+            DashboardPersistentSessionChange::Exec
+        ))
+    );
+    let unary_timeout = if ps_exec_route {
+        s.proxy
+            .unary_timeout
+            .saturating_mul(DASHBOARD_PERSISTENT_EXEC_TIMEOUT_MULTIPLIER)
+    } else if matches!(
+        change,
+        Some(DashboardHumanChange::PersistentSession(
+            DashboardPersistentSessionChange::Create | DashboardPersistentSessionChange::Checkpoint
+        ))
+    ) {
+        s.proxy
+            .unary_timeout
+            .saturating_mul(DASHBOARD_PERSISTENT_OP_TIMEOUT_MULTIPLIER)
+    } else {
+        s.proxy.unary_timeout
+    };
     let header_timeout = if stream_route {
         s.proxy.stream_header_timeout
     } else {
-        s.proxy.unary_timeout
+        unary_timeout
     };
     let mut call = corr
         .apply_to_reqwest(
@@ -4050,7 +4074,7 @@ async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> A
         .timeout(if stream_route {
             s.proxy.stream_max_lifetime
         } else {
-            s.proxy.unary_timeout
+            unary_timeout
         });
     if human_path {
         let mut contexts = request.headers().get_all("x-aiguard-context").iter();
@@ -4219,10 +4243,20 @@ async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> A
     } else if let Some(cursor) = request.headers().get("last-event-id") {
         call = call.header("last-event-id", cursor);
     }
+    let exec_timeout_error = || {
+        human::failure(
+            StatusCode::GATEWAY_TIMEOUT,
+            "result_unknown",
+            "The persistent session command exceeded the dashboard timeout; its outcome is unknown.",
+            "none",
+        )
+    };
     let upstream = tokio::time::timeout(header_timeout, call.send())
         .await
         .map_err(|_| {
-            if human_path {
+            if ps_exec_route {
+                exec_timeout_error()
+            } else if human_path {
                 human::failure(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "identity_unavailable",
@@ -4234,7 +4268,9 @@ async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> A
             }
         })?
         .map_err(|err| {
-            if human_path {
+            if ps_exec_route && err.is_timeout() {
+                exec_timeout_error()
+            } else if human_path {
                 human::failure(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "identity_unavailable",
@@ -4265,12 +4301,12 @@ async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> A
     let idle_timeout = if streaming_response {
         s.proxy.stream_idle_timeout
     } else {
-        s.proxy.unary_timeout
+        unary_timeout
     };
     let max_lifetime = if streaming_response {
         s.proxy.stream_max_lifetime
     } else {
-        s.proxy.unary_timeout
+        unary_timeout
     };
     let body = async_stream::stream! {
         let _permit = stream_permit;
@@ -5443,3 +5479,7 @@ mod dashboard_proxy_bounds_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "api/cldb_181_tests.rs"]
+mod cldb_181_tests;
