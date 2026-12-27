@@ -592,7 +592,12 @@ where
             }
             guard_outcome = async {
                 loop {
-                    tokio::time::sleep(tick_sleep).await;
+                    let wait = deadline_ms.map_or(tick_sleep, |exp| {
+                        tick_sleep.min(Duration::from_millis(
+                            exp.saturating_sub(self.clock.now_ms()),
+                        ))
+                    });
+                    tokio::time::sleep(wait).await;
                     let current_ms = self.clock.now_ms();
                     if deadline_ms.is_some_and(|exp| current_ms >= exp) {
                         return HandleOutcome::TunnelExpired;
@@ -644,6 +649,10 @@ async fn write_and_shutdown<S: AsyncWrite + Unpin>(
     stream.flush().await?;
     stream.shutdown().await
 }
+
+#[cfg(test)]
+#[path = "cldb_165_tests.rs"]
+mod cldb_165_tests;
 
 #[cfg(test)]
 mod tests {
