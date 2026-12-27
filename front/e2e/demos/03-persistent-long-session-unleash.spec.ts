@@ -165,8 +165,11 @@ test.describe("Demo 03 — Session longue persistante & Workspace Unleash via pr
         (rows) => rows.length === 1 && rows[0]?.generation === 1 && /^sha256:[0-9a-f]{64}$/.test(String(rows[0]?.sha256 ?? "")),
       );
 
-      // Clean stop of the persistent session
+      // Clean stop of the persistent session (with confirmation dialog per AUI-1609)
       await page.getByTestId("ps-stop-btn").first().click();
+      await expect(page.getByTestId("ps-stop-dialog")).toBeVisible();
+      await page.getByTestId("ps-stop-dialog-confirm").click();
+      await expect(page.getByTestId("ps-stop-dialog")).toBeHidden();
       await demo.pause(900);
 
       // Switch to administration context to showcase the live Persistent Unleash Workspace

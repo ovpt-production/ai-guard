@@ -1,11 +1,16 @@
-import { memo } from "react";
-import { ShieldAlert, ShieldOff, GlobeLock, KeyRound } from "lucide-react";
+import { memo, useId, useState } from "react";
+import { ChevronDown, ChevronUp, ShieldAlert, ShieldOff, GlobeLock, KeyRound } from "lucide-react";
 import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import type { GuardTelemetry } from "../../guard-telemetry-model.ts";
-import { humanGuardScopeLabel, stripBidiControls } from "../../human-display.ts";
+import {
+  isTelemetrySectionObserved,
+  type GuardTelemetry,
+} from "../../guard-telemetry-model.ts";
+import { formatCount, humanGuardScopeLabel, stripBidiControls } from "../../human-display.ts";
 import { useI18n } from "../../i18n/index.tsx";
 import { RelativeTime } from "../../ui/RelativeTime.tsx";
 import { Badge } from "../../ui/Badge.tsx";
+
+const RECENT_PREVIEW_LIMIT = 3;
 
 export const EgressKillSwitchPanel = memo(function EgressKillSwitchPanel({
   telemetry,
@@ -13,132 +18,253 @@ export const EgressKillSwitchPanel = memo(function EgressKillSwitchPanel({
   telemetry: GuardTelemetry;
 }) {
   const { t, locale } = useI18n();
+  const [showAllRecent, setShowAllRecent] = useState(false);
+  const recentListId = useId();
   const numTag = locale === "fr" ? "fr-FR" : "en-US";
+  const egressObserved = isTelemetrySectionObserved(telemetry, "egress");
+  const killSwitchesObserved = isTelemetrySectionObserved(telemetry, "kill_switches");
+  const recentItems = killSwitchesObserved ? telemetry.kill_switches.recent : [];
+  const visibleRecent = showAllRecent ? recentItems : recentItems.slice(0, RECENT_PREVIEW_LIMIT);
+  const hiddenRecentCount = Math.max(0, recentItems.length - visibleRecent.length);
+  const totalCount = telemetry.kill_switches.total_count;
+  const notMeasuredLabel = locale === "fr" ? "Non mesuré" : "Not measured";
   const chartData = [
-    { name: t("egressAllowed"), value: telemetry.egress.allowed_count, fill: "var(--emerald-solid)" },
-    { name: t("egressBlocked"), value: telemetry.egress.blocked_count, fill: "var(--rose-solid)" },
-    { name: t("activeKillSwitches"), value: telemetry.kill_switches.active_count, fill: "var(--amber-solid)" },
+    ...(egressObserved
+      ? [
+          { name: t("egressAllowed"), value: telemetry.egress.allowed_count, fill: "var(--emerald-solid)" },
+          { name: t("egressBlocked"), value: telemetry.egress.blocked_count, fill: "var(--rose-solid)" },
+        ]
+      : []),
+    ...(killSwitchesObserved
+      ? [{ name: t("activeKillSwitches"), value: telemetry.kill_switches.active_count, fill: "var(--amber-solid)" }]
+      : []),
   ];
 
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3">
+        <div
+          data-testid="egress-panel-blocked-tile"
+          className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3"
+        >
           <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
             <GlobeLock className="h-3.5 w-3.5 text-[var(--rose-solid)] shrink-0" aria-hidden="true" />
             <span className="truncate" title={t("egressBlocked")}>{t("egressBlocked")}</span>
           </div>
           <p className="mt-1.5 text-xl font-semibold text-[var(--ovpt-text-primary)] tabular-nums">
-            {telemetry.egress.blocked_count.toLocaleString(numTag)}
+            {egressObserved ? telemetry.egress.blocked_count.toLocaleString(numTag) : "—"}
           </p>
+          {!egressObserved ? (
+            <p className="mt-0.5 text-[11px] text-[var(--ovpt-text-secondary)]">{notMeasuredLabel}</p>
+          ) : null}
         </div>
-        <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3">
+        <div
+          data-testid="egress-panel-allowed-tile"
+          className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3"
+        >
           <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
             <ShieldAlert className="h-3.5 w-3.5 text-[var(--emerald-solid)] shrink-0" aria-hidden="true" />
             <span className="truncate" title={t("egressAllowed")}>{t("egressAllowed")}</span>
           </div>
           <p className="mt-1.5 text-xl font-semibold text-[var(--ovpt-text-primary)] tabular-nums">
-            {telemetry.egress.allowed_count.toLocaleString(numTag)}
+            {egressObserved ? telemetry.egress.allowed_count.toLocaleString(numTag) : "—"}
           </p>
+          {!egressObserved ? (
+            <p className="mt-0.5 text-[11px] text-[var(--ovpt-text-secondary)]">{notMeasuredLabel}</p>
+          ) : null}
         </div>
-        <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3">
+        <div
+          data-testid="egress-panel-killswitch-tile"
+          className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3"
+        >
           <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
             <ShieldOff className="h-3.5 w-3.5 text-[var(--amber-solid)] shrink-0" aria-hidden="true" />
             <span className="truncate" title={t("activeKillSwitches")}>{t("activeKillSwitches")}</span>
           </div>
-          <p className="mt-1.5 text-xl font-semibold text-[var(--ovpt-text-primary)] tabular-nums">
-            {telemetry.kill_switches.active_count.toLocaleString(numTag)}
+          <p
+            data-testid="egress-panel-killswitch-value"
+            className="mt-1.5 text-xl font-semibold text-[var(--ovpt-text-primary)] tabular-nums"
+          >
+            {killSwitchesObserved ? telemetry.kill_switches.active_count.toLocaleString(numTag) : "—"}
           </p>
+          {!killSwitchesObserved ? (
+            <p
+              data-testid="egress-panel-killswitch-unavailable"
+              className="mt-0.5 text-[11px] text-[var(--ovpt-text-secondary)]"
+            >
+              {notMeasuredLabel}
+            </p>
+          ) : null}
         </div>
-        <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3">
+        <div
+          data-testid="egress-panel-grants-tile"
+          className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3"
+        >
           <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
             <KeyRound className="h-3.5 w-3.5 text-[var(--indigo-solid)] shrink-0" aria-hidden="true" />
             <span className="truncate" title={t("activeEgressGrants")}>{t("activeEgressGrants")}</span>
           </div>
           <p className="mt-1.5 text-xl font-semibold text-[var(--ovpt-text-primary)] tabular-nums">
-            {telemetry.egress.active_grants.toLocaleString(numTag)}
+            {egressObserved ? telemetry.egress.active_grants.toLocaleString(numTag) : "—"}
           </p>
+          {!egressObserved ? (
+            <p className="mt-0.5 text-[11px] text-[var(--ovpt-text-secondary)]">{notMeasuredLabel}</p>
+          ) : null}
         </div>
       </div>
 
-      <div className="h-36 w-full text-[var(--ovpt-text-primary)]" role="img" aria-label={t("egressKillSwitchTitle")}>
-        <ResponsiveContainer width="100%" height="100%">
-          <BarChart data={chartData} layout="vertical" margin={{ top: 0, right: 16, left: 4, bottom: 0 }}>
-            <XAxis type="number" allowDecimals={false} hide />
-            <YAxis
-              type="category"
-              dataKey="name"
-              width={185}
-              tickLine={false}
-              axisLine={false}
-              tick={({ x, y, payload }) => {
-                const label = String(payload?.value ?? "");
-                return (
-                  <g transform={`translate(${x},${y})`}>
-                    <text
-                      x={-6}
-                      y={0}
-                      dy={4}
-                      textAnchor="end"
-                      fill="var(--ovpt-text-secondary)"
-                      fontSize={11}
-                    >
-                      <title>{label}</title>
-                      {label}
-                    </text>
-                  </g>
-                );
-              }}
-            />
-            <Tooltip
-              content={({ active, payload }) => {
-                if (!active || !payload?.length) return null;
-                const row = payload[0];
-                const num = typeof row?.value === "number" ? row.value.toLocaleString(numTag) : row?.value;
-                return (
-                  <div className="rounded-lg border border-[var(--ovpt-border-strong)] bg-[var(--ovpt-popover)] text-[var(--ovpt-text-primary)] px-2.5 py-1.5 text-xs shadow-[var(--shadow-sm)]">
-                    <span className="font-medium text-[var(--ovpt-text-primary)]">{row?.name}: </span>
-                    <strong className="tabular-nums">{num}</strong>
-                  </div>
-                );
-              }}
-            />
-            <Bar dataKey="value" radius={[0, 6, 6, 0]} barSize={16} isAnimationActive={false}>
-              {chartData.map((entry) => (
-                <Cell key={entry.name} fill={entry.fill} />
-              ))}
-            </Bar>
-          </BarChart>
-        </ResponsiveContainer>
-      </div>
+      {!killSwitchesObserved || !egressObserved ? (
+        <p
+          role="status"
+          data-testid="egress-panel-coverage-notice"
+          className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3.5 py-2 text-xs text-[var(--ovpt-text-secondary)]"
+        >
+          {!killSwitchesObserved && !egressObserved
+            ? locale === "fr"
+              ? "Les compteurs réseau et d’arrêts d’urgence ne sont pas mesurés sur ce périmètre : aucune valeur zéro n’est affichée."
+              : "Network and kill-switch counters are not measured for this scope: no synthetic zero is displayed."
+            : !killSwitchesObserved
+              ? locale === "fr"
+                ? "Les arrêts d’urgence ne sont pas mesurés sur ce périmètre (vue organisation requise) : cette série est exclue du graphique."
+                : "Kill-switches are not measured for this scope (organization view required): this series is omitted from the chart."
+              : locale === "fr"
+                ? "Les compteurs de sorties réseau ne sont pas mesurés sur ce périmètre : ces séries sont exclues du graphique."
+                : "Network egress counters are not measured for this scope: those series are omitted from the chart."}
+        </p>
+      ) : null}
 
-      {telemetry.kill_switches.recent.length > 0 ? (
-        <ul className="divide-y divide-[var(--ovpt-border)] rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)]">
-          {telemetry.kill_switches.recent.slice(0, 3).map((rev) => {
-            const subjectLabel = humanGuardScopeLabel(rev.subject_label, locale);
-            const reasonClean = stripBidiControls(rev.reason);
-            const actorLabel = humanGuardScopeLabel(rev.actor_display_name, locale);
-            return (
-              <li key={rev.revocation_id} className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
-                <div className="min-w-0">
-                  <p className="font-medium text-[var(--ovpt-text-primary)] truncate" title={subjectLabel}>
-                    {subjectLabel}
-                  </p>
-                  <p
-                    className="text-[var(--ovpt-text-secondary)] truncate"
-                    title={`${reasonClean} · ${actorLabel}`}
-                  >
-                    <span data-audit-user-text="true">{reasonClean}</span> · {actorLabel}
-                  </p>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <Badge tone={rev.active ? "rose" : "neutral"}>{rev.active ? t("active") : t("closed")}</Badge>
-                  <RelativeTime iso={rev.revoked_at} className="text-[var(--ovpt-text-secondary)]" />
-                </div>
-              </li>
-            );
-          })}
-        </ul>
+      {chartData.length > 0 ? (
+        <div className="h-36 w-full text-[var(--ovpt-text-primary)]" role="img" aria-label={t("egressKillSwitchTitle")}>
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={chartData} layout="vertical" margin={{ top: 0, right: 16, left: 4, bottom: 0 }}>
+              <XAxis type="number" allowDecimals={false} hide />
+              <YAxis
+                type="category"
+                dataKey="name"
+                width={185}
+                tickLine={false}
+                axisLine={false}
+                tick={({ x, y, payload }) => {
+                  const label = String(payload?.value ?? "");
+                  return (
+                    <g transform={`translate(${x},${y})`}>
+                      <text
+                        x={-6}
+                        y={0}
+                        dy={4}
+                        textAnchor="end"
+                        fill="var(--ovpt-text-secondary)"
+                        fontSize={11}
+                      >
+                        <title>{label}</title>
+                        {label}
+                      </text>
+                    </g>
+                  );
+                }}
+              />
+              <Tooltip
+                content={({ active, payload }) => {
+                  if (!active || !payload?.length) return null;
+                  const row = payload[0];
+                  const num = typeof row?.value === "number" ? row.value.toLocaleString(numTag) : row?.value;
+                  return (
+                    <div className="rounded-lg border border-[var(--ovpt-border-strong)] bg-[var(--ovpt-popover)] text-[var(--ovpt-text-primary)] px-2.5 py-1.5 text-xs shadow-[var(--shadow-sm)]">
+                      <span className="font-medium text-[var(--ovpt-text-primary)]">{row?.name}: </span>
+                      <strong className="tabular-nums">{num}</strong>
+                    </div>
+                  );
+                }}
+              />
+              <Bar dataKey="value" radius={[0, 6, 6, 0]} barSize={16} isAnimationActive={false}>
+                {chartData.map((entry) => (
+                  <Cell key={entry.name} fill={entry.fill} />
+                ))}
+              </Bar>
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      ) : null}
+
+      {recentItems.length > 0 ? (
+        <div className="space-y-2" data-testid="egress-killswitch-recent-section">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ovpt-text-secondary)]">
+            <p data-testid="egress-killswitch-recent-summary" className="tabular-nums">
+              {locale === "fr"
+                ? `Arrêts récents affichés : ${visibleRecent.length} sur ${recentItems.length}`
+                : `Recent stops shown: ${visibleRecent.length} of ${recentItems.length}`}
+              {totalCount > recentItems.length
+                ? locale === "fr"
+                  ? ` (${totalCount.toLocaleString(numTag)} au total)`
+                  : ` (${totalCount.toLocaleString(numTag)} total)`
+                : ""}
+            </p>
+            {recentItems.length > RECENT_PREVIEW_LIMIT ? (
+              <button
+                type="button"
+                aria-expanded={showAllRecent}
+                aria-controls={recentListId}
+                data-testid="egress-killswitch-toggle-recent"
+                onClick={() => setShowAllRecent((prev) => !prev)}
+                className="inline-flex min-h-[44px] sm:min-h-[28px] items-center gap-1 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2.5 py-1 text-xs font-medium text-[var(--ovpt-text-primary)] hover:bg-[var(--ovpt-surface-elevated)] cursor-pointer"
+              >
+                {showAllRecent ? (
+                  <>
+                    <ChevronUp className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>
+                      {locale === "fr"
+                        ? `Réduire aux ${RECENT_PREVIEW_LIMIT} plus récents`
+                        : `Show latest ${RECENT_PREVIEW_LIMIT} only`}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>
+                      {locale === "fr"
+                        ? `Afficher ${formatCount(hiddenRecentCount, "fr", { fr: ["autre arrêt", "autres arrêts"], en: ["more stop", "more stops"] })}`
+                        : `Show ${formatCount(hiddenRecentCount, "en", { fr: ["autre arrêt", "autres arrêts"], en: ["more stop", "more stops"] })}`}
+                    </span>
+                  </>
+                )}
+              </button>
+            ) : null}
+          </div>
+          <ul
+            id={recentListId}
+            data-testid="egress-killswitch-recent-list"
+            className="divide-y divide-[var(--ovpt-border)] rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)]"
+          >
+            {visibleRecent.map((rev) => {
+              const subjectLabel = humanGuardScopeLabel(rev.subject_label, locale);
+              const reasonClean = stripBidiControls(rev.reason);
+              const actorLabel = humanGuardScopeLabel(rev.actor_display_name, locale);
+              return (
+                <li
+                  key={rev.revocation_id}
+                  data-testid="egress-killswitch-recent-item"
+                  className="flex flex-col gap-2 px-3.5 py-2.5 text-xs sm:flex-row sm:items-start sm:justify-between sm:gap-3"
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <p className="font-medium text-[var(--ovpt-text-primary)] break-words">
+                      {subjectLabel}
+                    </p>
+                    <p className="text-[var(--ovpt-text-secondary)] break-words leading-snug">
+                      <span data-audit-user-text="true">{reasonClean}</span>
+                    </p>
+                    <p className="text-[11px] text-[var(--ovpt-text-secondary)] break-words">
+                      {locale === "fr" ? "Auteur" : "Actor"} : {actorLabel}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <Badge tone={rev.active ? "rose" : "neutral"}>{rev.active ? t("active") : t("closed")}</Badge>
+                    <RelativeTime iso={rev.revoked_at} className="text-[var(--ovpt-text-secondary)]" />
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
       ) : null}
     </div>
   );

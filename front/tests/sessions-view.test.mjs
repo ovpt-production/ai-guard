@@ -268,6 +268,10 @@ test("workspace controls refresh after lost replies and stay disabled until a su
   });
   const pause = `pw-pause-${uuid}`, kill = `pw-kill-${uuid}`;
   ui.get(pause).onClick();
+  ui.render();
+  assert.equal(calls.length, 0);
+  assert.equal(ui.get("pw-pause-dialog").open, true);
+  ui.get("pw-pause-dialog").onConfirm();
   await ui.settle();
   assert.equal(reads, 2);
   assert.equal(ui.get(pause).disabled, true);
@@ -371,6 +375,10 @@ for (const action of ["stop", "exec", "revoke"]) {
       ui.get("ps-revoke-dialog").onConfirm();
     } else {
       ui.get("ps-stop-btn").onClick();
+      ui.render();
+      assert.equal(calls.length, 0);
+      assert.equal(ui.get("ps-stop-dialog").open, true);
+      ui.get("ps-stop-dialog").onConfirm();
     }
     await ui.settle();
     assert.equal(reads, 2);
@@ -426,6 +434,10 @@ test("persistent actions skip refresh when the client cancels an in-flight reque
       stopPersistentSession: id => client.stopPersistentSession(id, false),
     });
     ui.get("ps-stop-btn").onClick();
+    ui.render();
+    assert.equal(posts, 0);
+    assert.equal(ui.get("ps-stop-dialog").open, true);
+    ui.get("ps-stop-dialog").onConfirm();
     assert.equal(posts, 1);
     client.clearContext();
     await ui.settle();

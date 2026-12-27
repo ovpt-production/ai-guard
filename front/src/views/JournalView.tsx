@@ -1,20 +1,31 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Activity, Download, FileSpreadsheet, FileText, Radio, Search } from "lucide-react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Activity, Download, FileSpreadsheet, FileText, Radio, RefreshCw, Search } from "lucide-react";
 import { HumanApiError, HumanSuperseded, type HumanApiClient } from "../human-api.ts";
 import type { HumanContext, HumanEvent, ReadReceipt } from "../human-model.ts";
 import { can } from "../access-model.ts";
 import type { JournalTrends, TrendWindow } from "../journal-trends-model.ts";
-import { JOURNAL_MAX_EVENTS, LIVE_RETRY_DELAYS, LIVE_STABLE_MS } from "../journal-store.ts";
+import {
+  consumePendingJournalScope as takePendingJournalScope,
+  JOURNAL_MAX_EVENTS,
+  LIVE_RETRY_DELAYS,
+  LIVE_STABLE_MS,
+} from "../journal-store.ts";
 import {
   humanEventKind,
   humanEventSource,
-  humanGuardScopeLabel,
   humanResourceKind,
   humanResourceLabel,
   humanTenantName,
   relativeTimeFormats,
 } from "../human-display.ts";
-import { eventCoverageLabel, formatAuditEventsCsv, formatAuditEventsMarkdown, journalResourceIndex, journalWorkspaces } from "../export-format.ts";
+import {
+  eventActorLabel,
+  eventCoverageLabel,
+  formatAuditEventsCsv,
+  formatAuditEventsMarkdown,
+  journalResourceIndex,
+  journalWorkspaces,
+} from "../export-format.ts";
 import { FILTER_ANNOUNCE_MS } from "../supervision-model.ts";
 import { useI18n } from "../i18n/index.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
@@ -53,18 +64,55 @@ function triggerFileDownload(content: string, filename: string, mimeType: string
 type JournalDecisionFilter = "all" | "allow" | "deny" | "review" | "none";
 type JournalOrigin = HumanEvent["metadata"]["provenance"];
 type JournalKind = HumanEvent["metadata"]["resource"]["kind"];
+type JournalLiveStatus =
+  | "connecting"
+  | "live"
+  | "retrying"
+  | "suspended"
+  | "refused"
+  | "exhausted"
+  | "unavailable"
+  | "off";
+
+type JournalScope = {
+  resource: HumanEvent["metadata"]["resource"];
+  display_name?: string;
+  index: number;
+};
+
+function isJournalKind(value: string | null): value is JournalKind {
+  return value === "project" || value === "agent" || value === "session" || value === "sandbox";
+}
+
+function consumePendingJournalScope(): JournalScope | null {
+  const parsed = takePendingJournalScope();
+  if (!parsed) return null;
+  return {
+    resource: parsed.resource,
+    ...(parsed.display_name ? { display_name: parsed.display_name } : {}),
+    index: 0,
+  };
+}
 
 function readJournalUrlState(): {
-  q: string;
   decision: JournalDecisionFilter;
   origin: JournalOrigin | "all";
   kind: JournalKind | "all";
   workspace: string;
   trendWindow: TrendWindow;
   eventId: string | null;
+  scope: JournalScope | null;
 } {
   if (typeof window === "undefined" || window.location.protocol === "about:") {
-    return { q: "", decision: "all", origin: "all", kind: "all", workspace: "all", trendWindow: "1h", eventId: null };
+    return {
+      decision: "all",
+      origin: "all",
+      kind: "all",
+      workspace: "all",
+      trendWindow: "1h",
+      eventId: null,
+      scope: consumePendingJournalScope(),
+    };
   }
   const params = new URLSearchParams(window.location.search);
   const rawDecision = params.get("decision");
@@ -76,38 +124,42 @@ function readJournalUrlState(): {
   const origin: JournalOrigin | "all" =
     rawOrigin === "observed" || rawOrigin === "declared" || rawOrigin === "inferred" ? rawOrigin : "all";
   const rawKind = params.get("kind");
-  const kind: JournalKind | "all" =
-    rawKind === "project" || rawKind === "agent" || rawKind === "session" || rawKind === "sandbox" ? rawKind : "all";
+  const kind: JournalKind | "all" = isJournalKind(rawKind) ? rawKind : "all";
   const rawTw = params.get("tw");
   const trendWindow: TrendWindow =
     rawTw === "1h" || rawTw === "6h" || rawTw === "24h" || rawTw === "7d" ? rawTw : "1h";
   const pathMatch = /^\/audit\/([^/]+)$/.exec(window.location.pathname);
   const eventId = pathMatch ? decodeURIComponent(pathMatch[1]!) : params.get("event") || null;
+  const rk = params.get("rk");
+  const rid = params.get("rid");
+  const urlScope: JournalScope | null =
+    isJournalKind(rk) && rid && rid.trim() ? { resource: { kind: rk, resource_id: rid }, index: 0 } : null;
+  const scope = consumePendingJournalScope() ?? urlScope;
   return {
-    q: params.get("q") ?? "",
     decision,
     origin,
     kind,
     workspace: params.get("workspace") || "all",
     trendWindow,
     eventId,
+    scope,
   };
 }
 
 function writeJournalUrlState(state: {
-  q: string;
   decision: JournalDecisionFilter;
   origin: JournalOrigin | "all";
   kind: JournalKind | "all";
   workspace: string;
   trendWindow: TrendWindow;
   eventId: string | null;
+  scope: JournalScope | null;
 }): void {
   if (typeof window === "undefined" || window.location.protocol === "about:") return;
   try {
     const params = new URLSearchParams(window.location.search);
-    if (state.q.trim()) params.set("q", state.q.trim());
-    else params.delete("q");
+    // Never leak free-text search queries into shareable URLs or browser history (AUI-1571).
+    params.delete("q");
     if (state.decision !== "all") params.set("decision", state.decision);
     else params.delete("decision");
     if (state.origin !== "all") params.set("origin", state.origin);
@@ -118,6 +170,13 @@ function writeJournalUrlState(state: {
     else params.delete("workspace");
     if (state.trendWindow !== "1h") params.set("tw", state.trendWindow);
     else params.delete("tw");
+    if (state.scope) {
+      params.set("rk", state.scope.resource.kind);
+      params.set("rid", state.scope.resource.resource_id);
+    } else {
+      params.delete("rk");
+      params.delete("rid");
+    }
     params.delete("event");
     let pathname = window.location.pathname;
     if (pathname === "/audit" || pathname.startsWith("/audit/")) {
@@ -126,11 +185,160 @@ function writeJournalUrlState(state: {
       params.set("event", state.eventId);
     }
     const qs = params.toString();
-    window.history.replaceState(window.history.state, "", `${pathname}${qs ? `?${qs}` : ""}`);
+    const nextUrl = `${pathname}${qs ? `?${qs}` : ""}`;
+    const currentUrl = `${window.location.pathname}${window.location.search}`;
+    if (nextUrl !== currentUrl) {
+      window.history.replaceState(window.history.state, "", nextUrl);
+    }
   } catch {
     // Ignore in opaque-origin test harnesses
   }
 }
+
+function formatTrendBucketRange(startIso: string, endIso: string, locale: "fr" | "en"): string {
+  const start = new Date(startIso);
+  const end = new Date(endIso);
+  const tag = locale === "fr" ? "fr-FR" : "en-US";
+  const sameUtcDay =
+    start.getUTCFullYear() === end.getUTCFullYear() &&
+    start.getUTCMonth() === end.getUTCMonth() &&
+    start.getUTCDate() === end.getUTCDate();
+  const hasSubSecond = start.getUTCMilliseconds() !== 0 || end.getUTCMilliseconds() !== 0;
+  const hasSeconds = start.getUTCSeconds() !== 0 || end.getUTCSeconds() !== 0 || hasSubSecond;
+  if (sameUtcDay && !hasSeconds) {
+    const dayFmt = new Intl.DateTimeFormat(tag, {
+      timeZone: "UTC",
+      year: "numeric",
+      month: "short",
+      day: "2-digit",
+    });
+    const hmFmt = new Intl.DateTimeFormat(tag, {
+      timeZone: "UTC",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    return `${dayFmt.format(start)} · ${hmFmt.format(start)} – ${hmFmt.format(end)} UTC`;
+  }
+  const detail = new Intl.DateTimeFormat(tag, {
+    timeZone: "UTC",
+    year: "numeric",
+    month: "short",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    ...(hasSubSecond ? { fractionalSecondDigits: 3 } : {}),
+  });
+  return `${detail.format(start)} – ${detail.format(end)} UTC`;
+}
+
+export const JournalEventRow = memo(function JournalEventRow({
+  ev,
+  idx,
+  resIndex,
+  wsLabel,
+  hasScope,
+  rowTimes,
+  locale,
+  dateLabel,
+  eventLabel,
+  resourceColumnLabel,
+  provenanceLabel,
+  coverageLabel,
+  decisionColumnLabel,
+  actionsLabel,
+  inspectLabel,
+  provenanceDisplay,
+  decisionDisplay,
+  onLimit,
+  onInspect,
+}: {
+  ev: HumanEvent;
+  idx: number;
+  resIndex: number;
+  wsLabel: string | null;
+  hasScope: boolean;
+  rowTimes: ReturnType<typeof relativeTimeFormats>;
+  locale: "fr" | "en";
+  dateLabel: string;
+  eventLabel: string;
+  resourceColumnLabel: string;
+  provenanceLabel: string;
+  coverageLabel: string;
+  decisionColumnLabel: string;
+  actionsLabel: string;
+  inspectLabel: string;
+  provenanceDisplay: string;
+  decisionDisplay: string;
+  onLimit: (ev: HumanEvent, resIndex: number) => void;
+  onInspect: (ev: HumanEvent, idx: number) => void;
+}) {
+  const resLabel = humanResourceLabel(
+    { resource: ev.metadata.resource, display_name: ev.metadata.resource_display_name },
+    resIndex,
+    locale,
+  );
+  const actorLabel = eventActorLabel(ev.metadata.actor_display_name, locale);
+  return (
+    <tr>
+      <td data-label={dateLabel}>
+        <RelativeTime formats={rowTimes} iso={ev.metadata.received_at} className="text-xs text-[var(--ink-muted)]" />
+      </td>
+      <td data-label={eventLabel}>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <p className="font-medium text-[var(--ink)]">{humanEventKind(ev.metadata.kind, locale)}</p>
+          {wsLabel ? (
+            <Badge tone="indigo" data-testid="journal-workspace-badge">
+              {wsLabel}
+            </Badge>
+          ) : null}
+        </div>
+        <p className="text-xs text-[var(--ink-muted)]" data-testid="journal-row-actor">
+          {actorLabel}
+        </p>
+      </td>
+      <td data-label={resourceColumnLabel} className="text-sm text-[var(--ink-secondary)]">
+        {resLabel}
+      </td>
+      <td data-label={provenanceLabel}>
+        <Badge tone="neutral">{provenanceDisplay}</Badge>
+      </td>
+      <td data-label={coverageLabel}>
+        <Badge tone={ev.metadata.coverage === "partial" ? "amber" : "neutral"}>
+          {eventCoverageLabel(ev.metadata.coverage, locale)}
+        </Badge>
+      </td>
+      <td data-label={decisionColumnLabel}>
+        <Badge tone={decisionTone(ev.metadata.decision)} dot>
+          {decisionDisplay}
+        </Badge>
+      </td>
+      <td data-label={actionsLabel} className="text-right">
+        <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+          {!hasScope ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              data-testid="journal-limit-btn"
+              onClick={() => onLimit(ev, resIndex)}
+            >
+              {locale === "fr" ? "Limiter" : "Limit"}
+            </Button>
+          ) : null}
+          <Button
+            variant="ghost"
+            size="sm"
+            data-testid="journal-inspect-btn"
+            onClick={() => onInspect(ev, idx)}
+          >
+            {inspectLabel}
+          </Button>
+        </div>
+      </td>
+    </tr>
+  );
+});
 
 export function JournalView({
   api,
@@ -167,9 +375,12 @@ export function JournalView({
   const olderButton = useRef<HTMLButtonElement>(null);
   const shownCount = useRef<HTMLSpanElement>(null);
   const [liveStale, setLiveStale] = useState(false);
-  const [liveStatus, setLiveStatus] = useState<"connecting" | "live" | "retrying" | "suspended" | "off">("off");
+  const [liveStatus, setLiveStatus] = useState<JournalLiveStatus>(() => (canStream ? "off" : "refused"));
+  const [liveReason, setLiveReason] = useState<string | null>(null);
+  const livePositionRef = useRef<string | null>(null);
+  const startStreamRef = useRef<((fromCursor: string) => void) | null>(null);
   const suspendedByTab = useRef(false);
-  const [search, setSearch] = useState(initialUrl.q);
+  const [search, setSearch] = useState("");
   const [decisionFilter, setDecisionFilter] = useState<JournalDecisionFilter>(initialUrl.decision);
   type Origin = JournalOrigin;
   type Kind = JournalKind;
@@ -177,9 +388,10 @@ export function JournalView({
   const [kind, setKind] = useState<Kind | "all">(initialUrl.kind);
   const [workspaceFilter, setWorkspaceFilter] = useState<string>(initialUrl.workspace);
   const allWorkspaces = useRef<HTMLButtonElement>(null);
-  const [scope, setScope] = useState<{
-    resource: HumanEvent["metadata"]["resource"]; display_name?: string; index: number;
-  } | null>(null);
+  const scopeBannerRef = useRef<HTMLDivElement>(null);
+  const clearScopeRef = useRef<HTMLButtonElement>(null);
+  const pendingScopeFocusRef = useRef<"scope" | "clear" | null>(null);
+  const [scope, setScope] = useState<JournalScope | null>(initialUrl.scope);
   const scopeText = scope ? `${humanResourceKind(scope.resource.kind, locale)} · ${humanResourceLabel(scope, scope.index, locale)}` : "";
   const [selectedEvent, setSelectedEvent] = useState<{ event: HumanEvent; index: number } | null>(null);
 
@@ -187,15 +399,34 @@ export function JournalView({
 
   useEffect(() => {
     writeJournalUrlState({
-      q: search,
       decision: decisionFilter,
       origin,
       kind,
       workspace: workspaceFilter,
       trendWindow,
       eventId: selectedEvent?.event.metadata.id ?? null,
+      scope,
     });
-  }, [search, decisionFilter, origin, kind, workspaceFilter, trendWindow, selectedEvent]);
+  }, [decisionFilter, origin, kind, workspaceFilter, trendWindow, selectedEvent, scope]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || window.location.protocol === "about:" || typeof window.addEventListener !== "function") {
+      return;
+    }
+    const onPopState = () => {
+      const next = readJournalUrlState();
+      setDecisionFilter(next.decision);
+      setOrigin(next.origin);
+      setKind(next.kind);
+      setWorkspaceFilter(next.workspace);
+      setTrendWindow(next.trendWindow);
+      setScope(next.scope);
+      if (!next.eventId) setSelectedEvent(null);
+      else pendingEventIdRef.current = next.eventId;
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
   const [trends, setTrends] = useState<JournalTrends | null>(null);
   const [trendsLoading, setTrendsLoading] = useState(false);
   const [showTrendRetry, setShowTrendRetry] = useState(false);
@@ -241,7 +472,10 @@ export function JournalView({
     suspendedByTab.current = false;
     abortRef.current?.abort();
     streamAbortRef.current?.abort();
-    setLiveStatus("off");
+    livePositionRef.current = null;
+    startStreamRef.current = null;
+    setLiveReason(null);
+    setLiveStatus(canStream ? "off" : "refused");
     const controller = new AbortController();
     abortRef.current = controller;
     olderPending.current = false;
@@ -249,6 +483,173 @@ export function JournalView({
     setLoading(true);
     setLastPageReceipt(null);
     readingList.current = true;
+
+    const startStream = (initialCursor: string) => {
+      if (controller.signal.aborted) return;
+      streamAbortRef.current?.abort();
+      livePositionRef.current = initialCursor;
+      if (!canStream) {
+        setLiveStatus("refused");
+        setLiveReason(
+          locale === "fr"
+            ? "La capacité de flux en direct n’est pas accordée à ce contexte."
+            : "Live streaming capability is not granted in this context.",
+        );
+        return;
+      }
+      if (api.readBudgetStopped) {
+        setLiveStatus("refused");
+        setLiveReason(
+          locale === "fr"
+            ? "Budget durable de lecture atteint : le direct est arrêté."
+            : "Durable read budget exhausted: live streaming is stopped.",
+        );
+        return;
+      }
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        suspendedByTab.current = true;
+        setLiveStatus("suspended");
+        setLiveReason(null);
+        return;
+      }
+      const streamCtrl = new AbortController();
+      streamAbortRef.current = streamCtrl;
+      let position = initialCursor;
+      let retries = 0;
+      let liveSince: number | null = null;
+      let partial = false;
+      let interrupted = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      streamCtrl.signal.addEventListener(
+        "abort",
+        () => {
+          if (timer !== null) clearTimeout(timer);
+        },
+        { once: true },
+      );
+      const markGap = () => {
+        if (partial) interrupted = true;
+        setLiveStale(true);
+      };
+      const exhaustStream = (detail?: string) => {
+        streamCtrl.abort();
+        setLiveStatus("exhausted");
+        setLiveReason(
+          detail ||
+            (locale === "fr"
+              ? `Le direct n’a pas pu être rétabli après ${LIVE_RETRY_DELAYS.length} tentatives. Reprenez manuellement depuis la dernière position.`
+              : `Live stream could not be restored after ${LIVE_RETRY_DELAYS.length} attempts. Reconnect manually from the last position.`),
+        );
+      };
+      const connect = () => {
+        if (streamCtrl.signal.aborted || api.readBudgetStopped) return;
+        void api
+          .listen(
+            { view: "metadata", cursor: position, limit: 100, ...(scope ? { resource: scope.resource } : {}) },
+            streamCtrl.signal,
+            (batch, nextPosition) => {
+              if (streamCtrl.signal.aborted) return;
+              position = nextPosition;
+              livePositionRef.current = nextPosition;
+              retries = 0;
+              if (batch.items.length === 0) return;
+              partial = batch.has_more;
+              if (!partial) {
+                if (!interrupted) setLiveStale(false);
+                interrupted = false;
+              }
+              setList((prev) => {
+                if (prev.history) return prev;
+                const seen = new Set(prev.events.map((e) => e.metadata.id));
+                const fresh = batch.items.filter((event) => {
+                  if (seen.has(event.metadata.id)) return false;
+                  seen.add(event.metadata.id);
+                  return true;
+                });
+                if (fresh.length === 0) return prev;
+                const rows = [...fresh.reverse(), ...prev.events];
+                return {
+                  events: rows.slice(0, JOURNAL_MAX_EVENTS),
+                  history: false,
+                  received: prev.received + fresh.length,
+                  trimmed: prev.trimmed || rows.length > JOURNAL_MAX_EVENTS,
+                };
+              });
+            },
+            (status) => {
+              if (streamCtrl.signal.aborted) return;
+              if (status === "live") {
+                liveSince = Date.now();
+                setLiveReason(null);
+                setLiveStatus("live");
+                return;
+              }
+              if (status === "retrying") {
+                markGap();
+                if (liveSince !== null && Date.now() - liveSince >= LIVE_STABLE_MS) retries = 0;
+                liveSince = null;
+                retries += 1;
+                if (retries > LIVE_RETRY_DELAYS.length) {
+                  exhaustStream();
+                  return;
+                }
+                setLiveStatus("retrying");
+                return;
+              }
+              setLiveStatus(status === "closed" ? "off" : status);
+            },
+          )
+          .catch((reason: unknown) => {
+            if (streamCtrl.signal.aborted) return;
+            if (
+              reason instanceof HumanApiError &&
+              (reason.status === 403 ||
+                reason.code === "audit_read_budget_exhausted" ||
+                reason.retryAction === "close_unused_streams")
+            ) {
+              setLiveStatus("refused");
+              setLiveReason(
+                reason.code === "audit_read_budget_exhausted"
+                  ? locale === "fr"
+                    ? "Budget durable de lecture atteint : le direct est arrêté."
+                    : "Durable read budget exhausted: live streaming is stopped."
+                  : reason.retryAction === "close_unused_streams"
+                    ? locale === "fr"
+                      ? "Trop de flux ouverts pour ce compte. Fermez les onglets inutilisés."
+                      : "Too many open streams for this account. Close unused tabs."
+                    : reason.message.trim() || t("liveRefused"),
+              );
+              return;
+            }
+            if (
+              !(
+                reason instanceof HumanApiError &&
+                reason.retryAction === "retry" &&
+                [502, 503, 504].includes(reason.status)
+              )
+            ) {
+              setLiveStatus("unavailable");
+              setLiveReason(
+                (reason instanceof Error && reason.message.trim()) ||
+                  (locale === "fr" ? "Flux en direct indisponible." : "Live stream unavailable."),
+              );
+              return;
+            }
+            markGap();
+            if (liveSince !== null && Date.now() - liveSince >= LIVE_STABLE_MS) retries = 0;
+            liveSince = null;
+            const delay = LIVE_RETRY_DELAYS[retries++];
+            if (delay === undefined) {
+              exhaustStream();
+              return;
+            }
+            setLiveStatus("retrying");
+            timer = setTimeout(connect, delay);
+          });
+      };
+      connect();
+    };
+    startStreamRef.current = startStream;
 
     try {
       const page = await api.recentEvents(
@@ -270,97 +671,29 @@ export function JournalView({
       setNextCursor(page.next_cursor);
       setLoading(false);
 
-      if (canStream && page.live_cursor && !api.readBudgetStopped) {
-        if (typeof document !== "undefined" && document.visibilityState === "hidden") {
-          suspendedByTab.current = true;
-          setLiveStatus("suspended");
-          return;
-        }
-        const streamCtrl = new AbortController();
-        streamAbortRef.current = streamCtrl;
-        let position = page.live_cursor;
-        let retries = 0;
-        let liveSince: number | null = null;
-        let partial = false;
-        let interrupted = false;
-        let timer: ReturnType<typeof setTimeout> | null = null;
-        streamCtrl.signal.addEventListener(
-          "abort",
-          () => {
-            if (timer !== null) clearTimeout(timer);
-          },
-          { once: true },
+      if (!canStream) {
+        setLiveStatus("refused");
+        setLiveReason(
+          locale === "fr"
+            ? "La capacité de flux en direct n’est pas accordée à ce contexte."
+            : "Live streaming capability is not granted in this context.",
         );
-        const markGap = () => {
-          if (partial) interrupted = true;
-          setLiveStale(true);
-        };
-        const connect = () => {
-          if (streamCtrl.signal.aborted || api.readBudgetStopped) return;
-          void api
-            .listen(
-              { view: "metadata", cursor: position, limit: 100, ...(scope ? { resource: scope.resource } : {}) },
-              streamCtrl.signal,
-              (batch, nextPosition) => {
-                if (streamCtrl.signal.aborted) return;
-                position = nextPosition;
-                retries = 0;
-                if (batch.items.length === 0) return;
-                partial = batch.has_more;
-                if (!partial) {
-                  if (!interrupted) setLiveStale(false);
-                  interrupted = false;
-                }
-                setList((prev) => {
-                  if (prev.history) return prev;
-                  const seen = new Set(prev.events.map((e) => e.metadata.id));
-                  const fresh = batch.items.filter((event) => {
-                    if (seen.has(event.metadata.id)) return false;
-                    seen.add(event.metadata.id);
-                    return true;
-                  });
-                  if (fresh.length === 0) return prev;
-                  const rows = [...fresh.reverse(), ...prev.events];
-                  return {
-                    events: rows.slice(0, JOURNAL_MAX_EVENTS),
-                    history: false,
-                    received: prev.received + fresh.length,
-                    trimmed: prev.trimmed || rows.length > JOURNAL_MAX_EVENTS,
-                  };
-                });
-              },
-              (status) => {
-                if (streamCtrl.signal.aborted) return;
-                if (status === "live") liveSince = Date.now();
-                if (status === "retrying") markGap();
-                setLiveStatus(status === "closed" ? "off" : status);
-              },
-            )
-            .catch((reason: unknown) => {
-              if (streamCtrl.signal.aborted) return;
-              if (
-                !(
-                  reason instanceof HumanApiError &&
-                  reason.retryAction === "retry" &&
-                  [502, 503, 504].includes(reason.status)
-                )
-              ) {
-                setLiveStatus("off");
-                return;
-              }
-              markGap();
-              if (liveSince !== null && Date.now() - liveSince >= LIVE_STABLE_MS) retries = 0;
-              liveSince = null;
-              const delay = LIVE_RETRY_DELAYS[retries++];
-              if (delay === undefined) {
-                setLiveStatus("off");
-                return;
-              }
-              setLiveStatus("retrying");
-              timer = setTimeout(connect, delay);
-            });
-        };
-        connect();
+      } else if (api.readBudgetStopped) {
+        setLiveStatus("refused");
+        setLiveReason(
+          locale === "fr"
+            ? "Budget durable de lecture atteint : le direct est arrêté."
+            : "Durable read budget exhausted: live streaming is stopped.",
+        );
+      } else if (page.live_cursor) {
+        startStream(page.live_cursor);
+      } else {
+        setLiveStatus("unavailable");
+        setLiveReason(
+          locale === "fr"
+            ? "Position de reprise absente : direct indisponible sur cette lecture."
+            : "Live cursor absent: live stream unavailable for this read.",
+        );
       }
     } catch (err) {
       if (!controller.signal.aborted && !(err instanceof HumanSuperseded)) {
@@ -380,7 +713,7 @@ export function JournalView({
         if (button && button.ownerDocument.activeElement === button) journal.current?.focus();
       }
     }
-  }, [api, canStream, scope, t]);
+  }, [api, canStream, locale, scope, t]);
 
   useEffect(() => {
     void openJournal();
@@ -432,6 +765,17 @@ export function JournalView({
     if (target && target.ownerDocument.activeElement === target.ownerDocument.body) target.focus();
   }, [cursorExpired]);
 
+  useEffect(() => {
+    if (!pendingScopeFocusRef.current) return;
+    if (pendingScopeFocusRef.current === "scope" && scope) {
+      pendingScopeFocusRef.current = null;
+      (clearScopeRef.current ?? scopeBannerRef.current)?.focus();
+    } else if (pendingScopeFocusRef.current === "clear" && !scope && !loading) {
+      pendingScopeFocusRef.current = null;
+      (shownCount.current ?? journal.current)?.focus();
+    }
+  }, [scope, loading]);
+
   const loadOlder = async () => {
     const signal = abortRef.current?.signal;
     if (!signal || signal.aborted || !nextCursor || olderPending.current) return;
@@ -443,9 +787,11 @@ export function JournalView({
         signal,
       );
       if (signal.aborted) return;
+      let addedCount = 0;
       setList((prev) => {
         const seen = new Set(prev.events.map((e) => e.metadata.id));
         const older = page.items.filter((e) => !seen.has(e.metadata.id));
+        addedCount = older.length;
         if (!older.length) return prev;
         // A live update may have evicted rows between the displayed tail and this cursor.
         if (prev.trimmed) return { events: older, history: true, trimmed: false, received: prev.received };
@@ -457,6 +803,11 @@ export function JournalView({
           trimmed: false,
         };
       });
+      setLiveAnnouncement(
+        locale === "fr"
+          ? `${addedCount} événement${addedCount > 1 ? "s" : ""} plus ancien${addedCount > 1 ? "s" : ""} chargé${addedCount > 1 ? "s" : ""}.`
+          : `${addedCount} older event${addedCount !== 1 ? "s" : ""} loaded.`,
+      );
       const button = olderButton.current;
       if (!page.next_cursor && button && button.ownerDocument.activeElement === button) shownCount.current?.focus();
       setLastPageReceipt(page.read_receipt);
@@ -522,9 +873,12 @@ export function JournalView({
   }, [decisionFilter, events, kind, locale, origin, resourceIndex, search, workspaceFilter, workspaceLabel]);
 
   const recentMatches = filtered.slice(0, 25);
-  const rowTimes = relativeTimeFormats(locale);
+  const rowTimes = useMemo(() => relativeTimeFormats(locale), [locale]);
 
   const [announcement, setAnnouncement] = useState("");
+  const [liveAnnouncement, setLiveAnnouncement] = useState("");
+  const prevLiveStatusRef = useRef<JournalLiveStatus>(liveStatus);
+  const announcedReceivedRef = useRef(0);
   const announced = useRef("");
   const priorFilters = useRef({ search, decisionFilter, workspaceFilter, origin, kind, locale });
   const hasFiltered = useRef(false);
@@ -536,6 +890,53 @@ export function JournalView({
     // A data-only update invalidates an old notice without announcing each batch.
     setAnnouncement("");
   }, [countText]);
+  useEffect(() => {
+    const prev = prevLiveStatusRef.current;
+    prevLiveStatusRef.current = liveStatus;
+    if (loading || prev === liveStatus) return;
+    if (liveStatus === "off" && prev === "off") return;
+    const text =
+      liveStatus === "live"
+        ? t("liveConnected")
+        : liveStatus === "retrying"
+          ? t("liveRetrying")
+          : liveStatus === "suspended"
+            ? t("liveSuspended")
+            : liveStatus === "refused"
+              ? t("liveRefused")
+              : liveStatus === "exhausted"
+                ? locale === "fr"
+                  ? "Direct interrompu après plusieurs tentatives."
+                  : "Live stream stopped after multiple attempts."
+                : liveStatus === "unavailable"
+                  ? locale === "fr"
+                    ? "Direct indisponible."
+                    : "Live stream unavailable."
+                  : liveStatus === "off"
+                    ? t("liveOff")
+                    : "";
+    if (text) setLiveAnnouncement(text);
+  }, [liveStatus, loading, locale, t]);
+  useEffect(() => {
+    if (received === 0) {
+      announcedReceivedRef.current = 0;
+      return;
+    }
+    if (liveStatus !== "live") return;
+    const delta = received - announcedReceivedRef.current;
+    if (delta <= 0) return;
+    const timer = setTimeout(() => {
+      const totalNew = received - announcedReceivedRef.current;
+      if (totalNew <= 0) return;
+      announcedReceivedRef.current = received;
+      setLiveAnnouncement(
+        locale === "fr"
+          ? `${totalNew} nouvel${totalNew > 1 ? "s" : ""} événement${totalNew > 1 ? "s" : ""} reçu${totalNew > 1 ? "s" : ""} en direct.`
+          : `${totalNew} new live event${totalNew !== 1 ? "s" : ""} received.`,
+      );
+    }, FILTER_ANNOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [received, liveStatus, locale]);
   useEffect(() => {
     const prior = priorFilters.current;
     priorFilters.current = { search, decisionFilter, workspaceFilter, origin, kind, locale };
@@ -572,10 +973,6 @@ export function JournalView({
 
   const trendPoints = useMemo<ActivityLatencyPoint[]>(() => {
     if (!trends) return [];
-    const detail = new Intl.DateTimeFormat(locale === "fr" ? "fr-FR" : "en-US", {
-      timeZone: "UTC", year: "numeric", month: "short", day: "2-digit",
-      hour: "2-digit", minute: "2-digit", second: "2-digit", fractionalSecondDigits: 3,
-    });
     const fmt =
       trendWindow === "7d"
         ? new Intl.DateTimeFormat(locale === "fr" ? "fr-FR" : "en-US", {
@@ -590,7 +987,7 @@ export function JournalView({
           });
     return trends.buckets.map((b) => ({
       label: fmt.format(new Date(b.start_at)),
-      rangeLabel: `${detail.format(new Date(b.start_at))} – ${detail.format(new Date(b.end_at))} UTC`,
+      rangeLabel: formatTrendBucketRange(b.start_at, b.end_at, locale),
       allow: b.counts?.allow ?? 0,
       deny: b.counts?.deny ?? 0,
       review: b.counts?.review ?? 0,
@@ -603,7 +1000,11 @@ export function JournalView({
     const dateStamp = new Date().toISOString().slice(0, 10);
     const csv = formatAuditEventsCsv(filtered, locale, resourceIndex, workspaceLabel);
     triggerFileDownload(csv, `ai-guard-journal-${dateStamp}.csv`, "text/csv;charset=utf-8");
-    toast.success(locale === "fr" ? "Export CSV propre téléchargé." : "Clean CSV export downloaded.");
+    toast.success(
+      locale === "fr"
+        ? "Téléchargement CSV demandé (fichier préparé)."
+        : "CSV download requested (file prepared).",
+    );
   };
 
   const workspaceCaption = locale === "fr" ? "Espace" : "Workspace";
@@ -626,25 +1027,111 @@ export function JournalView({
       locale,
       workspaceName: humanTenantName(context, locale),
       exportedAtIso,
+      loadedCount: events.length,
+      partialWindow: Boolean(nextCursor || trimmed),
       resourceIndex,
       workspaceLabel,
       filterSummary: filterParts.join(" · "),
     });
     triggerFileDownload(md, `ai-guard-journal-${dateStamp}.md`, "text/markdown;charset=utf-8");
-    toast.success(locale === "fr" ? "Export Markdown téléchargé." : "Markdown export downloaded.");
+    toast.success(
+      locale === "fr"
+        ? "Téléchargement Markdown demandé (fichier préparé)."
+        : "Markdown download requested (file prepared).",
+    );
   };
 
-  const decisionText = (d: HumanEvent["metadata"]["decision"]) =>
-    d === "allow"
-      ? t("verdictAllowSingle")
-      : d === "deny"
-        ? t("verdictDenySingle")
-        : d === "review"
-          ? t("review")
-          : t("unspecified");
+  const handleLimitResource = useCallback((ev: HumanEvent, resIdx: number) => {
+    pendingScopeFocusRef.current = "scope";
+    setSelectedEvent(null);
+    setScope({
+      resource: ev.metadata.resource,
+      display_name: ev.metadata.resource_display_name,
+      index: resIdx,
+    });
+  }, []);
 
-  const provenanceText = (p: HumanEvent["metadata"]["provenance"]) =>
-    p === "observed" ? t("observed") : p === "declared" ? t("declared") : t("inferred");
+  const handleInspectEvent = useCallback((ev: HumanEvent, idx: number) => {
+    setSelectedEvent({ event: ev, index: idx });
+  }, []);
+
+  const handleManualReconnect = () => {
+    if (readingList.current || api.readBudgetStopped) return;
+    if (livePositionRef.current && startStreamRef.current) {
+      startStreamRef.current(livePositionRef.current);
+    } else {
+      void openJournal();
+    }
+  };
+
+  const decisionText = useCallback(
+    (d: HumanEvent["metadata"]["decision"]) =>
+      d === "allow"
+        ? t("verdictAllowSingle")
+        : d === "deny"
+          ? t("verdictDenySingle")
+          : d === "review"
+            ? t("review")
+            : t("unspecified"),
+    [t],
+  );
+
+  const provenanceText = useCallback(
+    (p: HumanEvent["metadata"]["provenance"]) =>
+      p === "observed" ? t("observed") : p === "declared" ? t("declared") : t("inferred"),
+    [t],
+  );
+
+  // AUI-1579: Memoize expensive per-row label, index, coverage, and actor resolution so
+  // unrelated renders (drawer open/close, live banner, trends) skip recomputing 1 000 rows.
+  const preparedRows = useMemo(() => {
+    const dateLabel = t("date");
+    const eventLabel = t("eventColumn");
+    const resourceColumnLabel = t("resourceColumn");
+    const provenanceLabel = t("provenance");
+    const coverageLabel = locale === "fr" ? "Couverture" : "Coverage";
+    const decisionColumnLabel = t("decisionLabel");
+    const actionsLabel = t("actions");
+    const inspectLabel = t("inspect");
+    const hasScope = scope !== null;
+    return filtered.map((ev, idx) => {
+      const resIndex = resourceIndex(ev, idx);
+      return {
+        ev,
+        idx,
+        resIndex,
+        hasScope,
+        dateLabel,
+        eventLabel,
+        resourceColumnLabel,
+        provenanceLabel,
+        coverageLabel,
+        decisionColumnLabel,
+        actionsLabel,
+        inspectLabel,
+        wsLabel: workspaceLabel(ev.metadata),
+        kindLabel: humanEventKind(ev.metadata.kind, locale),
+        resLabel: humanResourceLabel(
+          { resource: ev.metadata.resource, display_name: ev.metadata.resource_display_name },
+          resIndex,
+          locale,
+        ),
+        actorLabel: eventActorLabel(ev.metadata.actor_display_name, locale),
+        provenanceDisplay: provenanceText(ev.metadata.provenance),
+        coverageDisplay: eventCoverageLabel(ev.metadata.coverage, locale),
+        decisionDisplay: decisionText(ev.metadata.decision),
+      };
+    });
+  }, [
+    filtered,
+    resourceIndex,
+    workspaceLabel,
+    scope,
+    locale,
+    t,
+    provenanceText,
+    decisionText,
+  ]);
 
   return (
     <div ref={journal} tabIndex={-1} role="region" aria-label={t("journalTitle")} className="space-y-6" data-testid="journal-view">
@@ -653,7 +1140,15 @@ export function JournalView({
           <div className="flex flex-wrap items-center gap-2.5">
             <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--ink)]">{t("journalTitle")}</h1>
             <Badge
-              tone={liveStatus === "live" ? "emerald" : liveStatus === "retrying" ? "amber" : "neutral"}
+              tone={
+                liveStatus === "live"
+                  ? "emerald"
+                  : liveStatus === "retrying" || liveStatus === "exhausted" || liveStatus === "unavailable"
+                    ? "amber"
+                    : liveStatus === "refused"
+                      ? "rose"
+                      : "neutral"
+              }
               dot
               pulse={liveStatus === "live"}
               data-testid="journal-live-badge"
@@ -668,7 +1163,17 @@ export function JournalView({
                       ? t("liveRetrying")
                       : liveStatus === "suspended"
                         ? t("liveSuspended")
-                        : t("liveOff")}
+                        : liveStatus === "refused"
+                          ? t("liveRefused")
+                          : liveStatus === "exhausted"
+                            ? locale === "fr"
+                              ? "Direct interrompu (tentatives épuisées)"
+                              : "Live off (retries exhausted)"
+                            : liveStatus === "unavailable"
+                              ? locale === "fr"
+                                ? "Direct indisponible"
+                                : "Live unavailable"
+                              : t("liveOff")}
                 {canStream && !loading && !error && !history ? (
                   <span>
                     {locale === "fr" ? " · reçus " : " · received "}
@@ -677,8 +1182,27 @@ export function JournalView({
                 ) : null}
               </span>
             </Badge>
+            {(liveStatus === "exhausted" || liveStatus === "unavailable") && canStream && !history && !api.readBudgetStopped ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                data-testid="journal-live-reconnect"
+                onClick={handleManualReconnect}
+              >
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{locale === "fr" ? "Reconnecter maintenant" : "Reconnect now"}</span>
+              </Button>
+            ) : null}
           </div>
           <p className="mt-1 text-sm text-[var(--ovpt-text-secondary)]">{t("journalSub")}</p>
+          {liveReason && !loading && !error && (liveStatus === "refused" || liveStatus === "exhausted" || liveStatus === "unavailable") ? (
+            <p
+              data-testid="journal-live-reason"
+              className="mt-2 inline-flex items-center gap-2 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3 py-1.5 text-xs text-[var(--ovpt-text-secondary)]"
+            >
+              {liveReason}
+            </p>
+          ) : null}
           {liveStale && !history && !loading && !error ? (
             <p
               role="status"
@@ -690,6 +1214,9 @@ export function JournalView({
         </div>
 
         <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</span>
+        <span className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="journal-live-announcement">
+          {liveAnnouncement}
+        </span>
         {/* Clean CSV & Markdown Export Dropdown (formula-injection safe, zero secrets) */}
         <DropdownMenu.Root modal={false}>
           <DropdownMenu.Trigger asChild>
@@ -707,8 +1234,21 @@ export function JournalView({
             <DropdownMenu.Content
               align="end"
               sideOffset={6}
-              className="z-50 min-w-[210px] rounded-xl border border-[var(--border-strong)] bg-[var(--surface-raised)] p-1.5 shadow-[var(--shadow-md)]"
+              className="z-50 min-w-[240px] max-w-[320px] rounded-xl border border-[var(--border-strong)] bg-[var(--surface-raised)] p-1.5 shadow-[var(--shadow-md)]"
             >
+              <p
+                data-testid="journal-export-scope"
+                className="px-3 py-2 text-[11px] leading-snug text-[var(--ovpt-text-secondary)] border-b border-[var(--ovpt-border)] mb-1"
+              >
+                {locale === "fr"
+                  ? `Limité aux ${filtered.length} ligne${filtered.length > 1 ? "s" : ""} affichée${filtered.length > 1 ? "s" : ""} sur ${events.length} chargée${events.length > 1 ? "s" : ""}.`
+                  : `Limited to ${filtered.length} shown row${filtered.length !== 1 ? "s" : ""} of ${events.length} loaded.`}
+                {nextCursor || trimmed
+                  ? locale === "fr"
+                    ? " Fenêtre partielle : des événements hors fenêtre ne sont pas inclus."
+                    : " Partial window: out-of-window events are not included."
+                  : ""}
+              </p>
               <DropdownMenu.Item
                 onSelect={handleExportCsv}
                 data-testid="journal-export-csv"
@@ -752,7 +1292,7 @@ export function JournalView({
             subtitle={t("activityOnlySub")}
             icon={<Activity className="h-4 w-4" />}
             action={
-              <div className="inline-flex rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface-elevated)] p-1">
+              <div className="inline-flex flex-wrap gap-1.5 rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface-elevated)] p-1">
                 {(["1h", "6h", "24h", "7d"] as const).map((win) => (
                   <button
                     key={win}
@@ -765,7 +1305,7 @@ export function JournalView({
                       void loadTrends(win);
                     }}
                     className={cn(
-                      "min-h-[26px] min-w-[32px] rounded-lg px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors",
+                      "min-h-11 sm:min-h-8 min-w-[40px] rounded-lg px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors",
                       trendWindow === win
                         ? "bg-[var(--primary)] text-[var(--primary-ink)]"
                         : "text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]",
@@ -777,6 +1317,16 @@ export function JournalView({
               </div>
             }
           />
+          {scope ? (
+            <p
+              data-testid="journal-trends-scope-note"
+              className="mx-5 mb-3 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3.5 py-2 text-xs text-[var(--ovpt-text-secondary)]"
+            >
+              {locale === "fr"
+                ? `Ce graphique couvre l’ensemble du contexte autorisé, indépendamment de la limite appliquée à la liste (${scopeText}).`
+                : `This chart covers the full authorized context, independent of the resource limit applied to the list (${scopeText}).`}
+            </p>
+          ) : null}
           {trends?.read_receipt ? (
             <div className="flex flex-wrap items-center gap-2 px-5 pb-3 text-xs">
               <span>{locale === "fr" ? "Tendances évaluées le " : "Trends evaluated at "}</span>
@@ -831,15 +1381,23 @@ export function JournalView({
       ) : null}
 
       {scope ? (
-        <div className="flex flex-wrap items-center gap-2 text-sm">
+        <div
+          ref={scopeBannerRef}
+          tabIndex={-1}
+          data-testid="journal-scope-banner"
+          className="flex flex-wrap items-center gap-2 text-sm"
+        >
           <span>{scopeText}</span>
           <Button
+            ref={clearScopeRef}
             type="button"
             variant="secondary"
             size="sm"
             loading={loading}
+            data-testid="journal-clear-scope-btn"
             onClick={() => {
               if (!readingList.current) {
+                pendingScopeFocusRef.current = "clear";
                 setSelectedEvent(null);
                 setScope(null);
               }
@@ -900,7 +1458,7 @@ export function JournalView({
           />
         </div>
 
-        <div role="group" aria-label={t("verdictDistribution")} className="inline-flex flex-wrap gap-1 rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] p-1">
+        <div role="group" aria-label={t("verdictDistribution")} className="inline-flex flex-wrap gap-1.5 rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] p-1">
           {(
             [
               ["all", t("allCategories")],
@@ -917,7 +1475,7 @@ export function JournalView({
               data-testid={`journal-filter-${key}`}
               onClick={() => setDecisionFilter(key)}
               className={cn(
-                "min-h-[26px] rounded-lg px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors",
+                "min-h-11 sm:min-h-8 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer transition-colors",
                 decisionFilter === key
                   ? "bg-[var(--primary)] text-[var(--primary-ink)]"
                   : "text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]",
@@ -964,7 +1522,7 @@ export function JournalView({
               setWorkspaceFilter("all");
             }}
             className={cn(
-              "min-h-7 rounded-full border px-3 py-1 text-xs font-medium cursor-pointer transition-colors tabular-nums",
+              "min-h-11 sm:min-h-8 rounded-full border px-3 py-1 text-xs font-medium cursor-pointer transition-colors tabular-nums",
               workspaceFilter === "all"
                 ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-ink)]"
                 : "border-[var(--border)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:text-[var(--ink)]",
@@ -985,7 +1543,7 @@ export function JournalView({
               data-testid={`journal-ws-filter-${opt.slug ?? opt.id}`}
               onClick={() => setWorkspaceFilter(opt.id)}
               className={cn(
-                "min-h-7 rounded-full border px-3 py-1 text-xs font-medium cursor-pointer transition-colors tabular-nums",
+                "min-h-11 sm:min-h-8 rounded-full border px-3 py-1 text-xs font-medium cursor-pointer transition-colors tabular-nums",
                 workspaceFilter === opt.id
                   ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-ink)]"
                   : "border-[var(--border)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:text-[var(--ink)]",
@@ -1036,81 +1594,65 @@ export function JournalView({
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((ev, idx) => {
-                  const resLabel = humanResourceLabel(
-                    { resource: ev.metadata.resource, display_name: ev.metadata.resource_display_name },
-                    resourceIndex(ev, idx),
-                    locale,
-                  );
-                  const wsLabel = workspaceLabel(ev.metadata);
-                  return (
-                    <tr key={ev.metadata.id}>
-                      <td data-label={t("date")}>
-                        <RelativeTime formats={rowTimes} iso={ev.metadata.received_at} className="text-xs text-[var(--ink-muted)]" />
-                      </td>
-                      <td data-label={t("eventColumn")}>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <p className="font-medium text-[var(--ink)]">{humanEventKind(ev.metadata.kind, locale)}</p>
-                          {wsLabel ? (
-                            <Badge tone="indigo" data-testid="journal-workspace-badge">
-                              {wsLabel}
-                            </Badge>
-                          ) : null}
-                        </div>
-                        {ev.metadata.actor_display_name ? (
-                          <p className="text-xs text-[var(--ink-muted)]">
-                            {humanGuardScopeLabel(ev.metadata.actor_display_name, locale)}
-                          </p>
+                {preparedRows.map((row) => (
+                  <tr key={row.ev.metadata.id}>
+                    <td data-label={row.dateLabel}>
+                      <RelativeTime formats={rowTimes} iso={row.ev.metadata.received_at} className="text-xs text-[var(--ink-muted)]" />
+                    </td>
+                    <td data-label={row.eventLabel}>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="font-medium text-[var(--ink)]">{row.kindLabel}</p>
+                        {row.wsLabel ? (
+                          <Badge tone="indigo" data-testid="journal-workspace-badge">
+                            {row.wsLabel}
+                          </Badge>
                         ) : null}
-                      </td>
-                      <td data-label={t("resourceColumn")} className="text-sm text-[var(--ink-secondary)]">
-                        {resLabel}
-                      </td>
-                      <td data-label={t("provenance")}>
-                        <Badge tone="neutral">{provenanceText(ev.metadata.provenance)}</Badge>
-                      </td>
-                      <td data-label={locale === "fr" ? "Couverture" : "Coverage"}>
-                        <Badge tone={ev.metadata.coverage === "partial" ? "amber" : "neutral"}>
-                          {eventCoverageLabel(ev.metadata.coverage, locale)}
-                        </Badge>
-                      </td>
-                      <td data-label={t("decisionLabel")}>
-                        <Badge tone={decisionTone(ev.metadata.decision)} dot>
-                          {decisionText(ev.metadata.decision)}
-                        </Badge>
-                      </td>
-                      <td data-label={t("actions")} className="text-right">
-                        <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                          {!scope ? (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => {
-                                setSelectedEvent(null);
-                                setScope({
-                                  resource: ev.metadata.resource,
-                                  display_name: ev.metadata.resource_display_name,
-                                  index: resourceIndex(ev, idx),
-                                });
-                              }}
-                            >
-                              {locale === "fr" ? "Limiter" : "Limit"}
-                            </Button>
-                          ) : null}
+                      </div>
+                      <p className="text-xs text-[var(--ink-muted)]" data-testid="journal-row-actor">
+                        {row.actorLabel}
+                      </p>
+                    </td>
+                    <td data-label={row.resourceColumnLabel} className="text-sm text-[var(--ink-secondary)]">
+                      {row.resLabel}
+                    </td>
+                    <td data-label={row.provenanceLabel}>
+                      <Badge tone="neutral">{row.provenanceDisplay}</Badge>
+                    </td>
+                    <td data-label={row.coverageLabel}>
+                      <Badge tone={row.ev.metadata.coverage === "partial" ? "amber" : "neutral"}>
+                        {row.coverageDisplay}
+                      </Badge>
+                    </td>
+                    <td data-label={row.decisionColumnLabel}>
+                      <Badge tone={decisionTone(row.ev.metadata.decision)} dot>
+                        {row.decisionDisplay}
+                      </Badge>
+                    </td>
+                    <td data-label={row.actionsLabel} className="text-right">
+                      <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                        {!row.hasScope ? (
                           <Button
+                            type="button"
                             variant="ghost"
                             size="sm"
-                            data-testid="journal-inspect-btn"
-                            onClick={() => setSelectedEvent({ event: ev, index: idx })}
+                            data-testid="journal-limit-btn"
+                            onClick={() => handleLimitResource(row.ev, row.resIndex)}
                           >
-                            {t("inspect")}
+                            {locale === "fr" ? "Limiter" : "Limit"}
                           </Button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
+                        ) : null}
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          data-testid="journal-inspect-btn"
+                          onClick={() => handleInspectEvent(row.ev, row.idx)}
+                        >
+                          {row.inspectLabel}
+                        </Button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
@@ -1202,11 +1744,7 @@ export function JournalView({
         summary={
           selectedEvent
             ? {
-                who: selectedEvent.event.metadata.actor_display_name
-                  ? humanGuardScopeLabel(selectedEvent.event.metadata.actor_display_name, locale)
-                  : locale === "fr"
-                    ? "Système de contrôle"
-                    : "Control system",
+                who: eventActorLabel(selectedEvent.event.metadata.actor_display_name, locale),
                 what: humanResourceLabel(
                   {
                     resource: selectedEvent.event.metadata.resource,
@@ -1217,7 +1755,10 @@ export function JournalView({
                 ),
                 decisionLabel: decisionText(selectedEvent.event.metadata.decision),
                 decisionTone: decisionTone(selectedEvent.event.metadata.decision),
-                reason: `${humanEventKind(selectedEvent.event.metadata.kind, locale)} · ${humanEventSource(selectedEvent.event.metadata.source, locale)} (${provenanceText(selectedEvent.event.metadata.provenance)})`,
+                reason:
+                  locale === "fr"
+                    ? `Motif non fourni dans les métadonnées · Source et provenance : ${humanEventSource(selectedEvent.event.metadata.source, locale)} (${provenanceText(selectedEvent.event.metadata.provenance)})`
+                    : `Reason not supplied in metadata · Source and provenance: ${humanEventSource(selectedEvent.event.metadata.source, locale)} (${provenanceText(selectedEvent.event.metadata.provenance)})`,
                 timestampIso: selectedEvent.event.metadata.received_at,
                 primaryRefId: selectedEvent.event.metadata.id,
                 extraBadges: [
@@ -1278,7 +1819,32 @@ export function JournalView({
             : []
         }
         rawJson={selectedEvent?.event.content ?? selectedEvent?.event.metadata ?? undefined}
-      />
+      >
+        {selectedEvent ? (
+          <section
+            aria-label={locale === "fr" ? "Source et provenance" : "Source and provenance"}
+            data-testid="journal-drawer-source-provenance"
+            className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] p-3.5 text-xs space-y-1.5"
+          >
+            <h2 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
+              {locale === "fr" ? "Source et provenance" : "Source and provenance"}
+            </h2>
+            <p className="text-[var(--ovpt-text-primary)]">
+              {humanEventSource(selectedEvent.event.metadata.source, locale)} · {provenanceText(selectedEvent.event.metadata.provenance)} ·{" "}
+              {eventCoverageLabel(selectedEvent.event.metadata.coverage, locale)}
+            </p>
+            <p className="text-[var(--ovpt-text-secondary)]">
+              {can(context, "events_read_content")
+                ? locale === "fr"
+                  ? "Vue limitée aux métadonnées : aucune justification de décision n’est incluse dans cette lecture."
+                  : "Metadata-only view: no decision justification is included in this read."
+                : locale === "fr"
+                  ? "Vue limitée aux métadonnées ; la lecture du contenu détaillé n’est pas accordée à ce contexte."
+                  : "Metadata-only view; detailed content access is not granted in this context."}
+            </p>
+          </section>
+        ) : null}
+      </InspectionDrawer>
     </div>
   );
 }

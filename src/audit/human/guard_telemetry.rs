@@ -22,10 +22,46 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 const MAX_TELEMETRY_EVALUATIONS: usize = 4_096;
+const MAX_TELEMETRY_EGRESS_EVENTS: usize = 2_000;
+const MAX_TELEMETRY_EGRESS_GRANTS: usize = 4_096;
+const MAX_TELEMETRY_KILL_SWITCHES: usize = 500;
 const MAX_RECENT_KILL_SWITCHES: usize = 25;
 const MAX_RECENT_EGRESS_BLOCKS: usize = 25;
 const MAX_APPROVAL_ITEMS: usize = 100;
 const MAX_EGRESS_POLICY_ITEMS: usize = 100;
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub(crate) struct GuardTelemetrySectionCoverageV1 {
+    pub status: &'static str,
+    pub truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sample_limit: Option<u64>,
+}
+
+impl GuardTelemetrySectionCoverageV1 {
+    pub(crate) const fn observed(truncated: bool, sample_limit: usize) -> Self {
+        Self {
+            status: "observed",
+            truncated,
+            sample_limit: Some(sample_limit as u64),
+        }
+    }
+
+    pub(crate) const fn unavailable() -> Self {
+        Self {
+            status: "unavailable",
+            truncated: false,
+            sample_limit: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub(crate) struct GuardTelemetryCoverageV1 {
+    pub verdicts: GuardTelemetrySectionCoverageV1,
+    pub egress: GuardTelemetrySectionCoverageV1,
+    pub kill_switches: GuardTelemetrySectionCoverageV1,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct GuardVerdictTotalsV1 {
@@ -103,6 +139,7 @@ pub(crate) struct GuardTelemetryResponseV1 {
     pub buckets: Vec<GuardTelemetryBucketV1>,
     pub kill_switches: GuardKillSwitchesSummaryV1,
     pub egress: GuardEgressSummaryV1,
+    pub coverage: GuardTelemetryCoverageV1,
     pub read_receipt: HumanReadReceiptV1,
 }
 
@@ -636,8 +673,11 @@ impl Store {
                 require_approval: 0,
             };
             let mut all_durations_us: Vec<u64> = Vec::new();
+            let mut verdicts_observed = false;
+            let mut verdicts_truncated = false;
 
             if admin_org_view && table_exists(tx, "guard_v1_evaluations")? {
+                verdicts_observed = true;
                 let mut stmt = tx.prepare(
                     "SELECT g.decision, g.observed_at_ms, json_extract(e.payload,'$.data.duration_us')
                        FROM guard_v1_evaluations g
@@ -649,9 +689,15 @@ impl Store {
                 let mut rows = stmt.query(params![
                     window_start_ms,
                     window_end_ms,
-                    i64::try_from(MAX_TELEMETRY_EVALUATIONS)?
+                    i64::try_from(MAX_TELEMETRY_EVALUATIONS + 1)?
                 ])?;
+                let mut eval_rows_seen: usize = 0;
                 while let Some(row) = rows.next()? {
+                    eval_rows_seen += 1;
+                    if eval_rows_seen > MAX_TELEMETRY_EVALUATIONS {
+                        verdicts_truncated = true;
+                        break;
+                    }
                     let decision_str: String = row.get(0)?;
                     let observed_ms: i64 = row.get(1)?;
                     let duration_us: Option<u64> =
@@ -686,16 +732,24 @@ impl Store {
             // Kill switches: merge durable `guard_v1_revocations` + live in-memory records
             // strictly for administration contexts holding ReadTenantMetadata or ApproveEgress.
             let mut ks_by_id: BTreeMap<String, (i64, GuardKillSwitchItemV1)> = BTreeMap::new();
+            let ks_observed = admin_org_view;
+            let mut ks_truncated = false;
             if admin_org_view && table_exists(tx, "guard_v1_revocations")? {
                 let mut stmt = tx.prepare(
                     "SELECT revocation_id, subject_kind, subject_key, scope, project_id,
                             reason, actor_id, revoked_at_ms
                        FROM guard_v1_revocations
                       ORDER BY revoked_at_ms DESC, audit_seq DESC
-                      LIMIT 500",
+                      LIMIT ?1",
                 )?;
-                let mut rows = stmt.query([])?;
+                let mut rows = stmt.query([i64::try_from(MAX_TELEMETRY_KILL_SWITCHES + 1)?])?;
+                let mut ks_rows_seen: usize = 0;
                 while let Some(row) = rows.next()? {
+                    ks_rows_seen += 1;
+                    if ks_rows_seen > MAX_TELEMETRY_KILL_SWITCHES {
+                        ks_truncated = true;
+                        break;
+                    }
                     let rev_id: String = row.get(0)?;
                     let subject_kind: String = row.get(1)?;
                     let subject_key: String = row.get(2)?;
@@ -857,6 +911,7 @@ impl Store {
             // strictly scoped by organization and per-session resource ACLs.
             let mut egress_blocked: u64 = 0;
             let mut egress_allowed: u64 = 0;
+            let mut egress_truncated = false;
             let mut recent_blocks: Vec<GuardEgressBlockItemV1> = Vec::new();
             {
                 let mut stmt = tx.prepare(
@@ -864,13 +919,20 @@ impl Store {
                        FROM events
                       WHERE kind = ?1 AND received_at >= ?2
                       ORDER BY seq DESC
-                      LIMIT 2000",
+                      LIMIT ?3",
                 )?;
                 let mut rows = stmt.query(params![
                     crate::audit::egress_decisions::DECISION_KIND,
-                    &window_start_rfc
+                    &window_start_rfc,
+                    i64::try_from(MAX_TELEMETRY_EGRESS_EVENTS + 1)?
                 ])?;
+                let mut egress_rows_seen: usize = 0;
                 while let Some(row) = rows.next()? {
+                    egress_rows_seen += 1;
+                    if egress_rows_seen > MAX_TELEMETRY_EGRESS_EVENTS {
+                        egress_truncated = true;
+                        break;
+                    }
                     let received_at: String = row.get(0)?;
                     let payload: String = row.get(1)?;
                     let Ok(event) = serde_json::from_str::<Event>(&payload) else {
@@ -957,13 +1019,20 @@ impl Store {
                        FROM events
                       WHERE kind IN (?1, ?2)
                       ORDER BY seq ASC
-                      LIMIT 4096",
+                      LIMIT ?3",
                 )?;
                 let mut rows = stmt.query(params![
                     crate::audit::egress_decisions::GRANT_ISSUED_KIND,
-                    crate::audit::egress_decisions::GRANT_REVOKED_KIND
+                    crate::audit::egress_decisions::GRANT_REVOKED_KIND,
+                    i64::try_from(MAX_TELEMETRY_EGRESS_GRANTS + 1)?
                 ])?;
+                let mut grant_rows_seen: usize = 0;
                 while let Some(row) = rows.next()? {
+                    grant_rows_seen += 1;
+                    if grant_rows_seen > MAX_TELEMETRY_EGRESS_GRANTS {
+                        egress_truncated = true;
+                        break;
+                    }
                     let kind: String = row.get(0)?;
                     let payload: String = row.get(1)?;
                     let Ok(event) = serde_json::from_str::<Event>(&payload) else {
@@ -1047,6 +1116,29 @@ impl Store {
                 })
                 .collect();
 
+            let coverage = GuardTelemetryCoverageV1 {
+                verdicts: if verdicts_observed {
+                    GuardTelemetrySectionCoverageV1::observed(
+                        verdicts_truncated,
+                        MAX_TELEMETRY_EVALUATIONS,
+                    )
+                } else {
+                    GuardTelemetrySectionCoverageV1::unavailable()
+                },
+                egress: GuardTelemetrySectionCoverageV1::observed(
+                    egress_truncated,
+                    MAX_TELEMETRY_EGRESS_EVENTS,
+                ),
+                kill_switches: if ks_observed {
+                    GuardTelemetrySectionCoverageV1::observed(
+                        ks_truncated,
+                        MAX_TELEMETRY_KILL_SWITCHES,
+                    )
+                } else {
+                    GuardTelemetrySectionCoverageV1::unavailable()
+                },
+            };
+
             let result_count = buckets.len().min(HUMAN_MAX_PAGE_ITEMS);
             let read_receipt = self.record_human_read_checked(
                 tx,
@@ -1075,6 +1167,7 @@ impl Store {
                     active_grants: active_grant_ids.len() as u64,
                     recent_blocks,
                 },
+                coverage,
                 read_receipt,
             })
         })
@@ -2790,3 +2883,386 @@ fn split_authority_host_port(authority: &str) -> (String, Option<u16>) {
 #[cfg(test)]
 #[path = "guard_telemetry_window_tests.rs"]
 mod window_tests;
+
+#[cfg(test)]
+mod m309_coverage_tests {
+    use super::*;
+    use crate::{
+        audit::{
+            AuditCapacityPolicyV1, HumanSourceAccess, StoreOperationClass, WorkloadAuditPolicyV1,
+            fresh_tenant::FreshTenantProfile,
+            guard_v1::{EVALUATE_KIND, NewGuardEvaluation},
+            human::trends::TrendWindow,
+        },
+        control_fs::Directory,
+        guard_v1::wire::WireGuardDecision,
+        human_authority::{
+            HumanAuthorityClosureV1, HumanConfigurationFileKindV1, HumanSourcesConfigurationV1,
+            startup::{HumanOwnedSourceOptions, HumanOwnedStartupBundle, HumanOwnedStartupRequest},
+        },
+        identity::{ContextModeV1, HumanCapabilityV1, authorize_context},
+        model::{Decision, Event, Outcome},
+        operations::{InitialOwnedOperator, initialize_fresh_owned_sqlite_with_profile},
+        redaction::Redactor,
+    };
+    use chrono::{TimeDelta, TimeZone, Utc};
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+    use std::{
+        collections::{BTreeMap, BTreeSet},
+        os::unix::fs::PermissionsExt,
+    };
+    use uuid::Uuid;
+
+    fn setup_store(
+        caps: BTreeSet<HumanCapabilityV1>,
+        mode: ContextModeV1,
+    ) -> anyhow::Result<(
+        tempfile::TempDir,
+        HumanOwnedStartupBundle,
+        Uuid,
+        AuthorizedScopeV1,
+        Redactor,
+    )> {
+        let temp = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in(std::fs::canonicalize(std::env::temp_dir())?)?;
+        let install_dir = temp.path().join("install");
+        let max_events = 25_000;
+        let init = initialize_fresh_owned_sqlite_with_profile(
+            &install_dir,
+            "tenant-m309-cov",
+            max_events,
+            FreshTenantProfile::Store16(crate::control::egress_flow::Source16EgressLimitsV1 {
+                max_open_flows: 1,
+                max_retained_flows: 2,
+            }),
+            Some(InitialOwnedOperator {
+                name: "M309 Tester",
+                organization: "org-m309",
+                capabilities: caps,
+            }),
+            |registry, _rev| Ok(registry.digest().to_owned()),
+        )?;
+        let token = std::fs::read_to_string(
+            &init
+                .initial_operator
+                .as_ref()
+                .expect("operator")
+                .credential_file,
+        )?;
+        let digest: [u8; 32] = Sha256::digest(token.trim().as_bytes()).into();
+        let redactor = Redactor::new(Vec::new());
+        let m_dir = Directory::open_existing(init.manifest.parent().unwrap())?;
+        let r_dir = Directory::open_existing(init.registry.parent().unwrap())?;
+        let manifest = m_dir.read_private_file(
+            init.manifest.file_name().unwrap().to_str().unwrap(),
+            262_144,
+        )?;
+        let closure: HumanAuthorityClosureV1 = serde_json::from_slice(manifest.bytes())?;
+        let registry = r_dir.read_private_file(
+            init.registry.file_name().unwrap().to_str().unwrap(),
+            262_144,
+        )?;
+        let capacity = AuditCapacityPolicyV1::resolved(max_events);
+        let limits_cfg = crate::control::egress_flow::Source16EgressLimitsV1 {
+            max_open_flows: 1,
+            max_retained_flows: 2,
+        };
+        let mut opts = BTreeMap::new();
+        let mut limits = BTreeMap::new();
+        for desc in &closure.sources {
+            opts.insert(
+                desc.source_id,
+                HumanOwnedSourceOptions::TenantStore {
+                    redactor: redactor.clone(),
+                    max_events,
+                    capacity: capacity.clone(),
+                    workload: WorkloadAuditPolicyV1::resolved(max_events, &capacity),
+                    retention: Default::default(),
+                },
+            );
+            limits.insert(desc.source_id, limits_cfg);
+        }
+        let bundle = HumanOwnedStartupBundle::open_native_sqlite_with_limits(
+            HumanOwnedStartupRequest {
+                manifest,
+                configuration: HumanSourcesConfigurationV1::new(
+                    closure.sources.clone(),
+                    closure.configuration.clone(),
+                    vec![(HumanConfigurationFileKindV1::ControlConfiguration, registry)],
+                )?,
+                sources: opts,
+            },
+            &limits,
+        )?;
+        let source_id = closure.sources[0].source_id;
+        let store = &bundle.stores[&source_id];
+        let src_token = bundle.owner.source_token(source_id)?;
+        let epoch = bundle.owner.try_read_epoch()?;
+        let access = HumanSourceAccess::read(&epoch, &src_token)?;
+        let verified = store
+            .authenticate_local_digest_scoped(&access, &digest)?
+            .expect("verified");
+        let profile = store.human_profile_scoped(&access, &verified.principal, &redactor)?;
+        let membership = &profile.memberships[0];
+        let scope = authorize_context(&verified.principal, membership, mode, membership.revision)?
+            .at_authorization_revision(profile.authorization_revision.expect("auth rev"));
+        drop(epoch);
+        Ok((temp, bundle, source_id, scope, redactor))
+    }
+
+    fn seed_evaluations(
+        bundle: &HumanOwnedStartupBundle,
+        source_id: Uuid,
+        count: usize,
+        start_ms: i64,
+    ) -> anyhow::Result<()> {
+        if count == 0 {
+            return Ok(());
+        }
+        let store = &bundle.stores[&source_id];
+        let token = bundle.owner.source_token(source_id)?;
+        // Record the first evaluation through the canonical API so guard_v1 tables are
+        // initialized cleanly on the fresh store, then bulk-insert remaining rows in chunks.
+        {
+            let epoch = bundle.owner.try_write_epoch()?;
+            let access = HumanSourceAccess::write(&epoch, &token)?;
+            let req_id = format!("req-m309-init-{}", Uuid::new_v4());
+            let eval_id = format!("unleash:eval:m309:init:{}", Uuid::new_v4());
+            let req_hash = format!("sha256:{}", hex::encode(Sha256::digest(eval_id.as_bytes())));
+            store.guard_v1_record_evaluation(
+                Some(&access),
+                NewGuardEvaluation {
+                    request_id: &req_id,
+                    evaluation_id: &eval_id,
+                    action_id: "action-m309",
+                    request_hash: &req_hash,
+                    decision: WireGuardDecision::Allow,
+                    reason_code: "OK",
+                    reason_message: "m309 init",
+                    policy_version: "1",
+                    expires_at_ms: None,
+                    reasons: Vec::new(),
+                    subject_keys: &["agent:m309".to_owned()],
+                    approval_context_hash: None,
+                    consumed_approval_evaluation_id: None,
+                    require_local_human_approval: false,
+                    intent_digest:
+                        "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+                    target_scope: "project:m309",
+                    project_id: Some("m309"),
+                    agent_id: Some("m309"),
+                    data_workspace_id: None,
+                    data_workspace_slug: None,
+                    observed_at_ms: start_ms,
+                    duration_us: None,
+                },
+                |_| Ok(r#"{"decision":"allow","reason_code":"OK"}"#.to_owned()),
+                || Ok(()),
+            )?;
+        }
+        let mut idx = 1usize;
+        while idx < count {
+            let chunk_end = (idx + 256).min(count);
+            let epoch = bundle.owner.try_write_epoch()?;
+            let access = HumanSourceAccess::write(&epoch, &token)?;
+            let mut db = store.db.lock().unwrap();
+            let tx = store.begin_checked_scoped(&mut db, &access, StoreOperationClass::Business)?;
+            for i in idx..chunk_end {
+                let req_id = format!("req-m309-{start_ms}-{i}");
+                let eval_id = format!("unleash:eval:m309:{start_ms}:{i}");
+                let req_hash =
+                    format!("sha256:{}", hex::encode(Sha256::digest(eval_id.as_bytes())));
+                let response_json = r#"{"decision":"allow","reason_code":"OK"}"#.to_owned();
+                let obs_ms = start_ms + i as i64;
+                let mut event = Event::new(EVALUATE_KIND);
+                event.source = "ai-guard-gateway".into();
+                event.provenance = "observed".into();
+                event.coverage = "native".into();
+                event.decision = Some(Decision {
+                    outcome: Outcome::Allow,
+                    engine: "guard_v1".into(),
+                    rule: "guard_v1:rev:1".into(),
+                    reason: "OK".into(),
+                });
+                event.data = json!({
+                    "request_id": &req_id,
+                    "evaluation_id": &eval_id,
+                    "decision": "allow",
+                    "observed_at_ms": obs_ms,
+                });
+                let payload = serde_json::to_string(&event)?;
+                let stored = store.append_in_transaction(&tx, event, payload)?;
+                tx.execute(
+                    "INSERT INTO guard_v1_evaluations(
+                        request_id,evaluation_id,action_id,request_hash,decision,reason_code,
+                        reason_message,policy_version,expires_at_ms,response_json,intent_digest,
+                        target_scope,audit_seq,audit_hash,observed_at_ms
+                     ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+                    params![
+                        req_id,
+                        eval_id,
+                        "action-m309",
+                        req_hash,
+                        "allow",
+                        "OK",
+                        "m309",
+                        "1",
+                        Option::<i64>::None,
+                        response_json,
+                        "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+                        "project:m309",
+                        stored.seq,
+                        stored.hash,
+                        obs_ms,
+                    ],
+                )?;
+            }
+            store.commit_checked(tx)?;
+            idx = chunk_end;
+        }
+        Ok(())
+    }
+
+    fn seed_egress_decisions(
+        bundle: &HumanOwnedStartupBundle,
+        source_id: Uuid,
+        count: usize,
+        received_at: DateTime<Utc>,
+    ) -> anyhow::Result<()> {
+        let store = &bundle.stores[&source_id];
+        let token = bundle.owner.source_token(source_id)?;
+        let mut idx = 0usize;
+        while idx < count {
+            let chunk_end = (idx + 256).min(count);
+            let epoch = bundle.owner.try_write_epoch()?;
+            let access = HumanSourceAccess::write(&epoch, &token)?;
+            let mut db = store.db.lock().unwrap();
+            let tx = store.begin_checked_scoped(&mut db, &access, StoreOperationClass::Business)?;
+            for i in idx..chunk_end {
+                let mut event = Event::new(crate::audit::egress_decisions::DECISION_KIND);
+                event.timestamp = (received_at + TimeDelta::milliseconds(i as i64)).to_rfc3339();
+                event.source = "ai-guard-gateway".into();
+                event.provenance = "observed".into();
+                event.coverage = "native".into();
+                event.data = json!({
+                    "request": { "authority": "blocked.example:443" },
+                    "decision": { "outcome": "deny", "reason": "policy_denied" }
+                });
+                let payload = serde_json::to_string(&event)?;
+                store.append_in_transaction(&tx, event, payload)?;
+            }
+            store.commit_checked(tx)?;
+            idx = chunk_end;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn aui_1689_non_admin_org_view_marks_verdicts_unavailable_and_omits_fake_zero_buckets()
+    -> anyhow::Result<()> {
+        let (_temp, bundle, source_id, scope, redactor) = setup_store(
+            BTreeSet::from([HumanCapabilityV1::ReadMetadata]),
+            ContextModeV1::Personal,
+        )?;
+        let evaluated_at = Utc.with_ymd_and_hms(2026, 12, 22, 12, 0, 0).unwrap();
+        let store = &bundle.stores[&source_id];
+        let token = bundle.owner.source_token(source_id)?;
+        let epoch = bundle.owner.try_read_epoch()?;
+        let access = HumanSourceAccess::read(&epoch, &token)?;
+        let resp = store.modern_guard_telemetry_at(
+            &access,
+            &scope,
+            TrendWindow::Day,
+            &[],
+            None,
+            None,
+            &redactor,
+            evaluated_at,
+        )?;
+        assert_eq!(resp.coverage.verdicts.status, "unavailable");
+        assert!(!resp.coverage.verdicts.truncated);
+        assert_eq!(resp.coverage.verdicts.sample_limit, None);
+        assert_eq!(resp.coverage.kill_switches.status, "unavailable");
+        assert_eq!(resp.coverage.egress.status, "observed");
+        assert!(
+            resp.buckets.iter().all(|b| b.count == 0),
+            "AUI-1689: unmeasured personal scope must not report verdict counts"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn aui_1691_verdicts_and_egress_flag_truncation_only_beyond_exact_limits() -> anyhow::Result<()>
+    {
+        let (_temp, bundle, source_id, scope, redactor) = setup_store(
+            BTreeSet::from([
+                HumanCapabilityV1::ReadMetadata,
+                HumanCapabilityV1::ReadTenantMetadata,
+            ]),
+            ContextModeV1::Administration,
+        )?;
+        let now = Utc::now();
+        let start_ms = (now - TimeDelta::minutes(30)).timestamp_millis();
+
+        // Seed exact threshold: 4,096 evaluations & 2,000 egress events.
+        seed_evaluations(&bundle, source_id, MAX_TELEMETRY_EVALUATIONS, start_ms)?;
+        seed_egress_decisions(
+            &bundle,
+            source_id,
+            MAX_TELEMETRY_EGRESS_EVENTS,
+            now - TimeDelta::minutes(20),
+        )?;
+
+        let query = |eval_at: DateTime<Utc>| -> anyhow::Result<GuardTelemetryResponseV1> {
+            let store = &bundle.stores[&source_id];
+            let token = bundle.owner.source_token(source_id)?;
+            let epoch = bundle.owner.try_read_epoch()?;
+            let access = HumanSourceAccess::read(&epoch, &token)?;
+            store.modern_guard_telemetry_at(
+                &access,
+                &scope,
+                TrendWindow::Day,
+                &[],
+                None,
+                None,
+                &redactor,
+                eval_at,
+            )
+        };
+
+        let at_cap = query(Utc::now() + TimeDelta::seconds(5))?;
+        assert_eq!(at_cap.coverage.verdicts.status, "observed");
+        assert!(!at_cap.coverage.verdicts.truncated);
+        assert_eq!(
+            at_cap.coverage.verdicts.sample_limit,
+            Some(MAX_TELEMETRY_EVALUATIONS as u64)
+        );
+        assert_eq!(at_cap.verdicts.allow, MAX_TELEMETRY_EVALUATIONS as u64);
+        assert_eq!(at_cap.coverage.egress.status, "observed");
+        assert!(!at_cap.coverage.egress.truncated);
+        assert_eq!(
+            at_cap.coverage.egress.sample_limit,
+            Some(MAX_TELEMETRY_EGRESS_EVENTS as u64)
+        );
+        assert_eq!(
+            at_cap.egress.blocked_count,
+            MAX_TELEMETRY_EGRESS_EVENTS as u64
+        );
+
+        // Add 1 more evaluation (4,097th) & 1 more egress event (2,001st).
+        seed_evaluations(&bundle, source_id, 1, start_ms + 5_000)?;
+        seed_egress_decisions(&bundle, source_id, 1, now - TimeDelta::minutes(10))?;
+
+        let over_cap = query(Utc::now() + TimeDelta::seconds(5))?;
+        assert!(over_cap.coverage.verdicts.truncated);
+        assert_eq!(over_cap.verdicts.allow, MAX_TELEMETRY_EVALUATIONS as u64);
+        assert!(over_cap.coverage.egress.truncated);
+        assert_eq!(
+            over_cap.egress.blocked_count,
+            MAX_TELEMETRY_EGRESS_EVENTS as u64
+        );
+        Ok(())
+    }
+}

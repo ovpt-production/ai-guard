@@ -17,10 +17,10 @@ import {
 import type { HumanApiClient } from "../human-api.ts";
 import { HumanApiError, HumanSuperseded } from "../human-api.ts";
 import type { HumanContext } from "../human-model.ts";
-import { can } from "../access-model.ts";
-import { type HumanSummary, type SummaryWindow } from "../summary-model.ts";
+import { adminDestinationState, can } from "../access-model.ts";
+import { type HumanSummary, type SummaryUnavailable, type SummaryWindow } from "../summary-model.ts";
 import type { JournalTrends, TrendWindow } from "../journal-trends-model.ts";
-import type { GuardTelemetry, GuardTelemetryWindow } from "../guard-telemetry-model.ts";
+import { isTelemetrySectionObserved, type GuardTelemetry, type GuardTelemetryWindow } from "../guard-telemetry-model.ts";
 import {
   formatCount,
   formatGroupedInteger,
@@ -45,7 +45,8 @@ import { VerdictDistributionChart } from "../components/charts/VerdictDistributi
 import { ActivityLatencyChart, type ActivityLatencyPoint } from "../components/charts/ActivityLatencyChart.tsx";
 import { QuotaGaugeChart } from "../components/charts/QuotaGaugeChart.tsx";
 import { EgressKillSwitchPanel } from "../components/charts/EgressKillSwitchPanel.tsx";
-import { OnboardingGuide } from "../components/OnboardingGuide.tsx";
+import { OnboardingGuide, type OnboardingEgressPolicyStatus } from "../components/OnboardingGuide.tsx";
+import { readOverviewPref, writeOverviewPref } from "../router.ts";
 import { cn } from "../ui/cn.ts";
 
 export type OverviewPeriod = "1h" | "24h" | "7d" | "30d";
@@ -87,17 +88,31 @@ function formatBucketTick(iso: string, period: OverviewPeriod | TrendWindow, loc
   }).format(d);
 }
 
-function readPeriodFromUrl(): OverviewPeriod {
-  if (typeof window === "undefined" || window.location.protocol === "about:") return "24h";
-  const raw = new URLSearchParams(window.location.search).get("period");
-  if (raw === "1h" || raw === "24h" || raw === "7d" || raw === "30d") return raw;
+function readPeriodFromUrl(contextId?: string): OverviewPeriod {
+  if (typeof window !== "undefined" && window.location?.protocol !== "about:") {
+    const raw = new URLSearchParams(window.location.search ?? "").get("period");
+    if (raw === "1h" || raw === "24h" || raw === "7d" || raw === "30d") return raw;
+  }
+  if (contextId) {
+    const saved = readOverviewPref(`aiguard.overview.period.${contextId}`);
+    if (saved === "1h" || saved === "24h" || saved === "7d" || saved === "30d") return saved;
+  }
   return "24h";
 }
 
-function writePeriodToUrl(period: OverviewPeriod): void {
-  if (typeof window === "undefined" || window.location.protocol === "about:") return;
+function readCadencePreference(contextId: string): number {
+  const saved = readOverviewPref(`aiguard.overview.cadence.${contextId}`);
+  if (saved === "0" || saved === "30000" || saved === "120000") return Number(saved);
+  return 120000;
+}
+
+function writePeriodToUrl(period: OverviewPeriod, contextId?: string): void {
+  if (contextId) {
+    writeOverviewPref(`aiguard.overview.period.${contextId}`, period);
+  }
+  if (typeof window === "undefined" || window.location?.protocol === "about:") return;
   try {
-    const params = new URLSearchParams(window.location.search);
+    const params = new URLSearchParams(window.location.search ?? "");
     if (period !== "24h") params.set("period", period);
     else params.delete("period");
     const qs = params.toString();
@@ -122,6 +137,7 @@ export function OverviewView({
   context,
   refreshSignal,
   versionsMatched = false,
+  hasSimulatedAction = false,
   onboardingDismissed = false,
   onDismissOnboarding,
   onOpenSimulator,
@@ -130,11 +146,14 @@ export function OverviewView({
   onNavigate,
   onAccessDoubt,
   onPendingApprovalsCount,
+  onPendingApprovalsState,
+  onBudgetRecovered,
 }: {
   api: HumanApiClient;
   context: HumanContext;
   refreshSignal: number;
   versionsMatched?: boolean;
+  hasSimulatedAction?: boolean;
   onboardingDismissed?: boolean;
   onDismissOnboarding?: () => void;
   onOpenSimulator?: () => void;
@@ -143,35 +162,124 @@ export function OverviewView({
   onNavigate: (view: string, target?: AttentionTarget) => void;
   onAccessDoubt: () => void;
   onPendingApprovalsCount?: (count: number) => void;
+  onPendingApprovalsState?: (state: { count: number; malformedCount: number }) => void;
+  onBudgetRecovered?: () => void;
 }) {
   const { t, locale } = useI18n();
   const [telemetryUnavailable, setTelemetryUnavailable] = useState(false);
-  const [period, setPeriodState] = useState<OverviewPeriod>(readPeriodFromUrl);
-  const setPeriod = useCallback((next: OverviewPeriod) => {
-    setPeriodState(next);
-    writePeriodToUrl(next);
-  }, []);
-  const [cadenceMs, setCadenceMs] = useState<number>(120000);
+  const [period, setPeriodState] = useState<OverviewPeriod>(() => readPeriodFromUrl(context.id));
+  const setPeriod = useCallback(
+    (next: OverviewPeriod) => {
+      setPeriodState(next);
+      writePeriodToUrl(next, context.id);
+    },
+    [context.id],
+  );
+  const [cadenceMs, setCadenceMsState] = useState<number>(() => readCadencePreference(context.id));
+  const setCadenceMs = useCallback(
+    (next: number) => {
+      setCadenceMsState(next);
+      writeOverviewPref(`aiguard.overview.cadence.${context.id}`, String(next));
+    },
+    [context.id],
+  );
   const [summary, setSummary] = useState<HumanSummary | null>(null);
   const [trends, setTrends] = useState<JournalTrends | null>(null);
   const [telemetry, setTelemetry] = useState<GuardTelemetry | null>(null);
+  const [egressPolicyStatus, setEgressPolicyStatus] = useState<OnboardingEgressPolicyStatus>("unknown");
   const [showAllFacts, setShowAllFacts] = useState(false);
   const [showFleetGroups, setShowFleetGroups] = useState(false);
   const [pendingCount, setPendingCount] = useState<number | null>(null);
+  const [pendingMalformedCount, setPendingMalformedCount] = useState<number>(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const reading = useRef(false);
   const hasLoadedRef = useRef(false);
+  const onAccessDoubtRef = useRef(onAccessDoubt);
+  onAccessDoubtRef.current = onAccessDoubt;
+  const onBudgetRecoveredRef = useRef(onBudgetRecovered);
+  onBudgetRecoveredRef.current = onBudgetRecovered;
+  const onPendingApprovalsCountRef = useRef(onPendingApprovalsCount);
+  onPendingApprovalsCountRef.current = onPendingApprovalsCount;
+  const onPendingApprovalsStateRef = useRef(onPendingApprovalsState);
+  onPendingApprovalsStateRef.current = onPendingApprovalsState;
 
   const canSummary = can(context, "summary_read");
   const canTrends = can(context, "journal_trends_read");
   const canApprovals = can(context, "launch_approve");
+  const canJournal = can(context, "events_read_metadata");
+  const canSupervision = can(context, "brokers_read") || can(context, "workers_read");
+  const canMemberships = adminDestinationState(context, "memberships") === "view";
+  const canEgressRead = can(context, "egress_policies_read");
   const isAdmin = context.mode === "administration";
 
   useEffect(() => {
     hasLoadedRef.current = false;
   }, [context.id]);
+
+  // AUI-1699: Sync period on browser Back/Forward when URL ?period= changes.
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.addEventListener !== "function") return;
+    const onPopState = () => {
+      const fromUrl = readPeriodFromUrl(context.id);
+      setPeriodState(fromUrl);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [context.id]);
+
+  const applySecondaryResponses = useCallback(
+    (
+      trendsRes: PromiseSettledResult<JournalTrends | null>,
+      telemetryRes: PromiseSettledResult<GuardTelemetry | null>,
+      approvalsRes: PromiseSettledResult<Awaited<ReturnType<HumanApiClient["pendingApprovals"]>> | null>,
+      policiesRes: PromiseSettledResult<Awaited<ReturnType<HumanApiClient["egressPolicies"]>> | null>,
+    ) => {
+      if (trendsRes.status === "fulfilled") {
+        setTrends(trendsRes.value);
+      } else if (!(trendsRes.reason instanceof HumanSuperseded)) {
+        setTrends(null);
+      }
+
+      if (telemetryRes.status === "fulfilled") {
+        setTelemetryUnavailable(false);
+        setTelemetry(telemetryRes.value);
+      } else if (!(telemetryRes.reason instanceof HumanSuperseded)) {
+        setTelemetryUnavailable(true);
+        setTelemetry(null);
+      }
+
+      if (approvalsRes.status === "fulfilled") {
+        if (approvalsRes.value) {
+          const pending = approvalsRes.value.items.filter((i) => i.status === "pending").length;
+          const malformed = approvalsRes.value.malformed_count ?? 0;
+          setPendingCount(pending);
+          setPendingMalformedCount(malformed);
+          onPendingApprovalsCountRef.current?.(pending);
+          onPendingApprovalsStateRef.current?.({ count: pending, malformedCount: malformed });
+        } else {
+          setPendingCount(null);
+          setPendingMalformedCount(0);
+          onPendingApprovalsCountRef.current?.(0);
+          onPendingApprovalsStateRef.current?.({ count: 0, malformedCount: 0 });
+        }
+      } else if (!(approvalsRes.reason instanceof HumanSuperseded)) {
+        setPendingCount(null);
+        setPendingMalformedCount(0);
+        onPendingApprovalsCountRef.current?.(0);
+        onPendingApprovalsStateRef.current?.({ count: 0, malformedCount: 0 });
+      }
+
+      if (policiesRes.status === "fulfilled" && policiesRes.value) {
+        const hasActivePolicy = policiesRes.value.items.some((item) => item.status === "active");
+        setEgressPolicyStatus(hasActivePolicy ? "configured" : "none");
+      } else if (policiesRes.status === "rejected" && !(policiesRes.reason instanceof HumanSuperseded)) {
+        setEgressPolicyStatus("unknown");
+      }
+    },
+    [],
+  );
 
   const loadData = useCallback(async () => {
     abortRef.current?.abort();
@@ -183,12 +291,16 @@ export function OverviewView({
       setLoading(true);
     }
 
+    const shouldCheckEgressPolicies =
+      !onboardingDismissed && canEgressRead && typeof api.egressPolicies === "function";
+
     // Parallel fetches — eliminates request waterfalls (react-best-practices: async-parallel)
-    const [summaryRes, trendsRes, telemetryRes, approvalsRes] = await Promise.allSettled([
+    const [summaryRes, trendsRes, telemetryRes, approvalsRes, policiesRes] = await Promise.allSettled([
       canSummary ? api.summary(PERIOD_TO_SUMMARY[period], controller.signal) : Promise.resolve(null),
       canTrends ? api.journalTrends(PERIOD_TO_TREND[period], controller.signal) : Promise.resolve(null),
       canSummary ? api.guardTelemetry(PERIOD_TO_GUARD[period], controller.signal) : Promise.resolve(null),
       canApprovals ? api.pendingApprovals(controller.signal) : Promise.resolve(null),
+      shouldCheckEgressPolicies ? api.egressPolicies(controller.signal) : Promise.resolve(null),
     ]);
 
     if (controller.signal.aborted) return;
@@ -205,44 +317,100 @@ export function OverviewView({
         setTrends(null);
         setTelemetry(null);
         setPendingCount(null);
-        onPendingApprovalsCount?.(0);
-        onAccessDoubt();
+        setPendingMalformedCount(0);
+        onPendingApprovalsCountRef.current?.(0);
+        onPendingApprovalsStateRef.current?.({ count: 0, malformedCount: 0 });
+        onAccessDoubtRef.current();
         setLoading(false);
         return;
       }
       setError((summaryRes.reason instanceof Error && summaryRes.reason.message.trim()) || t("unavailable"));
     }
 
-    if (trendsRes.status === "fulfilled") {
-      setTrends(trendsRes.value);
-    } else if (!(trendsRes.reason instanceof HumanSuperseded)) {
-      setTrends(null);
-    }
-
-    if (telemetryRes.status === "fulfilled") {
-      setTelemetryUnavailable(false);
-      setTelemetry(telemetryRes.value);
-    } else if (!(telemetryRes.reason instanceof HumanSuperseded)) {
-      setTelemetryUnavailable(true);
-      setTelemetry(null);
-    }
-
-    if (approvalsRes.status === "fulfilled") {
-      if (approvalsRes.value) {
-        const pending = approvalsRes.value.items.filter((i) => i.status === "pending").length;
-        setPendingCount(pending);
-        onPendingApprovalsCount?.(pending);
-      } else {
-        setPendingCount(null);
-        onPendingApprovalsCount?.(0);
-      }
-    } else if (!(approvalsRes.reason instanceof HumanSuperseded)) {
-      setPendingCount(null);
-      onPendingApprovalsCount?.(0);
-    }
-
+    applySecondaryResponses(trendsRes, telemetryRes, approvalsRes, policiesRes);
     setLoading(false);
-  }, [api, canApprovals, canSummary, canTrends, onAccessDoubt, onPendingApprovalsCount, period, t]);
+  }, [
+    api,
+    applySecondaryResponses,
+    canApprovals,
+    canEgressRead,
+    canSummary,
+    canTrends,
+    onboardingDismissed,
+    period,
+    t,
+  ]);
+
+  // AUI-1723: Operator budget recovery authorizes ONE single read first; only after that probe
+  // succeeds (clearing api.readBudgetStopped) are the remaining authorized sources refreshed.
+  const handleOperatorRetry = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    reading.current = true;
+    setError(null);
+    setLoading(true);
+    api.allowReadAfterOperatorAction();
+
+    try {
+      if (canSummary) {
+        const probeSummary = await api.summary(PERIOD_TO_SUMMARY[period], controller.signal);
+        if (controller.signal.aborted) return;
+        setSummary(probeSummary);
+        if (probeSummary) hasLoadedRef.current = true;
+      } else if (canTrends) {
+        const probeTrends = await api.journalTrends(PERIOD_TO_TREND[period], controller.signal);
+        if (controller.signal.aborted) return;
+        setTrends(probeTrends);
+      } else if (canApprovals) {
+        const probeApprovals = await api.pendingApprovals(controller.signal);
+        if (controller.signal.aborted) return;
+        const pending = probeApprovals.items.filter((i) => i.status === "pending").length;
+        const malformed = probeApprovals.malformed_count ?? 0;
+        setPendingCount(pending);
+        setPendingMalformedCount(malformed);
+        onPendingApprovalsCountRef.current?.(pending);
+        onPendingApprovalsStateRef.current?.({ count: pending, malformedCount: malformed });
+      }
+      onBudgetRecoveredRef.current?.();
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      reading.current = false;
+      if (!(err instanceof HumanSuperseded)) {
+        if (err instanceof HumanApiError && err.status === 403) {
+          onAccessDoubtRef.current();
+        } else {
+          setError((err instanceof Error && err.message.trim()) || t("unavailable"));
+        }
+      }
+      setLoading(false);
+      return;
+    }
+
+    const shouldCheckEgressPolicies =
+      !onboardingDismissed && canEgressRead && typeof api.egressPolicies === "function";
+
+    const [trendsRes, telemetryRes, approvalsRes, policiesRes] = await Promise.allSettled([
+      canTrends && canSummary ? api.journalTrends(PERIOD_TO_TREND[period], controller.signal) : Promise.resolve(null),
+      canSummary ? api.guardTelemetry(PERIOD_TO_GUARD[period], controller.signal) : Promise.resolve(null),
+      canApprovals && (canSummary || canTrends) ? api.pendingApprovals(controller.signal) : Promise.resolve(null),
+      shouldCheckEgressPolicies ? api.egressPolicies(controller.signal) : Promise.resolve(null),
+    ]);
+    if (controller.signal.aborted) return;
+    reading.current = false;
+    applySecondaryResponses(trendsRes, telemetryRes, approvalsRes, policiesRes);
+    setLoading(false);
+  }, [
+    api,
+    applySecondaryResponses,
+    canApprovals,
+    canEgressRead,
+    canSummary,
+    canTrends,
+    onboardingDismissed,
+    period,
+    t,
+  ]);
 
   useEffect(() => {
     void loadData();
@@ -262,13 +430,27 @@ export function OverviewView({
     return () => clearInterval(timer);
   }, [cadenceMs, api.readBudgetStopped, context.id, period]);
 
+  const verdictsObserved = isTelemetrySectionObserved(telemetry, "verdicts");
+  const egressObserved = isTelemetrySectionObserved(telemetry, "egress");
+  const killSwitchesObserved = isTelemetrySectionObserved(telemetry, "kill_switches");
+  const egressOrKillSwitchesObserved = Boolean(telemetry && (egressObserved || killSwitchesObserved));
+  const verdictsFromTelemetry = Boolean(telemetry && telemetry.window === period && verdictsObserved);
+  const verdictsTruncated = Boolean(verdictsFromTelemetry && telemetry?.coverage?.verdicts?.truncated);
+  const verdictsSampleLimit = telemetry?.coverage?.verdicts?.sample_limit ?? 4096;
+  const egressTruncated = Boolean(egressObserved && telemetry?.coverage?.egress?.truncated);
+  const egressSampleLimit = telemetry?.coverage?.egress?.sample_limit ?? 2000;
+  const telemetrySectionsUnavailable =
+    telemetry !== null && (!verdictsObserved || !egressObserved || !killSwitchesObserved);
+
   const verdictData = overviewVerdicts(period, summary, telemetry);
   const totalVerdicts = verdictData
     ? verdictData.allow + verdictData.deny + verdictData.requireApproval + (verdictData.review ?? 0)
     : null;
-  const verdictSource = telemetry?.window === period ? t("verdictSourceTelemetry") : t("navJournal");
+  const verdictSource =
+    verdictsFromTelemetry ? t("verdictSourceTelemetry") : t("navJournal");
 
-  const activityTelemetry = telemetry?.buckets.length ? telemetry : null;
+  const activityTelemetry =
+    telemetry && verdictsObserved && telemetry.buckets.length ? telemetry : null;
   const activityWindow = activityTelemetry?.window ?? trends?.window;
   const activitySubtitle = !activityTelemetry
     ? t("activityOnlySub")
@@ -281,14 +463,46 @@ export function OverviewView({
 
   // Build trend points for Recharts ComposedChart
   const activityPoints = useMemo<ActivityLatencyPoint[]>(() => {
-    const detail = new Intl.DateTimeFormat(locale === "fr" ? "fr-FR" : "en-US", {
-      timeZone: "UTC", year: "numeric", month: "short", day: "2-digit",
-      hour: "2-digit", minute: "2-digit", second: "2-digit", fractionalSecondDigits: 3,
-    });
+    const tag = locale === "fr" ? "fr-FR" : "en-US";
+    const formatBucketRange = (startIso: string, endIso: string): string => {
+      const start = new Date(startIso);
+      const end = new Date(endIso);
+      const sameUtcDay =
+        start.getUTCFullYear() === end.getUTCFullYear() &&
+        start.getUTCMonth() === end.getUTCMonth() &&
+        start.getUTCDate() === end.getUTCDate();
+      const hasSubSecond = start.getUTCMilliseconds() !== 0 || end.getUTCMilliseconds() !== 0;
+      const hasSeconds = start.getUTCSeconds() !== 0 || end.getUTCSeconds() !== 0 || hasSubSecond;
+      if (sameUtcDay && !hasSeconds) {
+        const dayFmt = new Intl.DateTimeFormat(tag, {
+          timeZone: "UTC",
+          year: "numeric",
+          month: "short",
+          day: "2-digit",
+        });
+        const hmFmt = new Intl.DateTimeFormat(tag, {
+          timeZone: "UTC",
+          hour: "2-digit",
+          minute: "2-digit",
+        });
+        return `${dayFmt.format(start)} · ${hmFmt.format(start)} – ${hmFmt.format(end)} UTC`;
+      }
+      const detail = new Intl.DateTimeFormat(tag, {
+        timeZone: "UTC",
+        year: "numeric",
+        month: "short",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        ...(hasSubSecond ? { fractionalSecondDigits: 3 } : {}),
+      });
+      return `${detail.format(start)} – ${detail.format(end)} UTC`;
+    };
     if (activityTelemetry) {
       return activityTelemetry.buckets.map((b) => ({
         label: formatBucketTick(b.start_at, activityWindow ?? period, locale),
-        rangeLabel: `${detail.format(new Date(b.start_at))} – ${detail.format(new Date(b.end_at))} UTC`,
+        rangeLabel: formatBucketRange(b.start_at, b.end_at),
         allow: b.allow,
         deny: b.deny,
         review: b.require_approval,
@@ -299,7 +513,7 @@ export function OverviewView({
     if (trends && trends.buckets.length > 0) {
       return trends.buckets.map((b) => ({
         label: formatBucketTick(b.start_at, activityWindow ?? period, locale),
-        rangeLabel: `${detail.format(new Date(b.start_at))} – ${detail.format(new Date(b.end_at))} UTC`,
+        rangeLabel: formatBucketRange(b.start_at, b.end_at),
         allow: b.counts?.allow ?? 0,
         deny: b.counts?.deny ?? 0,
         review: b.counts?.review ?? 0,
@@ -323,6 +537,33 @@ export function OverviewView({
   const resourcesSec = summary?.sections.resources.status === "ready" ? summary.sections.resources.data : null;
   const membershipsSec = summary?.sections.memberships.status === "ready" ? summary.sections.memberships.data : null;
   const attentionSec = summary?.sections.attention.status === "ready" ? summary.sections.attention.data : null;
+
+  // AUI-1698: Distinguish unavailable sections (with reason + retry) from not_granted (stay hidden).
+  const unavailableSections = useMemo(() => {
+    if (!summary) return [] as { key: string; label: string; code: SummaryUnavailable }[];
+    const entries: { key: keyof HumanSummary["sections"]; labelFr: string; labelEn: string }[] = [
+      { key: "decisions", labelFr: "Décisions du journal", labelEn: "Journal decisions" },
+      { key: "workers", labelFr: "Workers", labelEn: "Workers" },
+      { key: "brokers", labelFr: "Brokers", labelEn: "Brokers" },
+      { key: "quota", labelFr: "Quotas", labelEn: "Quotas" },
+      { key: "usage", labelFr: "Usage observé", labelEn: "Observed usage" },
+      { key: "resources", labelFr: "Sessions et ressources", labelEn: "Sessions & resources" },
+      { key: "memberships", labelFr: "Utilisateurs et droits", labelEn: "Users & roles" },
+      { key: "attention", labelFr: "Points d’attention", labelEn: "Attention items" },
+    ];
+    const out: { key: string; label: string; code: SummaryUnavailable }[] = [];
+    for (const entry of entries) {
+      const sec = summary.sections[entry.key];
+      if (sec.status === "unavailable") {
+        out.push({
+          key: entry.key,
+          label: locale === "fr" ? entry.labelFr : entry.labelEn,
+          code: sec.code,
+        });
+      }
+    }
+    return out;
+  }, [locale, summary]);
   // The registry limits the list to its latest items but reports counts for every kind.
   const attentionTotal = attentionSec
     ? Object.values(attentionSec.by_kind).reduce((sum, count) => sum + BigInt(count), 0n)
@@ -457,12 +698,13 @@ export function OverviewView({
         </div>
       </div>
 
-      {/* First-Run Onboarding Guide (shown cleanly on fresh/empty workspaces, dismissible) */}
-      {!onboardingDismissed && !loading && totalVerdicts === 0 && onDismissOnboarding && onOpenHealth && onOpenSimulator && onOpenEgressWizard ? (
+      {/* First-Run Onboarding Guide (shown cleanly on fresh/empty workspaces when zero is genuinely observed) */}
+      {!onboardingDismissed && !loading && verdictData !== null && totalVerdicts === 0 && onDismissOnboarding && onOpenHealth && onOpenSimulator && onOpenEgressWizard ? (
         <OnboardingGuide
           versionsMatched={versionsMatched}
-          hasEgressRules={(telemetry?.egress.active_grants ?? 0) > 0}
+          egressPolicyStatus={egressPolicyStatus}
           canManageEgress={can(context, "egress_grant_approve")}
+          hasSimulatedAction={hasSimulatedAction}
           onOpenHealth={onOpenHealth}
           onOpenEgressWizard={onOpenEgressWizard}
           onOpenSimulator={onOpenSimulator}
@@ -475,8 +717,14 @@ export function OverviewView({
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 text-xs">
         <div className="flex flex-wrap items-center gap-3">
           {summary ? (
-            <Badge tone={error ? "amber" : "emerald"} dot>
-              {error ? t("staleWarning") : t("snapshotVerified")}
+            <Badge tone={error || unavailableSections.length > 0 ? "amber" : "emerald"} dot>
+              {error
+                ? t("staleWarning")
+                : unavailableSections.length > 0
+                  ? locale === "fr"
+                    ? "Instantané partiel"
+                    : "Partial snapshot"
+                  : t("snapshotVerified")}
             </Badge>
           ) : null}
           {summary ? (
@@ -486,7 +734,9 @@ export function OverviewView({
             </span>
           ) : null}
           {workersSec?.runtime_inventory === "unknown" ? (
-            <span className="hidden md:inline text-[var(--ink-muted)]">· {t("runtimeInventoryUnknown")}</span>
+            <span data-testid="overview-runtime-inventory-unknown" className="text-[var(--ink-muted)]">
+              · {t("runtimeInventoryUnknown")}
+            </span>
           ) : null}
         </div>
 
@@ -527,14 +777,69 @@ export function OverviewView({
           <Button
             variant="secondary"
             size="sm"
-            onClick={() => {
-              api.allowReadAfterOperatorAction();
-              void loadData();
-            }}
+            data-testid="overview-operator-retry-btn"
+            onClick={() => void handleOperatorRetry()}
           >
             {t("operatorRetry")}
           </Button>
         </div>
+      ) : null}
+
+      {unavailableSections.length > 0 ? (
+        <div
+          role="status"
+          data-testid="overview-unavailable-sections"
+          className="flex flex-wrap items-start justify-between gap-3 rounded-2xl border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] px-5 py-3.5 text-xs text-[var(--ovpt-warn-ink)]"
+        >
+          <div className="space-y-1">
+            <p className="font-semibold">
+              {locale === "fr"
+                ? "Certaines sections de la synthèse sont temporairement indisponibles :"
+                : "Some overview sections are temporarily unavailable:"}
+            </p>
+            <ul className="list-disc pl-4 space-y-0.5">
+              {unavailableSections.map((sec) => (
+                <li key={sec.key}>
+                  <span className="font-medium">{sec.label}</span> —{" "}
+                  {sec.code === "capacity_exceeded"
+                    ? locale === "fr"
+                      ? "Capacité dépassée"
+                      : "Capacity exceeded"
+                    : locale === "fr"
+                      ? "Profil de lecture indisponible"
+                      : "Read profile unavailable"}
+                </li>
+              ))}
+            </ul>
+          </div>
+          <Button variant="secondary" size="sm" onClick={() => { if (!reading.current) void loadData(); }}>
+            {t("retry")}
+          </Button>
+        </div>
+      ) : null}
+
+      {telemetrySectionsUnavailable ? (
+        <p
+          role="status"
+          data-testid="overview-telemetry-partial"
+          className="rounded-xl border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] px-4 py-2.5 text-xs text-[var(--ovpt-warn-ink)]"
+        >
+          {locale === "fr"
+            ? "Certains compteurs de télémétrie ne sont pas observés sur ce périmètre ou ce moteur de stockage. Aucun zéro non mesuré n’est affiché ; les autres lectures disponibles restent présentées."
+            : "Some telemetry counters are not observed for this scope or storage backend. Unmeasured counters are omitted rather than shown as zero; other available reads remain visible."}
+        </p>
+      ) : null}
+
+      {verdictsTruncated ? (
+        <p
+          role="status"
+          data-testid="overview-verdicts-truncated"
+          className="rounded-xl border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] px-4 py-2.5 text-xs text-[var(--ovpt-warn-ink)]"
+        >
+          {locale === "fr"
+            ? `Échantillon plafonné aux ${verdictsSampleLimit.toLocaleString("fr-FR")} évaluations les plus récentes sur ${windowLabel(telemetry!.window)} : les totaux et graphiques peuvent sous-estimer l’activité réelle.`
+            : `Sample capped at the ${verdictsSampleLimit.toLocaleString("en-US")} most recent evaluations in ${windowLabel(telemetry!.window)}: totals and charts may undercount total activity.`}
+        </p>
       ) : null}
 
       {telemetryUnavailable && !telemetry && trends ? (
@@ -551,23 +856,60 @@ export function OverviewView({
       ) : (
         <div data-testid="overview-kpi-grid" className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
           {(() => {
+            const numTag = locale === "fr" ? "fr-FR" : "en-US";
             const cards: ReactNode[] = [];
-            if (verdictData && totalVerdicts !== null) cards.push(
-              <KpiCard
-                key="decisions"
-                label={t("decisionsTotal")}
-                value={totalVerdicts.toLocaleString(locale === "fr" ? "fr-FR" : "en-US")}
-                sublabel={
-                  verdictData.deny > 0
-                    ? `${formatCount(verdictData.allow, locale, { fr: ["autorisé", "autorisés"], en: ["allowed", "allowed"] })} · ${formatCount(verdictData.deny, locale, { fr: ["refusé", "refusés"], en: ["denied", "denied"] })}`
-                    : formatCount(verdictData.allow, locale, { fr: ["autorisé", "autorisés"], en: ["allowed", "allowed"] })
-                }
-                icon={<ShieldCheck className="h-4 w-4" />}
-                tone={verdictData.deny > 0 ? "amber" : "emerald"}
-                onClick={() => onNavigate("journal")}
-              />,
-            );
-            if (telemetry?.latency_ms.p95 != null) {
+            if (verdictData && totalVerdicts !== null) {
+              const breakdownParts: string[] = [];
+              if (verdictData.allow > 0 || totalVerdicts === 0) {
+                breakdownParts.push(
+                  formatCount(verdictData.allow, locale, { fr: ["autorisé", "autorisés"], en: ["allowed", "allowed"] }),
+                );
+              }
+              if (verdictData.requireApproval > 0) {
+                breakdownParts.push(
+                  formatCount(verdictData.requireApproval, locale, {
+                    fr: ["validation requise", "validations requises"],
+                    en: ["approval required", "approvals required"],
+                  }),
+                );
+              }
+              if ((verdictData.review ?? 0) > 0) {
+                breakdownParts.push(
+                  formatCount(verdictData.review ?? 0, locale, {
+                    fr: ["à examiner", "à examiner"],
+                    en: ["for review", "for review"],
+                  }),
+                );
+              }
+              if (verdictData.deny > 0) {
+                breakdownParts.push(
+                  formatCount(verdictData.deny, locale, { fr: ["refusé", "refusés"], en: ["denied", "denied"] }),
+                );
+              }
+              if (verdictsTruncated) {
+                breakdownParts.push(
+                  locale === "fr"
+                    ? `échantillon max ${verdictsSampleLimit.toLocaleString("fr-FR")}`
+                    : `max ${verdictsSampleLimit.toLocaleString("en-US")} sample`,
+                );
+              }
+              cards.push(
+                <KpiCard
+                  key="decisions"
+                  label={t("decisionsTotal")}
+                  value={
+                    verdictsTruncated
+                      ? `${totalVerdicts.toLocaleString(numTag)}+`
+                      : totalVerdicts.toLocaleString(numTag)
+                  }
+                  sublabel={breakdownParts.join(" · ")}
+                  icon={<ShieldCheck className="h-4 w-4" />}
+                  tone={verdictData.deny > 0 || verdictsTruncated ? "amber" : "emerald"}
+                  onClick={canJournal ? () => onNavigate("journal") : undefined}
+                />,
+              );
+            }
+            if (verdictsObserved && telemetry?.latency_ms.p95 != null) {
               const samplesText = formatCount(telemetry.latency_ms.samples, locale, {
                 fr: ["mesure", "mesures"],
                 en: ["sample", "samples"],
@@ -576,10 +918,10 @@ export function OverviewView({
                 <KpiCard
                   key="latency"
                   label={`${t("latencyP95")} · ${windowLabel(telemetry.window)}`}
-                  value={`${telemetry.latency_ms.p95.toLocaleString(locale === "fr" ? "fr-FR" : "en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} ms`}
+                  value={`${telemetry.latency_ms.p95.toLocaleString(numTag, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} ms`}
                   sublabel={
                     telemetry.latency_ms.p50 != null
-                      ? `p50 ${telemetry.latency_ms.p50.toLocaleString(locale === "fr" ? "fr-FR" : "en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} ms · ${samplesText}`
+                      ? `p50 ${telemetry.latency_ms.p50.toLocaleString(numTag, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} ms · ${samplesText}`
                       : samplesText
                   }
                   icon={<Gauge className="h-4 w-4" />}
@@ -587,54 +929,102 @@ export function OverviewView({
                 />,
               );
             }
-            if (can(context, "launch_approve") && pendingCount !== null) {
+            if (canApprovals && pendingCount !== null) {
+              const hasMalformed = pendingMalformedCount > 0;
               cards.push(
                 <KpiCard
                   key="approvals"
                   label={t("pendingApprovals")}
-                  value={pendingCount.toLocaleString(locale === "fr" ? "fr-FR" : "en-US")}
-                  sublabel={pendingCount > 0 ? t("requireApproval") : t("noApprovalsTitle")}
+                  value={hasMalformed ? `${pendingCount.toLocaleString(numTag)}+` : pendingCount.toLocaleString(numTag)}
+                  sublabel={
+                    hasMalformed
+                      ? `${formatCount(pendingCount, locale, {
+                          fr: ["lisible", "lisibles"],
+                          en: ["readable", "readable"],
+                        })} · ${formatCount(pendingMalformedCount, locale, {
+                          fr: ["entrée illisible écartée", "entrées illisibles écartées"],
+                          en: ["unreadable entry skipped", "unreadable entries skipped"],
+                        })}`
+                      : pendingCount > 0
+                        ? t("requireApproval")
+                        : t("noApprovalsTitle")
+                  }
                   icon={<AlertTriangle className="h-4 w-4" />}
-                  tone={pendingCount > 0 ? "amber" : "emerald"}
+                  tone={pendingCount > 0 || hasMalformed ? "amber" : "emerald"}
                   onClick={() => onNavigate("approvals")}
                 />,
               );
             }
-            if (telemetry) {
+            if (telemetry && egressObserved) {
+              const egressSubParts: string[] = [];
+              if (killSwitchesObserved) {
+                egressSubParts.push(
+                  formatCount(telemetry.kill_switches.active_count, locale, {
+                    fr: ["arrêt d’urgence actif", "arrêts d’urgence actifs"],
+                    en: ["active emergency stop", "active emergency stops"],
+                  }),
+                );
+              }
+              if (telemetry.window !== period) {
+                egressSubParts.push(
+                  locale === "fr"
+                    ? `fenêtre max ${windowLabel(telemetry.window)}`
+                    : `${windowLabel(telemetry.window)} max window`,
+                );
+              }
+              if (egressTruncated) {
+                egressSubParts.push(
+                  locale === "fr"
+                    ? `plafonné à ${egressSampleLimit.toLocaleString("fr-FR")}`
+                    : `capped at ${egressSampleLimit.toLocaleString("en-US")}`,
+                );
+              }
               cards.push(
                 <KpiCard
                   key="egress"
-                  label={t("egressBlocked")}
-                  value={telemetry.egress.blocked_count.toLocaleString(locale === "fr" ? "fr-FR" : "en-US")}
-                  sublabel={formatCount(telemetry.kill_switches.active_count, locale, {
-                    fr: ["arrêt d’urgence actif", "arrêts d’urgence actifs"],
-                    en: ["active emergency stop", "active emergency stops"],
-                  })}
+                  label={`${t("egressBlocked")} · ${windowLabel(telemetry.window)}`}
+                  value={
+                    egressTruncated
+                      ? `${telemetry.egress.blocked_count.toLocaleString(numTag)}+`
+                      : telemetry.egress.blocked_count.toLocaleString(numTag)
+                  }
+                  sublabel={egressSubParts.join(" · ") || undefined}
                   icon={<GlobeLock className="h-4 w-4" />}
-                  tone={telemetry.egress.blocked_count > 0 || telemetry.kill_switches.active_count > 0 ? "rose" : "neutral"}
-                  onClick={can(context, "egress_policies_read") ? () => onNavigate("egress") : undefined}
+                  tone={
+                    telemetry.egress.blocked_count > 0 ||
+                    (killSwitchesObserved && telemetry.kill_switches.active_count > 0)
+                      ? "rose"
+                      : egressTruncated
+                        ? "amber"
+                        : "neutral"
+                  }
+                  onClick={canEgressRead ? () => onNavigate("egress") : undefined}
                 />,
               );
             }
             if (cards.length < 4 && workersSec && activeWorkersCount !== null) {
+              const workerSub =
+                activeBrokersCount !== null
+                  ? formatCount(activeBrokersCount, locale, {
+                      fr: ["broker actif", "brokers actifs"],
+                      en: ["active broker", "active brokers"],
+                    })
+                  : formatCount(BigInt(workersSec.quota_held), locale, {
+                      fr: ["réservation active", "réservations actives"],
+                      en: ["active reservation", "active reservations"],
+                    });
               cards.push(
                 <KpiCard
                   key="workers"
                   label={t("workers")}
                   value={formatGroupedInteger(activeWorkersCount.toString(), locale)}
                   sublabel={
-                    activeBrokersCount !== null
-                      ? formatCount(activeBrokersCount, locale, {
-                          fr: ["broker actif", "brokers actifs"],
-                          en: ["active broker", "active brokers"],
-                        })
-                      : formatCount(BigInt(workersSec.quota_held), locale, {
-                          fr: ["réservation active", "réservations actives"],
-                          en: ["active reservation", "active reservations"],
-                        })
+                    workersSec.runtime_inventory === "unknown"
+                      ? `${workerSub} · ${locale === "fr" ? "registre (inventaire connecté inconnu)" : "registry (connected inventory unknown)"}`
+                      : workerSub
                   }
                   icon={<Cpu className="h-4 w-4" />}
-                  onClick={() => onNavigate("supervision")}
+                  onClick={canSupervision ? () => onNavigate("supervision") : undefined}
                 />,
               );
             }
@@ -653,11 +1043,12 @@ export function OverviewView({
                     en: ["inactive", "inactive"],
                   })}
                   icon={<Users className="h-4 w-4" />}
-                  onClick={() => onNavigate("memberships")}
+                  onClick={canMemberships ? () => onNavigate("memberships") : undefined}
                 />,
               );
             }
             if (cards.length < 4 && resourcesSec && totalResources !== null) {
+              const canOpenTarget = context.mode === "personal" || canSupervision;
               cards.push(
                 <KpiCard
                   key="resources"
@@ -671,7 +1062,11 @@ export function OverviewView({
                     en: ["agent", "agents"],
                   })}`}
                   icon={<Layers className="h-4 w-4" />}
-                  onClick={() => onNavigate(context.mode === "personal" ? "sessions" : "supervision")}
+                  onClick={
+                    canOpenTarget
+                      ? () => onNavigate(context.mode === "personal" ? "sessions" : "supervision")
+                      : undefined
+                  }
                 />,
               );
             }
@@ -809,13 +1204,19 @@ export function OverviewView({
         <Card className="lg:col-span-5 flex flex-col">
           <CardHeader
             title={t("verdictDistribution")}
-            subtitle={verdictData ? `${t("verdictDistributionSub")} · ${verdictSource}` : undefined}
+            subtitle={
+              verdictData
+                ? `${t("verdictDistributionSub")} · ${verdictSource}${verdictsTruncated ? (locale === "fr" ? ` (plafonné à ${verdictsSampleLimit.toLocaleString("fr-FR")})` : ` (capped at ${verdictsSampleLimit.toLocaleString("en-US")})`) : ""}`
+                : undefined
+            }
             icon={<ShieldCheck className="h-4 w-4" />}
             action={
-              <Button variant="ghost" size="sm" onClick={() => onNavigate("journal")}>
-                <span>{t("openView")}</span>
-                <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
-              </Button>
+              canJournal ? (
+                <Button variant="ghost" size="sm" onClick={() => onNavigate("journal")}>
+                  <span>{t("openView")}</span>
+                  <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </Button>
+              ) : undefined
             }
           />
           <div className="px-5 pb-5 flex-1 flex items-center">
@@ -862,7 +1263,11 @@ export function OverviewView({
         <Card className="lg:col-span-7 flex flex-col">
           <CardHeader
             title={activityTelemetry ? t("activityLatencyTitle") : t("activityOnlyTitle")}
-            subtitle={activityWindow && `${activitySubtitle} · ${windowLabel(activityWindow)}`}
+            subtitle={
+              activityWindow
+                ? `${activitySubtitle} · ${windowLabel(activityWindow)}${activityTelemetry && verdictsTruncated ? (locale === "fr" ? ` · échantillon max ${verdictsSampleLimit.toLocaleString("fr-FR")}` : ` · max ${verdictsSampleLimit.toLocaleString("en-US")} sample`) : ""}`
+                : undefined
+            }
             icon={<Activity className="h-4 w-4" />}
           />
           {!activityTelemetry && trends?.read_receipt ? (
@@ -912,7 +1317,7 @@ export function OverviewView({
       {/* Conditional Secondary Dataviz Row: Quotas Gauges + Egress/Kill-Switch + Attention */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         {quotaSec ? (
-          <Card className={cn(telemetry ? "lg:col-span-6" : "lg:col-span-7")}>
+          <Card className={cn(egressOrKillSwitchesObserved ? "lg:col-span-6" : "lg:col-span-7")}>
             <CardHeader
               title={t("quotasTitle")}
               subtitle={t("quotasSub")}
@@ -925,14 +1330,20 @@ export function OverviewView({
           </Card>
         ) : null}
 
-        {telemetry ? (
+        {telemetry && egressOrKillSwitchesObserved ? (
           <Card className={cn(quotaSec ? "lg:col-span-6" : attentionSec ? "lg:col-span-7" : "lg:col-span-12")}>
             <CardHeader
               title={t("egressKillSwitchTitle")}
-              subtitle={t("egressKillSwitchSub")}
+              subtitle={`${t("egressKillSwitchSub")} · ${windowLabel(telemetry.window)}${
+                telemetry.window !== period
+                  ? locale === "fr"
+                    ? ` (fenêtre réseau max ${windowLabel(telemetry.window)} pour sélection ${windowLabel(period)})`
+                    : ` (${windowLabel(telemetry.window)} max network window for ${windowLabel(period)} selection)`
+                  : ""
+              }`}
               icon={<GlobeLock className="h-4 w-4" />}
               action={
-                can(context, "egress_policies_read") ? (
+                canEgressRead ? (
                   <Button variant="ghost" size="sm" onClick={() => onNavigate("egress")}>
                     <span>{t("openView")}</span>
                     <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -940,14 +1351,25 @@ export function OverviewView({
                 ) : undefined
               }
             />
-            <div className="px-5 pb-5">
+            <div className="px-5 pb-5 space-y-3">
+              {egressTruncated ? (
+                <p
+                  role="status"
+                  data-testid="overview-egress-truncated"
+                  className="rounded-xl border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] px-3.5 py-2 text-xs text-[var(--ovpt-warn-ink)]"
+                >
+                  {locale === "fr"
+                    ? `Comptes réseau plafonnés aux ${egressSampleLimit.toLocaleString("fr-FR")} événements les plus récents sur ${windowLabel(telemetry.window)}.`
+                    : `Network counters capped at the ${egressSampleLimit.toLocaleString("en-US")} most recent events in ${windowLabel(telemetry.window)}.`}
+                </p>
+              ) : null}
               <EgressKillSwitchPanel telemetry={telemetry} />
             </div>
           </Card>
         ) : null}
 
         {attentionSec ? (
-          <Card className={cn(quotaSec && telemetry ? "lg:col-span-12" : quotaSec || telemetry ? "lg:col-span-5" : "lg:col-span-12")}>
+          <Card className={cn(quotaSec && egressOrKillSwitchesObserved ? "lg:col-span-12" : quotaSec || egressOrKillSwitchesObserved ? "lg:col-span-5" : "lg:col-span-12")}>
             <CardHeader
               title={t("attentionTitle")}
               icon={<AlertTriangle className="h-4 w-4" />}
@@ -957,7 +1379,26 @@ export function OverviewView({
                 </Badge>
               }
             />
-            <div className="px-5 pb-5">
+            <div className="px-5 pb-5 space-y-3">
+              {attentionSec.has_more || attentionTotal > BigInt(attentionSec.items.length) ? (
+                <div
+                  role="status"
+                  data-testid="overview-attention-has-more"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] px-3.5 py-2 text-xs text-[var(--ovpt-warn-ink)]"
+                >
+                  <span>
+                    {locale === "fr"
+                      ? `Sélection partielle : ${attentionSec.items.length.toLocaleString("fr-FR")} faits reçus sur ${formatGroupedInteger(attentionTotal.toString(), locale)} signalés.`
+                      : `Partial selection: ${attentionSec.items.length.toLocaleString("en-US")} received items out of ${formatGroupedInteger(attentionTotal.toString(), locale)} reported.`}
+                  </span>
+                  {canSupervision ? (
+                    <Button variant="ghost" size="sm" onClick={() => onNavigate("supervision")}>
+                      <span>{t("navSupervision")}</span>
+                      <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
               {attentionSec.items.length > 6 ? (
                 <Button
                   type="button"

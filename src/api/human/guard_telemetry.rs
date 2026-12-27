@@ -170,6 +170,7 @@ pub(super) async fn guard_telemetry(
                     let _ = err;
                     use crate::audit::human::guard_telemetry::{
                         GuardEgressSummaryV1, GuardKillSwitchesSummaryV1, GuardLatencySummaryV1,
+                        GuardTelemetryCoverageV1, GuardTelemetrySectionCoverageV1,
                         GuardVerdictTotalsV1,
                     };
                     let frame = crate::audit::HumanSummaryFrameV1::new(
@@ -211,6 +212,11 @@ pub(super) async fn guard_telemetry(
                             allowed_count: 0,
                             active_grants: 0,
                             recent_blocks: Vec::new(),
+                        },
+                        coverage: GuardTelemetryCoverageV1 {
+                            verdicts: GuardTelemetrySectionCoverageV1::unavailable(),
+                            egress: GuardTelemetrySectionCoverageV1::unavailable(),
+                            kill_switches: GuardTelemetrySectionCoverageV1::unavailable(),
                         },
                         read_receipt: summary.read_receipt,
                     };

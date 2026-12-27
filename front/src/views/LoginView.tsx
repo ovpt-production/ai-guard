@@ -10,29 +10,86 @@ import {
   ShieldCheck,
   Sun,
 } from "lucide-react";
+import { HumanApiError } from "../human-api.ts";
+import { HumanContractError } from "../human-model.ts";
 import { OidcSession, OidcSessionError, oidcErrorMessage, type OidcStatus } from "../oidc-session.ts";
 import { AuthGate, type AuthGateState } from "../components/ovpt-v2/AuthGate.tsx";
 import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
 import { useI18n } from "../i18n/index.tsx";
+import type { Locale } from "../human-display.ts";
 import {
   clearManualLogout,
   hasOidcAutoAttempted,
   isLoopbackHostname,
   isManualLogout,
   markOidcAutoAttempted,
+  parseRoute,
   saveReturnTo,
+  writeStoredLocale,
 } from "../router.ts";
+
+export type LoginErrorState =
+  | { kind: "none" }
+  | { kind: "oidc"; code: string }
+  | { kind: "api"; code: string; status: number }
+  | { kind: "contract" }
+  | { kind: "sso_unavailable" }
+  | { kind: "raw"; text: string; tone: "error" | "info" };
+
+function translateLocalApiLoginError(code: string, status: number, locale: Locale): string {
+  const isFr = locale === "fr";
+  if (status === 401 || code === "authentication_required" || code === "credential_invalid") {
+    return isFr
+      ? "Jeton d’accès personnel refusé ou invalide. Vérifiez votre jeton puis réessayez."
+      : "Personal access token was rejected or is invalid. Check your token and try again.";
+  }
+  if (code === "credential_expired") {
+    return isFr
+      ? "Votre jeton d’accès personnel a expiré. Demandez un nouveau jeton puis reconnectez-vous."
+      : "Your personal access token has expired. Obtain a new token and sign in again.";
+  }
+  if (code === "identity_revoked") {
+    return isFr
+      ? "Cet accès a été révoqué. Contactez l’opérateur pour rétablir votre compte."
+      : "This credential has been revoked. Contact your operator to restore access.";
+  }
+  if (status === 403 || code === "permission_denied") {
+    return isFr
+      ? "Ce compte ne dispose pas d’accès autorisé sur ce contrôle. Vérifiez vos permissions auprès de l’opérateur."
+      : "This account does not have authorized access on this control plane. Check your permissions with your operator.";
+  }
+  if (code === "audit_unavailable") {
+    return isFr
+      ? "L’audit obligatoire est indisponible. L’ouverture de session est suspendue par sûreté."
+      : "Mandatory audit storage is unavailable. Sign-in is paused fail-closed for safety.";
+  }
+  if (code === "capacity_exhausted" || code === "audit_read_budget_exhausted" || status === 429) {
+    return isFr
+      ? "Capacité ou budget de lecture atteint. Patientez quelques instants puis réessayez."
+      : "Capacity or read budget limit reached. Wait a moment and try again.";
+  }
+  if (status >= 500 || code === "identity_unavailable") {
+    return isFr
+      ? "Le service d’identité est temporairement indisponible. Réessayez dans quelques instants ou contactez l’opérateur."
+      : "The identity service is temporarily unavailable. Retry shortly or contact your operator.";
+  }
+  return isFr
+    ? "Connexion refusée par le contrôle. Vérifiez votre jeton et réessayez."
+    : "Sign-in was refused by the control plane. Check your token and try again.";
+}
 
 export function LoginView({
   notice,
   noticeTone = "error",
+  completingSso = false,
   dark,
   onToggleTheme,
   onLocalLogin,
 }: {
   notice?: string;
   noticeTone?: "error" | "info";
+  completingSso?: boolean;
   dark: boolean;
   onToggleTheme: () => void;
   onLocalLogin: (token: string) => Promise<void>;
@@ -49,8 +106,9 @@ export function LoginView({
   const [token, setToken] = useState("");
   const [tokenVisible, setTokenVisible] = useState(false);
   const [localBusy, setLocalBusy] = useState(false);
-  const [errorMsg, setErrorMsg] = useState(notice ?? "");
-  const [errorTone, setErrorTone] = useState<"error" | "info">(noticeTone);
+  const [loginError, setLoginError] = useState<LoginErrorState>(() =>
+    notice ? { kind: "raw", text: notice, tone: noticeTone } : { kind: "none" },
+  );
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -61,8 +119,7 @@ export function LoginView({
   }, []);
 
   useEffect(() => {
-    setErrorMsg(notice ?? "");
-    setErrorTone(noticeTone);
+    setLoginError(notice ? { kind: "raw", text: notice, tone: noticeTone } : { kind: "none" });
   }, [notice, noticeTone]);
 
   const allowEmergencyLocalToggle =
@@ -72,10 +129,24 @@ export function LoginView({
 
   const startSsoRedirect = async (session: OidcSession) => {
     setSsoBusy(true);
-    setErrorMsg("");
+    setLoginError({ kind: "none" });
     try {
+      // AUI-1663: Persist active locale & canonical internal destination before leaving for the IdP.
+      writeStoredLocale(locale);
       if (typeof window !== "undefined") {
-        saveReturnTo(`${window.location.pathname}${window.location.search}`);
+        const parsed = parseRoute(
+          window.location.pathname,
+          window.location.search,
+          window.location.hash,
+        );
+        const params = new URLSearchParams(parsed.query);
+        if (!params.get("lang")) params.set("lang", locale);
+        const qs = params.toString();
+        const canonicalTarget =
+          parsed.view !== "root" && parsed.view !== "login" && parsed.view !== "oidc_complete"
+            ? `${parsed.pathname}${qs ? `?${qs}` : ""}`
+            : `${window.location.pathname}${window.location.search}`;
+        saveReturnTo(canonicalTarget);
       }
       clearManualLogout();
       const url = await session.start();
@@ -83,8 +154,11 @@ export function LoginView({
     } catch (cause) {
       if (!mountedRef.current) return;
       setSsoBusy(false);
-      setErrorTone("error");
-      setErrorMsg(cause instanceof OidcSessionError ? oidcErrorMessage(cause.code, locale) : t("ssoUnavailable"));
+      if (cause instanceof OidcSessionError) {
+        setLoginError({ kind: "oidc", code: cause.code });
+      } else {
+        setLoginError({ kind: "sso_unavailable" });
+      }
     }
   };
 
@@ -98,6 +172,8 @@ export function LoginView({
         return;
       }
       if (status.enabled) {
+        // AUI-1657: Reset fallback local form flag when SSO recovers from unavailable -> enabled.
+        setShowLocalForm(false);
         setSsoState({ kind: "enabled", status, session: candidate });
         // UX-02: Silent OIDC auto-redirect when SSO is enabled and neither an explicit logout,
         // nor an error notice, nor a prior auto-redirect attempt in this tab occurred.
@@ -120,40 +196,76 @@ export function LoginView({
   };
 
   useEffect(() => {
+    // AUI-1664: Never probe/start another SSO flow while callback redemption is in progress.
+    if (completingSso) return;
     void checkSso();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [completingSso]);
 
   const handleSsoClick = async () => {
-    if (ssoState.kind !== "enabled" || ssoBusy || localBusy) return;
+    if (completingSso || ssoState.kind !== "enabled" || ssoBusy || localBusy) return;
     await startSsoRedirect(ssoState.session);
   };
 
   const handleLocalSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const trimmed = token.trim();
-    if (!trimmed || localBusy || ssoBusy) return;
+    if (completingSso || !trimmed || localBusy || ssoBusy) return;
     setLocalBusy(true);
-    setErrorMsg("");
+    setLoginError({ kind: "none" });
     // Immediately clear the input field so the secret does not linger in DOM state
     setToken("");
     setTokenVisible(false);
     try {
       await onLocalLogin(trimmed);
     } catch (cause) {
-      setErrorTone("error");
-      setErrorMsg(cause instanceof Error ? cause.message : t("unavailable"));
+      if (cause instanceof HumanApiError) {
+        setLoginError({ kind: "api", code: cause.code, status: cause.status });
+      } else if (cause instanceof OidcSessionError) {
+        setLoginError({ kind: "oidc", code: cause.code });
+      } else if (cause instanceof HumanContractError) {
+        setLoginError({ kind: "contract" });
+      } else {
+        setLoginError({ kind: "api", code: "identity_unavailable", status: 503 });
+      }
       setLocalBusy(false);
     }
   };
 
+  const errorTone: "error" | "info" =
+    loginError.kind === "raw" ? loginError.tone : loginError.kind === "none" ? "info" : "error";
+
+  const errorMsg = (() => {
+    switch (loginError.kind) {
+      case "none":
+        return "";
+      case "oidc":
+        return oidcErrorMessage(loginError.code, locale);
+      case "api":
+        return translateLocalApiLoginError(loginError.code, loginError.status, locale);
+      case "contract":
+        return locale === "fr"
+          ? "La réponse du contrôle d’identité est incompatible. Vérifiez les versions du service."
+          : "The identity control plane returned an incompatible response. Check service versions.";
+      case "sso_unavailable":
+        return t("ssoUnavailable");
+      case "raw":
+        return loginError.text;
+    }
+  })();
+
   const ssoEnabled = ssoState.kind === "enabled";
+  const showLocalSection =
+    !completingSso &&
+    (ssoState.kind === "disabled" ||
+      ssoState.kind === "unavailable" ||
+      (ssoEnabled && allowEmergencyLocalToggle && showLocalForm));
 
   const gateState: AuthGateState =
-    ssoState.kind === "loading" || ssoBusy
+    completingSso || ssoState.kind === "loading" || ssoBusy
       ? "loading"
       : errorMsg && errorTone === "error"
-        ? /expir/i.test(errorMsg)
+        ? /expir/i.test(errorMsg) || (loginError.kind === "api" && loginError.code === "credential_expired") || (loginError.kind === "oidc" && loginError.code === "credential_expired")
           ? "session-expired"
           : "error"
         : "unauthenticated";
@@ -188,33 +300,49 @@ export function LoginView({
       <AuthGate
         state={gateState}
         locale={locale}
-        title={ssoEnabled ? undefined : t("signInTitle")}
-        message={ssoEnabled ? undefined : t("signInSubtitle")}
+        title={
+          completingSso
+            ? locale === "fr"
+              ? "Finalisation de la connexion"
+              : "Completing sign-in"
+            : ssoEnabled
+              ? undefined
+              : t("signInTitle")
+        }
+        message={
+          completingSso
+            ? locale === "fr"
+              ? "Validation de votre session SSO et lecture de vos espaces autorisés en cours…"
+              : "Validating your SSO session and loading your authorized workspaces…"
+            : ssoEnabled
+              ? undefined
+              : t("signInSubtitle")
+        }
         errorMessage={errorMsg || undefined}
         noticeTone={errorTone}
         ctaLabel={ssoCtaLabel}
-        ctaDisabled={localBusy}
+        ctaDisabled={localBusy || completingSso}
         ctaTestId="login-sso-btn"
-        onLogin={ssoEnabled ? () => void handleSsoClick() : undefined}
+        onLogin={!completingSso && ssoEnabled ? () => void handleSsoClick() : undefined}
       >
-        {ssoState.kind === "unavailable" ? (
+        {!completingSso && ssoState.kind === "unavailable" ? (
           <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] px-3.5 py-2.5 text-xs text-[var(--ovpt-warn-ink)]">
             <span>{t("ssoUnavailable")}</span>
-            <Button variant="ghost" size="sm" onClick={() => void checkSso()}>
+            <Button variant="ghost" size="sm" onClick={() => void checkSso()} data-testid="login-sso-retry">
               {t("retry")}
             </Button>
           </div>
         ) : null}
 
         {/* UX-71: Hidden in enterprise SSO mode; discreet local fallback only in local_compose/loopback */}
-        {ssoEnabled && allowEmergencyLocalToggle ? (
+        {!completingSso && ssoEnabled && allowEmergencyLocalToggle ? (
           <div className="border-t border-[var(--ovpt-border)] pt-3">
             <button
               type="button"
               onClick={() => setShowLocalForm((v) => !v)}
               aria-expanded={showLocalForm}
               data-testid="login-local-toggle"
-              className="flex min-h-[28px] w-full items-center justify-between rounded-lg px-2 py-1 text-xs font-medium text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)] cursor-pointer"
+              className="flex min-h-10 w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)] cursor-pointer"
             >
               <span className="inline-flex items-center gap-2">
                 <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
@@ -228,7 +356,7 @@ export function LoginView({
           </div>
         ) : null}
 
-        {!ssoEnabled || (allowEmergencyLocalToggle && showLocalForm) ? (
+        {showLocalSection ? (
           <form onSubmit={(e) => void handleLocalSubmit(e)} className="space-y-4">
             <div className="space-y-1.5">
               <label htmlFor="human-token" className="block text-xs font-semibold text-[var(--ovpt-text-primary)]">

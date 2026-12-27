@@ -94,6 +94,12 @@ export function journalWorkspaces(events: readonly HumanEvent[], locale: Locale)
   };
 }
 
+export function eventActorLabel(actorDisplayName: string | undefined | null, locale: Locale): string {
+  const trimmed = actorDisplayName?.trim();
+  if (trimmed) return humanGuardScopeLabel(trimmed, locale);
+  return locale === "fr" ? "Acteur non renseigné" : "Actor not supplied";
+}
+
 export function formatAuditEventsCsv(
   events: readonly HumanEvent[], locale: Locale, resourceIndex = journalResourceIndex(events),
   workspaceLabel = journalWorkspaces(events, locale).label,
@@ -106,11 +112,7 @@ export function formatAuditEventsCsv(
   const rows = [headers.map(sanitizeCsvCell).join(",")];
   for (let idx = 0; idx < events.length; idx++) {
     const ev = events[idx]!;
-    const actor = ev.metadata.actor_display_name
-      ? humanGuardScopeLabel(ev.metadata.actor_display_name, locale)
-      : locale === "fr"
-        ? "Acteur non renseigné"
-        : "Actor not supplied";
+    const actor = eventActorLabel(ev.metadata.actor_display_name, locale);
     const resource = humanResourceLabel(
       { resource: ev.metadata.resource, display_name: ev.metadata.resource_display_name },
       resourceIndex(ev, idx),
@@ -137,10 +139,18 @@ export function formatAuditEventsCsv(
 
 export function formatAuditEventsMarkdown(
   events: readonly HumanEvent[],
-  options: { locale: Locale; workspaceName: string; exportedAtIso: string; filterSummary?: string; resourceIndex?: ReturnType<typeof journalResourceIndex>;
-    workspaceLabel?: ReturnType<typeof journalWorkspaces>["label"] },
+  options: {
+    locale: Locale;
+    workspaceName: string;
+    exportedAtIso: string;
+    filterSummary?: string;
+    loadedCount?: number;
+    partialWindow?: boolean;
+    resourceIndex?: ReturnType<typeof journalResourceIndex>;
+    workspaceLabel?: ReturnType<typeof journalWorkspaces>["label"];
+  },
 ): string {
-  const { locale, workspaceName, exportedAtIso, filterSummary, resourceIndex = journalResourceIndex(events) } = options;
+  const { locale, workspaceName, exportedAtIso, filterSummary, loadedCount, partialWindow, resourceIndex = journalResourceIndex(events) } = options;
   const workspaceLabel = options.workspaceLabel ?? journalWorkspaces(events, locale).label;
   const title = locale === "fr" ? "# Journal d’activité — ai-guard" : "# Activity Log — ai-guard";
   const lines = [
@@ -150,6 +160,20 @@ export function formatAuditEventsMarkdown(
     `- **${locale === "fr" ? "Exporté le (UTC)" : "Exported at (UTC)"}**: ${sanitizeMarkdownCell(exportedAtIso)}`,
     `- **${locale === "fr" ? "Événements inclus" : "Included events"}**: ${events.length}`,
   ];
+  if (partialWindow) {
+    const loaded = loadedCount ?? events.length;
+    lines.push(
+      locale === "fr"
+        ? `- **Couverture de l’export**: Fenêtre partielle (${events.length} lignes incluses sur ${loaded} chargées ; des données hors fenêtre ne sont pas incluses)`
+        : `- **Export coverage**: Partial window (${events.length} rows included of ${loaded} loaded; out-of-window data is not included)`,
+    );
+  } else if (loadedCount !== undefined) {
+    lines.push(
+      locale === "fr"
+        ? `- **Couverture de l’export**: Lignes chargées (${events.length} incluses sur ${loadedCount} chargées)`
+        : `- **Export coverage**: Loaded rows (${events.length} included of ${loadedCount} loaded)`,
+    );
+  }
   if (filterSummary?.trim()) {
     lines.push(`- **${locale === "fr" ? "Filtres actifs" : "Active filters"}**: ${sanitizeMarkdownCell(filterSummary)}`);
   }
@@ -165,11 +189,7 @@ export function formatAuditEventsMarkdown(
 
   for (let idx = 0; idx < events.length; idx++) {
     const ev = events[idx]!;
-    const actor = ev.metadata.actor_display_name
-      ? humanGuardScopeLabel(ev.metadata.actor_display_name, locale)
-      : locale === "fr"
-        ? "Acteur non renseigné"
-        : "Actor not supplied";
+    const actor = eventActorLabel(ev.metadata.actor_display_name, locale);
     const resource = humanResourceLabel(
       { resource: ev.metadata.resource, display_name: ev.metadata.resource_display_name },
       resourceIndex(ev, idx),

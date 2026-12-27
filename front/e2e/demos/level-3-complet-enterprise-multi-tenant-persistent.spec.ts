@@ -135,8 +135,11 @@ test.describe("Palier 3 — Complet Entreprise E2E : Isolation Multi-Tenants A/B
           "Exécution #1, détachement, rattachement, lecture d’état persisté (/workspace/mission.txt) et sauvegarde vérifiée.",
       });
 
-      // Clean stop
+      // Clean stop (with confirmation dialog per AUI-1609)
       await psPage.getByTestId("ps-stop-btn").first().click();
+      await expect(psPage.getByTestId("ps-stop-dialog")).toBeVisible();
+      await psPage.getByTestId("ps-stop-dialog-confirm").click();
+      await expect(psPage.getByTestId("ps-stop-dialog")).toBeHidden();
       await expect(psPage.getByText(/Arrêtée|Stopped/i).first()).toBeVisible({ timeout: 15_000 });
       await demoA.oracle.probe(
         "runtime",

@@ -158,6 +158,9 @@ export function shallowView(path, name, props, locale) {
   }
   const hooks = {
     memo: (f) => f,
+    lazy: (loader) => loader,
+    Suspense: ({ children }) => children,
+    useId: () => "test-id",
     useState,
     useMemo,
     useRef: (v) => useState({ current: v })[0],

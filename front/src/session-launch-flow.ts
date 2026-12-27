@@ -87,6 +87,17 @@ export class SessionLaunchJourney {
     if (this.phase === "prepared") this.phase = "editing";
   }
 
+  /** Adopt a preparation receipt read back by operation ID (GET /preparations/{id}) without creating a new one (AUI-1614). */
+  resumePreparation(receipt: SessionPrepareReceipt) {
+    if (this.sending || this.launchUnknown) return;
+    this.#preparePending = null;
+    this.#launchPending = null;
+    this.preparation = receipt;
+    this.receipt = null;
+    this.error = null;
+    this.phase = "prepared";
+  }
+
   async prepare(key: string, send: (operationId: string) => Promise<SessionPrepareReceipt>): Promise<LaunchPhase> {
     if (this.sending || this.launchUnknown) return this.phase;
     const id = this.operationIdFor(key);

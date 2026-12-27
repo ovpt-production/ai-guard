@@ -123,6 +123,13 @@ function parseQueryRecord(search: string): Record<string, string> {
   return Object.fromEntries(entries);
 }
 
+function readLangFromHash(hash: string): "fr" | "en" | null {
+  const hashClean = (hash || "").replace(/^#/, "");
+  if (!hashClean) return null;
+  const lang = new URLSearchParams(hashClean).get("lang");
+  return lang === "fr" || lang === "en" ? lang : null;
+}
+
 function readLegacyViewFromHashOrQuery(search: string, hash: string): AppViewId | null {
   const hashClean = (hash || "").replace(/^#/, "");
   if (hashClean) {
@@ -199,6 +206,10 @@ export function routeToPath(
 export function parseRoute(pathname: string, search = "", hash = ""): ParsedRoute {
   const norm = normalizePathname(pathname);
   const query = parseQueryRecord(search);
+  if (!query.lang) {
+    const hashLang = readLangFromHash(hash);
+    if (hashLang) query.lang = hashLang;
+  }
 
   // Legacy `#view=...` or `?view=...` takes priority on root path `/`
   if (norm === "/") {
@@ -271,6 +282,10 @@ export function parseRoute(pathname: string, search = "", hash = ""): ParsedRout
   const legacyFallback = readLegacyViewFromHashOrQuery(search, hash);
   if (legacyFallback) {
     delete query.view;
+    if (!query.lang) {
+      const hashLang = readLangFromHash(hash);
+      if (hashLang) query.lang = hashLang;
+    }
     return {
       view: legacyFallback,
       pathname: routeToPath(legacyFallback),
@@ -280,6 +295,19 @@ export function parseRoute(pathname: string, search = "", hash = ""): ParsedRout
   }
 
   return { view: "root", pathname: "/", query, isLegacyRedirect: false };
+}
+
+/** Parse a relative internal URL (which may include ?query and #hash) into canonical route + search string. */
+export function parseRelativeUrl(rawUrl: string): { route: ParsedRoute; search: string } {
+  const hashIdx = rawUrl.indexOf("#");
+  const withoutHash = hashIdx >= 0 ? rawUrl.slice(0, hashIdx) : rawUrl;
+  const hash = hashIdx >= 0 ? rawUrl.slice(hashIdx) : "";
+  const queryIdx = withoutHash.indexOf("?");
+  const pathname = queryIdx >= 0 ? withoutHash.slice(0, queryIdx) : withoutHash;
+  const search = queryIdx >= 0 ? withoutHash.slice(queryIdx) : "";
+  const route = parseRoute(pathname, search, hash);
+  const qs = new URLSearchParams(route.query).toString();
+  return { route, search: qs ? `?${qs}` : "" };
 }
 
 function safeDecodeSegment(raw: string): string | null {
@@ -457,20 +485,25 @@ export function hasOidcAutoAttempted(storage?: StorageLike | null): boolean {
   }
 }
 
-export function isLoopbackHostname(hostname: string): boolean {
+export function isLoopbackHostname(hostname: string | undefined | null): boolean {
+  if (!hostname) return false;
   const h = hostname.trim().toLowerCase();
   return h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "[::1]";
 }
 
-/** Read UI locale preference: ?lang= query param -> ovpt_lang cookie -> localStorage -> fallback (UX-46). */
+/** Read UI locale preference: ?lang= query param -> legacy #lang= -> ovpt_lang cookie -> localStorage -> fallback (UX-46). */
 export function readStoredLocale(
   fallback: "fr" | "en" = "fr",
-  options?: { search?: string; cookie?: string; storage?: StorageLike | null },
+  options?: { search?: string; hash?: string; cookie?: string; storage?: StorageLike | null },
 ): "fr" | "en" {
   const search = options?.search ?? (typeof window !== "undefined" ? window.location?.search ?? "" : "");
   const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
   const queryLang = params.get("lang");
   if (queryLang === "fr" || queryLang === "en") return queryLang;
+
+  const hash = options?.hash ?? (typeof window !== "undefined" ? window.location?.hash ?? "" : "");
+  const hashLang = readLangFromHash(hash);
+  if (hashLang) return hashLang;
 
   const cookieStr = options?.cookie ?? (typeof document !== "undefined" ? document.cookie ?? "" : "");
   const match = /(?:^|;\s*)ovpt_lang=(fr|en)(?:;|$)/.exec(cookieStr);
@@ -511,5 +544,27 @@ export function writeStoredLocale(
     } catch {
       // Ignore restricted cookie contexts
     }
+  }
+}
+
+/** Read a non-sensitive UI view preference (e.g. Overview period/cadence) scoped per context (AUI-1699). */
+export function readOverviewPref(key: string, storage?: StorageLike | null): string | null {
+  const store = resolveSessionStorage(storage);
+  if (!store) return null;
+  try {
+    return store.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+/** Persist a non-sensitive UI view preference (e.g. Overview period/cadence) scoped per context (AUI-1699). */
+export function writeOverviewPref(key: string, value: string, storage?: StorageLike | null): void {
+  const store = resolveSessionStorage(storage);
+  if (!store) return;
+  try {
+    store.setItem(key, value);
+  } catch {
+    // Ignore restricted storage
   }
 }

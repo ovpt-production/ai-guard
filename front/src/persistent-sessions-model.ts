@@ -364,13 +364,21 @@ export function parsePersistentSessionPage(value: unknown): PersistentSessionPag
   };
 }
 
+export type PersistentImageRefProblem = "empty" | "leading_dash" | "whitespace_or_control" | "too_long";
+
+/** Shared image reference validator reused by wizard Step 1 and create payload builder (AUI-1528). */
+export function persistentImageRefProblem(imageRef: string): PersistentImageRefProblem | null {
+  const image = imageRef.trim();
+  if (image.length === 0) return "empty";
+  if (image.length > 256) return "too_long";
+  if (image.startsWith("-")) return "leading_dash";
+  if (/[\s\x00-\x1f\x7f]/.test(image)) return "whitespace_or_control";
+  return null;
+}
+
 export function persistentSessionCreateBody(input: PersistentSessionCreateInputV1): string {
   const image = input.image_ref.trim();
-  requireContract(
-    boundedText(image, 256) &&
-      !image.startsWith("-") &&
-      !/[\s\x00-\x1f]/.test(image),
-  );
+  requireContract(persistentImageRefProblem(image) === null);
   const hardening: PersistentContainerHardeningV1 = {
     ...DEFAULT_PERSISTENT_HARDENING,
     ...(input.hardening ?? {}),

@@ -4,6 +4,8 @@ import type { HumanApiClient } from "../human-api.ts";
 import type { HumanCapabilitiesV1 } from "../capabilities-model.ts";
 import {
   DEFAULT_PERSISTENT_HARDENING,
+  persistentImageRefProblem,
+  type PersistentImageRefProblem,
   type PersistentSessionRecordV1,
 } from "../persistent-sessions-model.ts";
 import { humanPersistentSessionState } from "../human-display.ts";
@@ -18,6 +20,25 @@ import { useToast } from "../ui/Toast.tsx";
 import { cn } from "../ui/cn.ts";
 
 const DEFAULT_FALLBACK_IMAGE = "agentsandbox-unleash-worker:latest";
+
+function imageProblemText(problem: PersistentImageRefProblem, locale: "fr" | "en"): string {
+  switch (problem) {
+    case "empty":
+      return locale === "fr" ? "Indiquez une image de worker." : "Enter a worker image.";
+    case "too_long":
+      return locale === "fr"
+        ? "La référence d’image dépasse 256 caractères."
+        : "Image reference exceeds 256 characters.";
+    case "leading_dash":
+      return locale === "fr"
+        ? "La référence d’image ne peut pas commencer par « - »."
+        : "Image reference cannot start with '-'.";
+    case "whitespace_or_control":
+      return locale === "fr"
+        ? "La référence d’image ne peut contenir ni espace interne ni caractère de contrôle."
+        : "Image reference cannot contain spaces or control characters.";
+  }
+}
 
 export function PersistentSessionWizardModal({
   open,
@@ -88,11 +109,16 @@ export function PersistentSessionWizardModal({
   const launchingRef = useRef(false);
   const [created, setCreated] = useState<PersistentSessionRecordV1 | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const stepHeadingRef = useRef<HTMLHeadingElement>(null);
+  const prevStepRef = useRef<1 | 2 | 3>(1);
+
+  const imageProblem = useMemo(() => persistentImageRefProblem(imageRef), [imageRef]);
 
   const openedCatalog = useRef<string | null>(null);
   useEffect(() => {
     if (!open) {
       openedCatalog.current = null;
+      prevStepRef.current = 1;
       return;
     }
     const catalogKey = JSON.stringify([
@@ -102,14 +128,30 @@ export function PersistentSessionWizardModal({
     if (openedCatalog.current === catalogKey) return;
     openedCatalog.current = catalogKey;
     launchingRef.current = false;
+    prevStepRef.current = 1;
     setStep(1);
     setCreated(null);
     setError(null);
     setImageRef(imageOptions[0]?.value ?? DEFAULT_FALLBACK_IMAGE);
+    // AUI-1527: Reset all duration & hardening parameters on reopen so cancelled drafts never leak.
+    setTtlSecs("3600");
+    setIdleSecs("900");
+    setMemoryMb("512");
+    setCpuMillis("1000");
+    setPidsLimit("128");
   }, [imageOptions, open, providerOptions]);
 
+  // AUI-1529: Move keyboard focus to the newly displayed step heading on step transitions.
+  useEffect(() => {
+    if (!open) return;
+    if (prevStepRef.current !== step) {
+      prevStepRef.current = step;
+      stepHeadingRef.current?.focus();
+    }
+  }, [open, step]);
+
   const handleLaunch = async () => {
-    if (launchingRef.current || launching || !imageRef.trim()) return;
+    if (launchingRef.current || launching || imageProblem !== null) return;
     launchingRef.current = true;
     setLaunching(true);
     setError(null);
@@ -155,6 +197,7 @@ export function PersistentSessionWizardModal({
     <NativeDialog
       open={open}
       onClose={onClose}
+      busy={launching}
       title={t("newPersistentSession")}
       subtitle={
         locale === "fr"
@@ -177,7 +220,7 @@ export function PersistentSessionWizardModal({
           {step === 1 ? (
             <Button
               variant="primary"
-              disabled={!imageRef.trim()}
+              disabled={imageProblem !== null}
               onClick={() => setStep(2)}
               data-testid="ps-wizard-next-btn"
             >
@@ -188,6 +231,7 @@ export function PersistentSessionWizardModal({
             <Button
               variant="primary"
               loading={launching}
+              disabled={imageProblem !== null}
               onClick={() => void handleLaunch()}
               data-testid="ps-wizard-launch-btn"
             >
@@ -199,6 +243,24 @@ export function PersistentSessionWizardModal({
       }
     >
       <div className="space-y-5">
+        <p
+          role="status"
+          aria-live="polite"
+          data-testid="ps-wizard-step-status"
+          className="sr-only"
+        >
+          {step === 1
+            ? locale === "fr"
+              ? "Étape 1 sur 3 : Image et profil"
+              : "Step 1 of 3: Image and profile"
+            : step === 2
+              ? locale === "fr"
+                ? "Étape 2 sur 3 : Confinement et plafonds"
+                : "Step 2 of 3: Hardening and quotas"
+              : locale === "fr"
+                ? "Étape 3 sur 3 : Session isolée prête"
+                : "Step 3 of 3: Isolated session ready"}
+        </p>
         {/* Stepper */}
         <ol className="grid grid-cols-1 gap-2 sm:grid-cols-3">
           {[
@@ -225,8 +287,16 @@ export function PersistentSessionWizardModal({
 
         {step === 1 ? (
           <div className="space-y-4" data-testid="ps-wizard-step-1">
+            <h2
+              ref={stepHeadingRef}
+              tabIndex={-1}
+              data-testid="ps-wizard-step-heading"
+              className="text-sm font-semibold text-[var(--ovpt-text-primary)] focus:outline-none"
+            >
+              {locale === "fr" ? "1. Image et durée de session" : "1. Image and session duration"}
+            </h2>
             <div className="space-y-1.5">
-              <span className="block text-xs font-semibold text-[var(--ink)]">
+              <span className="block text-xs font-semibold text-[var(--ovpt-text-primary)]">
                 {locale === "fr" ? "Image du worker" : "Worker image"}
               </span>
               <Combobox
@@ -238,16 +308,25 @@ export function PersistentSessionWizardModal({
                 ariaLabel={locale === "fr" ? "Image du worker" : "Worker image"}
                 dataTestId="ps-wizard-image-combobox"
               />
+              {imageRef.length > 0 && imageProblem !== null ? (
+                <p
+                  role="alert"
+                  data-testid="ps-wizard-image-error"
+                  className="text-xs font-medium text-[var(--rose-ink)]"
+                >
+                  {imageProblemText(imageProblem, locale)}
+                </p>
+              ) : null}
             </div>
 
             {providerOptions.length > 0 ? (
-              <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-xs text-[var(--ink-secondary)]">
-                <p className="font-semibold text-[var(--ink)]">
+              <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3.5 py-2.5 text-xs text-[var(--ovpt-text-secondary)]">
+                <p className="font-semibold text-[var(--ovpt-text-primary)]">
                   {locale === "fr"
                     ? "Confinement zéro-secret actif"
                     : "Zero-secret confinement active"}
                 </p>
-                <p className="mt-0.5 text-[var(--ink-muted)]">
+                <p className="mt-0.5 text-[var(--ovpt-text-secondary)]">
                   {locale === "fr"
                     ? "Aucun secret fournisseur n’est injecté dans le conteneur isolé ; les appels IA passent exclusivement par le relais contrôlé."
                     : "No provider credentials are injected into the isolated container; AI requests flow strictly through the controlled relay."}
@@ -298,6 +377,14 @@ export function PersistentSessionWizardModal({
 
         {step === 2 ? (
           <div className="space-y-4" data-testid="ps-wizard-step-2">
+            <h2
+              ref={stepHeadingRef}
+              tabIndex={-1}
+              data-testid="ps-wizard-step-heading"
+              className="text-sm font-semibold text-[var(--ovpt-text-primary)] focus:outline-none"
+            >
+              {locale === "fr" ? "2. Confinement et plafonds de ressources" : "2. Hardening and resource ceilings"}
+            </h2>
             {/* Non-negotiable Confinement Summary */}
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 text-xs">
               <div className="flex items-start gap-2.5 rounded-xl border border-[var(--emerald-border)] bg-[var(--emerald-bg)] p-3">
@@ -379,13 +466,13 @@ export function PersistentSessionWizardModal({
               </div>
               <div className="space-y-1">
                 <span className="block text-[11px] font-semibold text-[var(--ovpt-text-secondary)]">
-                  {locale === "fr" ? "Processus max" : "Max processes"}
+                  {locale === "fr" ? "Limite de processus" : "Process limit"}
                 </span>
                 <RadixSelect
                   value={pidsLimit}
                   onValueChange={setPidsLimit}
                   placeholder="128"
-                  ariaLabel={locale === "fr" ? "Processus max" : "Max processes"}
+                  ariaLabel={locale === "fr" ? "Limite de processus simultanés" : "Simultaneous process limit"}
                   dataTestId="ps-wizard-pids-select"
                   className="w-full"
                   options={[
@@ -395,6 +482,22 @@ export function PersistentSessionWizardModal({
                   ]}
                 />
               </div>
+            </div>
+
+            <div
+              data-testid="ps-wizard-quotas-help"
+              className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3.5 py-2.5 text-xs text-[var(--ovpt-text-secondary)] space-y-1"
+            >
+              <p className="font-semibold text-[var(--ovpt-text-primary)]">
+                {locale === "fr"
+                  ? "Effet des plafonds (valeurs recommandées par défaut : 1 vCPU, 512 Mio, 128 processus)"
+                  : "Effect of resource ceilings (recommended defaults: 1 vCPU, 512 MiB, 128 processes)"}
+              </p>
+              <p>
+                {locale === "fr"
+                  ? "Processeur : borne le temps de calcul partagé. Mémoire : arrête le conteneur en cas de dépassement (OOM). Limite de processus : plafonne le nombre de tâches simultanées pour éviter toute saturation (fork-bomb)."
+                  : "CPU: caps shared compute capacity. Memory: stops the container if exceeded (OOM). Process limit: caps simultaneous processes inside the container to prevent process storms."}
+              </p>
             </div>
 
             {error ? (
@@ -415,10 +518,15 @@ export function PersistentSessionWizardModal({
             className="rounded-2xl border border-[var(--emerald-border)] bg-[var(--emerald-bg)] p-4 space-y-2.5 text-xs text-[var(--emerald-ink)]"
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-2 text-sm font-semibold">
+              <h2
+                ref={stepHeadingRef}
+                tabIndex={-1}
+                data-testid="ps-wizard-step-heading"
+                className="inline-flex items-center gap-2 text-sm font-semibold m-0 focus:outline-none"
+              >
                 <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
                 <span>{locale === "fr" ? "Session isolée prête" : "Isolated session ready"}</span>
-              </span>
+              </h2>
               <Badge tone="emerald" dot>
                 {humanPersistentSessionState(created.state, locale)}
               </Badge>

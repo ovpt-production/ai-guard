@@ -1,11 +1,11 @@
 import type { VerdictData } from "./components/charts/VerdictDistributionChart.tsx";
-import type { GuardTelemetry } from "./guard-telemetry-model.ts";
+import { isTelemetrySectionObserved, type GuardTelemetry } from "./guard-telemetry-model.ts";
 import type { HumanSummary } from "./summary-model.ts";
 
 export function overviewVerdicts(
   period: string, summary: HumanSummary | null, telemetry: GuardTelemetry | null,
 ): VerdictData | null {
-  if (telemetry?.window === period) {
+  if (telemetry?.window === period && isTelemetrySectionObserved(telemetry, "verdicts")) {
     const { allow, deny, require_approval } = telemetry.verdicts;
     return { allow, deny, requireApproval: require_approval };
   }

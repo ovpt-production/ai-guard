@@ -175,8 +175,11 @@ test.describe("Demo 49 (M58 Wave 3) — Confinement Podman Réel (--network none
         "Seul le volume isolé /workspace accepte l’écriture (`Élodie 🚀`) et produit une archive horodatée vérifiée SHA-256.",
       );
 
-      // Stop persistent session cleanly -> prove ZERO residual running Podman containers!
+      // Stop persistent session cleanly (with confirmation dialog per AUI-1609) -> prove ZERO residual running Podman containers!
       await page.getByTestId("ps-stop-btn").first().click();
+      await expect(page.getByTestId("ps-stop-dialog")).toBeVisible();
+      await page.getByTestId("ps-stop-dialog-confirm").click();
+      await expect(page.getByTestId("ps-stop-dialog")).toBeHidden();
       await expect
         .poll(() => stack.podmanContainers("name=aig-ps-").filter((c) => c.state === "running").length, {
           timeout: 15_000,

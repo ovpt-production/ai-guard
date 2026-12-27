@@ -49,7 +49,7 @@ for (const locale of ["fr", "en"]) {
         const label = ui.t(present ? "requireApproval" : "review");
         const tip = body.find(n => n.tag === "Tooltip").content({ active: true, payload: [{payload: props.points[0]}] });
         assert.ok(textOf(tip).includes(label), textOf(tip));
-        assert.equal(body.some(n => n.tag === "table"), !present);
+        assert.equal(body.some(n => n.tag === "table"), true);
         assert.equal(props.showLatency, present);
         assert.ok(nodes.some(n => n.title === ui.t(present ? "activityLatencyTitle" : "activityOnlyTitle")));
       }

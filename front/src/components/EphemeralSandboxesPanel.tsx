@@ -12,7 +12,7 @@ import {
   ShieldOff,
 } from "lucide-react";
 import {
-  EPHEMERAL_SANDBOX_STAGES,
+  ephemeralSandboxStageStates,
   humanEphemeralWorkflowTitle,
   type EphemeralSandboxDisplayStatusV1,
   type EphemeralSandboxListResponseV1,
@@ -73,6 +73,60 @@ function stageShortLabel(stage: EphemeralSandboxDisplayStatusV1, locale: "fr" | 
   return labels[stage][locale];
 }
 
+function progressWidthClass(current: number, total: number): string {
+  if (current >= total) return "w-full";
+  if (total === 4) {
+    return current <= 1 ? "w-1/4" : current === 2 ? "w-2/4" : "w-3/4";
+  }
+  if (total === 5) {
+    return current <= 1 ? "w-1/5" : current === 2 ? "w-2/5" : current === 3 ? "w-3/5" : "w-4/5";
+  }
+  return current <= 1
+    ? "w-1/6"
+    : current === 2
+      ? "w-2/6"
+      : current === 3
+        ? "w-3/6"
+        : current === 4
+          ? "w-4/6"
+          : "w-5/6";
+}
+
+function shortUniqueWorkspaceTag(id: string, groupIds: readonly string[]): string {
+  const compact = id.replaceAll("-", "");
+  for (const len of [6, 8, 12]) {
+    const prefix = compact.slice(0, len);
+    if (groupIds.filter((other) => other.replaceAll("-", "").slice(0, len) === prefix).length === 1) {
+      return `#${prefix}`;
+    }
+  }
+  const ends = `${compact.slice(0, 4)}…${compact.slice(-4)}`;
+  if (
+    groupIds.filter((other) => {
+      const c = other.replaceAll("-", "");
+      return `${c.slice(0, 4)}…${c.slice(-4)}` === ends;
+    }).length === 1
+  ) {
+    return `#${ends}`;
+  }
+  return `#${id}`;
+}
+
+function disambiguateWorkspaceOptions(options: DataWorkspaceOption[]): DataWorkspaceOption[] {
+  const byLabel = new Map<string, string[]>();
+  for (const opt of options) {
+    const list = byLabel.get(opt.label) ?? [];
+    list.push(opt.id);
+    byLabel.set(opt.label, list);
+  }
+  return options.map((opt) => {
+    const siblings = byLabel.get(opt.label) ?? [];
+    return siblings.length > 1
+      ? { ...opt, label: `${opt.label} · ${shortUniqueWorkspaceTag(opt.id, siblings)}` }
+      : opt;
+  });
+}
+
 function formatRemainingTtl(expiresAtSec: number, locale: "fr" | "en"): string {
   const diffSec = Math.max(0, expiresAtSec - Math.floor(Date.now() / 1000));
   if (diffSec === 0) return locale === "fr" ? "Expiré" : "Expired";
@@ -120,6 +174,7 @@ export function EphemeralSandboxesPanel({
   loading,
   readFailed,
   canStop,
+  canApprove = false,
   busyIds,
   locale,
   onRefresh,
@@ -131,12 +186,13 @@ export function EphemeralSandboxesPanel({
   loading: boolean;
   readFailed: boolean;
   canStop: boolean;
+  canApprove?: boolean;
   busyIds: ReadonlySet<string>;
   locale: "fr" | "en";
   onRefresh: () => void;
-  onKill: (sandbox: EphemeralSandboxViewV1, reason: string) => Promise<boolean>;
+  onKill: (sandbox: EphemeralSandboxViewV1, reason: string) => Promise<boolean | string>;
   onKillDataWorkspace?: (workspace: DataWorkspaceOption) => void;
-  onNavigateApprovals?: () => void;
+  onNavigateApprovals?: (target?: { approvalRequestId?: string; dataWorkspaceId?: string }) => void;
 }) {
   const initialUrl = useMemo(readEphemeralUrlState, []);
   const pendingInspectRef = useRef<string | null>(initialUrl.inspectId);
@@ -145,25 +201,78 @@ export function EphemeralSandboxesPanel({
   const [inspectTarget, setInspectTarget] = useState<EphemeralSandboxViewV1 | null>(null);
   const [killTarget, setKillTarget] = useState<EphemeralSandboxViewV1 | null>(null);
   const [killReason, setKillReason] = useState("");
+  const [killInlineError, setKillInlineError] = useState<string | null>(null);
 
   const items = useMemo(() => data?.items ?? [], [data]);
-
-  useEffect(() => {
-    if (pendingInspectRef.current && items.length > 0) {
-      const found = items.find((i) => i.operation_id === pendingInspectRef.current) ?? null;
-      pendingInspectRef.current = null;
-      if (found) setInspectTarget(found);
-    }
-  }, [items]);
-
-  useEffect(() => {
-    writeEphemeralUrlState(filter, workspaceFilter, inspectTarget?.operation_id ?? null);
-  }, [filter, workspaceFilter, inspectTarget]);
-  const workspaceOptions = useMemo(() => collectDataWorkspaceOptions(items, locale), [items, locale]);
+  const rawWorkspaceOptions = useMemo(() => collectDataWorkspaceOptions(items, locale), [items, locale]);
+  // AUI-1785: Append a stable short reference when two unnamed workspaces share the same display label.
+  const workspaceOptions = useMemo(
+    () => disambiguateWorkspaceOptions(rawWorkspaceOptions),
+    [rawWorkspaceOptions],
+  );
+  const workspaceLabelById = useMemo(
+    () => new Map(workspaceOptions.map((opt) => [opt.id, opt.label])),
+    [workspaceOptions],
+  );
   const selectedWorkspaceOption = useMemo(
     () => workspaceOptions.find((opt) => opt.id === workspaceFilter) ?? null,
     [workspaceFilter, workspaceOptions],
   );
+
+  // AUI-1729: Reconcile stale workspace filter when refreshed items no longer contain that workspace.
+  useEffect(() => {
+    if (data === null || loading || readFailed) return;
+    if (workspaceFilter !== "all" && !workspaceOptions.some((opt) => opt.id === workspaceFilter)) {
+      setWorkspaceFilter("all");
+    }
+  }, [data, loading, readFailed, workspaceFilter, workspaceOptions]);
+
+  // AUI-1730: Restore pending inspection from URL when items load & refresh or clear stale targets.
+  useEffect(() => {
+    if (pendingInspectRef.current && data !== null && !loading) {
+      const targetId = pendingInspectRef.current;
+      pendingInspectRef.current = null;
+      const found = items.find((i) => i.operation_id === targetId) ?? null;
+      setInspectTarget(found);
+      return;
+    }
+    setInspectTarget((current) => {
+      if (!current) return null;
+      if (data === null) return current;
+      return items.find((i) => i.operation_id === current.operation_id) ?? null;
+    });
+  }, [data, items, loading]);
+
+  // AUI-1730: Sync URL state without prematurely erasing pending eph_inspect before data arrives.
+  useEffect(() => {
+    const activeInspectId = inspectTarget?.operation_id ?? pendingInspectRef.current;
+    writeEphemeralUrlState(filter, workspaceFilter, activeInspectId);
+  }, [filter, workspaceFilter, inspectTarget]);
+
+  // AUI-1730: Re-sync filters and inspected mission on browser Back/Forward navigation.
+  useEffect(() => {
+    if (typeof window === "undefined" || window.location.protocol === "about:") return;
+    const onPopState = () => {
+      const next = readEphemeralUrlState();
+      setFilter(next.filter);
+      setWorkspaceFilter(next.ws);
+      if (next.inspectId) {
+        const found = items.find((i) => i.operation_id === next.inspectId) ?? null;
+        if (found) {
+          pendingInspectRef.current = null;
+          setInspectTarget(found);
+        } else {
+          pendingInspectRef.current = next.inspectId;
+          setInspectTarget(null);
+        }
+      } else {
+        pendingInspectRef.current = null;
+        setInspectTarget(null);
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [items]);
   const filtered = useMemo(() => {
     return items.filter((item) => {
       if (workspaceFilter !== "all" && item.data_workspace_id !== workspaceFilter) {
@@ -297,8 +406,12 @@ export function EphemeralSandboxesPanel({
           </div>
         </div>
 
-        {/* Lifecycle filter pills */}
-        <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label={locale === "fr" ? "Filtrer les sandboxes éphémères" : "Filter ephemeral sandboxes"}>
+        {/* Lifecycle filter pills (AUI-1728: button group with aria-pressed, not unimplemented tablist) */}
+        <div
+          className="flex flex-wrap items-center gap-2"
+          role="group"
+          aria-label={locale === "fr" ? "Filtrer les sandboxes éphémères par état" : "Filter ephemeral sandboxes by state"}
+        >
           {(
             [
               { id: "all", fr: `Toutes (${items.length})`, en: `All (${items.length})` },
@@ -310,12 +423,11 @@ export function EphemeralSandboxesPanel({
             <button
               key={tab.id}
               type="button"
-              role="tab"
-              aria-selected={filter === tab.id}
+              aria-pressed={filter === tab.id}
               data-testid={`ephemeral-filter-${tab.id}`}
               onClick={() => setFilter(tab.id)}
               className={cn(
-                "rounded-full border px-3 py-1 text-xs font-medium transition-colors cursor-pointer",
+                "min-h-8 rounded-full border px-3 py-1 text-xs font-medium transition-colors cursor-pointer tabular-nums",
                 filter === tab.id
                   ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-ink)]"
                   : "border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]",
@@ -390,26 +502,41 @@ export function EphemeralSandboxesPanel({
         {filtered.length === 0 ? (
           <div
             data-testid="ephemeral-sandboxes-empty"
-            className="rounded-xl border border-dashed border-[var(--ovpt-border-strong)] bg-[var(--ovpt-surface-elevated)] px-4 py-6 text-center text-xs text-[var(--ovpt-text-secondary)]"
+            className="rounded-xl border border-dashed border-[var(--ovpt-border-strong)] bg-[var(--ovpt-surface-elevated)] px-4 py-6 text-center text-xs text-[var(--ovpt-text-secondary)] space-y-3"
           >
-            {items.length === 0
-              ? locale === "fr"
-                ? "Aucune mission éphémère lancée pour l’instant. Le profil déclaré et le suivi de la destruction apparaîtront ici."
-                : "No ephemeral mission launched yet. The declared profile and cleanup status will appear here."
-              : locale === "fr"
-                ? "Aucune sandbox ne correspond à ce filtre."
-                : "No sandbox matches this filter."}
+            <p>
+              {items.length === 0
+                ? locale === "fr"
+                  ? "Aucune mission éphémère lancée pour l’instant. Le profil déclaré et le suivi de la destruction apparaîtront ici."
+                  : "No ephemeral mission launched yet. The declared profile and cleanup status will appear here."
+                : locale === "fr"
+                  ? "Aucune mission ne correspond aux filtres sélectionnés."
+                  : "No mission matches the selected filters."}
+            </p>
+            {items.length > 0 && (filter !== "all" || workspaceFilter !== "all") ? (
+              <div>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  data-testid="ephemeral-reset-filters-btn"
+                  onClick={() => {
+                    setFilter("all");
+                    setWorkspaceFilter("all");
+                  }}
+                >
+                  {locale === "fr" ? "Réinitialiser les filtres" : "Reset filters"}
+                </Button>
+              </div>
+            ) : null}
           </div>
         ) : (
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-3.5">
             {filtered.map((sb) => {
               const title = humanEphemeralWorkflowTitle(sb.workflow, locale);
-              const workspaceLabel = formatDataWorkspaceLabel(
-                sb.data_workspace_slug,
-                sb.data_workspace_id,
-                locale,
-              );
-              const stageIdx = EPHEMERAL_SANDBOX_STAGES.indexOf(sb.display_status);
+              const workspaceLabel =
+                (sb.data_workspace_id ? workspaceLabelById.get(sb.data_workspace_id) : undefined) ??
+                formatDataWorkspaceLabel(sb.data_workspace_slug, sb.data_workspace_id, locale);
+              const stageProgress = ephemeralSandboxStageStates(sb);
               const isDestroyed = sb.display_status === "DESTROYED";
               const isAwaiting = sb.display_status === "AWAITING_APPROVAL";
               const isBusy = busyIds.has(sb.operation_id);
@@ -449,25 +576,23 @@ export function EphemeralSandboxesPanel({
                     </div>
                   </div>
 
-                  {/* 6-stage visual lifecycle stepper with smooth animated progression */}
+                  {/* Lifecycle stepper reflecting observed transitions only (AUI-1727) */}
                   <div className="space-y-1.5" data-testid="ephemeral-lifecycle-stepper">
                     <div className="flex items-center justify-between text-[10px] font-medium text-[var(--ink-secondary)]">
                       <span>
                         {locale === "fr"
-                          ? `Étape ${Math.max(1, stageIdx + 1)} / ${EPHEMERAL_SANDBOX_STAGES.length} · ${statusLabel(sb.display_status, locale)}`
-                          : `Step ${Math.max(1, stageIdx + 1)} / ${EPHEMERAL_SANDBOX_STAGES.length} · ${statusLabel(sb.display_status, locale)}`}
+                          ? `Étape ${stageProgress.currentStepNumber} / ${stageProgress.totalApplicableSteps} · ${statusLabel(sb.display_status, locale)}`
+                          : `Step ${stageProgress.currentStepNumber} / ${stageProgress.totalApplicableSteps} · ${statusLabel(sb.display_status, locale)}`}
                       </span>
-                      <span className="tabular-nums">
-                        {Math.round(((Math.max(0, stageIdx) + 1) / EPHEMERAL_SANDBOX_STAGES.length) * 100)}%
-                      </span>
+                      <span className="tabular-nums">{stageProgress.percent}%</span>
                     </div>
                     <div
                       className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--ovpt-surface-elevated)] border border-[var(--ovpt-border)]"
                       role="progressbar"
-                      aria-valuenow={Math.max(1, stageIdx + 1)}
+                      aria-valuenow={stageProgress.currentStepNumber}
                       aria-valuemin={0}
-                      aria-valuemax={EPHEMERAL_SANDBOX_STAGES.length}
-                      aria-label={locale === "fr" ? "Progression du cycle de vie" : "Lifecycle progress"}
+                      aria-valuemax={stageProgress.totalApplicableSteps}
+                      aria-label={locale === "fr" ? "Progression observée du cycle de vie" : "Observed lifecycle progress"}
                     >
                       <div
                         className={cn(
@@ -479,17 +604,7 @@ export function EphemeralSandboxesPanel({
                               : sb.display_status === "DESTROYING"
                                 ? "bg-[var(--rose-ink)]"
                                 : "bg-[var(--indigo-ink)]",
-                          stageIdx <= 0
-                            ? "w-1/6"
-                            : stageIdx === 1
-                              ? "w-2/6"
-                              : stageIdx === 2
-                                ? "w-3/6"
-                                : stageIdx === 3
-                                  ? "w-4/6"
-                                  : stageIdx === 4
-                                    ? "w-5/6"
-                                    : "w-full",
+                          progressWidthClass(stageProgress.currentStepNumber, stageProgress.totalApplicableSteps),
                         )}
                       />
                     </div>
@@ -497,14 +612,23 @@ export function EphemeralSandboxesPanel({
                       className="grid grid-cols-3 sm:grid-cols-6 gap-1"
                       aria-label={locale === "fr" ? "Étapes du cycle de vie" : "Lifecycle stages"}
                     >
-                      {EPHEMERAL_SANDBOX_STAGES.map((stage, idx) => {
-                        const reached = idx <= stageIdx;
-                        const current = idx === stageIdx;
+                      {stageProgress.stages.map(({ stage, state }) => {
+                        const current = state === "current";
+                        const completed = state === "completed";
+                        const skipped = state === "skipped";
+                        const stageFull = statusLabel(stage, locale);
+                        const stateNote =
+                          skipped
+                            ? locale === "fr"
+                              ? `${stageFull} — non observée`
+                              : `${stageFull} — not observed`
+                            : stageFull;
                         return (
                           <li
                             key={stage}
                             data-stage={stage}
-                            data-stage-state={current ? "current" : reached ? "completed" : "pending"}
+                            data-stage-state={state}
+                            aria-label={stateNote}
                             className={cn(
                               "flex items-center justify-center gap-1 rounded-md px-1.5 py-1 text-center text-[10px] font-medium border truncate transition-all duration-300",
                               current && isDestroyed
@@ -515,11 +639,13 @@ export function EphemeralSandboxesPanel({
                                     ? "border-[var(--rose-border)] bg-[var(--rose-bg)] text-[var(--rose-ink)] ring-1 ring-[var(--rose-border)]"
                                     : current
                                       ? "border-[var(--indigo-border)] bg-[var(--indigo-bg)] text-[var(--indigo-ink)] ring-1 ring-[var(--indigo-border)]"
-                                      : reached
+                                      : completed
                                         ? "border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] text-[var(--ovpt-text-primary)]"
-                                        : "border-transparent bg-[var(--ovpt-surface-elevated)] text-[var(--ovpt-text-secondary)]",
+                                        : skipped
+                                          ? "border-dashed border-[var(--ovpt-border)] bg-transparent text-[var(--ovpt-text-secondary)] opacity-65 line-through"
+                                          : "border-transparent bg-[var(--ovpt-surface-elevated)] text-[var(--ovpt-text-secondary)]",
                             )}
-                            title={statusLabel(stage, locale)}
+                            title={stateNote}
                           >
                             {current && !isDestroyed && (
                               <span
@@ -580,8 +706,8 @@ export function EphemeralSandboxesPanel({
                       <span className="inline-flex items-center gap-1 rounded-lg border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
                         <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
                         {locale === "fr"
-                          ? `Expiration : ${formatRemainingTtl(sb.expires_at, locale)}`
-                          : `Expires in: ${formatRemainingTtl(sb.expires_at, locale)}`}
+                          ? `Temps restant : ${formatRemainingTtl(sb.expires_at, locale)}`
+                          : `Time left: ${formatRemainingTtl(sb.expires_at, locale)}`}
                       </span>
                     )}
                   </div>
@@ -601,12 +727,33 @@ export function EphemeralSandboxesPanel({
                     {isAwaiting && onNavigateApprovals ? (
                       <Button
                         size="sm"
-                        variant="primary"
+                        variant={canApprove ? "primary" : "secondary"}
                         data-testid="ephemeral-sandbox-approve-btn"
-                        onClick={onNavigateApprovals}
+                        onClick={() =>
+                          onNavigateApprovals({
+                            approvalRequestId: sb.approval_checkpoint?.approval_request_id,
+                            dataWorkspaceId: sb.data_workspace_id,
+                          })
+                        }
                       >
                         <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>{locale === "fr" ? "Valider / Refuser" : "Approve / Deny"}</span>
+                        <span>
+                          {canApprove
+                            ? sb.approval_checkpoint?.approval_request_id
+                              ? locale === "fr"
+                                ? "Ouvrir la demande (valider / refuser)"
+                                : "Open request (approve / deny)"
+                              : locale === "fr"
+                                ? "Voir les validations"
+                                : "View approvals"
+                            : sb.approval_checkpoint?.approval_request_id
+                              ? locale === "fr"
+                                ? "Consulter la demande"
+                                : "Inspect request"
+                              : locale === "fr"
+                                ? "Consulter les validations"
+                                : "View approvals"}
+                        </span>
                       </Button>
                     ) : null}
 
@@ -619,6 +766,7 @@ export function EphemeralSandboxesPanel({
                         data-testid="ephemeral-sandbox-kill-btn"
                         onClick={() => {
                           setKillReason("");
+                          setKillInlineError(null);
                           setKillTarget(sb);
                         }}
                       >
@@ -634,20 +782,27 @@ export function EphemeralSandboxesPanel({
         )}
       </div>
 
-      {/* Emergency Kill Confirmation Dialog */}
+      {/* Emergency Kill Confirmation Dialog (AUI-1725: unambiguous run identity) */}
       <ConfirmDialog
         open={killTarget !== null}
-        onClose={() => setKillTarget(null)}
+        onClose={() => {
+          setKillInlineError(null);
+          setKillTarget(null);
+        }}
         title={
-          locale === "fr"
-            ? "Arrêt d’urgence de la sandbox éphémère"
-            : "Emergency stop ephemeral sandbox"
+          killTarget
+            ? locale === "fr"
+              ? `Arrêt d’urgence — ${humanEphemeralWorkflowTitle(killTarget.workflow, locale)} (#${killTarget.operation_id.slice(0, 8)})`
+              : `Emergency stop — ${humanEphemeralWorkflowTitle(killTarget.workflow, locale)} (#${killTarget.operation_id.slice(0, 8)})`
+            : locale === "fr"
+              ? "Arrêt d’urgence de la mission éphémère"
+              : "Emergency stop ephemeral mission"
         }
         body={
           killTarget
             ? locale === "fr"
-              ? `Détruire immédiatement le Pod et révoquer tous les permis réseau/actions pour « ${humanEphemeralWorkflowTitle(killTarget.workflow, locale)} » ?`
-              : `Immediately destroy the Pod and revoke all network/action permits for "${humanEphemeralWorkflowTitle(killTarget.workflow, locale)}"?`
+              ? `Détruire immédiatement le conteneur/pod et révoquer tous les permis réseau/actions pour l’exécution #${killTarget.operation_id.slice(0, 8)} de « ${humanEphemeralWorkflowTitle(killTarget.workflow, locale)} » (génération #${killTarget.generation}) ?`
+              : `Immediately destroy the container/pod and revoke all network/action permits for run #${killTarget.operation_id.slice(0, 8)} of "${humanEphemeralWorkflowTitle(killTarget.workflow, locale)}" (generation #${killTarget.generation})?`
             : ""
         }
         confirmLabel={locale === "fr" ? "Confirmer l’arrêt d’urgence" : "Confirm emergency stop"}
@@ -657,37 +812,95 @@ export function EphemeralSandboxesPanel({
         onConfirm={() => {
           if (!killTarget || busyIds.has(killTarget.operation_id)) return;
           const target = killTarget;
-          void onKill(target, killReason.trim() || "dashboard_emergency_kill").then((succeeded) => {
-            if (succeeded) {
+          setKillInlineError(null);
+          void onKill(target, killReason.trim() || "dashboard_emergency_kill").then((result) => {
+            if (result === true) {
               setKillTarget(null);
+              setKillInlineError(null);
+            } else if (typeof result === "string" && result.trim()) {
+              setKillInlineError(result);
             }
           });
         }}
       >
-        <div className="space-y-1.5">
-          <label
-            htmlFor="ephemeral-kill-reason"
-            className="block text-xs font-medium text-[var(--ink-secondary)]"
-          >
-            {locale === "fr" ? "Motif d’audit" : "Audit reason"}
-          </label>
-          <input
-            id="ephemeral-kill-reason"
-            type="text"
-            value={killReason}
-            onChange={(e) => setKillReason(e.target.value)}
-            data-testid="ephemeral-kill-reason-input"
-            placeholder={
-              locale === "fr"
-                ? "Motif de l’arrêt d’urgence…"
-                : "Emergency stop reason…"
-            }
-            className="h-9 w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg)] px-3 text-sm text-[var(--ink)]"
-          />
+        <div className="space-y-3">
+          {killTarget ? (
+            <dl
+              data-testid="ephemeral-kill-target-summary"
+              className="grid grid-cols-1 sm:grid-cols-2 gap-2 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3 text-xs"
+            >
+              <div>
+                <dt className="text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
+                  {locale === "fr" ? "Mission" : "Workflow"}
+                </dt>
+                <dd className="font-semibold text-[var(--ovpt-text-primary)]">
+                  {humanEphemeralWorkflowTitle(killTarget.workflow, locale)}
+                </dd>
+              </div>
+              {killTarget.data_workspace_id || killTarget.data_workspace_slug ? (
+                <div>
+                  <dt className="text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
+                    {locale === "fr" ? "Espace métier" : "Business workspace"}
+                  </dt>
+                  <dd className="font-semibold text-[var(--ovpt-text-primary)]">
+                    {(killTarget.data_workspace_id ? workspaceLabelById.get(killTarget.data_workspace_id) : undefined) ??
+                      formatDataWorkspaceLabel(killTarget.data_workspace_slug, killTarget.data_workspace_id, locale)}
+                  </dd>
+                </div>
+              ) : null}
+              <div>
+                <dt className="text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
+                  {locale === "fr" ? "Exécution & génération" : "Run & generation"}
+                </dt>
+                <dd className="font-mono text-[var(--ovpt-text-primary)]">
+                  {killTarget.job_name} · #{killTarget.operation_id.slice(0, 8)} ·{" "}
+                  {locale === "fr" ? `gén. #${killTarget.generation}` : `gen. #${killTarget.generation}`}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
+                  {locale === "fr" ? "Dernière observation" : "Last observed"}
+                </dt>
+                <dd className="text-[var(--ovpt-text-primary)]">
+                  <RelativeTime iso={new Date(killTarget.observed_at * 1000).toISOString()} />
+                </dd>
+              </div>
+            </dl>
+          ) : null}
+          {killInlineError ? (
+            <div
+              role="alert"
+              data-testid="ephemeral-kill-inline-error"
+              className="rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-3 py-2 text-xs text-[var(--rose-ink)]"
+            >
+              {killInlineError}
+            </div>
+          ) : null}
+          <div className="space-y-1.5">
+            <label
+              htmlFor="ephemeral-kill-reason"
+              className="block text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              {locale === "fr" ? "Motif d’audit" : "Audit reason"}
+            </label>
+            <input
+              id="ephemeral-kill-reason"
+              type="text"
+              value={killReason}
+              onChange={(e) => setKillReason(e.target.value)}
+              data-testid="ephemeral-kill-reason-input"
+              placeholder={
+                locale === "fr"
+                  ? "Motif de l’arrêt d’urgence…"
+                  : "Emergency stop reason…"
+              }
+              className="h-9 w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg)] px-3 text-sm text-[var(--ink)]"
+            />
+          </div>
         </div>
       </ConfirmDialog>
 
-      {/* Structured Inspection Drawer — Zero raw JSON on facade, crypto details collapsed */}
+      {/* Structured Inspection Drawer — Zero raw JSON on facade, crypto details collapsed (AUI-1731) */}
       <InspectionDrawer
         open={inspectTarget !== null}
         onClose={() => setInspectTarget(null)}
@@ -711,7 +924,10 @@ export function EphemeralSandboxesPanel({
         summary={
           inspectTarget
             ? {
-                who: inspectTarget.isolation.namespace,
+                who:
+                  locale === "fr"
+                    ? "Acteur non renseigné par cette vue"
+                    : "Actor not reported by this view",
                 what: `${humanEphemeralWorkflowTitle(inspectTarget.workflow, locale)} (${inspectTarget.profile})`,
                 decisionLabel: statusLabel(inspectTarget.display_status, locale),
                 decisionTone: statusTone(inspectTarget.display_status),
@@ -794,7 +1010,31 @@ export function EphemeralSandboxesPanel({
             : []
         }
         rawJson={inspectTarget ?? undefined}
-      />
+      >
+        {inspectTarget ? (
+          <dl
+            data-testid="ephemeral-inspection-environment"
+            className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs"
+          >
+            <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3">
+              <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
+                {locale === "fr" ? "Espace de noms" : "Namespace"}
+              </dt>
+              <dd className="mt-1 font-mono font-semibold text-[var(--ovpt-text-primary)] break-all">
+                {inspectTarget.isolation.namespace}
+              </dd>
+            </div>
+            <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3">
+              <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
+                {locale === "fr" ? "Cluster d’exécution" : "Execution cluster"}
+              </dt>
+              <dd className="mt-1 font-mono font-semibold text-[var(--ovpt-text-primary)] break-all">
+                {inspectTarget.isolation.cluster_id}
+              </dd>
+            </div>
+          </dl>
+        ) : null}
+      </InspectionDrawer>
     </Card>
   );
 }

@@ -143,14 +143,17 @@ test.describe("Demo 13 — Résilience : concurrence, double-clics, F5, Back/For
         "Deux démarrages simultanés n’aboutissent qu’à un seul appel moteur ; le tableau de bord affiche l’état réel RUNNING.",
       );
 
-      // Double-click on Pause: exactly one PAUSED transition, the volume is preserved.
+      // Double-click on Pause confirmation: exactly one PAUSED transition, the volume is preserved (AUI-1604).
       const pauseBefore = oracle.mutations.length;
+      await page.getByTestId(`pw-pause-${wsId}`).click();
+      await expect(page.getByTestId("pw-pause-dialog")).toBeVisible();
       await Promise.all([
         page.waitForResponse(
           (r) => r.request().method() === "POST" && r.url().endsWith(`/api/v1/human/persistent-workspaces/${wsId}/pause`),
         ),
-        page.getByTestId(`pw-pause-${wsId}`).dblclick(),
+        page.getByTestId("pw-pause-dialog-confirm").dblclick(),
       ]);
+      await expect(page.getByTestId("pw-pause-dialog")).toBeHidden();
       await expect(page.getByTestId(`pw-row-${wsId}`).getByText(/En veille|Paused/i)).toBeVisible({ timeout: 15_000 });
       await page.waitForTimeout(1200);
       await oracle.probe(
@@ -196,6 +199,8 @@ test.describe("Demo 13 — Résilience : concurrence, double-clics, F5, Back/For
       await page.getByTestId("nav-refresh-btn").click();
       await expect(page.getByTestId(`pw-pause-${wsId}`)).toBeVisible({ timeout: 15_000 });
       await page.getByTestId(`pw-pause-${wsId}`).click();
+      await expect(page.getByTestId("pw-pause-dialog")).toBeVisible();
+      await page.getByTestId("pw-pause-dialog-confirm").click();
       await reloadAndReauthenticate(demo, stack.adminToken, "administration");
       await page.getByTestId("nav-sessions").click();
       await expect(page.getByTestId(`pw-row-${wsId}`)).toBeVisible({ timeout: 15_000 });
@@ -400,7 +405,10 @@ test.describe("Demo 13 — Résilience : concurrence, double-clics, F5, Back/For
       await page.getByTestId("ps-revoke-dialog-confirm").click();
       await expect(page.getByTestId("ps-revoke-dialog")).toBeHidden({ timeout: 15_000 });
       await page.getByRole("button", { name: /Session isolée #2|Isolated session #2/i }).click();
-      await page.getByTestId("ps-stop-btn").first().dblclick();
+      await page.getByTestId("ps-stop-btn").first().click();
+      await expect(page.getByTestId("ps-stop-dialog")).toBeVisible();
+      await page.getByTestId("ps-stop-dialog-confirm").dblclick();
+      await expect(page.getByTestId("ps-stop-dialog")).toBeHidden();
       await expect.poll(
         () => sessions().filter((s) => stack.podmanContainers(`name=^${String(s.container_name)}$`).some((c) => c.state === "running")).length,
         { timeout: 30_000 },

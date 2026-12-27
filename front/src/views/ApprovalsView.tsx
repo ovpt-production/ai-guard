@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CheckCircle2, Clock, Eye, ShieldAlert, ShieldCheck, User, XCircle } from "lucide-react";
+import { CheckCircle2, Clock, Eye, RefreshCw, ShieldAlert, ShieldCheck, User, XCircle } from "lucide-react";
 import type { HumanApiClient } from "../human-api.ts";
 import { HumanApiError, HumanSuperseded } from "../human-api.ts";
+import type { HumanContext } from "../human-model.ts";
+import { can } from "../access-model.ts";
 import type { PendingApprovalItem } from "../guard-telemetry-model.ts";
 import {
   collectDataWorkspaceOptions,
@@ -25,6 +27,42 @@ import { TableSkeleton } from "../ui/Skeleton.tsx";
 import { RelativeTime } from "../ui/RelativeTime.tsx";
 import { InspectionDrawer } from "../ui/InspectionDrawer.tsx";
 import { useToast } from "../ui/Toast.tsx";
+
+const EGRESS_READ_OPERATIONS = [
+  "egress_policies_read",
+  "egress_attempts_read",
+  "egress_grants_read",
+  "egress_coverage_read",
+  "egress_summary_read",
+] as const;
+
+function decisionIntentKey(approvalId: string, decision: "approve" | "deny", rawReason: string): string {
+  return JSON.stringify([approvalId, decision, rawReason.trim()]);
+}
+
+function isDefinitiveDecisionError(err: unknown): boolean {
+  return (
+    err instanceof HumanApiError &&
+    (err.status === 400 ||
+      err.status === 401 ||
+      err.status === 403 ||
+      err.status === 404 ||
+      err.status === 409 ||
+      err.status === 410)
+  );
+}
+
+function formatMalformedNotice(count: number, locale: "fr" | "en"): string {
+  const formatted = count.toLocaleString(locale === "fr" ? "fr-FR" : "en-US");
+  if (locale === "fr") {
+    return count <= 1
+      ? `${formatted} demande d’approbation au format non conforme a été isolée sans bloquer le reste de la liste.`
+      : `${formatted} demandes d’approbation au format non conforme ont été isolées sans bloquer le reste de la liste.`;
+  }
+  return count === 1
+    ? `${formatted} malformed approval entry was isolated without blocking the rest of the list.`
+    : `${formatted} malformed approval entries were isolated without blocking the rest of the list.`;
+}
 
 function statusTone(status: PendingApprovalItem["status"]): BadgeTone {
   if (status === "approved") return "emerald";
@@ -62,14 +100,18 @@ function writeApprovalsUrlParams(workspace: string, inspectId: string | null): v
 
 export function ApprovalsView({
   api,
+  context,
   refreshSignal,
   onCountChange,
+  onApprovalsStateChange,
   onOpenSimulator,
   onNavigate,
 }: {
   api: HumanApiClient;
+  context?: HumanContext | null;
   refreshSignal: number;
   onCountChange?: (count: number) => void;
+  onApprovalsStateChange?: (state: { count: number; malformedCount: number }) => void;
   onOpenSimulator?: () => void;
   onNavigate?: (view: string) => void;
 }) {
@@ -79,88 +121,203 @@ export function ApprovalsView({
   const pendingInspectIdRef = useRef<string | null>(initialUrl.inspectId);
   const [items, setItems] = useState<PendingApprovalItem[]>([]);
   const [malformedCount, setMalformedCount] = useState(0);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
   const [endpointPending, setEndpointPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dialog, setDialog] = useState<{ item: PendingApprovalItem; decision: "approve" | "deny" } | null>(null);
   const [dialogError, setDialogError] = useState<string | null>(null);
+  const [decisionUncertain, setDecisionUncertain] = useState(false);
+  const [reconciling, setReconciling] = useState(false);
+  const [decidedAtById, setDecidedAtById] = useState<Record<string, string>>({});
   const [inspectItem, setInspectItem] = useState<PendingApprovalItem | null>(null);
   const [reason, setReason] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
+  const pendingDecisionOpRef = useRef<{ key: string; operationId: string } | null>(null);
+  const loadingInFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+  const onCountChangeRef = useRef(onCountChange);
+  onCountChangeRef.current = onCountChange;
+  const onApprovalsStateChangeRef = useRef(onApprovalsStateChange);
+  onApprovalsStateChangeRef.current = onApprovalsStateChange;
   const [workspaceFilter, setWorkspaceFilter] = useState<string>(initialUrl.workspace);
   const abortRef = useRef<AbortController | null>(null);
+  const reconcileAbortRef = useRef<AbortController | null>(null);
+
+  const effectiveContext = context ?? (typeof api.context === "object" ? api.context : null);
+  const canConfigureEgress = effectiveContext
+    ? can(effectiveContext, "egress_grant_approve") || can(effectiveContext, "egress_grant_revoke")
+    : false;
+  const canReadEgress = effectiveContext
+    ? canConfigureEgress || EGRESS_READ_OPERATIONS.some((op) => can(effectiveContext, op))
+    : false;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      reconcileAbortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     writeApprovalsUrlParams(workspaceFilter, inspectItem?.approval_id ?? null);
   }, [workspaceFilter, inspectItem]);
 
-  const load = useCallback(async () => {
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-    setError(null);
-    setEndpointPending(false);
-    try {
-      const page = await api.pendingApprovals(controller.signal);
-      if (controller.signal.aborted) return;
-      setItems(page.items);
-      setMalformedCount(page.malformed_count);
-      if (pendingInspectIdRef.current) {
-        const found = page.items.find((i) => i.approval_id === pendingInspectIdRef.current) ?? null;
-        pendingInspectIdRef.current = null;
-        if (found) setInspectItem(found);
+  const load = useCallback(
+    async (force = false) => {
+      if (!force && loadingInFlightRef.current) return;
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      loadingInFlightRef.current = true;
+      setLoading(true);
+      setError(null);
+      setEndpointPending(false);
+      try {
+        const page = await api.pendingApprovals(controller.signal);
+        if (controller.signal.aborted || !mountedRef.current) return;
+        setItems(page.items);
+        setMalformedCount(page.malformed_count);
+        setHasLoaded(true);
+        if (pendingInspectIdRef.current) {
+          const found = page.items.find((i) => i.approval_id === pendingInspectIdRef.current) ?? null;
+          pendingInspectIdRef.current = null;
+          if (found) setInspectItem(found);
+        }
+        const pendingCount = page.items.filter((i) => i.status === "pending").length;
+        onCountChangeRef.current?.(pendingCount);
+        onApprovalsStateChangeRef.current?.({
+          count: pendingCount,
+          malformedCount: page.malformed_count,
+        });
+      } catch (err) {
+        if (controller.signal.aborted || !mountedRef.current || err instanceof HumanSuperseded) return;
+        // Clear any previously displayed items/dialogs on error or 403 refusal (AGENTS.md invariant).
+        setItems([]);
+        setMalformedCount(0);
+        setHasLoaded(false);
+        setDialog(null);
+        setDialogError(null);
+        setDecisionUncertain(false);
+        setInspectItem(null);
+        setReason("");
+        pendingDecisionOpRef.current = null;
+        onCountChangeRef.current?.(0);
+        onApprovalsStateChangeRef.current?.({ count: 0, malformedCount: 0 });
+        if (err instanceof HumanApiError && err.status === 404) {
+          setEndpointPending(true);
+        } else {
+          setError(err instanceof Error ? err.message : t("unavailable"));
+        }
+      } finally {
+        if (abortRef.current === controller) loadingInFlightRef.current = false;
+        if (!controller.signal.aborted && mountedRef.current) setLoading(false);
       }
-      onCountChange?.(page.items.filter((i) => i.status === "pending").length);
-    } catch (err) {
-      if (controller.signal.aborted || err instanceof HumanSuperseded) return;
-      // Clear any previously displayed items/dialogs on error or 403 refusal (AGENTS.md invariant).
-      setItems([]);
-      setMalformedCount(0);
-      setDialog(null);
-      setInspectItem(null);
-      setReason("");
-      onCountChange?.(0);
-      if (err instanceof HumanApiError && err.status === 404) {
-        setEndpointPending(true);
-      } else {
-        setError(err instanceof Error ? err.message : t("unavailable"));
-      }
-    } finally {
-      if (!controller.signal.aborted) setLoading(false);
-    }
-  }, [api, onCountChange, t]);
+    },
+    [api, t],
+  );
 
   useEffect(() => {
-    void load();
+    void load(true);
     return () => abortRef.current?.abort();
   }, [load, refreshSignal]);
+
+  const reconcileDecision = useCallback(
+    async (targetApprovalId: string) => {
+      reconcileAbortRef.current?.abort();
+      const controller = new AbortController();
+      reconcileAbortRef.current = controller;
+      setReconciling(true);
+      try {
+        const page = await api.pendingApprovals(controller.signal);
+        if (controller.signal.aborted || !mountedRef.current) return;
+        setItems(page.items);
+        setMalformedCount(page.malformed_count);
+        setHasLoaded(true);
+        const pendingCount = page.items.filter((i) => i.status === "pending").length;
+        onCountChangeRef.current?.(pendingCount);
+        onApprovalsStateChangeRef.current?.({
+          count: pendingCount,
+          malformedCount: page.malformed_count,
+        });
+        const matched = page.items.find((i) => i.approval_id === targetApprovalId);
+        if (matched && matched.status !== "pending") {
+          pendingDecisionOpRef.current = null;
+          setDecisionUncertain(false);
+          setDialog(null);
+          setDialogError(null);
+          setReason("");
+          toast.info(
+            locale === "fr"
+              ? `Réconciliation effectuée : cette demande est désormais « ${humanApprovalStatus(matched.status, locale)} ».`
+              : `Reconciled: this request is now "${humanApprovalStatus(matched.status, locale)}".`,
+          );
+        }
+      } catch {
+        // Keep the open dialog, uncertain status, and preserved operation_id so the operator can retry safely.
+      } finally {
+        if (reconcileAbortRef.current === controller) reconcileAbortRef.current = null;
+        if (!controller.signal.aborted && mountedRef.current) setReconciling(false);
+      }
+    },
+    [api, locale, toast],
+  );
 
   const handleConfirmDecision = async () => {
     if (!dialog || submitting || submittingRef.current) return;
     submittingRef.current = true;
     setSubmitting(true);
     setDialogError(null);
+    const targetId = dialog.item.approval_id;
+    const targetDecision = dialog.decision;
+    const trimmedReason = reason.trim();
+    const key = decisionIntentKey(targetId, targetDecision, trimmedReason);
+    const operationId =
+      pendingDecisionOpRef.current?.key === key
+        ? pendingDecisionOpRef.current.operationId
+        : crypto.randomUUID();
+    pendingDecisionOpRef.current = { key, operationId };
     try {
-      await api.decideApproval(dialog.item.approval_id, {
-        operation_id: crypto.randomUUID(),
-        decision: dialog.decision,
-        reason: reason.trim() || undefined,
+      const receipt = await api.decideApproval(targetId, {
+        operation_id: operationId,
+        decision: targetDecision,
+        reason: trimmedReason || undefined,
       });
+      pendingDecisionOpRef.current = null;
+      setDecisionUncertain(false);
+      if (receipt?.decided_at) {
+        setDecidedAtById((prev) => ({ ...prev, [targetId]: receipt.decided_at }));
+      }
+      const nextStatus: PendingApprovalItem["status"] =
+        targetDecision === "approve" ? "approved" : "denied";
+      setItems((prev) =>
+        prev.map((item) =>
+          item.approval_id === targetId ? { ...item, status: nextStatus, can_decide: false } : item,
+        ),
+      );
       toast.success(t("approvalRecorded"));
       setDialog(null);
       setDialogError(null);
       setReason("");
-      await load();
+      await load(true);
     } catch (err) {
       const msg = err instanceof Error ? err.message : t("unavailable");
       setDialogError(msg);
       toast.error(msg);
-      if (err instanceof HumanApiError && (err.status === 409 || err.status === 410)) {
-        setDialog(null);
-        setDialogError(null);
-        setReason("");
-        await load();
+      if (isDefinitiveDecisionError(err)) {
+        pendingDecisionOpRef.current = null;
+        setDecisionUncertain(false);
+        if (err instanceof HumanApiError && (err.status === 409 || err.status === 410)) {
+          setDialog(null);
+          setDialogError(null);
+          setReason("");
+          await load(true);
+        }
+      } else {
+        setDecisionUncertain(true);
+        void reconcileDecision(targetId);
       }
     } finally {
       submittingRef.current = false;
@@ -169,15 +326,62 @@ export function ApprovalsView({
   };
 
   const workspaceOptions = useMemo(() => collectDataWorkspaceOptions(items, locale), [items, locale]);
+  const workspaceFilterExists =
+    workspaceFilter === "all" || workspaceOptions.some((opt) => opt.id === workspaceFilter);
+  const effectiveWorkspaceFilter = workspaceFilterExists ? workspaceFilter : "all";
+
+  useEffect(() => {
+    if (!loading && hasLoaded && !error && !endpointPending && workspaceFilter !== "all" && !workspaceFilterExists) {
+      setWorkspaceFilter("all");
+    }
+  }, [endpointPending, error, hasLoaded, loading, workspaceFilter, workspaceFilterExists]);
+
   const visibleItems = useMemo(
     () =>
-      workspaceFilter === "all"
+      effectiveWorkspaceFilter === "all"
         ? items
-        : items.filter((i) => i.data_workspace_id === workspaceFilter),
-    [items, workspaceFilter],
+        : items.filter((i) => i.data_workspace_id === effectiveWorkspaceFilter),
+    [items, effectiveWorkspaceFilter],
   );
   const pendingItems = visibleItems.filter((i) => i.status === "pending");
   const historyItems = visibleItems.filter((i) => i.status !== "pending");
+
+  const badgeTone: BadgeTone =
+    loading && !hasLoaded
+      ? "neutral"
+      : error
+        ? "rose"
+        : endpointPending
+          ? "neutral"
+          : malformedCount > 0 || pendingItems.length > 0
+            ? "amber"
+            : "emerald";
+
+  const badgeLabel =
+    loading && !hasLoaded
+      ? locale === "fr"
+        ? "Lecture en cours…"
+        : "Loading…"
+      : error || endpointPending
+        ? locale === "fr"
+          ? "Compteur indisponible"
+          : "Count unavailable"
+        : malformedCount > 0
+          ? pendingItems.length > 0
+            ? `${formatCount(pendingItems.length, locale, {
+                fr: ["validation en attente", "validations en attente"],
+                en: ["pending approval", "pending approvals"],
+              })} · ${locale === "fr" ? "couverture partielle" : "partial coverage"}`
+            : locale === "fr"
+              ? "Couverture partielle · entrées illisibles"
+              : "Partial coverage · unreadable entries"
+          : formatCount(pendingItems.length, locale, {
+              fr: ["validation en attente", "validations en attente"],
+              en: ["pending approval", "pending approvals"],
+            });
+
+  const historyDateHeader = locale === "fr" ? "Demandé le" : "Requested at";
+  const blockingLoad = loading && !hasLoaded;
 
   return (
     <div className="space-y-6" data-testid="approvals-view">
@@ -188,54 +392,68 @@ export function ApprovalsView({
           </h1>
           <p className="mt-1 text-sm text-[var(--ink-secondary)]">{t("approvalsSub")}</p>
         </div>
-        <Badge tone={pendingItems.length > 0 ? "amber" : "emerald"} dot data-testid="approvals-pending-badge">
-          {formatCount(pendingItems.length, locale, {
-            fr: ["validation en attente", "validations en attente"],
-            en: ["pending approval", "pending approvals"],
-          })}
+        <Badge tone={badgeTone} dot data-testid="approvals-pending-badge">
+          {badgeLabel}
         </Badge>
       </div>
 
-      {loading ? <TableSkeleton rows={3} /> : null}
+      {blockingLoad ? <TableSkeleton rows={3} /> : null}
 
-      {!loading && endpointPending ? (
+      {!blockingLoad && endpointPending ? (
         <EmptyState
           icon={<ShieldAlert className="h-6 w-6" />}
           title={t("approvalsTitle")}
           description={t("approvalsEndpointPending")}
           action={
-            <Button variant="secondary" size="sm" onClick={() => void load()}>
+            <Button variant="secondary" size="sm" disabled={loading} onClick={() => void load(false)}>
               {t("retry")}
             </Button>
           }
         />
       ) : null}
 
-      {!loading && error ? (
+      {!blockingLoad && error ? (
         <div
           role="alert"
           className="rounded-2xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-5 py-4 text-sm text-[var(--rose-ink)] flex items-center justify-between gap-3"
         >
           <span>{error}</span>
-          <Button variant="secondary" size="sm" onClick={() => void load()}>
+          <Button variant="secondary" size="sm" disabled={loading} onClick={() => void load(false)}>
             {t("retry")}
           </Button>
         </div>
       ) : null}
 
-      {!loading && malformedCount > 0 ? (
+      {!blockingLoad && malformedCount > 0 ? (
         <div
           role="status"
           data-testid="approvals-malformed-warning"
           className="rounded-2xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-5 py-3 text-xs text-[var(--amber-ink)]"
         >
-          {locale === "fr"
-            ? `${malformedCount} demande(s) d’approbation au format non conforme ont été isolées sans bloquer le reste de la liste.`
-            : `${malformedCount} malformed approval entry(ies) were isolated without blocking the rest of the list.`}
+          {formatMalformedNotice(malformedCount, locale)}
         </div>
       ) : null}
 
-      {!loading && !endpointPending && !error && items.length === 0 ? (
+      {!blockingLoad && hasLoaded && !endpointPending && !error && items.length === 0 && malformedCount > 0 ? (
+        <div data-testid="approvals-unreadable-state">
+          <EmptyState
+            icon={<ShieldAlert className="h-6 w-6 text-[var(--amber-solid)]" />}
+            title={locale === "fr" ? "Aucune demande exploitable" : "No readable approval entries"}
+            description={
+              locale === "fr"
+                ? "Toutes les demandes retournées présentaient un format non conforme et ont été isolées. L’état complet de la file ne peut pas être confirmé."
+                : "All returned entries were malformed and isolated. The approval queue cannot be confirmed as empty."
+            }
+            action={
+              <Button variant="secondary" size="sm" disabled={loading} onClick={() => void load(false)}>
+                {t("retry")}
+              </Button>
+            }
+          />
+        </div>
+      ) : null}
+
+      {!blockingLoad && hasLoaded && !endpointPending && !error && items.length === 0 && malformedCount === 0 ? (
         <div className="space-y-6">
           <EmptyState
             icon={<ShieldCheck className="h-6 w-6 text-[var(--emerald-solid)]" />}
@@ -248,9 +466,20 @@ export function ApprovalsView({
                     {locale === "fr" ? "Tester une action sensible" : "Simulate a sensitive action"}
                   </Button>
                 ) : null}
-                {onNavigate ? (
-                  <Button variant="secondary" size="sm" onClick={() => onNavigate("egress")}>
-                    {locale === "fr" ? "Configurer l’accès réseau" : "Configure network access"}
+                {onNavigate && canReadEgress ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    data-testid="approvals-empty-egress-btn"
+                    onClick={() => onNavigate("egress")}
+                  >
+                    {canConfigureEgress
+                      ? locale === "fr"
+                        ? "Configurer l’accès réseau"
+                        : "Configure network access"
+                      : locale === "fr"
+                        ? "Consulter l’accès réseau"
+                        : "View network access"}
                   </Button>
                 ) : null}
               </div>
@@ -298,7 +527,7 @@ export function ApprovalsView({
         </div>
       ) : null}
 
-      {!loading && workspaceOptions.length > 0 ? (
+      {!blockingLoad && (workspaceOptions.length > 0 || effectiveWorkspaceFilter !== "all") ? (
         <div
           className="flex flex-wrap items-center gap-1.5"
           data-testid="approvals-workspace-filter-bar"
@@ -308,11 +537,11 @@ export function ApprovalsView({
           </span>
           <button
             type="button"
-            aria-pressed={workspaceFilter === "all"}
+            aria-pressed={effectiveWorkspaceFilter === "all"}
             data-testid="approvals-ws-filter-all"
             onClick={() => setWorkspaceFilter("all")}
             className={`min-h-7 rounded-full border px-3 py-1 text-xs font-medium cursor-pointer transition-colors tabular-nums ${
-              workspaceFilter === "all"
+              effectiveWorkspaceFilter === "all"
                 ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-ink)]"
                 : "border-[var(--border)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:text-[var(--ink)]"
             }`}
@@ -323,11 +552,11 @@ export function ApprovalsView({
             <button
               key={opt.id}
               type="button"
-              aria-pressed={workspaceFilter === opt.id}
+              aria-pressed={effectiveWorkspaceFilter === opt.id}
               data-testid={`approvals-ws-filter-${opt.slug ?? opt.id}`}
               onClick={() => setWorkspaceFilter(opt.id)}
               className={`min-h-7 rounded-full border px-3 py-1 text-xs font-medium cursor-pointer transition-colors tabular-nums ${
-                workspaceFilter === opt.id
+                effectiveWorkspaceFilter === opt.id
                   ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-ink)]"
                   : "border-[var(--border)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:text-[var(--ink)]"
               }`}
@@ -338,7 +567,26 @@ export function ApprovalsView({
         </div>
       ) : null}
 
-      {!loading && pendingItems.length > 0 ? (
+      {!blockingLoad && hasLoaded && !endpointPending && !error && items.length > 0 && visibleItems.length === 0 ? (
+        <div data-testid="approvals-filter-empty-state">
+          <EmptyState
+            icon={<ShieldCheck className="h-6 w-6 text-[var(--ink-muted)]" />}
+            title={locale === "fr" ? "Aucune demande dans cet espace" : "No requests in this workspace"}
+            description={
+              locale === "fr"
+                ? "D’autres demandes existent en dehors de l’espace sélectionné."
+                : "Other requests exist outside the currently selected workspace."
+            }
+            action={
+              <Button variant="secondary" size="sm" onClick={() => setWorkspaceFilter("all")}>
+                {locale === "fr" ? "Afficher tous les espaces" : "Show all workspaces"}
+              </Button>
+            }
+          />
+        </div>
+      ) : null}
+
+      {!blockingLoad && pendingItems.length > 0 ? (
         <div className="space-y-4">
           {pendingItems.map((item) => {
             const actionLabel = humanApprovalActionLabel(item.action_label, locale);
@@ -409,6 +657,7 @@ export function ApprovalsView({
                           onClick={() => {
                             setReason("");
                             setDialogError(null);
+                            setDecisionUncertain(false);
                             setDialog({ item, decision: "deny" });
                           }}
                         >
@@ -422,6 +671,7 @@ export function ApprovalsView({
                           onClick={() => {
                             setReason("");
                             setDialogError(null);
+                            setDecisionUncertain(false);
                             setDialog({ item, decision: "approve" });
                           }}
                         >
@@ -440,7 +690,7 @@ export function ApprovalsView({
         </div>
       ) : null}
 
-      {!loading && historyItems.length > 0 ? (
+      {!blockingLoad && historyItems.length > 0 ? (
         <section className="space-y-3" aria-label={t("decisionHistory")}>
           <h2 className="text-sm font-semibold text-[var(--ink-secondary)]">{t("decisionHistory")}</h2>
           <Card className="overflow-hidden">
@@ -451,7 +701,7 @@ export function ApprovalsView({
                     <th>{t("actions")}</th>
                     <th>{t("requester")}</th>
                     <th>{t("status")}</th>
-                    <th>{t("date")}</th>
+                    <th>{historyDateHeader}</th>
                     <th className="text-right">{t("detailsColumn")}</th>
                   </tr>
                 </thead>
@@ -464,6 +714,7 @@ export function ApprovalsView({
                       item.data_workspace_id,
                       locale,
                     );
+                    const recordedDecidedAt = decidedAtById[item.approval_id];
                     return (
                       <tr key={item.approval_id}>
                         <td data-label={t("actions")}>
@@ -489,8 +740,16 @@ export function ApprovalsView({
                             {humanApprovalStatus(item.status, locale)}
                           </Badge>
                         </td>
-                        <td data-label={t("date")}>
-                          <RelativeTime iso={item.requested_at} className="text-xs text-[var(--ink-muted)]" />
+                        <td data-label={historyDateHeader}>
+                          <div className="space-y-0.5">
+                            <RelativeTime iso={item.requested_at} className="text-xs text-[var(--ink-muted)]" />
+                            {recordedDecidedAt ? (
+                              <p className="text-[11px] text-[var(--ink-secondary)]">
+                                {locale === "fr" ? "Décidé : " : "Decided: "}
+                                <RelativeTime iso={recordedDecidedAt} />
+                              </p>
+                            ) : null}
+                          </div>
                         </td>
                         <td data-label={t("detailsColumn")} className="text-right">
                           <Button
@@ -546,6 +805,14 @@ export function ApprovalsView({
                   at: inspectItem.requested_at,
                   detail: inspectItem.action_summary,
                 },
+                ...(decidedAtById[inspectItem.approval_id]
+                  ? [
+                      {
+                        label: locale === "fr" ? "Décision enregistrée dans cette session" : "Decision recorded in this session",
+                        at: decidedAtById[inspectItem.approval_id],
+                      },
+                    ]
+                  : []),
                 ...(inspectItem.expires_at
                   ? [
                       {
@@ -603,7 +870,9 @@ export function ApprovalsView({
       <ConfirmDialog
         open={dialog !== null}
         onClose={() => {
+          if (submitting) return;
           setDialogError(null);
+          setDecisionUncertain(false);
           setDialog(null);
         }}
         onConfirm={() => void handleConfirmDecision()}
@@ -615,6 +884,90 @@ export function ApprovalsView({
         confirmVariant={dialog?.decision === "approve" ? "primary" : "danger"}
       >
         <div className="space-y-3">
+          {dialog ? (
+            <dl
+              data-testid="approval-confirm-recap"
+              className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3 space-y-2 text-xs"
+            >
+              <div>
+                <dt className="font-semibold uppercase tracking-wider text-[10px] text-[var(--ovpt-text-secondary)]">
+                  {t("actions")}
+                </dt>
+                <dd className="mt-0.5 font-semibold text-[var(--ovpt-text-primary)] break-words">
+                  {humanApprovalActionLabel(dialog.item.action_label, locale)}
+                </dd>
+                <dd data-audit-user-text="true" className="mt-0.5 text-[var(--ovpt-text-secondary)] break-words">
+                  {humanApprovalSummary(dialog.item.action_summary, locale)}
+                </dd>
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 border-t border-[var(--ovpt-border)] pt-2">
+                <div>
+                  <dt className="font-semibold uppercase tracking-wider text-[10px] text-[var(--ovpt-text-secondary)]">
+                    {t("requester")}
+                  </dt>
+                  <dd className="mt-0.5 font-medium text-[var(--ovpt-text-primary)] break-words">
+                    {humanGuardScopeLabel(dialog.item.requester_display_name, locale)}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="font-semibold uppercase tracking-wider text-[10px] text-[var(--ovpt-text-secondary)]">
+                    {t("scope")}
+                  </dt>
+                  <dd className="mt-0.5 font-medium text-[var(--ovpt-text-primary)] break-words">
+                    {humanGuardScopeLabel(dialog.item.target_scope_label, locale)}
+                  </dd>
+                </div>
+                {formatDataWorkspaceLabel(dialog.item.data_workspace_slug, dialog.item.data_workspace_id, locale) ? (
+                  <div>
+                    <dt className="font-semibold uppercase tracking-wider text-[10px] text-[var(--ovpt-text-secondary)]">
+                      {locale === "fr" ? "Espace métier" : "Workspace"}
+                    </dt>
+                    <dd className="mt-0.5 font-medium text-[var(--ovpt-text-primary)] break-words">
+                      {formatDataWorkspaceLabel(dialog.item.data_workspace_slug, dialog.item.data_workspace_id, locale)}
+                    </dd>
+                  </div>
+                ) : null}
+                <div>
+                  <dt className="font-semibold uppercase tracking-wider text-[10px] text-[var(--ovpt-text-secondary)]">
+                    {t("expiresAt")}
+                  </dt>
+                  <dd className="mt-0.5 font-medium text-[var(--ovpt-text-primary)]">
+                    {dialog.item.expires_at ? (
+                      <RelativeTime iso={dialog.item.expires_at} />
+                    ) : locale === "fr" ? (
+                      "Aucune échéance annoncée"
+                    ) : (
+                      "No expiration specified"
+                    )}
+                  </dd>
+                </div>
+              </div>
+            </dl>
+          ) : null}
+          {decisionUncertain && dialog ? (
+            <div
+              role="status"
+              data-testid="approval-uncertain-notice"
+              className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3.5 py-2.5 text-xs text-[var(--amber-ink)] space-y-2"
+            >
+              <p>
+                {locale === "fr"
+                  ? "Résultat incertain : impossible de confirmer si la décision précédente a été enregistrée. Un nouvel essai avec le même motif réutilise le même identifiant d’opération."
+                  : "Uncertain outcome: unable to confirm whether the previous decision was recorded. Retrying with the same reason reuses the same operation identifier."}
+              </p>
+              <Button
+                variant="secondary"
+                size="sm"
+                data-testid="approval-reconcile-btn"
+                loading={reconciling}
+                disabled={submitting || reconciling}
+                onClick={() => void reconcileDecision(dialog.item.approval_id)}
+              >
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{locale === "fr" ? "Vérifier l’état" : "Check status"}</span>
+              </Button>
+            </div>
+          ) : null}
           {dialogError ? (
             <div
               role="alert"
@@ -633,13 +986,14 @@ export function ApprovalsView({
               type="text"
               maxLength={512}
               value={reason}
+              disabled={submitting}
               onChange={(e) => {
                 setReason(e.target.value);
                 if (dialogError) setDialogError(null);
               }}
               data-testid="approval-reason-input"
               placeholder={t("decisionReasonPlaceholder")}
-              className="h-9 w-full rounded-xl border border-[var(--ovpt-control-border)] bg-[var(--ovpt-surface)] px-3 text-sm text-[var(--ovpt-text-primary)]"
+              className="h-9 w-full rounded-xl border border-[var(--ovpt-control-border)] bg-[var(--ovpt-surface)] px-3 text-sm text-[var(--ovpt-text-primary)] disabled:opacity-60"
             />
           </div>
         </div>

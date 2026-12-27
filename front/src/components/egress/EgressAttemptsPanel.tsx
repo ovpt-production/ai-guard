@@ -16,6 +16,7 @@ import type {
 } from "../../egress-model.ts";
 import {
   formatBytesShort,
+  formatCount,
   humanEgressConnectionStatus,
   humanEgressOutcome,
   humanEgressReason,
@@ -52,13 +53,11 @@ function isSsrfOrFatalBlock(attempt: EgressAttemptItemV1): boolean {
   );
 }
 
-/**
- * Views 3, 6, 7:
- * - `mode="pending"`: actionable review queue with 1-click Approve (prefills wizard) or Keep Denied.
- * - `mode="journal"`: searchable/filterable correlated table separating decision, permit, and observed connection + pagination.
- * - `mode="denied"`: focused denied attempts & direct drops with human-readable reasons.
- */
-function readAttemptsUrlParams(): {
+function normalizeSearchText(text: string): string {
+  return text.normalize("NFC").toLowerCase();
+}
+
+function readAttemptsUrlParams(mode: "pending" | "journal" | "denied"): {
   q: string;
   outcome: "all" | EgressAttemptOutcome;
   conn: "all" | EgressConnectionStatus;
@@ -67,7 +66,9 @@ function readAttemptsUrlParams(): {
     return { q: "", outcome: "all", conn: "all" };
   }
   const params = new URLSearchParams(window.location.search);
-  const q = params.get("aq") ?? "";
+  const qKey = mode === "journal" ? "aq" : mode === "pending" ? "pq" : "dq";
+  const q = params.get(qKey) ?? "";
+  if (mode !== "journal") return { q, outcome: "all", conn: "all" };
   const rawOut = params.get("outcome");
   const outcome: "all" | EgressAttemptOutcome =
     rawOut === "allow" || rawOut === "deny" || rawOut === "review" || rawOut === "direct_drop"
@@ -82,6 +83,7 @@ function readAttemptsUrlParams(): {
 }
 
 function writeAttemptsUrlParams(
+  mode: "pending" | "journal" | "denied",
   q: string,
   outcome: "all" | EgressAttemptOutcome,
   conn: "all" | EgressConnectionStatus,
@@ -89,12 +91,15 @@ function writeAttemptsUrlParams(
   if (typeof window === "undefined" || window.location.protocol === "about:") return;
   try {
     const params = new URLSearchParams(window.location.search);
-    if (q.trim()) params.set("aq", q.trim());
-    else params.delete("aq");
-    if (outcome !== "all") params.set("outcome", outcome);
-    else params.delete("outcome");
-    if (conn !== "all") params.set("conn", conn);
-    else params.delete("conn");
+    const qKey = mode === "journal" ? "aq" : mode === "pending" ? "pq" : "dq";
+    if (q.trim()) params.set(qKey, q.trim());
+    else params.delete(qKey);
+    if (mode === "journal") {
+      if (outcome !== "all") params.set("outcome", outcome);
+      else params.delete("outcome");
+      if (conn !== "all") params.set("conn", conn);
+      else params.delete("conn");
+    }
     const qs = params.toString();
     window.history.replaceState(window.history.state, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
   } catch {
@@ -102,6 +107,12 @@ function writeAttemptsUrlParams(
   }
 }
 
+/**
+ * Views 3, 6, 7:
+ * - `mode="pending"`: actionable review queue with 1-click Approve (prefills wizard) or Keep Denied.
+ * - `mode="journal"`: searchable/filterable correlated table separating decision, permit, and observed connection + pagination.
+ * - `mode="denied"`: focused denied attempts & direct drops with human-readable reasons.
+ */
 export function EgressAttemptsPanel({
   mode,
   attempts,
@@ -109,6 +120,14 @@ export function EgressAttemptsPanel({
   loadingMore,
   canApprove,
   dismissedPendingIds,
+  busyAttemptIds,
+  attemptErrors,
+  search: controlledSearch,
+  onSearchChange,
+  outcomeFilter: controlledOutcomeFilter,
+  onOutcomeFilterChange,
+  connFilter: controlledConnFilter,
+  onConnFilterChange,
   onLoadMore,
   onApproveAttempt,
   onKeepDenied,
@@ -120,39 +139,201 @@ export function EgressAttemptsPanel({
   loadingMore: boolean;
   canApprove: boolean;
   dismissedPendingIds: ReadonlySet<string>;
+  busyAttemptIds?: ReadonlySet<string>;
+  attemptErrors?: Record<string, string>;
+  search?: string;
+  onSearchChange?: (next: string) => void;
+  outcomeFilter?: "all" | EgressAttemptOutcome;
+  onOutcomeFilterChange?: (next: "all" | EgressAttemptOutcome) => void;
+  connFilter?: "all" | EgressConnectionStatus;
+  onConnFilterChange?: (next: "all" | EgressConnectionStatus) => void;
   onLoadMore: () => void;
   onApproveAttempt: (attempt: EgressAttemptItemV1) => void;
   onKeepDenied: (attempt: EgressAttemptItemV1) => void;
   onInspectAttempt: (attempt: EgressAttemptItemV1) => void;
 }) {
   const { t, locale } = useI18n();
-  const initialUrl = useMemo(readAttemptsUrlParams, []);
-  const [search, setSearch] = useState(initialUrl.q);
-  const [outcomeFilter, setOutcomeFilter] = useState<"all" | EgressAttemptOutcome>(initialUrl.outcome);
-  const [connFilter, setConnFilter] = useState<"all" | EgressConnectionStatus>(initialUrl.conn);
+  const initialUrl = useMemo(() => readAttemptsUrlParams(mode), [mode]);
+  const [uncontrolledSearch, setUncontrolledSearch] = useState(initialUrl.q);
+  const [uncontrolledOutcome, setUncontrolledOutcome] = useState<"all" | EgressAttemptOutcome>(initialUrl.outcome);
+  const [uncontrolledConn, setUncontrolledConn] = useState<"all" | EgressConnectionStatus>(initialUrl.conn);
+
+  const search = controlledSearch ?? uncontrolledSearch;
+  const setSearch = onSearchChange ?? setUncontrolledSearch;
+  const outcomeFilter = controlledOutcomeFilter ?? uncontrolledOutcome;
+  const setOutcomeFilter = onOutcomeFilterChange ?? setUncontrolledOutcome;
+  const connFilter = controlledConnFilter ?? uncontrolledConn;
+  const setConnFilter = onConnFilterChange ?? setUncontrolledConn;
 
   useEffect(() => {
-    writeAttemptsUrlParams(search, outcomeFilter, connFilter);
-  }, [search, outcomeFilter, connFilter]);
+    if (!onSearchChange && !onOutcomeFilterChange && !onConnFilterChange) {
+      writeAttemptsUrlParams(mode, uncontrolledSearch, uncontrolledOutcome, uncontrolledConn);
+    }
+  }, [
+    mode,
+    onConnFilterChange,
+    onOutcomeFilterChange,
+    onSearchChange,
+    uncontrolledConn,
+    uncontrolledOutcome,
+    uncontrolledSearch,
+  ]);
+
+  const modeItems = useMemo(
+    () =>
+      attempts.filter((item) => {
+        if (mode === "pending") {
+          return item.outcome === "review" && !dismissedPendingIds.has(item.attempt_id);
+        }
+        if (mode === "denied") {
+          return item.outcome === "deny" || item.outcome === "direct_drop";
+        }
+        return true;
+      }),
+    [attempts, dismissedPendingIds, mode],
+  );
 
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return attempts.filter((item) => {
-      if (mode === "pending") {
-        if (item.outcome !== "review" || dismissedPendingIds.has(item.attempt_id)) return false;
-      } else if (mode === "denied") {
-        if (item.outcome !== "deny" && item.outcome !== "direct_drop") return false;
-      } else {
+    const q = normalizeSearchText(search.trim());
+    return modeItems.filter((item) => {
+      if (mode === "journal") {
         if (outcomeFilter !== "all" && item.outcome !== outcomeFilter) return false;
         if (connFilter !== "all" && item.connection_status !== connFilter) return false;
       }
       if (!q) return true;
       const reasonText = humanEgressReason(item.reason, locale);
-      return `${item.destination} ${item.host} ${item.session_label} ${reasonText} ${item.outcome}`
-        .toLowerCase()
-        .includes(q);
+      const outcomeLabel = humanEgressOutcome(item.outcome, locale);
+      const scopeLabel = humanGuardScopeLabel(item.session_label, locale);
+      const connLabel = humanEgressConnectionStatus(item.connection_status, locale);
+      const directLabel =
+        item.kind === "direct_drop"
+          ? locale === "fr"
+            ? "Sortie directe non médiée"
+            : "Direct unmediated attempt"
+          : "";
+      const permitLabel =
+        item.kind === "direct_drop"
+          ? t("observed")
+          : item.grant_id
+            ? locale === "fr"
+              ? "Avec permis"
+              : "Permit bound"
+            : locale === "fr"
+              ? "Sans permis"
+              : "No permit";
+      const haystack = normalizeSearchText(
+        `${item.destination} ${item.host} ${item.protocol} ${item.session_label} ${scopeLabel} ${reasonText} ${item.outcome} ${outcomeLabel} ${item.connection_status} ${connLabel} ${directLabel} ${permitLabel}`,
+      );
+      return haystack.includes(q);
     });
-  }, [attempts, connFilter, dismissedPendingIds, locale, mode, outcomeFilter, search]);
+  }, [connFilter, locale, mode, modeItems, outcomeFilter, search, t]);
+
+  const hasActiveFilters =
+    search.trim().length > 0 || (mode === "journal" && (outcomeFilter !== "all" || connFilter !== "all"));
+
+  const resetFilters = () => {
+    setSearch("");
+    if (mode === "journal") {
+      setOutcomeFilter("all");
+      setConnFilter("all");
+    }
+  };
+
+  const renderEmptyState = () => {
+    if (hasActiveFilters) {
+      return (
+        <EmptyState
+          icon={<Search className="h-6 w-6" />}
+          title={
+            locale === "fr"
+              ? "Aucun résultat pour les filtres actifs"
+              : "No results match the active filters"
+          }
+          description={
+            locale === "fr"
+              ? `Recherche appliquée aux ${formatCount(modeItems.length, "fr", { fr: ["entrée chargée", "entrées chargées"], en: ["loaded entry", "loaded entries"] })}${hasMore ? " (des entrées plus anciennes restent disponibles sur le serveur)" : ""}.`
+              : `Filtered across ${formatCount(modeItems.length, "en", { fr: ["entrée", "entrées"], en: ["loaded entry", "loaded entries"] })}${hasMore ? " (older server pages remain available)" : ""}.`
+          }
+          action={
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                data-testid="egress-attempts-reset-filters-btn"
+                onClick={resetFilters}
+              >
+                {locale === "fr" ? "Réinitialiser les filtres" : "Reset filters"}
+              </Button>
+              {hasMore ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  loading={loadingMore}
+                  data-testid={`egress-${mode}-empty-load-more-btn`}
+                  onClick={onLoadMore}
+                >
+                  {t("egressLoadMore")}
+                </Button>
+              ) : null}
+            </div>
+          }
+        />
+      );
+    }
+
+    if (hasMore) {
+      return (
+        <EmptyState
+          icon={<AlertTriangle className="h-6 w-6 text-[var(--amber-solid)]" />}
+          title={
+            locale === "fr"
+              ? "Aucune correspondance sur la page chargée"
+              : "No matching entries on the loaded page"
+          }
+          description={
+            locale === "fr"
+              ? `${formatCount(attempts.length, "fr", { fr: ["tentative chargée", "tentatives chargées"], en: ["attempt loaded", "attempts loaded"] })} sans élément pour cette vue ; d’autres pages plus anciennes sont disponibles sur le contrôle.`
+              : `${formatCount(attempts.length, "en", { fr: ["tentative", "tentatives"], en: ["loaded attempt", "loaded attempts"] })} with no entries for this view; older server pages remain available.`
+          }
+          action={
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={loadingMore}
+              data-testid={`egress-${mode}-partial-load-more-btn`}
+              onClick={onLoadMore}
+            >
+              {t("egressLoadMore")}
+            </Button>
+          }
+        />
+      );
+    }
+
+    if (mode === "pending") {
+      return (
+        <EmptyState
+          icon={<CheckCircle2 className="h-6 w-6 text-[var(--emerald-solid)]" />}
+          title={t("egressPendingEmptyTitle")}
+          description={t("egressPendingEmptyDesc")}
+        />
+      );
+    }
+
+    return (
+      <EmptyState
+        icon={
+          mode === "denied" ? (
+            <ShieldAlert className="h-6 w-6 text-[var(--emerald-solid)]" />
+          ) : (
+            <AlertTriangle className="h-6 w-6" />
+          )
+        }
+        title={mode === "denied" ? t("egressDeniedEmptyTitle") : t("egressAttemptsEmptyTitle")}
+        description={mode === "denied" ? t("egressDeniedEmptyDesc") : t("egressAttemptsEmptyDesc")}
+      />
+    );
+  };
 
   if (mode === "pending") {
     return (
@@ -181,70 +362,94 @@ export function EgressAttemptsPanel({
         </div>
 
         {filtered.length === 0 ? (
-          <EmptyState
-            icon={<CheckCircle2 className="h-6 w-6 text-[var(--emerald-solid)]" />}
-            title={t("egressPendingEmptyTitle")}
-            description={t("egressPendingEmptyDesc")}
-          />
+          renderEmptyState()
         ) : (
           <div className="grid grid-cols-1 gap-3">
-            {filtered.map((item) => (
-              <Card key={item.attempt_id} data-testid="egress-pending-card" className="p-5 space-y-3">
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                  <div className="space-y-1 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Badge tone="amber" dot>
-                        {humanEgressOutcome(item.outcome, locale)}
-                      </Badge>
-                      <span className="text-sm font-semibold text-[var(--ovpt-text-primary)] break-all">
-                        {item.destination}
-                      </span>
-                      <Badge tone="neutral">{item.protocol.toUpperCase()}</Badge>
+            {filtered.map((item) => {
+              const rowBusy = Boolean(busyAttemptIds?.has(item.attempt_id));
+              const rowError = attemptErrors?.[item.attempt_id] ?? null;
+              return (
+                <Card key={item.attempt_id} data-testid="egress-pending-card" className="p-5 space-y-3">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge tone="amber" dot>
+                          {humanEgressOutcome(item.outcome, locale)}
+                        </Badge>
+                        <span className="text-sm font-semibold text-[var(--ovpt-text-primary)] break-all">
+                          {item.destination}
+                        </span>
+                        <Badge tone="neutral">{item.protocol.toUpperCase()}</Badge>
+                      </div>
+                      <p className="text-xs text-[var(--ovpt-text-secondary)]">
+                        {humanEgressReason(item.reason, locale)}
+                      </p>
+                      <p className="text-xs text-[var(--ovpt-text-secondary)]">
+                        {humanGuardScopeLabel(item.session_label, locale)} · <RelativeTime iso={item.observed_at} />
+                      </p>
                     </div>
-                    <p className="text-xs text-[var(--ovpt-text-secondary)]">
-                      {humanEgressReason(item.reason, locale)}
-                    </p>
-                    <p className="text-xs text-[var(--ovpt-text-secondary)]">
-                      {humanGuardScopeLabel(item.session_label, locale)} · <RelativeTime iso={item.observed_at} />
-                    </p>
-                  </div>
 
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      data-testid="egress-pending-inspect-btn"
-                      onClick={() => onInspectAttempt(item)}
-                    >
-                      <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{t("inspect")}</span>
-                    </Button>
-                    {canApprove && item.can_approve && !isSsrfOrFatalBlock(item) ? (
-                      <>
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          data-testid="egress-pending-keep-denied-btn"
-                          onClick={() => onKeepDenied(item)}
-                        >
-                          <Ban className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>{t("egressKeepDeniedBtn")}</span>
-                        </Button>
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          data-testid="egress-pending-approve-btn"
-                          onClick={() => onApproveAttempt(item)}
-                        >
-                          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>{t("egressApproveTempBtn")}</span>
-                        </Button>
-                      </>
-                    ) : null}
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        data-testid="egress-pending-inspect-btn"
+                        onClick={() => onInspectAttempt(item)}
+                      >
+                        <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{t("inspect")}</span>
+                      </Button>
+                      {canApprove && item.can_approve && !isSsrfOrFatalBlock(item) ? (
+                        <>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            loading={rowBusy}
+                            disabled={rowBusy}
+                            data-testid="egress-pending-keep-denied-btn"
+                            onClick={() => onKeepDenied(item)}
+                          >
+                            <Ban className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>{t("egressKeepDeniedBtn")}</span>
+                          </Button>
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            disabled={rowBusy}
+                            data-testid="egress-pending-approve-btn"
+                            onClick={() => onApproveAttempt(item)}
+                          >
+                            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>{t("egressApproveTempBtn")}</span>
+                          </Button>
+                        </>
+                      ) : null}
+                    </div>
                   </div>
-                </div>
-              </Card>
-            ))}
+                  {rowBusy ? (
+                    <p
+                      role="status"
+                      aria-live="polite"
+                      data-testid="egress-pending-row-busy"
+                      className="rounded-lg border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3 py-1.5 text-xs text-[var(--ovpt-text-secondary)]"
+                    >
+                      {locale === "fr"
+                        ? "Enregistrement durable du maintien du refus en cours…"
+                        : "Recording durable keep-denied decision…"}
+                    </p>
+                  ) : null}
+                  {rowError ? (
+                    <p
+                      role="alert"
+                      data-testid="egress-pending-row-error"
+                      className="rounded-lg border border-[var(--rose-border)] bg-[var(--rose-bg)] px-3 py-1.5 text-xs text-[var(--rose-ink)]"
+                    >
+                      {rowError}
+                    </p>
+                  ) : null}
+                </Card>
+              );
+            })}
           </div>
         )}
 
@@ -324,24 +529,23 @@ export function EgressAttemptsPanel({
       </div>
 
       {mode === "journal" ? (
-        <p className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-muted)]">
-          <ShieldCheck className="h-3.5 w-3.5 text-[var(--emerald-solid)] shrink-0" aria-hidden="true" />
-          <span>{t("egressConnectionDistinctNote")}</span>
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-secondary)]">
+          <p className="inline-flex items-center gap-1.5">
+            <ShieldCheck className="h-3.5 w-3.5 text-[var(--emerald-solid)] shrink-0" aria-hidden="true" />
+            <span>{t("egressConnectionDistinctNote")}</span>
+          </p>
+          {modeItems.length > 0 ? (
+            <span data-testid="egress-journal-scope-count" className="tabular-nums">
+              {locale === "fr"
+                ? `${filtered.length} / ${modeItems.length} chargées${hasMore ? " (page partielle)" : ""}`
+                : `${filtered.length} / ${modeItems.length} loaded${hasMore ? " (partial page)" : ""}`}
+            </span>
+          ) : null}
+        </div>
       ) : null}
 
       {filtered.length === 0 ? (
-        <EmptyState
-          icon={
-            mode === "denied" ? (
-              <ShieldAlert className="h-6 w-6 text-[var(--emerald-solid)]" />
-            ) : (
-              <AlertTriangle className="h-6 w-6" />
-            )
-          }
-          title={mode === "denied" ? t("egressDeniedEmptyTitle") : t("egressAttemptsEmptyTitle")}
-          description={mode === "denied" ? t("egressDeniedEmptyDesc") : t("egressAttemptsEmptyDesc")}
-        />
+        renderEmptyState()
       ) : (
         <Card className="overflow-hidden">
           <div

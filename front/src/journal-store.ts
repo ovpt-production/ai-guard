@@ -324,3 +324,16 @@ export class JournalStore {
     this.#state = { ...initial(this.#state.resource), closed: true };
   }
 }
+
+let pendingJournalScope: { resource: ResourceRef; display_name?: string } | null = null;
+
+/** In-memory cross-view handoff (e.g. Supervision worker detail -> Journal scoped to its session). */
+export function setPendingJournalScope(scope: { resource: ResourceRef; display_name?: string } | null): void {
+  pendingJournalScope = scope;
+}
+
+export function consumePendingJournalScope(): { resource: ResourceRef; display_name?: string } | null {
+  const next = pendingJournalScope;
+  pendingJournalScope = null;
+  return next;
+}

@@ -12,7 +12,7 @@ export function BrandMark({
 }) {
   const effectiveSize = size ?? (compact ? "sm" : "md");
   const imgHeight =
-    effectiveSize === "lg" ? "h-10" : effectiveSize === "sm" ? "h-7" : "h-8";
+    effectiveSize === "lg" ? "h-10" : effectiveSize === "sm" ? "h-5 sm:h-7" : "h-8";
 
   return (
     <span

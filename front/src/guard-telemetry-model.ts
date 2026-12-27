@@ -87,6 +87,20 @@ export interface GuardEgressTelemetry {
   }[];
 }
 
+export type GuardTelemetrySectionStatus = "observed" | "unavailable";
+
+export interface GuardTelemetrySectionCoverage {
+  status: GuardTelemetrySectionStatus;
+  truncated: boolean;
+  sample_limit?: number;
+}
+
+export interface GuardTelemetryCoverage {
+  verdicts: GuardTelemetrySectionCoverage;
+  egress: GuardTelemetrySectionCoverage;
+  kill_switches: GuardTelemetrySectionCoverage;
+}
+
 export interface GuardTelemetry {
   version: 1;
   window: GuardTelemetryWindow;
@@ -100,7 +114,31 @@ export interface GuardTelemetry {
     recent: GuardRevocationSummaryItem[];
   };
   egress: GuardEgressTelemetry;
+  coverage?: GuardTelemetryCoverage;
   read_receipt: ReadReceipt;
+}
+
+export function isTelemetrySectionObserved(
+  telemetry: GuardTelemetry | null,
+  section: keyof GuardTelemetryCoverage,
+): boolean {
+  if (!telemetry) return false;
+  return telemetry.coverage?.[section]?.status !== "unavailable";
+}
+
+function parseSectionCoverage(raw: unknown): GuardTelemetrySectionCoverage {
+  closed(raw, ["status", "truncated"], ["sample_limit"]);
+  const limit = raw.sample_limit;
+  requireContract(
+    (raw.status === "observed" || raw.status === "unavailable") &&
+      typeof raw.truncated === "boolean" &&
+      (limit === undefined || limit === null || (nonNegInt(limit) && limit >= 1)),
+  );
+  return {
+    status: raw.status as GuardTelemetrySectionStatus,
+    truncated: raw.truncated as boolean,
+    ...(limit != null ? { sample_limit: limit as number } : {}),
+  };
 }
 
 export function guardTelemetryUrl(window: GuardTelemetryWindow): string {
@@ -109,17 +147,21 @@ export function guardTelemetryUrl(window: GuardTelemetryWindow): string {
 }
 
 export function parseGuardTelemetry(value: unknown, expectedWindow: GuardTelemetryWindow): GuardTelemetry {
-  closed(value, [
-    "version",
-    "window",
-    "evaluated_at",
-    "verdicts",
-    "latency_ms",
-    "buckets",
-    "kill_switches",
-    "egress",
-    "read_receipt",
-  ]);
+  closed(
+    value,
+    [
+      "version",
+      "window",
+      "evaluated_at",
+      "verdicts",
+      "latency_ms",
+      "buckets",
+      "kill_switches",
+      "egress",
+      "read_receipt",
+    ],
+    ["coverage"],
+  );
   requireContract(value.version === 1 && value.window === expectedWindow && instant(value.evaluated_at));
 
   closed(value.verdicts, ["allow", "deny", "require_approval"]);
@@ -228,6 +270,16 @@ export function parseGuardTelemetry(value: unknown, expectedWindow: GuardTelemet
     };
   });
 
+  let coverage: GuardTelemetryCoverage | undefined;
+  if (value.coverage !== undefined) {
+    closed(value.coverage, ["verdicts", "egress", "kill_switches"]);
+    coverage = {
+      verdicts: parseSectionCoverage(value.coverage.verdicts),
+      egress: parseSectionCoverage(value.coverage.egress),
+      kill_switches: parseSectionCoverage(value.coverage.kill_switches),
+    };
+  }
+
   return {
     version: 1,
     window: expectedWindow,
@@ -254,6 +306,7 @@ export function parseGuardTelemetry(value: unknown, expectedWindow: GuardTelemet
       active_grants: value.egress.active_grants as number,
       recent_blocks: recentBlocks,
     },
+    ...(coverage ? { coverage } : {}),
     read_receipt: parseReceipt(value.read_receipt),
   };
 }
