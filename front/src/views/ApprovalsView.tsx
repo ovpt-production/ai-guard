@@ -290,6 +290,13 @@ export function ApprovalsView({
       if (receipt?.decided_at) {
         setDecidedAtById((prev) => ({ ...prev, [targetId]: receipt.decided_at }));
       }
+      const nextStatus: PendingApprovalItem["status"] =
+        targetDecision === "approve" ? "approved" : "denied";
+      setItems((prev) =>
+        prev.map((item) =>
+          item.approval_id === targetId ? { ...item, status: nextStatus, can_decide: false } : item,
+        ),
+      );
       toast.success(t("approvalRecorded"));
       setDialog(null);
       setDialogError(null);
@@ -374,6 +381,7 @@ export function ApprovalsView({
             });
 
   const historyDateHeader = locale === "fr" ? "Demandé le" : "Requested at";
+  const blockingLoad = loading && !hasLoaded;
 
   return (
     <div className="space-y-6" data-testid="approvals-view">
@@ -389,9 +397,9 @@ export function ApprovalsView({
         </Badge>
       </div>
 
-      {loading ? <TableSkeleton rows={3} /> : null}
+      {blockingLoad ? <TableSkeleton rows={3} /> : null}
 
-      {!loading && endpointPending ? (
+      {!blockingLoad && endpointPending ? (
         <EmptyState
           icon={<ShieldAlert className="h-6 w-6" />}
           title={t("approvalsTitle")}
@@ -404,7 +412,7 @@ export function ApprovalsView({
         />
       ) : null}
 
-      {!loading && error ? (
+      {!blockingLoad && error ? (
         <div
           role="alert"
           className="rounded-2xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-5 py-4 text-sm text-[var(--rose-ink)] flex items-center justify-between gap-3"
@@ -416,7 +424,7 @@ export function ApprovalsView({
         </div>
       ) : null}
 
-      {!loading && malformedCount > 0 ? (
+      {!blockingLoad && malformedCount > 0 ? (
         <div
           role="status"
           data-testid="approvals-malformed-warning"
@@ -426,7 +434,7 @@ export function ApprovalsView({
         </div>
       ) : null}
 
-      {!loading && hasLoaded && !endpointPending && !error && items.length === 0 && malformedCount > 0 ? (
+      {!blockingLoad && hasLoaded && !endpointPending && !error && items.length === 0 && malformedCount > 0 ? (
         <div data-testid="approvals-unreadable-state">
           <EmptyState
             icon={<ShieldAlert className="h-6 w-6 text-[var(--amber-solid)]" />}
@@ -445,7 +453,7 @@ export function ApprovalsView({
         </div>
       ) : null}
 
-      {!loading && hasLoaded && !endpointPending && !error && items.length === 0 && malformedCount === 0 ? (
+      {!blockingLoad && hasLoaded && !endpointPending && !error && items.length === 0 && malformedCount === 0 ? (
         <div className="space-y-6">
           <EmptyState
             icon={<ShieldCheck className="h-6 w-6 text-[var(--emerald-solid)]" />}
@@ -519,7 +527,7 @@ export function ApprovalsView({
         </div>
       ) : null}
 
-      {!loading && (workspaceOptions.length > 0 || effectiveWorkspaceFilter !== "all") ? (
+      {!blockingLoad && (workspaceOptions.length > 0 || effectiveWorkspaceFilter !== "all") ? (
         <div
           className="flex flex-wrap items-center gap-1.5"
           data-testid="approvals-workspace-filter-bar"
@@ -559,7 +567,7 @@ export function ApprovalsView({
         </div>
       ) : null}
 
-      {!loading && hasLoaded && !endpointPending && !error && items.length > 0 && visibleItems.length === 0 ? (
+      {!blockingLoad && hasLoaded && !endpointPending && !error && items.length > 0 && visibleItems.length === 0 ? (
         <div data-testid="approvals-filter-empty-state">
           <EmptyState
             icon={<ShieldCheck className="h-6 w-6 text-[var(--ink-muted)]" />}
@@ -578,7 +586,7 @@ export function ApprovalsView({
         </div>
       ) : null}
 
-      {!loading && pendingItems.length > 0 ? (
+      {!blockingLoad && pendingItems.length > 0 ? (
         <div className="space-y-4">
           {pendingItems.map((item) => {
             const actionLabel = humanApprovalActionLabel(item.action_label, locale);
@@ -682,7 +690,7 @@ export function ApprovalsView({
         </div>
       ) : null}
 
-      {!loading && historyItems.length > 0 ? (
+      {!blockingLoad && historyItems.length > 0 ? (
         <section className="space-y-3" aria-label={t("decisionHistory")}>
           <h2 className="text-sm font-semibold text-[var(--ink-secondary)]">{t("decisionHistory")}</h2>
           <Card className="overflow-hidden">

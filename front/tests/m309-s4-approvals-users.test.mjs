@@ -705,6 +705,62 @@ test("AUI-1557, AUI-1561, AUI-1562, AUI-1563, AUI-1564 (P2/P3): retry loading st
   await uiRetry.settle();
   assert.equal(uiRetry.all("approval-pending-card").length, 1);
 
+  // Post-decision background refresh keeps remaining pending approvals mounted (no skeleton flash wiping sibling cards)
+  let resolvePostDecisionReload;
+  let postDecisionCalls = 0;
+  const apiTwo = {
+    pendingApprovals: () => {
+      postDecisionCalls += 1;
+      if (postDecisionCalls === 1) {
+        return Promise.resolve(
+          makeApprovalPage([
+            makeApproval({ approval_id: "appr-first", action_summary: "Première demande" }),
+            makeApproval({ approval_id: "appr-second", action_summary: "Seconde demande" }),
+          ]),
+        );
+      }
+      return new Promise((r) => {
+        resolvePostDecisionReload = r;
+      });
+    },
+    decideApproval: async (id, req) => ({
+      version: 1,
+      approval_id: id,
+      decision: req.decision,
+      decided_at: "2026-12-21T08:30:00Z",
+      audit_event_id: secondUuid,
+      audit_hash: "sha256:" + "d".repeat(64),
+    }),
+  };
+  const uiTwo = mountView("views/ApprovalsView", "ApprovalsView", { api: apiTwo, refreshSignal: 0 }, "fr");
+  uiTwo.render();
+  await uiTwo.settle();
+  assert.equal(uiTwo.all("approval-pending-card").length, 2);
+  uiTwo.all("approval-approve-btn")[0].onClick();
+  uiTwo.render();
+  const confirmPromise = uiTwo.get("approval-confirm-dialog").onConfirm();
+  await uiTwo.settle(2);
+  assert.equal(uiTwo.get("approval-confirm-dialog").open, false, "dialog closes immediately after 200 decide");
+  assert.equal(
+    uiTwo.all("approval-pending-card").length,
+    1,
+    "remaining pending card stays visible while post-decision reload is in-flight",
+  );
+  assert.equal(
+    uiTwo.nodes.some((n) => n.tag === "TableSkeleton"),
+    false,
+    "background refresh on an already-loaded queue must not flash TableSkeleton",
+  );
+  resolvePostDecisionReload(
+    makeApprovalPage([
+      makeApproval({ approval_id: "appr-first", status: "approved", action_summary: "Première demande" }),
+      makeApproval({ approval_id: "appr-second", status: "pending", action_summary: "Seconde demande" }),
+    ]),
+  );
+  await confirmPromise;
+  await uiTwo.settle();
+  assert.equal(uiTwo.all("approval-pending-card").length, 1);
+
   // AUI-1561: Singular vs plural malformed entries in FR and EN
   for (const locale of ["fr", "en"]) {
     for (const count of [1, 2]) {
