@@ -22,13 +22,14 @@ mod launch;
 mod lifetime;
 
 use super::GatewayState;
+use super::aifm::BODY_READ_TIMEOUT;
 use crate::aifm::persistent_workspaces::{
     UI_PROXY_COOKIE_NAME, UI_PROXY_PATH_PREFIX, UiProxyAccessError, VerifiedUiProxySessionV1,
     sign_proxy_identity_headers_scoped,
 };
 use crate::guard_v1::kill_switch::{KillSwitchRecord, KillSwitchScope};
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     body::Body,
     extract::{Path, Request, State},
     http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri, header},
@@ -48,6 +49,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::sync::Semaphore;
 use tokio_tungstenite::{
     WebSocketStream,
     tungstenite::{
@@ -204,6 +206,8 @@ const LAUNCH_CSS_SOURCE: &str = include_str!("ui_proxy/launch.css");
 pub(super) const UI_PROXY_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'sha256-38RhXrc7EdReTKsOm23ZPOCUgniTUUcjky8QOOrQx6o='; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
 const MAX_EXCHANGE_BODY_BYTES: usize = 4 * 1024;
+/// CLDB-109: anonymous exchange bodies awaited at once, a quarter of the public listener.
+const MAX_PENDING_EXCHANGE_BODIES: usize = 64;
 const MAX_PROXY_BODY_BYTES: usize = 4 * 1024 * 1024;
 const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const UPSTREAM_HTTP_TIMEOUT: Duration = Duration::from_secs(60);
@@ -232,6 +236,9 @@ pub(super) fn routes() -> Router<GatewayState> {
         .route(UI_PROXY_ROOT_TEMPLATE, any(proxy_workspace_root))
         .route(UI_PROXY_INDEX_TEMPLATE, any(proxy_workspace_root))
         .route(UI_PROXY_WILDCARD_TEMPLATE, any(proxy_workspace_subpath))
+        .layer(Extension(Arc::new(Semaphore::new(
+            MAX_PENDING_EXCHANGE_BODIES,
+        ))))
 }
 
 pub(super) fn is_ui_proxy_template(template: &str) -> bool {
@@ -742,6 +749,7 @@ fn spawn_touch_workspace_activity(
 async fn exchange_ticket_post(
     State(state): State<GatewayState>,
     Path(workspace_raw): Path<String>,
+    Extension(pending_bodies): Extension<Arc<Semaphore>>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
@@ -757,7 +765,25 @@ async fn exchange_ticket_post(
             return (StatusCode::BAD_REQUEST, Json(json!({ "error": reason }))).into_response();
         }
     };
-    let Ok(bytes) = axum::body::to_bytes(body, MAX_EXCHANGE_BODY_BYTES).await else {
+    // CLDB-109: the ticket is in the body, so this read serves clients without any identity. Bound
+    // how many and how long, or unfinished bodies hold every connection of the shared listener.
+    let Ok(place) = pending_bodies.try_acquire() else {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "error": "capacity_exhausted" })),
+        )
+            .into_response();
+    };
+    let read = axum::body::to_bytes(body, MAX_EXCHANGE_BODY_BYTES);
+    let Ok(read) = tokio::time::timeout(BODY_READ_TIMEOUT, read).await else {
+        return (
+            StatusCode::REQUEST_TIMEOUT,
+            Json(json!({ "error": "request_timeout" })),
+        )
+            .into_response();
+    };
+    drop(place);
+    let Ok(bytes) = read else {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "invalid_request" })),
@@ -1180,6 +1206,23 @@ async fn wait_for_session_revocation(
     }
 }
 
+/// CLDB-109: a relayed upload may be slow as long as it moves, so only silence is bounded.
+async fn read_relayed_body(body: Body) -> Result<Vec<u8>, StatusCode> {
+    let mut chunks = body.into_data_stream();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = tokio::time::timeout(BODY_READ_TIMEOUT, chunks.next())
+        .await
+        .map_err(|_| StatusCode::REQUEST_TIMEOUT)?
+    {
+        let chunk = chunk.map_err(|_| StatusCode::BAD_REQUEST)?;
+        if chunk.len() > MAX_PROXY_BODY_BYTES - bytes.len() {
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
 async fn proxy_http_or_sse(
     endpoint: &str,
     signed_headers: Vec<(&'static str, String)>,
@@ -1214,10 +1257,11 @@ async fn proxy_http_or_sse(
     let body = tokio::select! {
         biased;
         _ = end.clone() => return access_error_response(UiProxyAccessError::Forbidden("workspace_revoked")),
-        body = axum::body::to_bytes(request.into_body(), MAX_PROXY_BODY_BYTES) => body,
+        body = read_relayed_body(request.into_body()) => body,
     };
-    let Ok(body_bytes) = body else {
-        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    let body_bytes = match body {
+        Ok(bytes) => bytes,
+        Err(status) => return status.into_response(),
     };
 
     let Some(client) = shared_proxy_http_client() else {
@@ -1645,3 +1689,7 @@ mod opus_111_tests {
 #[cfg(test)]
 #[path = "cldb_063_tests.rs"]
 mod cldb_063_tests;
+
+#[cfg(test)]
+#[path = "cldb_109_tests.rs"]
+mod cldb_109_tests;
