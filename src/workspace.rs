@@ -2767,3 +2767,6 @@ pub fn diff_manifests(before: &Manifest, after: &Manifest) -> Vec<FileChange> {
         })
         .collect()
 }
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod cldut_036_tests;

@@ -1376,3 +1376,6 @@ mod descriptor_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod cldut_036_tests;
