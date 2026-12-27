@@ -4581,8 +4581,8 @@ export function SessionsView({
         }
         body={
           locale === "fr"
-            ? "Révoque immédiatement tous les espaces persistants, connexions temps réel actives et exécutions éphémères de cet espace métier sans affecter les autres espaces de l’organisation."
-            : "Immediately revokes all persistent workspaces, active WebSockets/SSE streams, and ephemeral runs in this business workspace without affecting sibling workspaces in the tenant."
+            ? "Action définitive et irréversible : révoque immédiatement tous les espaces persistants, connexions temps réel actives et exécutions éphémères de cet espace métier sans affecter les autres espaces de l’organisation. Aucun nouvel espace, aucune mission ni aucune action d’agent ne pourra plus être exécuté dans cet espace, y compris après redémarrage."
+            : "Permanent and irreversible action: immediately revokes all persistent workspaces, active WebSockets/SSE streams, and ephemeral runs in this business workspace without affecting sibling workspaces in the tenant. No new workspace, mission, or agent action will be allowed in this workspace afterwards, even after a restart."
         }
         confirmLabel={t("emergencyStopAction")}
         confirmVariant="danger"
@@ -4613,8 +4613,8 @@ export function SessionsView({
               data-testid="dws-kill-remove-volumes"
             />
             {locale === "fr"
-              ? "Supprimer définitivement les volumes persistants /workspace de cet espace"
-              : "Permanently delete persistent /workspace volumes for this workspace"}
+              ? "Supprimer définitivement les volumes persistants /workspace de cet espace (les conserver ne permet pas de remettre cet espace en service)"
+              : "Permanently delete persistent /workspace volumes for this workspace (keeping them does not allow re-enabling this workspace)"}
           </label>
         </div>
       </ConfirmDialog>
