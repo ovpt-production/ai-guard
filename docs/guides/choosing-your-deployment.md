@@ -15,7 +15,7 @@
 | **SSO OIDC multi-tenants** | `make up-sso` | Docker + Keycloak | SQLite Store15/16 + OIDC PKCE `S256` | Tester Admin vs Utilisateur et Entreprise A vs Entreprise B | ~2–4 min |
 | **Mode 3 GuardPort v1.1 (Unleash)** | `make up-guardport` | Non (binaire natif mTLS) | SQLite Store15 + compagnon GuardPort | Raccorder Unleash en TLS 1.3 + mTLS + HMAC RFC 8785 JCS | ~1 min |
 | **Mode 2 AIFM-023** | `make up-aifm` | Non (ou K8s) | SQLite Store15 + `aifm_control.sqlite` | Exposer `/api/v1/installations/*` pour l'orchestration AIFM | ~1 min |
-| **Entreprise MySQL 8.4 (TLS/mTLS)** | `make up-mysql` (`MYSQL_MODE=mtls`) | Docker/Podman MySQL 8.4 | MySQL 8.4 owned (formats 14/15 + OIDC + K8s V2) | Déploiement SQL centralisé durci TLSv1.3 / X.509 | ~2–4 min |
+| **Entreprise MySQL 8.4 (TLS/mTLS)** | `make up-mysql` (`MYSQL_MODE=mtls`) | Docker/Podman MySQL 8.4 | MySQL 8.4 owned (formats 14/15 + OIDC ; sessions K8s V2 : SQLite uniquement) | Déploiement SQL centralisé durci TLSv1.3 / X.509 | ~2–4 min |
 | **Kubernetes (Docker Desktop / Homelab)** | `make up-k8s` | Cluster K8s (`kubectl`) | PVC bloc `ReadWriteOncePod` ou MySQL 8.4 TLS | Qualification cluster, PSS `restricted`, NetworkPolicy, workers K8s | ~3–5 min |
 
 ## Règle simple pour débuter

@@ -1,10 +1,10 @@
-//! Event-sourced Kubernetes V2 session reservation and effect ledger for MySQL
+//! Unwired in-memory prototype of a Kubernetes V2 session ledger for MySQL
 //! owned tenants (format 14 and 15).
 //!
-//! Every mutating transition appends a canonical, chained
-//! `control.kubernetes.session.*` audit event inside `MysqlAuditStore`'s ACID
-//! transaction (under `LOCK_STATE` and the dedicated `OwnedAuditLock`), requiring
-//! zero runtime DDL and preserving full MySQL owned schema/audit-chain invariants.
+//! Not wired to gateway routes: `gateway_config` refuses Kubernetes V2 session
+//! policies on MySQL tenants (SQLite only), `control_delivery_kind` does not
+//! admit `control.kubernetes.session.mysql.*`, and the helper methods on
+//! `MysqlAuditStore` currently read and append in separate operations.
 use crate::{
     control::{
         QuotaPolicyV1,
