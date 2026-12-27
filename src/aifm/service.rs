@@ -2942,7 +2942,9 @@ impl AifmService {
             && record.kill_reason.is_none()
             && now < record.expires_at
         {
-            return Ok(record);
+            let mut redacted = record;
+            redacted.redact_secrets();
+            return Ok(redacted);
         }
         if !record.can_start_at(now) {
             return Err(AifmServiceError::new(AifmErrorCodeV1::Conflict));

@@ -146,6 +146,7 @@ fn make_ws_record(
             guardport_url: "https://guardport.invalid:8443".into(),
             return_url: None,
             internal_ui_port: 3000,
+            relay_token: None,
         },
         latest_checkpoint_sha256: None,
         latest_checkpoint_bytes: None,

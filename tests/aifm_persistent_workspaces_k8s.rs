@@ -1041,7 +1041,7 @@ async fn post_persistent_workspaces_returns_503_only_when_unconfigured_and_provi
         );
     }
 
-    // POST pause -> 200 OK (Pod deleted, PVC preserved)
+    // POST pause -> 200 OK (Pod deleted, Secret purged per CLDB-194, PVC preserved)
     let (st_pause, paused) = send_json(
         &app,
         Method::POST,
@@ -1052,9 +1052,24 @@ async fn post_persistent_workspaces_returns_503_only_when_unconfigured_and_provi
     assert_eq!(st_pause, StatusCode::OK, "paused={paused}");
     assert_eq!(paused["state"], "PAUSED");
     {
-        let st = mock_state.lock().unwrap();
+        let mut st = mock_state.lock().unwrap();
         assert!(!st.pods.contains_key(&workload_name));
+        assert!(
+            !st.secrets.contains_key(&format!("{workload_name}-hmac")),
+            "CLDB-194: pause must purge per-workspace Secret from etcd"
+        );
         assert!(st.pvcs.contains_key(&volume_name));
+        // Re-seed a pre-existing Secret (simulating a crash-retry leftover) so the resume below
+        // also exercises the 409 -> PATCH RBAC path (never PUT) on existing Secrets.
+        st.secrets.insert(
+            format!("{workload_name}-hmac"),
+            json!({
+                "apiVersion": "v1",
+                "kind": "Secret",
+                "metadata": { "name": format!("{workload_name}-hmac"), "namespace": K8S_NAMESPACE },
+                "data": {}
+            }),
+        );
     }
 
     // POST start again (resume / key rotation): existing Secret & NetPol return 409 on POST -> PATCH!

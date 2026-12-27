@@ -238,7 +238,7 @@ impl PersistentWorkspaceResourcesV1 {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PersistentWorkspaceC14RelayConfigV1 {
     pub relay_url: String,
@@ -250,6 +250,28 @@ pub struct PersistentWorkspaceC14RelayConfigV1 {
     pub return_url: Option<String>,
     #[serde(default = "default_internal_ui_port")]
     pub internal_ui_port: u16,
+    /// Optional per-workspace C14 relay token (`CLDB-194`).
+    /// Accepted on deserialize, stored privately in SQLite for `start`, NEVER serialized
+    /// in public JSON responses, NEVER logged (`Debug` redacts it), and NEVER exposed in env.
+    #[serde(default, skip_serializing)]
+    pub relay_token: Option<String>,
+}
+
+impl std::fmt::Debug for PersistentWorkspaceC14RelayConfigV1 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PersistentWorkspaceC14RelayConfigV1")
+            .field("relay_url", &self.relay_url)
+            .field("model_profile_id", &self.model_profile_id)
+            .field("mtls_secret_name", &self.mtls_secret_name)
+            .field("guardport_url", &self.guardport_url)
+            .field("return_url", &self.return_url)
+            .field("internal_ui_port", &self.internal_ui_port)
+            .field(
+                "relay_token",
+                &self.relay_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 impl PersistentWorkspaceC14RelayConfigV1 {
@@ -280,7 +302,41 @@ impl PersistentWorkspaceC14RelayConfigV1 {
         if self.internal_ui_port < 1024 {
             return Err("internal_ui_port must be an unprivileged port (>= 1024)".into());
         }
+        if let Some(tok) = &self.relay_token
+            && (tok.is_empty()
+                || tok.len() > 4096
+                || tok.chars().any(|c| c.is_control() || c.is_whitespace()))
+        {
+            return Err("invalid relay_token".into());
+        }
         Ok(())
+    }
+
+    /// Private SQLite persistence format retaining `relay_token` for `create -> start`
+    /// while `Serialize` keeps `relay_token` strictly omitted from all public responses.
+    pub(crate) fn to_storage_json(&self) -> Result<String, serde_json::Error> {
+        #[derive(Serialize)]
+        struct StorageView<'a> {
+            relay_url: &'a str,
+            model_profile_id: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            mtls_secret_name: Option<&'a str>,
+            guardport_url: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            return_url: Option<&'a str>,
+            internal_ui_port: u16,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            relay_token: Option<&'a str>,
+        }
+        serde_json::to_string(&StorageView {
+            relay_url: &self.relay_url,
+            model_profile_id: &self.model_profile_id,
+            mtls_secret_name: self.mtls_secret_name.as_deref(),
+            guardport_url: &self.guardport_url,
+            return_url: self.return_url.as_deref(),
+            internal_ui_port: self.internal_ui_port,
+            relay_token: self.relay_token.as_deref(),
+        })
     }
 }
 
@@ -431,6 +487,12 @@ impl PersistentWorkspaceRecordV1 {
     pub const fn can_start_at(&self, now_unix: i64) -> bool {
         // A durable kill request precedes runtime confirmation and the KILLED transition.
         self.state.can_start() && self.kill_reason.is_none() && now_unix < self.expires_at
+    }
+
+    /// Clear private write-only secret material (such as `c14_relay_config.relay_token`)
+    /// before exposing the record on any public API/read path (`CLDB-194`).
+    pub fn redact_secrets(&mut self) {
+        self.c14_relay_config.relay_token = None;
     }
 }
 
@@ -617,9 +679,8 @@ pub fn derive_workspace_guard_credentials(
     let tenant_s = tenant_id.to_string();
     let ws_s = workspace_id.to_string();
 
-    let mut tok_msg = Vec::with_capacity(
-        WORKSPACE_GUARD_TOKEN_DOMAIN.len() + tenant_s.len() + ws_s.len() + 1,
-    );
+    let mut tok_msg =
+        Vec::with_capacity(WORKSPACE_GUARD_TOKEN_DOMAIN.len() + tenant_s.len() + ws_s.len() + 1);
     tok_msg.extend_from_slice(WORKSPACE_GUARD_TOKEN_DOMAIN);
     tok_msg.extend_from_slice(tenant_s.as_bytes());
     tok_msg.push(b'\n');
@@ -627,9 +688,8 @@ pub fn derive_workspace_guard_credentials(
     let tok_mac = hex::encode(ring::hmac::sign(&key, &tok_msg).as_ref());
     let token = format!("{WORKSPACE_GUARD_TOKEN_PREFIX}{tenant_s}.{ws_s}.{tok_mac}");
 
-    let mut hmac_msg = Vec::with_capacity(
-        WORKSPACE_GUARD_HMAC_DOMAIN.len() + tenant_s.len() + ws_s.len() + 1,
-    );
+    let mut hmac_msg =
+        Vec::with_capacity(WORKSPACE_GUARD_HMAC_DOMAIN.len() + tenant_s.len() + ws_s.len() + 1);
     hmac_msg.extend_from_slice(WORKSPACE_GUARD_HMAC_DOMAIN);
     hmac_msg.extend_from_slice(tenant_s.as_bytes());
     hmac_msg.push(b'\n');
@@ -972,6 +1032,12 @@ pub fn build_zero_secret_worker_env(
         "AIGUARD_PROXY_AUTH_KEY_FILE".into(),
         "/run/secrets/ui-proxy-hmac.key".into(),
     );
+    if record.c14_relay_config.relay_token.is_some() {
+        env.insert(
+            "UNLEASH_C14_RELAY_TOKEN_FILE".into(),
+            "/run/secrets/c14-relay.token".into(),
+        );
+    }
     env.insert("TMPDIR".into(), "/tmp".into());
 
     let keys: Vec<&str> = env.keys().map(String::as_str).collect();
@@ -1009,6 +1075,7 @@ pub fn build_docker_run_args(
         guard_creds_volume,
         None,
         None,
+        None,
         ui_proxy_origin,
     )
 }
@@ -1022,6 +1089,7 @@ pub fn build_docker_run_args_with_workspace_creds(
     guard_creds_volume: Option<&str>,
     guard_token_host_file: Option<&Path>,
     guard_hmac_host_file: Option<&Path>,
+    c14_relay_token_host_file: Option<&Path>,
     ui_proxy_origin: Option<&str>,
 ) -> Result<Vec<String>, String> {
     if internal_network.trim().is_empty()
@@ -1080,6 +1148,13 @@ pub fn build_docker_run_args_with_workspace_creds(
         args.push(format!(
             "type=bind,src={},dst=/run/secrets/ui-proxy-hmac.key,readonly",
             key_file.display()
+        ));
+    }
+    if let Some(relay_tok_file) = c14_relay_token_host_file {
+        args.push("--mount".to_owned());
+        args.push(format!(
+            "type=bind,src={},dst=/run/secrets/c14-relay.token,readonly",
+            relay_tok_file.display()
         ));
     }
     if let Some(creds_vol) = guard_creds_volume {
@@ -1489,6 +1564,14 @@ pub fn build_kubernetes_workspace_pod_with_ids(
             "readOnly": true
         }),
     ];
+    if record.c14_relay_config.relay_token.is_some() {
+        volume_mounts.push(json!({
+            "name": "ui-proxy-hmac",
+            "mountPath": "/run/secrets/c14-relay.token",
+            "subPath": "c14-relay.token",
+            "readOnly": true
+        }));
+    }
     let mut volumes = vec![
         json!({
             "name": "workspace",
@@ -2031,10 +2114,9 @@ impl DockerPersistentWorkspaceBackend {
         SystemRandom::new().fill(&mut nonce).map_err(|_| {
             PersistentWorkspaceBackendError::new("proxy key temp nonce CSPRNG failed", true)
         })?;
-        let tmp_path = self.key_dir.join(format!(
-            "{file_name}.tmp.{}",
-            hex::encode(nonce)
-        ));
+        let tmp_path = self
+            .key_dir
+            .join(format!("{file_name}.tmp.{}", hex::encode(nonce)));
         let mut opts = std::fs::OpenOptions::new();
         opts.write(true).create_new(true);
         #[cfg(unix)]
@@ -2129,6 +2211,13 @@ impl PersistentWorkspaceBackend for DockerPersistentWorkspaceBackend {
         } else {
             (None, None)
         };
+        let c14_relay_token_path = match record.c14_relay_config.relay_token.as_deref() {
+            Some(tok) => Some(self.write_private_workspace_file(
+                &format!("ws-{}.c14-relay.token", record.workspace_id),
+                tok.as_bytes(),
+            )?),
+            None => None,
+        };
         let run_args = build_docker_run_args_with_workspace_creds(
             record,
             &self.internal_network,
@@ -2137,6 +2226,7 @@ impl PersistentWorkspaceBackend for DockerPersistentWorkspaceBackend {
             self.guard_creds_volume.as_deref(),
             guard_token_path.as_deref(),
             guard_hmac_path.as_deref(),
+            c14_relay_token_path.as_deref(),
             self.ui_proxy_origin.as_deref(),
         )
         .map_err(|e| PersistentWorkspaceBackendError::new(e, false))?;
@@ -2208,6 +2298,10 @@ impl PersistentWorkspaceBackend for DockerPersistentWorkspaceBackend {
         let _ = std::fs::remove_file(
             self.key_dir
                 .join(format!("ws-{}.guard.hmac.key", record.workspace_id)),
+        );
+        let _ = std::fs::remove_file(
+            self.key_dir
+                .join(format!("ws-{}.c14-relay.token", record.workspace_id)),
         );
         Ok(())
     }
@@ -2285,6 +2379,10 @@ impl PersistentWorkspaceBackend for DockerPersistentWorkspaceBackend {
         let _ = std::fs::remove_file(
             self.key_dir
                 .join(format!("ws-{}.guard.hmac.key", record.workspace_id)),
+        );
+        let _ = std::fs::remove_file(
+            self.key_dir
+                .join(format!("ws-{}.c14-relay.token", record.workspace_id)),
         );
         let mut removed = false;
         if remove_volume {
@@ -2803,6 +2901,23 @@ impl KubernetesPersistentWorkspaceBackend {
             base64::engine::general_purpose::STANDARD.encode(ws_guard_token.as_bytes());
         let encoded_ws_guard_hmac =
             base64::engine::general_purpose::STANDARD.encode(ws_guard_hmac_key.as_bytes());
+        let mut secret_data = serde_json::Map::from_iter([
+            ("ui-proxy-hmac.key".into(), json!(encoded_key)),
+            (
+                "workspace-guard.token".into(),
+                json!(encoded_ws_guard_token),
+            ),
+            (
+                "workspace-guard-hmac.key".into(),
+                json!(encoded_ws_guard_hmac),
+            ),
+        ]);
+        if let Some(relay_tok) = record.c14_relay_config.relay_token.as_deref() {
+            secret_data.insert(
+                "c14-relay.token".into(),
+                json!(base64::engine::general_purpose::STANDARD.encode(relay_tok.as_bytes())),
+            );
+        }
         let secret_manifest = json!({
             "apiVersion": "v1",
             "kind": "Secret",
@@ -2812,11 +2927,7 @@ impl KubernetesPersistentWorkspaceBackend {
                 "labels": Value::Object(build_kubernetes_workspace_labels(record))
             },
             "type": "Opaque",
-            "data": {
-                "ui-proxy-hmac.key": encoded_key,
-                "workspace-guard.token": encoded_ws_guard_token,
-                "workspace-guard-hmac.key": encoded_ws_guard_hmac,
-            }
+            "data": Value::Object(secret_data)
         });
         let pvc = build_kubernetes_workspace_pvc_with_access_mode(
             &self.namespace,
@@ -3058,9 +3169,18 @@ impl PersistentWorkspaceBackend for KubernetesPersistentWorkspaceBackend {
             "/api/v1/namespaces/{}/pods/{}",
             self.namespace, record.workload_name
         );
+        let sec_item = format!(
+            "/api/v1/namespaces/{}/secrets/{}-hmac",
+            self.namespace, record.workload_name
+        );
         self.run_async(async {
             let _ = self
                 .delete_ignore_not_found(&pod_item, "pod", Some(5))
+                .await?;
+            // CLDB-194 / CLDB-114: Purge per-workspace Secret (proxy HMAC, workspace GuardPort
+            // token/key, and optional C14 relay token) on pause; `start_workspace` recreates it.
+            let _ = self
+                .delete_ignore_not_found(&sec_item, "secret", None)
                 .await?;
             Ok(())
         })
@@ -3522,6 +3642,7 @@ mod proxy_key_rotation_tests {
                 guardport_url: "https://guardport.invalid:8443".into(),
                 return_url: Some("https://hector.invalid/workspaces".into()),
                 internal_ui_port: 3000,
+                relay_token: None,
             },
             latest_checkpoint_sha256: None,
             latest_checkpoint_bytes: None,
@@ -3593,6 +3714,7 @@ mod proxy_key_rotation_tests {
                 guardport_url: "https://guardport.invalid:8443".into(),
                 return_url: Some("https://hector.invalid/workspaces".into()),
                 internal_ui_port: 3000,
+                relay_token: None,
             },
             latest_checkpoint_sha256: None,
             latest_checkpoint_bytes: None,
@@ -3715,6 +3837,7 @@ mod proxy_key_rotation_tests {
                 guardport_url: "https://gateway-mtls.ai-guard-airgap.svc.cluster.local:8443".into(),
                 return_url: None,
                 internal_ui_port: 3000,
+                relay_token: None,
             },
             latest_checkpoint_sha256: None,
             latest_checkpoint_bytes: None,
@@ -4057,6 +4180,7 @@ mod proxy_key_rotation_tests {
                 guardport_url: "https://gateway-mtls.ai-guard-airgap.svc.cluster.local:8443".into(),
                 return_url: None,
                 internal_ui_port: 3000,
+                relay_token: None,
             },
             latest_checkpoint_sha256: None,
             latest_checkpoint_bytes: None,
@@ -4193,6 +4317,7 @@ mod proxy_key_rotation_tests {
                 guardport_url: "https://gateway-mtls.ai-guard.svc.cluster.local:8443".into(),
                 return_url: Some("https://aifm.dev.k8s.home.arpa".into()),
                 internal_ui_port: 3000,
+                relay_token: None,
             },
             latest_checkpoint_sha256: None,
             latest_checkpoint_bytes: None,
@@ -4392,6 +4517,7 @@ mod p1_01_orphan_reconciler_tests {
                 guardport_url: "https://gateway-mtls.ai-guard.svc.cluster.local:8443".into(),
                 return_url: None,
                 internal_ui_port: 3000,
+                relay_token: None,
             },
             latest_checkpoint_sha256: None,
             latest_checkpoint_bytes: None,
@@ -4902,3 +5028,7 @@ mod p1_01_orphan_reconciler_tests {
 #[cfg(test)]
 #[path = "cldb_189_tests.rs"]
 mod cldb_189_tests;
+
+#[cfg(test)]
+#[path = "cldb_194_tests.rs"]
+mod cldb_194_tests;

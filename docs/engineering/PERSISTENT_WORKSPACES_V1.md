@@ -88,7 +88,7 @@ La répétition d’un arrêt confirmé conserve son horodatage, son motif et sa
 
 ### Create Request (`aifm.persistent-workspace.v1`)
 
-This Kubernetes example gives the target service addresses. AI-Guard forwards `relay_url` unchanged as `UNLEASH_C14_RELAY_URL`. AIFM and Unleash must agree on how to build `POST /engine/v1/workspaces/unleash/{workspace_id}/c14-relay` and supply the caller identity. The separate C12 worker-mission route uses a different contract.
+This Kubernetes example gives the target service addresses. AI-Guard forwards `relay_url` unchanged as `UNLEASH_C14_RELAY_URL`. When the optional write-only `c14_relay_config.relay_token` is supplied on creation (**CLDB-194**), AI-Guard stores it in the per-workspace Secret (`<workload>-hmac`), mounts it read-only at mode `0400` (`defaultMode: 256`) on `/run/secrets/c14-relay.token`, exposes only its path via `UNLEASH_C14_RELAY_TOKEN_FILE=/run/secrets/c14-relay.token` (never in logs, API responses, Pod annotations, or environment variables), and purges the workspace Secret on `pause` and `kill` (and scrubs the persisted token on `kill`). The separate C12 worker-mission route uses a different contract.
 
 ```json
 {

@@ -1315,6 +1315,7 @@ fn mandate_151_cld_011_rust_netpol_generator_enforces_airgap_zero_l4_dns_and_str
             guardport_url: "https://gateway-mtls.ai-guard-airgap.svc.cluster.local:8443".into(),
             return_url: None,
             internal_ui_port: 3000,
+            relay_token: None,
         },
         latest_checkpoint_sha256: None,
         latest_checkpoint_bytes: None,
