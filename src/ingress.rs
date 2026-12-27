@@ -208,8 +208,8 @@ pub fn trust_forwarders(router: Router, cidrs: Vec<crate::egress::IpCidrV1>) -> 
 }
 
 /// Only the hop appended by a trusted forwarder is believed; otherwise the
-/// TCP peer is the client. Hashed: no address travels further downstream.
-fn relay_client_key(request: &Request) -> Option<axum::http::HeaderValue> {
+/// TCP peer is the client.
+fn resolved_client_ip(request: &Request) -> Option<std::net::IpAddr> {
     let peer = request
         .extensions()
         .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()?
@@ -227,8 +227,23 @@ fn relay_client_key(request: &Request) -> Option<axum::http::HeaderValue> {
                 .iter()
                 .next_back()
         })
-        .and_then(|value| value.to_str().ok()?.rsplit(',').next()?.trim().parse().ok());
-    axum::http::HeaderValue::from_str(&crate::api::client_key_for_ip(forwarded.unwrap_or(peer)))
+        .and_then(|value| {
+            value
+                .to_str()
+                .ok()?
+                .rsplit(',')
+                .next()?
+                .trim()
+                .parse::<std::net::IpAddr>()
+                .ok()
+        })
+        .map(|ip| ip.to_canonical());
+    Some(forwarded.unwrap_or(peer))
+}
+
+/// Hashed client key: no address travels further downstream.
+fn relay_client_key(request: &Request) -> Option<axum::http::HeaderValue> {
+    axum::http::HeaderValue::from_str(&crate::api::client_key_for_ip(resolved_client_ip(request)?))
         .ok()
 }
 
@@ -396,11 +411,8 @@ fn upload_caller_key(request: &Request) -> [u8; 16] {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     hasher.update(b"ingress-upload-peer-v1:");
-    if let Some(axum::extract::ConnectInfo(addr)) = request
-        .extensions()
-        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-    {
-        match addr.ip() {
+    if let Some(ip) = resolved_client_ip(request) {
+        match ip {
             std::net::IpAddr::V4(ip) => hasher.update(ip.octets()),
             std::net::IpAddr::V6(ip) => hasher.update(ip.octets()),
         }
@@ -412,6 +424,9 @@ fn upload_caller_key(request: &Request) -> [u8; 16] {
     key.copy_from_slice(&digest[..16]);
     key
 }
+
+#[cfg(test)]
+mod cldb_162_tests;
 
 fn stream_fairness_key(upstream_headers: &HeaderMap, caller_bearer: Option<[u8; 16]>) -> [u8; 16] {
     use sha2::{Digest, Sha256};
