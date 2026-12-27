@@ -23,7 +23,7 @@ import {
   eventCoverageLabel,
   formatAuditEventsCsv,
   formatAuditEventsMarkdown,
-  journalResourceIndex,
+  journalResourceWindow,
   journalWorkspaces,
 } from "../export-format.ts";
 import { FILTER_ANNOUNCE_MS } from "../supervision-model.ts";
@@ -330,7 +330,7 @@ export const JournalEventRow = memo(function JournalEventRow({
             variant="ghost"
             size="sm"
             data-testid="journal-inspect-btn"
-            onClick={() => onInspect(ev, idx)}
+            onClick={() => onInspect(ev, resIndex)}
           >
             {inspectLabel}
           </Button>
@@ -339,6 +339,10 @@ export const JournalEventRow = memo(function JournalEventRow({
     </tr>
   );
 });
+
+function journalRows(events: HumanEvent[], previous?: ReturnType<typeof journalResourceWindow>) {
+  return { events, references: journalResourceWindow(events, previous) };
+}
 
 export function JournalView({
   api,
@@ -360,8 +364,8 @@ export function JournalView({
   const canStream = can(context, "events_stream");
   const canTrends = can(context, "journal_trends_read");
 
-  const [{ events, history, trimmed, received }, setList] = useState({
-    events: [] as HumanEvent[],
+  const [{ events, references, history, trimmed, received }, setList] = useState({
+    ...journalRows([]),
     history: false,
     trimmed: false,
     received: 0,
@@ -569,7 +573,7 @@ export function JournalView({
                 if (fresh.length === 0) return prev;
                 const rows = [...fresh.reverse(), ...prev.events];
                 return {
-                  events: rows.slice(0, JOURNAL_MAX_EVENTS),
+                  ...journalRows(rows.slice(0, JOURNAL_MAX_EVENTS), prev.references),
                   history: false,
                   received: prev.received + fresh.length,
                   trimmed: prev.trimmed || rows.length > JOURNAL_MAX_EVENTS,
@@ -661,11 +665,19 @@ export function JournalView({
       if (button && button.ownerDocument.activeElement === button) journal.current?.focus();
       setError(null);
       setLiveStale(false);
-      setList({ events: page.items, history: false, trimmed: false, received: 0 });
+      setList((prev) => ({
+        ...journalRows(page.items, prev.references),
+        history: false,
+        trimmed: false,
+        received: 0,
+      }));
       if (pendingEventIdRef.current) {
         const idx = page.items.findIndex((ev) => ev.metadata.id === pendingEventIdRef.current);
         pendingEventIdRef.current = null;
-        if (idx >= 0) setSelectedEvent({ event: page.items[idx]!, index: idx });
+        if (idx >= 0) {
+          const ev = page.items[idx]!;
+          setSelectedEvent({ event: ev, index: journalResourceWindow(page.items).index(ev, idx) });
+        }
       }
       setLastPageReceipt(page.read_receipt);
       setNextCursor(page.next_cursor);
@@ -698,7 +710,12 @@ export function JournalView({
     } catch (err) {
       if (!controller.signal.aborted && !(err instanceof HumanSuperseded)) {
         // Retire displayed events, details, and stream state immediately on refusal or outage.
-        setList({ events: [], history: false, trimmed: false, received: 0 });
+        setList((prev) => ({
+          ...journalRows([], prev.references),
+          history: false,
+          trimmed: false,
+          received: 0,
+        }));
         setNextCursor(null);
         setSelectedEvent(null);
         setLiveStatus("off");
@@ -794,10 +811,17 @@ export function JournalView({
         addedCount = older.length;
         if (!older.length) return prev;
         // A live update may have evicted rows between the displayed tail and this cursor.
-        if (prev.trimmed) return { events: older, history: true, trimmed: false, received: prev.received };
+        if (prev.trimmed) {
+          return {
+            ...journalRows(older, prev.references),
+            history: true,
+            trimmed: false,
+            received: prev.received,
+          };
+        }
         const rows = [...prev.events, ...older];
         return {
-          events: rows.slice(-JOURNAL_MAX_EVENTS),
+          ...journalRows(rows.slice(-JOURNAL_MAX_EVENTS), prev.references),
           received: prev.received,
           history: prev.history || rows.length > JOURNAL_MAX_EVENTS,
           trimmed: false,
@@ -839,14 +863,14 @@ export function JournalView({
     !workspaceOptions.some((option) => option.id === workspaceFilter);
 
   const resourceIndex = useMemo(() => {
-    const indices = journalResourceIndex(events);
+    const indices = references.index;
     return (event: HumanEvent, fallback: number) => {
       const row = event.metadata.resource;
       return scope && row.kind === scope.resource.kind && row.resource_id === scope.resource.resource_id
         ? scope.index
         : indices(event, fallback);
     };
-  }, [events, scope]);
+  }, [references, scope]);
   const filtered = useMemo(() => {
     const terms = search.normalize("NFC").toLowerCase().split(/\s+/).filter(Boolean);
     return events.filter((ev) => {
@@ -1645,7 +1669,7 @@ export function JournalView({
                           variant="ghost"
                           size="sm"
                           data-testid="journal-inspect-btn"
-                          onClick={() => handleInspectEvent(row.ev, row.idx)}
+                          onClick={() => handleInspectEvent(row.ev, row.resIndex)}
                         >
                           {row.inspectLabel}
                         </Button>
