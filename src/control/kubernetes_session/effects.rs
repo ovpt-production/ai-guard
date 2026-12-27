@@ -294,6 +294,9 @@ pub enum KubernetesSessionPodEndV2 {
     /// The Pod was deleted while its scheduling gate was still present: it
     /// was never scheduled, so no container ever started.
     NeverStarted,
+    /// The Pod reached terminal phase `Failed` without starting the `worker`
+    /// container (eviction, node admission rejection, or missing image).
+    FailedBeforeStart { reason: Option<String> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -336,6 +339,14 @@ impl KubernetesSessionTerminalV2 {
                     && started_at.as_deref().is_none_or(exact_utc_millis)
                     && finished_at.as_deref().is_none_or(exact_utc_millis),
             )?;
+        }
+        if let KubernetesSessionPodEndV2::FailedBeforeStart { reason } = &self.end {
+            require(reason.as_deref().is_none_or(|r| {
+                !r.is_empty()
+                    && r.len() <= 128
+                    && r.is_ascii()
+                    && !r.bytes().any(|b| b.is_ascii_control())
+            }))?;
         }
         Ok(())
     }

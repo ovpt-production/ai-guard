@@ -41,6 +41,9 @@ use std::{
 };
 use uuid::Uuid;
 
+#[path = "cldb_147_tests.rs"]
+mod cldb_147;
+
 const PEER_TOKEN: &str = "public-owned-session-driver-peer-token-0000000000000";
 const POLICY_UID: &str = "abababab-abab-4bab-8bab-abababababab";
 
