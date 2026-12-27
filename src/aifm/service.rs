@@ -1032,6 +1032,81 @@ impl fmt::Debug for AifmService {
 }
 
 impl AifmService {
+    #[cfg(test)]
+    pub(crate) fn in_memory_for_test(
+        tenant_id: Uuid,
+        installation_id: Uuid,
+        allowed_images: HashMap<String, String>,
+        backend: Arc<dyn MissionRuntimeBackend>,
+        clock: Arc<dyn AifmClock>,
+    ) -> Result<Arc<Self>> {
+        let policy_bytes = br#"{"allowed_argv":[["/usr/local/bin/unleash-worker"]],"denied_executables":["sh","bash","curl","wget","rm","dd","mkfs","mount","umount","sudo","su","docker","podman","nsenter","unshare","reboot","shutdown"]}"#;
+        let policy = Policy::parse_strict_aifm(policy_bytes)
+            .map_err(|reason| anyhow::anyhow!("test policy parse failed: {reason}"))?;
+        let sha = canonical_policy_sha256(policy_bytes);
+        let json_str = std::str::from_utf8(policy_bytes)?;
+        let now = clock.now_unix();
+        let redactor = Redactor::new(Vec::new());
+        let store = AifmStore::open_in_memory_for_test(
+            installation_id,
+            tenant_id,
+            json_str,
+            &sha,
+            now,
+            redactor.clone(),
+        )?;
+        let snapshot = ActivePolicySnapshot {
+            policy,
+            revision: "1".into(),
+            generation: 1,
+            content_sha256: sha,
+            activated_at: now,
+            observed_at: now,
+            instance_id: Uuid::new_v4(),
+            installation_id: Some(installation_id),
+        };
+        let policy_handle = LivePolicyHandle::new_managed(snapshot, 30);
+        Ok(Arc::new(Self {
+            tenant_id,
+            allowed_tenant_ids: Vec::new(),
+            human_tenant_aliases: std::sync::OnceLock::new(),
+            installation_id,
+            authenticator: AifmAuthenticator::empty_for_test(),
+            store,
+            policy_handle,
+            backend,
+            clock,
+            redactor,
+            max_active_missions: 10,
+            watched_policy_file: None,
+            worker_service_account: "unleash-worker".into(),
+            workload_issuer: "https://kubernetes.default.svc".into(),
+            projected_token_audience: "ai-guard".into(),
+            projected_token_expiration_seconds: 600,
+            gvisor_runtime_class_name: Some("gvisor".into()),
+            gvisor_runtime_class_handler: Some("runsc".into()),
+            worker_mtls_secret_name: Some("unleash-worker-mtls".into()),
+            allowed_images,
+            activation_lock: Mutex::new(()),
+            auth_audit_rate: Mutex::new((now.saturating_sub(60), 0)),
+            credential_inflight: HashMap::new(),
+            mediated_connect_pod_inflight: Mutex::new(HashMap::new()),
+            mediated_connect_tenant_inflight: Mutex::new(HashMap::new()),
+            k8s_read_cache: Mutex::new(HashMap::new()),
+            warm_pool: std::sync::OnceLock::new(),
+            egress_policy: std::sync::OnceLock::new(),
+            ui_proxy_origin: std::sync::OnceLock::new(),
+            data_workspace_policy: std::sync::OnceLock::new(),
+            state_dir: PathBuf::from(":memory:"),
+            checkpoint_budget: std::sync::OnceLock::new(),
+            checkpoint_reserved: Mutex::new(0),
+            max_total_workspace_storage_gib: std::sync::OnceLock::new(),
+            persistent_workspace_backend: std::sync::OnceLock::new(),
+            workspace_transitions: Mutex::new(HashMap::new()),
+            workspace_ui_revocations: tokio::sync::broadcast::channel(256).0,
+        }))
+    }
+
     pub fn open_from_config(
         config_path: &Path,
         initial_policy: Policy,

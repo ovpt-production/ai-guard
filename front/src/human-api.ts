@@ -100,6 +100,7 @@ import {
   type EphemeralSandboxViewV1,
 } from "./ephemeral-sandboxes-model.ts";
 import {
+  isSafeWorkspaceAuthPath,
   parseDataWorkspaceKillSwitchResponse,
   parsePersistentWorkspaceDeleteResponse,
   parsePersistentWorkspaceList,
@@ -1496,10 +1497,15 @@ export class HumanApiClient {
     const base = this.#finishRead(parsePersistentWorkspaceUiTicketResponse(body.value), snapshot, signal);
     if (base.workspace_id !== workspaceId) throw new HumanContractError();
     const raw = object(body.value) ? body.value : {};
+    if (
+      raw.launch_path !== undefined &&
+      raw.launch_path !== null &&
+      !isSafeWorkspaceAuthPath(raw.launch_path, "/_auth/launch")
+    ) {
+      throw new HumanContractError();
+    }
     const launchPath =
-      typeof raw.launch_path === "string" && raw.launch_path.startsWith("/ui-proxy/workspaces/")
-        ? raw.launch_path
-        : undefined;
+      typeof raw.launch_path === "string" ? raw.launch_path : undefined;
     const dwsId =
       typeof raw.data_workspace_id === "string" && uuid(raw.data_workspace_id)
         ? raw.data_workspace_id

@@ -601,6 +601,56 @@ impl fmt::Debug for AifmStore {
 }
 
 impl AifmStore {
+    #[cfg(test)]
+    pub(crate) fn open_in_memory_for_test(
+        installation_id: Uuid,
+        tenant_id: Uuid,
+        initial_policy_json: &str,
+        initial_policy_sha256: &str,
+        now_unix: i64,
+        redactor: Redactor,
+    ) -> Result<Self> {
+        let mut conn = Connection::open_in_memory()?;
+        conn.execute_batch("PRAGMA trusted_schema = OFF; PRAGMA foreign_keys = ON;")?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for schema in [
+            POLICY_SCHEMA,
+            MISSION_OPERATIONS_SCHEMA,
+            HISTORY_SCHEMA,
+            PERSISTENT_WORKSPACES_SCHEMA,
+        ] {
+            tx.execute_batch(schema)?;
+        }
+        tx.execute(
+            "INSERT INTO aifm_meta (
+                singleton, schema_version, installation_id, tenant_id,
+                active_policy_revision, active_policy_generation,
+                active_policy_sha256, active_policy_json,
+                active_policy_source, activated_at,
+                audit_head_seq, audit_head_hash
+            ) VALUES (1, ?1, ?2, ?3, 1, 1, ?4, ?5, 'bootstrap', ?6, 0, ?7)",
+            params![
+                AIFM_SCHEMA_VERSION,
+                installation_id.to_string(),
+                tenant_id.to_string(),
+                initial_policy_sha256,
+                initial_policy_json,
+                now_unix,
+                GENESIS_HASH,
+            ],
+        )?;
+        tx.pragma_update(None, "user_version", AIFM_SCHEMA_VERSION)?;
+        tx.commit()?;
+        Ok(Self {
+            db: Mutex::new(conn),
+            db_path: PathBuf::from(":memory:"),
+            installation_id,
+            tenant_id,
+            redactor,
+            last_audit_seq: AtomicI64::new(0),
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn open(
         state_dir: &Path,

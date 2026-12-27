@@ -906,6 +906,31 @@ impl GatewayState {
         Ok(self)
     }
 
+    #[cfg(test)]
+    pub(crate) fn for_ui_proxy_in_memory_for_test(service: Arc<crate::aifm::AifmService>) -> Self {
+        Self {
+            tenants: Arc::new(Vec::new()),
+            credential_index: Arc::new(CredentialIndex::default()),
+            valid_credentials: true,
+            policy: LivePolicyHandle::static_from(Policy::default(), None),
+            jev: None,
+            redactor: Arc::new(Redactor::new(Vec::new())),
+            human: Arc::new(human::HumanAccessState::disabled()),
+            oidc: None,
+            io: Arc::new(store_io::Gate::new(true)),
+            io_scope: Arc::default(),
+            control_recovery_epoch: Arc::new(auth::ControlRecoveryAuthEpochV2::new()),
+            owned_human: None,
+            aifm: Some(service),
+            guard_v1: Arc::new(guard_v1::GuardV1Runtime::default()),
+            persistent_sessions: None,
+            explicit_deployment_mode: None,
+            ai_assistant: None,
+            configured_worker_images: Arc::new(Vec::new()),
+            l7_rate_limiter: Arc::new(L7RateLimiter::new(DEFAULT_GATEWAY_L7_RPS)),
+        }
+    }
+
     /// Non-production test harness constructor (legacy shared runner/viewer tokens).
     /// Production V1 gateways exclusively use [`Self::for_owned_human_sources`].
     /// Invalid identity configuration denies every authenticated route.
@@ -1483,8 +1508,8 @@ async fn gateway_security_headers(
         }
     }
 
-    // PISTE-GUARD-04: `/ui-proxy/workspaces/{id}/_auth/exchange` is strictly POST-only and
-    // is NEVER exempted from Origin / Sec-Fetch-Site checks.
+    // PISTE-GUARD-04: the ticket exchange (`POST …/_auth/exchange`) is NEVER exempted from Origin /
+    // Sec-Fetch-Site checks. Consoles on other sites may only open its static launch page (`GET`).
     // UX-23: Top-level browser GET navigation to `/ui-proxy/workspaces/{id}/_auth/launch`
     // (no query string, no Origin header, Host == ws_origin already validated above) is
     // admitted so AI-Guard/Hector can navigate cross-origin with the single-use ticket in
@@ -1492,6 +1517,11 @@ async fn gateway_security_headers(
     let callback = configured.is_some()
         && request.method() == "GET"
         && request.uri().path() == "/auth/oidc/callback";
+    let exchange_launch_page = is_ui_proxy
+        && request.method() == "GET"
+        && control_transport::matched_template(&request)
+            == Some(ui_proxy::UI_PROXY_EXCHANGE_TEMPLATE)
+        && request.headers().get(header::ORIGIN).is_none();
     let launch_navigation = is_ui_proxy
         && request.method() == "GET"
         && ui_proxy::is_launch_page_path(request.uri().path())
@@ -1527,7 +1557,7 @@ async fn gateway_security_headers(
         request,
         next,
         trusted_origin,
-        callback || launch_navigation,
+        callback || launch_navigation || exchange_launch_page,
         guard_route,
     )
     .await;

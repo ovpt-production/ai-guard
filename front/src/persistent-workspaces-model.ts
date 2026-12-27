@@ -88,6 +88,7 @@ export interface PersistentWorkspaceUiTicketResponseV1 {
   workspace_id: string;
   ticket: string;
   expires_at: number;
+  exchange_path?: string;
   ui_base_path: string;
   ui_origin?: string;
 }
@@ -301,6 +302,19 @@ export function parseDataWorkspaceKillSwitchResponse(
   };
 }
 
+export function isSafeWorkspaceAuthPath(
+  value: unknown,
+  suffix: "/_auth/exchange" | "/_auth/launch",
+): value is string {
+  return (
+    typeof value === "string" &&
+    value.startsWith("/ui-proxy/workspaces/") &&
+    value.endsWith(suffix) &&
+    !/[?#\\]/.test(value) &&
+    !value.includes("..")
+  );
+}
+
 export function parsePersistentWorkspaceUiTicketResponse(
   value: unknown,
 ): PersistentWorkspaceUiTicketResponseV1 {
@@ -312,17 +326,23 @@ export function parsePersistentWorkspaceUiTicketResponse(
     typeof value.ticket !== "string" ||
     value.ticket.length === 0 ||
     typeof value.expires_at !== "number" ||
+    (value.exchange_path !== undefined &&
+      value.exchange_path !== null &&
+      !isSafeWorkspaceAuthPath(value.exchange_path, "/_auth/exchange")) ||
     typeof value.ui_base_path !== "string" ||
     !value.ui_base_path.startsWith("/ui-proxy/workspaces/")
   ) {
     throw new HumanContractError();
   }
   const ui_origin = parseOptionalUiOrigin(value.ui_origin);
+  const exchange_path =
+    typeof value.exchange_path === "string" ? value.exchange_path : undefined;
   return {
     schema_version: value.schema_version,
     workspace_id: value.workspace_id,
     ticket: value.ticket,
     expires_at: value.expires_at,
+    ...(exchange_path ? { exchange_path } : {}),
     ui_base_path: value.ui_base_path,
     ...(ui_origin ? { ui_origin } : {}),
   };

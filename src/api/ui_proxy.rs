@@ -1,7 +1,7 @@
 //! Zero-Trust Web UI Reverse Proxy for Persistent Unleash Workspaces (Mandat 41).
 //!
 //! Surface mounted ONLY when Mode 2 AIFM is active (`state.aifm.is_some()`):
-//! - `POST /ui-proxy/workspaces/{workspace_id}/_auth/exchange`
+//! - `GET|POST /ui-proxy/workspaces/{workspace_id}/_auth/exchange` (launch page, ticket exchange)
 //! - `ANY      /ui-proxy/workspaces/{workspace_id}` with or without a trailing slash
 //! - `ANY      /ui-proxy/workspaces/{workspace_id}/{*rest}`
 //!
@@ -18,6 +18,7 @@
 //! - Strips all browser `Cookie`, `Authorization`, and client-supplied `x-aiguard-*` headers
 //!   before injecting HMAC-SHA256 signed `x-aiguard-*` identity headers for `unleash-web`.
 
+mod launch;
 mod lifetime;
 
 use super::GatewayState;
@@ -217,9 +218,12 @@ struct ExchangeTicketBody {
 
 pub(super) fn routes() -> Router<GatewayState> {
     Router::new()
-        // PISTE-GUARD-04: ticket exchange is strictly POST-only (no GET query-string ticket,
-        // no cross-site GET login-CSRF exemption).
-        .route(UI_PROXY_EXCHANGE_TEMPLATE, post(exchange_ticket_post))
+        // PISTE-GUARD-04: ticket exchange is strictly POST-only. `GET` serves the static page that
+        // sends this POST after a click; it never reads a ticket.
+        .route(
+            UI_PROXY_EXCHANGE_TEMPLATE,
+            post(exchange_ticket_post).get(launch::page),
+        )
         // UX-23: same-origin interstitial launch handoff on ws_origin (zero inline JS/CSS).
         .route(UI_PROXY_LAUNCH_TEMPLATE, get(launch_page_get))
         .route(UI_PROXY_LAUNCH_JS_TEMPLATE, get(launch_js_get))
@@ -1637,3 +1641,7 @@ mod opus_111_tests {
         assert_eq!(directive(csp, "frame-ancestors"), "'none'");
     }
 }
+
+#[cfg(test)]
+#[path = "cldb_063_tests.rs"]
+mod cldb_063_tests;
