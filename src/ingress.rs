@@ -1929,3 +1929,7 @@ mod opus_028_client_key_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "ingress/cldut_030_ingress_tests.rs"]
+mod cldut_030_ingress_tests;

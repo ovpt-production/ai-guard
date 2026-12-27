@@ -166,3 +166,7 @@ fn contains_credential(value: &serde_json::Value, credential: &str) -> bool {
         _ => false,
     }
 }
+
+#[cfg(test)]
+#[path = "cldut_030_validation_tests.rs"]
+mod cldut_030_validation_tests;
