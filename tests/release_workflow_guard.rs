@@ -1834,7 +1834,7 @@ fn aud_guard_011_slsa_and_spdx_jq_filters_reject_wrong_revision_and_missing_fiel
 }
 
 const CANONICAL_RENDER_SCRIPT_SHA256: &str =
-    "6f49355502f1aee1b78258b54df946017b3abf365033e658e98c335ba7bbdda2";
+    "ad354dd38c4a73d32257c61cde9a122dbd7de97d424199414db2cfbf82a013ee";
 
 #[test]
 fn ovpt_release_v1_canonical_script_sha256_and_manifest_contract() {
@@ -1964,7 +1964,7 @@ fn ovpt_release_v1_workflow_enforces_github_hosted_sha_pinning_scout_sbom_slsa_a
     for required in [
         "push:\n    tags:\n      - 'v[0-9]+.[0-9]+.[0-9]+*'",
         "dry_run:",
-        "RENDER_SCRIPT_SHA256: 6f49355502f1aee1b78258b54df946017b3abf365033e658e98c335ba7bbdda2",
+        "RENDER_SCRIPT_SHA256: ad354dd38c4a73d32257c61cde9a122dbd7de97d424199414db2cfbf82a013ee",
         "COSIGN_VERSION: v3.1.7",
         "COSIGN_SHA256: 51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe",
         "is_valid_calver_date",
