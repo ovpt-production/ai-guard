@@ -592,24 +592,17 @@ async fn verify_execution_prerequisites(
 }
 
 fn build_deadline_arm(
-    reservation_id: &str,
+    _reservation_id: &str,
     timeout_seconds: u64,
 ) -> KubernetesSessionDeadlineArmV2 {
     let arm_id = Uuid::new_v4().to_string();
     let deadline_at = (Utc::now() + chrono::Duration::seconds(timeout_seconds as i64))
         .to_rfc3339_opts(SecondsFormat::Millis, true);
-    let mut digest = Sha256::new();
-    digest.update(b"ai-guard:kubernetes-session-deadline-arm:v2\0");
-    digest.update(reservation_id.as_bytes());
-    digest.update(b"\0");
-    digest.update(arm_id.as_bytes());
-    digest.update(b"\0");
-    digest.update(deadline_at.as_bytes());
     KubernetesSessionDeadlineArmV2 {
         version: 1,
         arm_id,
         deadline_at,
-        enforcer_receipt_sha256: hex::encode(digest.finalize()),
+        enforcer_receipt_sha256: String::new(),
     }
 }
 
@@ -1427,3 +1420,7 @@ pub(super) async fn execute(args: SessionArgs) -> Result<(), SessionCliErrorV2> 
         &redactor,
     )
 }
+
+#[cfg(test)]
+#[path = "cldb_156_cli_tests.rs"]
+mod cldb_156_cli_tests;

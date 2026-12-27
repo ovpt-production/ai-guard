@@ -63,14 +63,19 @@ pub struct KubernetesSessionDeadlineArmV2 {
     pub arm_id: String,
     /// RFC 3339 UTC with milliseconds; an absolute bound for the enforcer.
     pub deadline_at: String,
-    /// Digest of the enforcer's durable acknowledgement of this arm.
+    /// Digest of the enforcer's durable acknowledgement of this arm; empty and
+    /// omitted from JSON when no independent deadline enforcer armed this step.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub enforcer_receipt_sha256: String,
 }
 impl KubernetesSessionDeadlineArmV2 {
     pub fn validate(&self) -> anyhow::Result<()> {
         require(self.version == 1 && exact_utc_millis(&self.deadline_at))?;
         uuid(&self.arm_id)?;
-        hash(&self.enforcer_receipt_sha256)
+        if !self.enforcer_receipt_sha256.is_empty() {
+            hash(&self.enforcer_receipt_sha256)?;
+        }
+        Ok(())
     }
 }
 

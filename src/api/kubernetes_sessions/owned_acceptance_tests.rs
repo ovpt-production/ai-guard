@@ -131,7 +131,7 @@ async fn owned_port_holds_quota_after_declared_exit_and_settles_one_attempt_exac
         deadline: Some(KubernetesSessionDeadlineArmV2 {
             version: 1,
             arm_id: Uuid::new_v4().to_string(),
-            deadline_at: "2026-11-21T19:10:00.000Z".into(),
+            deadline_at: "2099-11-21T19:10:00.000Z".into(),
             enforcer_receipt_sha256: "c".repeat(64),
         }),
         ..chain

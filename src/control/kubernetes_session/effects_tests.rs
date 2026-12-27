@@ -269,3 +269,6 @@ fn results_terminals_and_settlements_are_closed_values() {
         .is_err()
     );
 }
+
+#[path = "cldb_156_tests.rs"]
+mod cldb_156_tests;

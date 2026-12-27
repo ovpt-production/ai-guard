@@ -875,6 +875,11 @@ impl Store {
                 }
                 admit_order(state, steps, request)?;
                 rederive(intent, request, policy)?;
+                if let Some(deadline) = &request.deadline {
+                    let deadline_at = chrono::DateTime::parse_from_rfc3339(&deadline.deadline_at)
+                        .map_err(|_| Failure::InvalidRequest)?;
+                    require(deadline_at > at)?;
+                }
                 let not_after = at
                     .checked_add_signed(chrono::Duration::seconds(i64::from(window_seconds)))
                     .ok_or(Failure::Unavailable)?;

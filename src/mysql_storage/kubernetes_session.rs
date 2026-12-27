@@ -582,6 +582,13 @@ impl MysqlKubernetesSessionLedger {
         {
             return Err(Failure::PermissionDenied.into());
         }
+        if let Some(deadline) = &request.deadline {
+            let dt = DateTime::parse_from_rfc3339(&deadline.deadline_at)
+                .map_err(|_| Failure::InvalidRequest)?;
+            if dt <= now {
+                return Err(Failure::InvalidRequest.into());
+            }
+        }
         let issued_at = now.to_rfc3339_opts(SecondsFormat::Millis, true);
         let not_after = (now + chrono::Duration::seconds(i64::from(policy.claim_window_seconds)))
             .to_rfc3339_opts(SecondsFormat::Millis, true);
@@ -1036,3 +1043,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "cldb_156_tests.rs"]
+mod cldb_156_tests;
