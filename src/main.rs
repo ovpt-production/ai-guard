@@ -270,13 +270,15 @@ struct GatewayArgs {
     /// Container engine for managed persistent sessions (`docker` or `podman`).
     #[arg(long, default_value = "docker", requires = "persistent_sessions_dir")]
     persistent_sessions_engine: String,
-    /// Operator allowlist of read-only GuardPort credential volumes mountable by persistent sessions.
+    /// Operator allowlist of read-only GuardPort credential volumes mountable by persistent sessions
+    /// (`TENANT=NAME`; a bare `NAME` is accepted only when the gateway serves a single tenant).
     #[arg(long, requires = "persistent_sessions_dir")]
     persistent_sessions_allow_guard_creds_volume: Vec<String>,
     /// Operator allowlist of read-only public CA volumes mountable by persistent sessions.
     #[arg(long, requires = "persistent_sessions_dir")]
     persistent_sessions_allow_public_ca_volume: Vec<String>,
-    /// Operator allowlist of isolated `--internal` container networks usable by persistent sessions.
+    /// Operator allowlist of isolated `--internal` container networks usable by persistent sessions
+    /// (`TENANT=NAME`; a bare `NAME` is accepted only when the gateway serves a single tenant).
     #[arg(long, requires = "persistent_sessions_dir")]
     persistent_sessions_allow_internal_network: Vec<String>,
     /// Operator allowlist of Egress Control Plane proxy URLs usable by persistent sessions.
@@ -860,6 +862,37 @@ async fn serve_owned_human_gateway(
     jev: Option<JevBackend>,
     redactor: Redactor,
 ) -> Result<()> {
+    let persistent_sessions_policy = if args.persistent_sessions_dir.is_some() {
+        let mut ps_policy = agentsandbox::persistent_session::PersistentSessionPolicyV1 {
+            allowed_guard_creds_volumes: args
+                .persistent_sessions_allow_guard_creds_volume
+                .iter()
+                .cloned()
+                .collect(),
+            allowed_public_ca_volumes: args
+                .persistent_sessions_allow_public_ca_volume
+                .iter()
+                .cloned()
+                .collect(),
+            allowed_internal_networks: args
+                .persistent_sessions_allow_internal_network
+                .iter()
+                .cloned()
+                .collect(),
+            allowed_egress_proxy_urls: args
+                .persistent_sessions_allow_egress_proxy_url
+                .iter()
+                .cloned()
+                .collect(),
+        };
+        let tenant_ids: Vec<&str> = tenants.iter().map(|t| t.tenant_id.as_str()).collect();
+        ps_policy
+            .bind_to_tenants(&tenant_ids)
+            .map_err(|err| anyhow::anyhow!("invalid persistent session policy: {err}"))?;
+        Some(ps_policy)
+    } else {
+        None
+    };
     let guard_v1_config = match args.guard_v1_config.as_deref() {
         Some(path) => {
             let mut cfg = agentsandbox::guard_v1::policy::GuardV1Config::load_from_file(path)?;
@@ -995,6 +1028,7 @@ async fn serve_owned_human_gateway(
         ai_assistant,
         public_tls,
         interconnect_tls,
+        persistent_sessions_policy,
     )
     .await
 }
@@ -1012,6 +1046,7 @@ async fn serve_prepared_owned_human_gateway(
     ai_assistant: Option<api::ai_assistant::AiAssistantClient>,
     public_tls: Option<agentsandbox::tls::ServerIdentity>,
     interconnect_tls: Option<(SocketAddr, agentsandbox::tls::ServerIdentity)>,
+    persistent_sessions_policy: Option<agentsandbox::persistent_session::PersistentSessionPolicyV1>,
 ) -> Result<()> {
     let policies = GatewaySessionPolicies::from_tenants(&tenants);
     let mysql_tenants = tenants
@@ -1042,7 +1077,9 @@ async fn serve_prepared_owned_human_gateway(
     if let Some(cfg) = guard_v1_config {
         state = state.with_guard_v1(cfg)?;
     }
-    let persistent_sessions_watcher = if let Some(ps_dir) = &args.persistent_sessions_dir {
+    let persistent_sessions_watcher = if let (Some(ps_dir), Some(ps_policy)) =
+        (&args.persistent_sessions_dir, persistent_sessions_policy)
+    {
         let engine = match args.persistent_sessions_engine.as_str() {
             "docker" => agentsandbox::persistent_session::ContainerEngineKind::Docker,
             "podman" => agentsandbox::persistent_session::ContainerEngineKind::Podman,
@@ -1050,31 +1087,6 @@ async fn serve_prepared_owned_human_gateway(
                 "unsupported --persistent-sessions-engine `{other}` (expected `docker` or `podman`)"
             ),
         };
-        let ps_policy = agentsandbox::persistent_session::PersistentSessionPolicyV1 {
-            allowed_guard_creds_volumes: args
-                .persistent_sessions_allow_guard_creds_volume
-                .iter()
-                .cloned()
-                .collect(),
-            allowed_public_ca_volumes: args
-                .persistent_sessions_allow_public_ca_volume
-                .iter()
-                .cloned()
-                .collect(),
-            allowed_internal_networks: args
-                .persistent_sessions_allow_internal_network
-                .iter()
-                .cloned()
-                .collect(),
-            allowed_egress_proxy_urls: args
-                .persistent_sessions_allow_egress_proxy_url
-                .iter()
-                .cloned()
-                .collect(),
-        };
-        ps_policy
-            .validate()
-            .map_err(|err| anyhow::anyhow!("invalid persistent session policy: {err}"))?;
         let revocation_source =
             Arc::new(api::GatewayPersistentRevocationSource::new(state.clone()));
         let runtime = Arc::new(agentsandbox::persistent_session::CliContainerRuntime::new(

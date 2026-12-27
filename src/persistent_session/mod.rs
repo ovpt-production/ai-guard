@@ -373,21 +373,75 @@ pub struct PersistentSessionPolicyV1 {
     pub allowed_egress_proxy_urls: BTreeSet<String>,
 }
 
+fn allows_for_tenant(entries: &BTreeSet<String>, tenant_id: &str, name: &str) -> bool {
+    !name.contains('=')
+        && (entries.contains(name) || entries.contains(&format!("{tenant_id}={name}")))
+}
+
+fn split_scoped<'a>(
+    field: &str,
+    raw: &'a str,
+) -> Result<(Option<&'a str>, &'a str), PersistentSessionError> {
+    match raw.split_once('=') {
+        Some((tenant, name)) => {
+            validate_identifier(field, tenant, 128)?;
+            Ok((Some(tenant), name))
+        }
+        None => Ok((None, raw)),
+    }
+}
+
 impl PersistentSessionPolicyV1 {
     pub fn validate(&self) -> Result<(), PersistentSessionError> {
-        for vol in &self.allowed_guard_creds_volumes {
+        for entry in &self.allowed_guard_creds_volumes {
+            let (_, vol) = split_scoped("allowed_guard_creds_volumes", entry)?;
             validate_mountable_volume_name("allowed_guard_creds_volumes", vol)?;
         }
         for vol in &self.allowed_public_ca_volumes {
             validate_mountable_volume_name("allowed_public_ca_volumes", vol)?;
         }
-        for net in &self.allowed_internal_networks {
+        for entry in &self.allowed_internal_networks {
+            let (_, net) = split_scoped("allowed_internal_networks", entry)?;
             validate_controlled_network_name(net)?;
         }
         for proxy in &self.allowed_egress_proxy_urls {
             validate_egress_proxy_url(proxy)?;
         }
         Ok(())
+    }
+
+    /// Bind credential volumes and internal networks to known gateway tenants (`TENANT=NAME`).
+    /// Bare names remain accepted only when the gateway serves a single tenant.
+    pub fn bind_to_tenants(&mut self, tenants: &[&str]) -> Result<(), PersistentSessionError> {
+        let known: BTreeSet<&str> = tenants.iter().copied().collect();
+        let bind =
+            |field: &str,
+             entries: &BTreeSet<String>|
+             -> Result<BTreeSet<String>, PersistentSessionError> {
+                entries
+                .iter()
+                .map(|entry| {
+                    let (tenant, name) = match entry.split_once('=') {
+                        Some((t, n)) if known.contains(t) => (t, n),
+                        Some((t, _)) => return Err(PersistentSessionError::InvalidConfig(format!(
+                            "{field} `{entry}` targets unknown tenant `{t}` (use `TENANT=NAME`)"
+                        ))),
+                        None if known.len() == 1 => (*known.iter().next().unwrap(), entry.as_str()),
+                        None => return Err(PersistentSessionError::InvalidConfig(format!(
+                            "{field} `{entry}` requires `TENANT=NAME` on a multi-tenant gateway"
+                        ))),
+                    };
+                    Ok(format!("{tenant}={name}"))
+                })
+                .collect()
+            };
+        self.allowed_guard_creds_volumes = bind(
+            "allowed_guard_creds_volumes",
+            &self.allowed_guard_creds_volumes,
+        )?;
+        self.allowed_internal_networks =
+            bind("allowed_internal_networks", &self.allowed_internal_networks)?;
+        self.validate()
     }
 }
 
@@ -2083,7 +2137,11 @@ impl PersistentSessionManager {
         req: &PersistentSessionCreateRequestV1,
     ) -> Result<(), PersistentSessionError> {
         if let Some(creds_vol) = &req.guard_creds_volume
-            && !self.policy.allowed_guard_creds_volumes.contains(creds_vol)
+            && !allows_for_tenant(
+                &self.policy.allowed_guard_creds_volumes,
+                &req.tenant_id,
+                creds_vol,
+            )
         {
             return Err(PersistentSessionError::InvalidConfig(format!(
                 "guard_creds_volume `{creds_vol}` is not in operator allowlist"
@@ -2095,7 +2153,11 @@ impl PersistentSessionManager {
             egress_proxy_url,
         } = &req.egress
         {
-            if !self.policy.allowed_internal_networks.contains(network_name) {
+            if !allows_for_tenant(
+                &self.policy.allowed_internal_networks,
+                &req.tenant_id,
+                network_name,
+            ) {
                 return Err(PersistentSessionError::InvalidConfig(format!(
                     "controlled internal network `{network_name}` is not in operator allowlist"
                 )));
@@ -3372,3 +3434,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "cldb_130_tests.rs"]
+mod cldb_130_tests;
