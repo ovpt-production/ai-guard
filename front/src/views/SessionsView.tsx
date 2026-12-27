@@ -212,10 +212,7 @@ function humanConversationProtocol(
 }
 
 function humanTargetProblem(problem: "target" | "revision", locale: "fr" | "en"): string {
-  if (locale === "fr") return TARGET_PROBLEM_TEXT[problem];
-  return problem === "target"
-    ? "Target must be the opaque UUID published by the control plane for this project."
-    : "Expected revision must be a positive integer published by the control plane.";
+  return TARGET_PROBLEM_TEXT[locale][problem];
 }
 
 function humanCloseReason(
@@ -1732,10 +1729,10 @@ export function SessionsView({
 
   const handlePrepare = async () => {
     if (!targetId || !revStr || launchBusy || launchJourney.sending) return;
-    // AUI-1592: Validate target & revision before BigInt conversion so invalid input never throws a raw SyntaxError.
+    // AUI-1592 / CLDB-020: Validate target & revision before BigInt conversion so invalid input never throws a raw SyntaxError.
     const problems = targetReferenceProblems(targetId, revStr);
     if (problems.length > 0) {
-      const msg = humanTargetProblem(problems[0]!, locale);
+      const msg = problems.map((problem) => humanTargetProblem(problem, locale)).join(" ");
       setLaunchError(msg);
       toast.error(msg);
       return;
