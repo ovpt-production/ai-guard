@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   Ban,
@@ -58,6 +58,50 @@ function isSsrfOrFatalBlock(attempt: EgressAttemptItemV1): boolean {
  * - `mode="journal"`: searchable/filterable correlated table separating decision, permit, and observed connection + pagination.
  * - `mode="denied"`: focused denied attempts & direct drops with human-readable reasons.
  */
+function readAttemptsUrlParams(): {
+  q: string;
+  outcome: "all" | EgressAttemptOutcome;
+  conn: "all" | EgressConnectionStatus;
+} {
+  if (typeof window === "undefined" || window.location.protocol === "about:") {
+    return { q: "", outcome: "all", conn: "all" };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const q = params.get("aq") ?? "";
+  const rawOut = params.get("outcome");
+  const outcome: "all" | EgressAttemptOutcome =
+    rawOut === "allow" || rawOut === "deny" || rawOut === "review" || rawOut === "direct_drop"
+      ? rawOut
+      : "all";
+  const rawConn = params.get("conn");
+  const conn: "all" | EgressConnectionStatus =
+    rawConn === "connected" || rawConn === "closed" || rawConn === "failed" || rawConn === "not_observed"
+      ? rawConn
+      : "all";
+  return { q, outcome, conn };
+}
+
+function writeAttemptsUrlParams(
+  q: string,
+  outcome: "all" | EgressAttemptOutcome,
+  conn: "all" | EgressConnectionStatus,
+): void {
+  if (typeof window === "undefined" || window.location.protocol === "about:") return;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (q.trim()) params.set("aq", q.trim());
+    else params.delete("aq");
+    if (outcome !== "all") params.set("outcome", outcome);
+    else params.delete("outcome");
+    if (conn !== "all") params.set("conn", conn);
+    else params.delete("conn");
+    const qs = params.toString();
+    window.history.replaceState(window.history.state, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
+  } catch {
+    // Ignore in opaque-origin test harnesses
+  }
+}
+
 export function EgressAttemptsPanel({
   mode,
   attempts,
@@ -82,9 +126,14 @@ export function EgressAttemptsPanel({
   onInspectAttempt: (attempt: EgressAttemptItemV1) => void;
 }) {
   const { t, locale } = useI18n();
-  const [search, setSearch] = useState("");
-  const [outcomeFilter, setOutcomeFilter] = useState<"all" | EgressAttemptOutcome>("all");
-  const [connFilter, setConnFilter] = useState<"all" | EgressConnectionStatus>("all");
+  const initialUrl = useMemo(readAttemptsUrlParams, []);
+  const [search, setSearch] = useState(initialUrl.q);
+  const [outcomeFilter, setOutcomeFilter] = useState<"all" | EgressAttemptOutcome>(initialUrl.outcome);
+  const [connFilter, setConnFilter] = useState<"all" | EgressConnectionStatus>(initialUrl.conn);
+
+  useEffect(() => {
+    writeAttemptsUrlParams(search, outcomeFilter, connFilter);
+  }, [search, outcomeFilter, connFilter]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -108,11 +157,28 @@ export function EgressAttemptsPanel({
   if (mode === "pending") {
     return (
       <div className="space-y-4" data-testid="egress-pending-panel">
-        {!canApprove ? (
-          <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-4 py-2.5 text-xs text-[var(--ink-secondary)]">
-            {t("readOnlyApproval")}
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="relative w-full sm:w-80">
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[var(--ovpt-text-secondary)]"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              data-testid="egress-pending-search"
+              placeholder={t("filterPlaceholder")}
+              aria-label={t("filterPlaceholder")}
+              className="h-9 w-full rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] pl-9 pr-3 text-sm text-[var(--ovpt-text-primary)] placeholder:text-[var(--ovpt-text-muted)]"
+            />
           </div>
-        ) : null}
+          {!canApprove ? (
+            <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-4 py-2 text-xs text-[var(--ovpt-text-secondary)]">
+              {t("readOnlyApproval")}
+            </div>
+          ) : null}
+        </div>
 
         {filtered.length === 0 ? (
           <EmptyState
@@ -130,15 +196,15 @@ export function EgressAttemptsPanel({
                       <Badge tone="amber" dot>
                         {humanEgressOutcome(item.outcome, locale)}
                       </Badge>
-                      <span className="text-sm font-semibold text-[var(--ink)] break-all">
+                      <span className="text-sm font-semibold text-[var(--ovpt-text-primary)] break-all">
                         {item.destination}
                       </span>
                       <Badge tone="neutral">{item.protocol.toUpperCase()}</Badge>
                     </div>
-                    <p className="text-xs text-[var(--ink-secondary)]">
+                    <p className="text-xs text-[var(--ovpt-text-secondary)]">
                       {humanEgressReason(item.reason, locale)}
                     </p>
-                    <p className="text-xs text-[var(--ink-muted)]">
+                    <p className="text-xs text-[var(--ovpt-text-secondary)]">
                       {humanGuardScopeLabel(item.session_label, locale)} · <RelativeTime iso={item.observed_at} />
                     </p>
                   </div>
@@ -165,7 +231,7 @@ export function EgressAttemptsPanel({
                           <span>{t("egressKeepDeniedBtn")}</span>
                         </Button>
                         <Button
-                          variant="accent"
+                          variant="primary"
                           size="sm"
                           data-testid="egress-pending-approve-btn"
                           onClick={() => onApproveAttempt(item)}
@@ -181,6 +247,20 @@ export function EgressAttemptsPanel({
             ))}
           </div>
         )}
+
+        {hasMore ? (
+          <div className="flex justify-center">
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={loadingMore}
+              data-testid="egress-pending-load-more-btn"
+              onClick={onLoadMore}
+            >
+              {t("egressLoadMore")}
+            </Button>
+          </div>
+        ) : null}
       </div>
     );
   }
@@ -201,7 +281,7 @@ export function EgressAttemptsPanel({
             data-testid={`egress-${mode}-search`}
             placeholder={t("filterPlaceholder")}
             aria-label={t("filterPlaceholder")}
-            className="h-9 w-full rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] pl-9 pr-3 text-sm text-[var(--ink)] placeholder:text-[var(--ink-muted)]"
+            className="h-9 w-full rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] pl-9 pr-3 text-sm text-[var(--ovpt-text-primary)] placeholder:text-[var(--ovpt-text-muted)]"
           />
         </div>
 
@@ -216,10 +296,10 @@ export function EgressAttemptsPanel({
                   aria-pressed={outcomeFilter === out}
                   onClick={() => setOutcomeFilter(out)}
                   className={cn(
-                    "rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
+                    "min-h-[26px] rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
                     outcomeFilter === out
                       ? "border-transparent bg-[var(--primary)] text-[var(--primary-ink)]"
-                      : "border-[var(--border)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:text-[var(--ink)]",
+                      : "border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]",
                   )}
                 >
                   {out === "all" ? t("allCategories") : humanEgressOutcome(out, locale)}
@@ -231,7 +311,7 @@ export function EgressAttemptsPanel({
               onChange={(e) => setConnFilter(e.target.value as "all" | EgressConnectionStatus)}
               data-testid="egress-journal-conn-filter"
               aria-label={locale === "fr" ? "Statut de connexion" : "Connection status"}
-              className="h-8 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 text-xs text-[var(--ink)]"
+              className="h-8 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2 py-1 text-xs leading-tight text-[var(--ovpt-text-primary)]"
             >
               <option value="all">{locale === "fr" ? "Toutes connexions" : "All connections"}</option>
               <option value="connected">{humanEgressConnectionStatus("connected", locale)}</option>

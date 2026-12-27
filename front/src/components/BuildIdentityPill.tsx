@@ -26,6 +26,7 @@ function dotTone(frontend: FrontendIdentity, reading: IdentityReading): "match" 
   return frontend.build.id && reading.identity.build.id ? "match" : "unknown";
 }
 
+/** UX-20: Admin-only build identity trigger with accessible label and >= 24px target size. */
 export function BuildIdentityPill() {
   const { t, locale } = useI18n();
   const storeRef = useRef<BuildIdentityStore | null>(null);
@@ -67,15 +68,18 @@ export function BuildIdentityPill() {
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1 text-xs text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink)] transition-colors cursor-pointer"
+        aria-label={`${t("buildIdentityTitle")} — OVPT · AI-Guard ${FRONTEND_IDENTITY.version} (${shortStatus})`}
+        className="inline-flex min-h-8 items-center gap-2 rounded-full border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-3 py-1 text-xs text-[var(--ovpt-text-secondary)] hover:border-[var(--ovpt-border-strong)] hover:text-[var(--ovpt-text-primary)] transition-colors cursor-pointer"
       >
-        <span className="font-semibold text-[var(--ink)] tabular-nums">ai-guard {FRONTEND_IDENTITY.version}</span>
+        <span className="font-semibold text-[var(--ovpt-text-primary)] tabular-nums">
+          OVPT · AI-Guard {FRONTEND_IDENTITY.version}
+        </span>
         <span className="inline-flex items-center gap-1" aria-hidden="true">
           {dots.map((tone, i) => (
             <span
               key={i}
               className={cn(
-                "h-1.5 w-1.5 rounded-full",
+                "h-2 w-2 rounded-full",
                 tone === "match"
                   ? "bg-[var(--emerald-solid)]"
                   : tone === "mismatch"
@@ -85,7 +89,7 @@ export function BuildIdentityPill() {
             />
           ))}
         </span>
-        <span className="hidden sm:inline text-[var(--ink-muted)]">{shortStatus}</span>
+        <span className="hidden sm:inline text-[var(--ovpt-text-secondary)]">{shortStatus}</span>
       </button>
 
       <NativeDialog
@@ -104,16 +108,16 @@ export function BuildIdentityPill() {
           {rows.map((row) => (
             <div
               key={row.label}
-              className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 flex items-start justify-between gap-3"
+              className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] px-4 py-3 flex items-start justify-between gap-3"
             >
               <div>
-                <p className="text-sm font-semibold text-[var(--ink)]">{row.label}</p>
-                <p className="mt-0.5 text-xs text-[var(--ink-muted)]">{row.message}</p>
+                <p className="text-sm font-semibold text-[var(--ovpt-text-primary)]">{row.label}</p>
+                <p className="mt-0.5 text-xs text-[var(--ovpt-text-secondary)]">{row.message}</p>
               </div>
               <div className="text-right tabular-nums">
-                <p className="text-xs font-semibold text-[var(--ink)]">{row.version ?? "—"}</p>
+                <p className="text-xs font-semibold text-[var(--ovpt-text-primary)]">{row.version ?? "—"}</p>
                 {row.build?.id ? (
-                  <p className="mt-0.5 text-[11px] font-mono text-[var(--ink-muted)]">{row.build.id}</p>
+                  <p className="mt-0.5 text-[11px] font-mono text-[var(--ovpt-text-secondary)]">{row.build.id}</p>
                 ) : null}
               </div>
             </div>

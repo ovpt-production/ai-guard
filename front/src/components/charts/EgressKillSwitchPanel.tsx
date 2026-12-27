@@ -23,57 +23,81 @@ export const EgressKillSwitchPanel = memo(function EgressKillSwitchPanel({
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)]/50 p-3">
-          <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--ink-muted)]">
-            <GlobeLock className="h-3.5 w-3.5 text-[var(--rose-solid)]" aria-hidden="true" />
-            <span>{t("egressBlocked")}</span>
+        <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3">
+          <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
+            <GlobeLock className="h-3.5 w-3.5 text-[var(--rose-solid)] shrink-0" aria-hidden="true" />
+            <span className="truncate" title={t("egressBlocked")}>{t("egressBlocked")}</span>
           </div>
-          <p className="mt-1.5 text-xl font-semibold text-[var(--ink)] tabular-nums">
+          <p className="mt-1.5 text-xl font-semibold text-[var(--ovpt-text-primary)] tabular-nums">
             {telemetry.egress.blocked_count.toLocaleString(numTag)}
           </p>
         </div>
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)]/50 p-3">
-          <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--ink-muted)]">
-            <ShieldAlert className="h-3.5 w-3.5 text-[var(--emerald-solid)]" aria-hidden="true" />
-            <span>{t("egressAllowed")}</span>
+        <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3">
+          <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
+            <ShieldAlert className="h-3.5 w-3.5 text-[var(--emerald-solid)] shrink-0" aria-hidden="true" />
+            <span className="truncate" title={t("egressAllowed")}>{t("egressAllowed")}</span>
           </div>
-          <p className="mt-1.5 text-xl font-semibold text-[var(--ink)] tabular-nums">
+          <p className="mt-1.5 text-xl font-semibold text-[var(--ovpt-text-primary)] tabular-nums">
             {telemetry.egress.allowed_count.toLocaleString(numTag)}
           </p>
         </div>
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)]/50 p-3">
-          <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--ink-muted)]">
-            <ShieldOff className="h-3.5 w-3.5 text-[var(--amber-solid)]" aria-hidden="true" />
-            <span>{t("activeKillSwitches")}</span>
+        <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3">
+          <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
+            <ShieldOff className="h-3.5 w-3.5 text-[var(--amber-solid)] shrink-0" aria-hidden="true" />
+            <span className="truncate" title={t("activeKillSwitches")}>{t("activeKillSwitches")}</span>
           </div>
-          <p className="mt-1.5 text-xl font-semibold text-[var(--ink)] tabular-nums">
+          <p className="mt-1.5 text-xl font-semibold text-[var(--ovpt-text-primary)] tabular-nums">
             {telemetry.kill_switches.active_count.toLocaleString(numTag)}
           </p>
         </div>
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)]/50 p-3">
-          <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--ink-muted)]">
-            <KeyRound className="h-3.5 w-3.5 text-[var(--indigo-solid)]" aria-hidden="true" />
-            <span>{t("activeEgressGrants")}</span>
+        <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3">
+          <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
+            <KeyRound className="h-3.5 w-3.5 text-[var(--indigo-solid)] shrink-0" aria-hidden="true" />
+            <span className="truncate" title={t("activeEgressGrants")}>{t("activeEgressGrants")}</span>
           </div>
-          <p className="mt-1.5 text-xl font-semibold text-[var(--ink)] tabular-nums">
+          <p className="mt-1.5 text-xl font-semibold text-[var(--ovpt-text-primary)] tabular-nums">
             {telemetry.egress.active_grants.toLocaleString(numTag)}
           </p>
         </div>
       </div>
 
-      <div className="h-32 w-full" role="img" aria-label={t("egressKillSwitchTitle")}>
+      <div className="h-36 w-full text-[var(--ovpt-text-primary)]" role="img" aria-label={t("egressKillSwitchTitle")}>
         <ResponsiveContainer width="100%" height="100%">
-          <BarChart data={chartData} layout="vertical" margin={{ top: 0, right: 16, left: 10, bottom: 0 }}>
+          <BarChart data={chartData} layout="vertical" margin={{ top: 0, right: 16, left: 4, bottom: 0 }}>
             <XAxis type="number" allowDecimals={false} hide />
-            <YAxis type="category" dataKey="name" width={130} tickLine={false} axisLine={false} />
+            <YAxis
+              type="category"
+              dataKey="name"
+              width={185}
+              tickLine={false}
+              axisLine={false}
+              tick={({ x, y, payload }) => {
+                const label = String(payload?.value ?? "");
+                return (
+                  <g transform={`translate(${x},${y})`}>
+                    <text
+                      x={-6}
+                      y={0}
+                      dy={4}
+                      textAnchor="end"
+                      fill="var(--ovpt-text-secondary)"
+                      fontSize={11}
+                    >
+                      <title>{label}</title>
+                      {label}
+                    </text>
+                  </g>
+                );
+              }}
+            />
             <Tooltip
               content={({ active, payload }) => {
                 if (!active || !payload?.length) return null;
                 const row = payload[0];
                 const num = typeof row?.value === "number" ? row.value.toLocaleString(numTag) : row?.value;
                 return (
-                  <div className="rounded-lg border border-[var(--border-strong)] bg-[var(--surface-raised)] px-2.5 py-1.5 text-xs shadow-[var(--shadow-sm)]">
-                    <span className="font-medium text-[var(--ink)]">{row?.name}: </span>
+                  <div className="rounded-lg border border-[var(--ovpt-border-strong)] bg-[var(--ovpt-popover)] text-[var(--ovpt-text-primary)] px-2.5 py-1.5 text-xs shadow-[var(--shadow-sm)]">
+                    <span className="font-medium text-[var(--ovpt-text-primary)]">{row?.name}: </span>
                     <strong className="tabular-nums">{num}</strong>
                   </div>
                 );
@@ -89,22 +113,31 @@ export const EgressKillSwitchPanel = memo(function EgressKillSwitchPanel({
       </div>
 
       {telemetry.kill_switches.recent.length > 0 ? (
-        <ul className="divide-y divide-[var(--border)] rounded-xl border border-[var(--border)] bg-[var(--surface)]">
-          {telemetry.kill_switches.recent.slice(0, 3).map((rev) => (
-            <li key={rev.revocation_id} className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
-              <div className="min-w-0">
-                <p className="font-medium text-[var(--ink)] truncate">{humanGuardScopeLabel(rev.subject_label, locale)}</p>
-                <p className="text-[var(--ink-muted)] truncate">
-                  <span data-audit-user-text="true">{stripBidiControls(rev.reason)}</span> ·{" "}
-                  {humanGuardScopeLabel(rev.actor_display_name, locale)}
-                </p>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <Badge tone={rev.active ? "rose" : "neutral"}>{rev.active ? t("active") : t("closed")}</Badge>
-                <RelativeTime iso={rev.revoked_at} className="text-[var(--ink-muted)]" />
-              </div>
-            </li>
-          ))}
+        <ul className="divide-y divide-[var(--ovpt-border)] rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)]">
+          {telemetry.kill_switches.recent.slice(0, 3).map((rev) => {
+            const subjectLabel = humanGuardScopeLabel(rev.subject_label, locale);
+            const reasonClean = stripBidiControls(rev.reason);
+            const actorLabel = humanGuardScopeLabel(rev.actor_display_name, locale);
+            return (
+              <li key={rev.revocation_id} className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
+                <div className="min-w-0">
+                  <p className="font-medium text-[var(--ovpt-text-primary)] truncate" title={subjectLabel}>
+                    {subjectLabel}
+                  </p>
+                  <p
+                    className="text-[var(--ovpt-text-secondary)] truncate"
+                    title={`${reasonClean} · ${actorLabel}`}
+                  >
+                    <span data-audit-user-text="true">{reasonClean}</span> · {actorLabel}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <Badge tone={rev.active ? "rose" : "neutral"}>{rev.active ? t("active") : t("closed")}</Badge>
+                  <RelativeTime iso={rev.revoked_at} className="text-[var(--ovpt-text-secondary)]" />
+                </div>
+              </li>
+            );
+          })}
         </ul>
       ) : null}
     </div>

@@ -60,6 +60,60 @@ function navPositionKey(nav: UsageNavigationState): string {
   return `${nav.limit}:${nav.cursors.length}:${currentCursor ?? ""}`;
 }
 
+type SortableMeasure = "duration_ns" | "cpu_millicore_nanoseconds" | "memory_byte_nanoseconds";
+type UsageSortState = { field: SortableMeasure; descending: boolean } | null;
+
+function readInitialUsageUrl(): { limit: UsagePageSize | null; sort: UsageSortState } {
+  if (typeof window === "undefined" || window.location.protocol === "about:") {
+    return { limit: null, sort: null };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const rawLimit = Number(params.get("limit"));
+  const limit = USAGE_PAGE_SIZES.includes(rawLimit as UsagePageSize) ? (rawLimit as UsagePageSize) : null;
+  const rawSort = params.get("sort");
+  let sort: UsageSortState = null;
+  if (rawSort) {
+    const [field, dir] = rawSort.split(":");
+    if (
+      field === "duration_ns" ||
+      field === "cpu_millicore_nanoseconds" ||
+      field === "memory_byte_nanoseconds"
+    ) {
+      sort = { field, descending: dir === "desc" };
+    }
+  }
+  return { limit, sort };
+}
+
+function writeUsageUrl(limit: UsagePageSize, sort: UsageSortState): void {
+  if (typeof window === "undefined" || window.location.protocol === "about:") return;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (limit !== INITIAL_USAGE_NAVIGATION.limit) params.set("limit", String(limit));
+    else params.delete("limit");
+    if (sort) params.set("sort", `${sort.field}:${sort.descending ? "desc" : "asc"}`);
+    else params.delete("sort");
+    const qs = params.toString();
+    window.history.replaceState(window.history.state, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
+  } catch {
+    // Ignore in opaque-origin test harnesses
+  }
+}
+
+function formatVcpuSeconds(cpuMillicoreNs: string, locale: "fr" | "en"): string {
+  try {
+    const raw = BigInt(cpuMillicoreNs);
+    const vcpuSec = Number(raw) / 1e12;
+    if (!Number.isFinite(vcpuSec)) return `${formatPerSecond(cpuMillicoreNs, locale)} mCPU·s`;
+    return `${vcpuSec.toLocaleString(locale === "fr" ? "fr-FR" : "en-US", {
+      minimumFractionDigits: vcpuSec > 0 && vcpuSec < 0.01 ? 3 : 0,
+      maximumFractionDigits: 3,
+    })} vCPU·s`;
+  } catch {
+    return `${formatPerSecond(cpuMillicoreNs, locale)} mCPU·s`;
+  }
+}
+
 export function UsageView({
   api,
   context,
@@ -75,9 +129,11 @@ export function UsageView({
 }) {
   const { t, locale } = useI18n();
   const canUsage = can(context, "usage_read");
-  const [localNav, setLocalNav] = useState<UsageNavigationState>(
-    navigation ?? INITIAL_USAGE_NAVIGATION,
-  );
+  const [localNav, setLocalNav] = useState<UsageNavigationState>(() => {
+    if (navigation) return navigation;
+    const fromUrl = readInitialUsageUrl();
+    return fromUrl.limit ? { limit: fromUrl.limit, cursors: [null] } : INITIAL_USAGE_NAVIGATION;
+  });
   const activeNav = navigation ?? localNav;
 
   const navRef = useRef<UsageNavigationState>(activeNav);
@@ -245,8 +301,10 @@ export function UsageView({
     return () => clearInterval(timer);
   }, [api, contextKey, load]);
 
-  type SortableMeasure = "duration_ns" | "cpu_millicore_nanoseconds" | "memory_byte_nanoseconds";
-  const [sort, setSort] = useState<{ field: SortableMeasure; descending: boolean } | null>(null);
+  const [sort, setSort] = useState<UsageSortState>(() => readInitialUsageUrl().sort);
+  useEffect(() => {
+    writeUsageUrl(activeNav.limit, sort);
+  }, [activeNav.limit, sort]);
   const measureHeader = (field: SortableMeasure, label: string) => {
     const active = sort?.field === field;
     return (
@@ -325,6 +383,7 @@ export function UsageView({
         size="sm"
         data-testid={testId}
         aria-disabled={unavailable || undefined}
+        className={unavailable ? "!cursor-not-allowed opacity-50" : undefined}
         onClick={() => {
           if (!unavailable && cursors) {
             navigateTo({ limit: activeNav.limit, cursors });
@@ -357,7 +416,7 @@ export function UsageView({
           <div className="space-y-0.5">
             <span>{loading ? t("loading") : error || t("unavailable")}</span>
             {!loading && failedTargetNav ? (
-              <p className="text-xs opacity-90">
+              <p className="text-xs font-medium">
                 {t("usageNavFailedNotice")} ({t("usagePageLabel")} {failedTargetNav.cursors.length})
               </p>
             ) : null}
@@ -385,8 +444,14 @@ export function UsageView({
               <TechDetailsButton
                 label={t("techDetailsShort")}
                 entries={[
-                  { label: "Read Receipt ID", value: quota.read_receipt.request_id },
-                  { label: "Audit Event ID", value: quota.read_receipt.audit_event_id },
+                  {
+                    label: locale === "fr" ? "Identifiant de reçu" : "Read Receipt ID",
+                    value: quota.read_receipt.request_id,
+                  },
+                  {
+                    label: locale === "fr" ? "Identifiant d'événement d'audit" : "Audit Event ID",
+                    value: quota.read_receipt.audit_event_id,
+                  },
                 ]}
               />
             }
@@ -420,6 +485,7 @@ export function UsageView({
               <select
                 data-testid="usage-page-size"
                 value={activeNav.limit}
+                disabled={loading}
                 aria-disabled={loading || undefined}
                 onChange={(e) => {
                   if (loading) return;
@@ -433,7 +499,7 @@ export function UsageView({
                     navigateTo({ limit: nextLimit, cursors: [null] });
                   }
                 }}
-                className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 text-xs font-medium text-[var(--ink)]"
+                className="rounded-lg border border-[var(--ovpt-control-border)] bg-[var(--ovpt-surface)] px-2.5 py-1 text-xs font-medium text-[var(--ovpt-text-primary)] disabled:cursor-not-allowed disabled:opacity-55"
               >
                 {USAGE_PAGE_SIZES.map((size) => (
                   <option key={size} value={size}>
@@ -487,8 +553,14 @@ export function UsageView({
               subtitle={reading}
               label={locale === "fr" ? "Reçu de lecture des allocations" : "Allocation read receipt"}
               entries={[
-                { label: "Read Receipt ID", value: displayedUsage.page.read_receipt.request_id },
-                { label: "Audit Event ID", value: displayedUsage.page.read_receipt.audit_event_id },
+                {
+                  label: locale === "fr" ? "Identifiant de reçu" : "Read Receipt ID",
+                  value: displayedUsage.page.read_receipt.request_id,
+                },
+                {
+                  label: locale === "fr" ? "Identifiant d'événement d'audit" : "Audit Event ID",
+                  value: displayedUsage.page.read_receipt.audit_event_id,
+                },
               ]}
             />
           ) : null}
@@ -506,8 +578,8 @@ export function UsageView({
                   <table className="ag-table ag-table-stack">
                     <thead className="ag-measure-head">
                       <tr>
-                        <th>Worker</th>
-                        <th>Runtime</th>
+                        <th>{locale === "fr" ? "Exécution" : "Worker"}</th>
+                        <th>{locale === "fr" ? "Moteur" : "Runtime"}</th>
                         {measureHeader("duration_ns", t("durationColumn"))}
                         {measureHeader("cpu_millicore_nanoseconds", t("cpu"))}
                         {measureHeader("memory_byte_nanoseconds", t("memory"))}
@@ -519,26 +591,39 @@ export function UsageView({
                       {displayRows.map(({ alloc, i }) => {
                         const rowNumber =
                           ((displayedUsage?.pageNumber ?? 1) - 1) * (displayedUsage?.limit ?? activeNav.limit) + i + 1;
+                        const memLabel = formatGibSeconds(alloc.memory_byte_nanoseconds, locale);
+                        const humanMemLabel = locale === "fr" ? memLabel.replace("GiB", "Gio") : memLabel;
                         return (
                           <tr key={alloc.attempt_id}>
-                            <td data-label="Worker" className="font-medium text-[var(--ink)]">
+                            <td
+                              data-label="Worker"
+                              className="font-medium text-[var(--ovpt-text-primary)]"
+                            >
                               {locale === "fr" ? `Exécution #${rowNumber}` : `Run #${rowNumber}`}
                             </td>
-                            <td data-label="Runtime">
+                            <td data-label={locale === "fr" ? "Moteur" : "Runtime"}>
                               <Badge tone="neutral">{humanRuntimeLabel(alloc.source.runtime_kind)}</Badge>
                             </td>
                             <td data-label={t("durationColumn")} className="tabular-nums text-xs">
                               {formatPerSecond(alloc.duration_ns, locale)} s
                             </td>
-                            <td data-label={t("cpu")} className="tabular-nums text-xs">
+                            <td
+                              data-label={t("cpu")}
+                              className="tabular-nums text-xs"
+                              title={formatVcpuSeconds(alloc.cpu_millicore_nanoseconds, locale)}
+                            >
                               {formatPerSecond(alloc.cpu_millicore_nanoseconds, locale)} mCPU·s
                             </td>
-                            <td data-label={t("memory")} className="tabular-nums text-xs">
-                              {formatGibSeconds(alloc.memory_byte_nanoseconds, locale)}
+                            <td
+                              data-label={t("memory")}
+                              className="tabular-nums text-xs"
+                              title={memLabel}
+                            >
+                              {humanMemLabel}
                             </td>
                             <td data-label={t("date")}>
                               {Number.isFinite(Date.parse(alloc.finished_at)) ? (
-                                <RelativeTime iso={alloc.finished_at} className="text-xs text-[var(--ink-muted)]" />
+                                <RelativeTime iso={alloc.finished_at} className="text-xs text-[var(--ovpt-text-secondary)]" />
                               ) : (
                                 <span>{alloc.finished_at} · {locale === "fr" ? "UTC du registre" : "Ledger UTC"}</span>
                               )}
@@ -558,9 +643,9 @@ export function UsageView({
                                   { label: t("provenance"), value: t("observed") },
                                   { label: "Worker ID", value: alloc.worker_id },
                                   { label: "Attempt ID", value: alloc.attempt_id },
-                                  { label: "Container ID", value: alloc.source.container_id },
-                                  { label: "Spec Hash (SHA-256)", value: alloc.source.spec_hash },
-                                  { label: "Authority ID", value: alloc.source.authority_id },
+                                  { label: locale === "fr" ? "Identifiant de conteneur" : "Container ID", value: alloc.source.container_id },
+                                  { label: locale === "fr" ? "Empreinte de spécification (SHA-256)" : "Spec Hash (SHA-256)", value: alloc.source.spec_hash },
+                                  { label: locale === "fr" ? "Identifiant d'autorité" : "Authority ID", value: alloc.source.authority_id },
                                 ]}
                               />
                             </td>

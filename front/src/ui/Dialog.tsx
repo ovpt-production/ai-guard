@@ -19,7 +19,7 @@ export interface NativeDialogProps {
 /**
  * Accessible top-layer modal/drawer using native <dialog> + showModal() per Modern Web Guidance.
  * Benefits: native Esc handling, focus containment, inert background, focus restoration,
- * and ZERO dynamic <style> injection (100% compatible with strict `style-src 'self'`).
+ * Top-Layer safe backdrop dismiss (`e.target === el`), `<h1>` heading, and ZERO dynamic `<style>` injection.
  */
 export function NativeDialog({
   open,
@@ -68,18 +68,15 @@ export function NativeDialog({
       }
       onClose();
     };
-    // Backdrop click light-dismiss fallback (for browsers without closedby="any")
-    let pressedOutside = false;
-    const isOutside = (e: PointerEvent) => {
-      const r = el.getBoundingClientRect();
-      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
-    };
+    // UX-50: Light-dismiss ONLY when clicking directly on the dialog backdrop (`e.target === el`),
+    // never when clicking a descendant popover or select extending outside the dialog's bounding box.
+    let pressedBackdrop = false;
     const onPointerDown = (e: PointerEvent) => {
-      pressedOutside = isOutside(e);
+      pressedBackdrop = e.target === el;
     };
     const onPointerUp = (e: PointerEvent) => {
-      if (pressedOutside && isOutside(e)) el.close();
-      pressedOutside = false;
+      if (pressedBackdrop && e.target === el) el.close();
+      pressedBackdrop = false;
     };
     el.addEventListener("close", handleClose);
     el.addEventListener("pointerdown", onPointerDown);
@@ -98,8 +95,6 @@ export function NativeDialog({
         ? "ag-drawer ag-drawer-left"
         : "ag-dialog";
 
-  const isDarkDrawer = variant === "drawer-left";
-
   return (
     <dialog
       ref={ref}
@@ -109,55 +104,44 @@ export function NativeDialog({
       {...({ closedby: "any" } as Record<string, string>)}
     >
       {open ? (
-        <>
-          <div
-            className={cn(
-              "flex items-start justify-between gap-3 px-5 py-4 border-b shrink-0",
-              isDarkDrawer ? "border-[var(--nav-border)]" : "border-[var(--border)]",
-            )}
-          >
+        <div className="flex flex-col min-h-0 flex-1 w-full max-h-full">
+          <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-[var(--ovpt-border)] shrink-0">
             <div className="min-w-0">
-              <h2
-                id={titleId}
-                className={cn(
-                  "text-base font-semibold tracking-tight",
-                  isDarkDrawer ? "text-[var(--nav-ink)]" : "text-[var(--ink)]",
-                )}
-              >
-                {title}
-              </h2>
+              {variant === "modal" ? (
+                <h1
+                  id={titleId}
+                  className="text-lg font-semibold tracking-tight text-[var(--ovpt-text-primary)] m-0"
+                >
+                  {title}
+                </h1>
+              ) : (
+                <h2
+                  id={titleId}
+                  className="text-lg font-semibold tracking-tight text-[var(--ovpt-text-primary)] m-0"
+                >
+                  {title}
+                </h2>
+              )}
               {subtitle ? (
-                <p className={cn("mt-0.5 text-xs", isDarkDrawer ? "text-[var(--nav-muted)]" : "text-[var(--ink-muted)]")}>
-                  {subtitle}
-                </p>
+                <p className="mt-0.5 text-xs text-[var(--ovpt-text-secondary)]">{subtitle}</p>
               ) : null}
             </div>
             <button
               type="button"
               onClick={() => ref.current?.close()}
               aria-label={t("close")}
-              className={cn(
-                "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer",
-                isDarkDrawer
-                  ? "text-[var(--nav-muted)] hover:bg-[var(--nav-surface)] hover:text-[var(--nav-ink)]"
-                  : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]",
-              )}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)] transition-colors cursor-pointer"
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
-          <div className="flex-1 overflow-y-auto px-5 py-4">{children}</div>
+          <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>
           {footer ? (
-            <div
-              className={cn(
-                "flex flex-wrap items-center justify-end gap-2 px-5 py-3.5 border-t shrink-0",
-                isDarkDrawer ? "border-[var(--nav-border)]" : "border-[var(--border)] bg-[var(--bg-subtle)]",
-              )}
-            >
+            <div className="flex flex-wrap items-center justify-end gap-2 px-5 py-3.5 border-t border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface-elevated)] rounded-b-[13px] shrink-0">
               {footer}
             </div>
           ) : null}
-        </>
+        </div>
       ) : null}
     </dialog>
   );
@@ -216,7 +200,7 @@ export function ConfirmDialog({
         </>
       }
     >
-      <p className="text-sm text-[var(--ink-secondary)] leading-relaxed">{body}</p>
+      <p className="text-sm text-[var(--ovpt-text-secondary)] leading-relaxed">{body}</p>
       {children ? <div className="mt-4">{children}</div> : null}
     </NativeDialog>
   );

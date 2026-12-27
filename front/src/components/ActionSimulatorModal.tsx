@@ -25,6 +25,7 @@ import { NativeDialog } from "../ui/Dialog.tsx";
 import { Combobox, type ComboboxOption } from "../ui/Combobox.tsx";
 import { Badge, type BadgeTone } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
+import { Card } from "../ui/Card.tsx";
 import { RadixSelect } from "../ui/RadixPrimitives.tsx";
 import { cn } from "../ui/cn.ts";
 
@@ -92,18 +93,71 @@ function checkTone(outcome: PolicySimulationResultV1["checks"][number]["outcome"
   return "neutral";
 }
 
-export function ActionSimulatorModal({
-  open,
-  onClose,
-  api,
-  capabilities,
-  onOpenEgressWithHosts,
-}: {
-  open: boolean;
-  onClose: () => void;
+function readInitialSimulatorParams(syncUrl: boolean): {
+  actionKind: string;
+  target: string;
+  isolationMode: "strict" | "standard";
+} {
+  if (!syncUrl || typeof window === "undefined") {
+    return { actionKind: "network_connect", target: "api.github.com:443", isolationMode: "strict" };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const action = params.get("action")?.trim() || "network_connect";
+  const target = params.get("target")?.trim() || "api.github.com:443";
+  const modeRaw = params.get("mode")?.trim();
+  const isolationMode = modeRaw === "standard" ? "standard" : "strict";
+  return { actionKind: action, target, isolationMode };
+}
+
+function syncSimulatorParamsToUrl(actionKind: string, target: string, isolationMode: "strict" | "standard") {
+  if (typeof window === "undefined" || !window.history?.replaceState) return;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (actionKind) params.set("action", actionKind);
+    else params.delete("action");
+    if (target.trim()) params.set("target", target.trim());
+    else params.delete("target");
+    params.set("mode", isolationMode);
+    const qs = params.toString();
+    window.history.replaceState(
+      window.history.state,
+      "",
+      `${window.location.pathname}${qs ? `?${qs}` : ""}`,
+    );
+  } catch {
+    // Ignore history restrictions in sandboxed environments
+  }
+}
+
+export interface PolicySimulatorWorkspaceProps {
   api: HumanApiClient;
   capabilities: HumanCapabilitiesV1 | null;
+  syncUrl?: boolean;
+  standalone?: boolean;
+  onAfterApply?: () => void;
+  onSimulated?: () => void;
   onOpenEgressWithHosts?: (hosts: { host: string; port: number; protocol: "https" | "http" | "tcp" }[]) => void;
+  renderFooterActions?: (ctx: { running: boolean; run: () => void }) => void;
+}
+
+/**
+ * UX-24 / UX-30: Standalone Policy Simulator workspace rendered directly on `/simulator`
+ * (and reused cleanly inside `ActionSimulatorModal`).
+ * Uses native `<select>` and Top-Layer `[popover]` Combobox with opaque OVPT v2 WCAG AA surfaces.
+ */
+export function PolicySimulatorWorkspace({
+  api,
+  capabilities,
+  syncUrl = false,
+  standalone = true,
+  onAfterApply,
+  onSimulated,
+  onOpenEgressWithHosts,
+  externalRunTrigger,
+  onRunningChange,
+}: PolicySimulatorWorkspaceProps & {
+  externalRunTrigger?: number;
+  onRunningChange?: (running: boolean) => void;
 }) {
   const { t, locale } = useI18n();
   const actionKinds = useMemo(
@@ -112,9 +166,10 @@ export function ActionSimulatorModal({
   );
   const knownHosts = useMemo(() => capabilities?.catalog.known_hosts ?? [], [capabilities]);
 
-  const [actionKind, setActionKind] = useState("network_connect");
-  const [target, setTarget] = useState("api.github.com:443");
-  const [isolationMode, setIsolationMode] = useState<"strict" | "standard">("strict");
+  const initial = useMemo(() => readInitialSimulatorParams(syncUrl), [syncUrl]);
+  const [actionKind, setActionKind] = useState(initial.actionKind);
+  const [target, setTarget] = useState(initial.target);
+  const [isolationMode, setIsolationMode] = useState<"strict" | "standard">(initial.isolationMode);
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<PolicySimulationResultV1 | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -124,12 +179,16 @@ export function ActionSimulatorModal({
   const [explainError, setExplainError] = useState<string | null>(null);
   const runningRef = useRef(false);
   const explainingRef = useRef(false);
+  const lastTriggerRef = useRef(externalRunTrigger ?? 0);
 
   useEffect(() => {
-    if (!open) return;
-    setError(null);
-    setExplainError(null);
-  }, [open]);
+    onRunningChange?.(running);
+  }, [running, onRunningChange]);
+
+  useEffect(() => {
+    if (!syncUrl) return;
+    syncSimulatorParamsToUrl(actionKind, target, isolationMode);
+  }, [syncUrl, actionKind, target, isolationMode]);
 
   const actionOptions = useMemo<ComboboxOption[]>(
     () =>
@@ -200,6 +259,7 @@ export function ActionSimulatorModal({
         isolation_mode: isolationMode,
       });
       setResult(sim);
+      onSimulated?.();
     } catch (err) {
       setResult(null);
       if (err instanceof HumanApiError && err.code === "secret_rejected") {
@@ -216,6 +276,14 @@ export function ActionSimulatorModal({
       setRunning(false);
     }
   };
+
+  useEffect(() => {
+    if (externalRunTrigger !== undefined && externalRunTrigger !== lastTriggerRef.current) {
+      lastTriggerRef.current = externalRunTrigger;
+      void handleSimulate();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [externalRunTrigger]);
 
   const handleOptInExplain = async () => {
     if (!result || explaining || explainingRef.current) return;
@@ -240,6 +308,316 @@ export function ActionSimulatorModal({
     }
   };
 
+  const formContent = (
+    <div className="space-y-4">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="space-y-1.5">
+          <label htmlFor="simulator-action-kind-trigger" className="block text-xs font-semibold text-[var(--ovpt-text-primary)]">
+            {locale === "fr" ? "Type d’action" : "Action type"}
+          </label>
+          <Combobox
+            id="simulator-action-kind-trigger"
+            value={actionKind}
+            onChange={handleActionChange}
+            options={actionOptions}
+            placeholder={locale === "fr" ? "Choisir une action…" : "Select an action…"}
+            ariaLabel={locale === "fr" ? "Type d’action" : "Action type"}
+            dataTestId="simulator-action-kind"
+          />
+        </div>
+
+        <div className="space-y-1.5">
+          <label htmlFor="simulator-isolation-select" className="block text-xs font-semibold text-[var(--ovpt-text-primary)]">
+            {locale === "fr" ? "Niveau de confinement" : "Isolation level"}
+          </label>
+          <RadixSelect
+            id="simulator-isolation-select"
+            value={isolationMode}
+            onValueChange={(v) => setIsolationMode(v as "strict" | "standard")}
+            placeholder="Strict"
+            ariaLabel={locale === "fr" ? "Niveau de confinement" : "Isolation level"}
+            className="w-full h-10"
+            dataTestId="simulator-isolation-select"
+            options={[
+              { value: "strict", label: locale === "fr" ? "Strict (recommandé)" : "Strict (recommended)" },
+              { value: "standard", label: "Standard" },
+            ]}
+          />
+        </div>
+      </div>
+
+      <div className="space-y-1.5">
+        <label htmlFor="simulator-target-input" className="block text-xs font-semibold text-[var(--ovpt-text-primary)]">
+          {locale === "fr" ? "Cible à vérifier" : "Target to verify"}
+        </label>
+        {isNetworkAction && hostOptions.length > 0 ? (
+          <Combobox
+            id="simulator-target-input"
+            value={target}
+            onChange={(val) => {
+              setTarget(val);
+              setResult(null);
+              setExplanation(null);
+            }}
+            options={hostOptions}
+            allowCustom
+            placeholder="api.github.com:443"
+            searchPlaceholder={
+              locale === "fr" ? "Choisir un domaine connu ou saisir un hôte…" : "Pick a known host or type a custom host…"
+            }
+            ariaLabel={locale === "fr" ? "Cible réseau à vérifier" : "Network target to verify"}
+            dataTestId="simulator-target-combobox"
+          />
+        ) : (
+          <input
+            id="simulator-target-input"
+            type="text"
+            value={target}
+            onChange={(e) => {
+              setTarget(e.target.value);
+              setResult(null);
+              setExplanation(null);
+            }}
+            autoComplete="off"
+            spellCheck={false}
+            data-testid="simulator-target-input"
+            placeholder={selectedActionDef?.example_target ?? "/workspace/README.md"}
+            className="ovpt-input h-10 min-h-10 rounded-xl text-sm"
+          />
+        )}
+      </div>
+
+      {standalone ? (
+        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+          <Button
+            variant="primary"
+            loading={running}
+            onClick={() => void handleSimulate()}
+            data-testid="simulator-run-btn"
+          >
+            <Play className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t("simulateRun")}</span>
+          </Button>
+        </div>
+      ) : null}
+
+      {error ? (
+        <div
+          role="alert"
+          data-testid="simulator-error"
+          className="flex items-start gap-2.5 rounded-xl border border-[var(--ovpt-danger-border)] bg-[var(--ovpt-danger-bg)] px-4 py-3 text-xs text-[var(--ovpt-danger-ink)]"
+        >
+          <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+          <span>{error}</span>
+        </div>
+      ) : null}
+
+      {result ? (
+        <div className="space-y-4" data-testid="simulator-result">
+          <div
+            className={cn(
+              "rounded-2xl border p-4 space-y-2",
+              result.verdict === "allow"
+                ? "border-[var(--ovpt-ok-border)] bg-[var(--ovpt-ok-bg)] text-[var(--ovpt-ok-ink)]"
+                : result.verdict === "require_approval"
+                  ? "border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] text-[var(--ovpt-warn-ink)]"
+                  : "border-[var(--ovpt-danger-border)] bg-[var(--ovpt-danger-bg)] text-[var(--ovpt-danger-ink)]",
+            )}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-2 text-sm font-semibold">
+                {result.verdict === "allow" ? (
+                  <CheckCircle2 className="h-5 w-5" aria-hidden="true" />
+                ) : result.verdict === "require_approval" ? (
+                  <ShieldAlert className="h-5 w-5" aria-hidden="true" />
+                ) : (
+                  <XCircle className="h-5 w-5" aria-hidden="true" />
+                )}
+                <span>
+                  {result.verdict === "allow"
+                    ? locale === "fr"
+                      ? "Action autorisée"
+                      : "Action allowed"
+                    : result.verdict === "require_approval"
+                      ? t("requireApproval")
+                      : locale === "fr"
+                        ? "Action bloquée"
+                        : "Action denied"}
+                </span>
+              </span>
+              <Badge tone={verdictTone(result.verdict)}>
+                {locale === "fr" ? "Simulation sans effet" : "Dry run · no effect"}
+              </Badge>
+            </div>
+            <p className="text-xs leading-relaxed">
+              {locale === "fr" ? result.summary_fr : result.summary_en}
+            </p>
+          </div>
+
+          {result.checks.length > 0 ? (
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-[var(--ovpt-text-secondary)]">
+                {locale === "fr" ? "Contrôles évalués" : "Evaluated controls"}
+              </p>
+              <ul className="divide-y divide-[var(--ovpt-border)] rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)]">
+                {result.checks.map((chk, idx) => (
+                  <li key={`${chk.layer}-${idx}`} className="flex items-start justify-between gap-3 px-3.5 py-2.5 text-xs">
+                    <div className="min-w-0">
+                      <p className="font-semibold text-[var(--ovpt-text-primary)]">
+                        {humanSimulationLayerLabel(chk.layer, locale)}
+                      </p>
+                      <p className="text-[var(--ovpt-text-secondary)]">
+                        {locale === "fr" ? chk.message_fr : chk.message_en}
+                      </p>
+                    </div>
+                    <Badge tone={checkTone(chk.outcome)} className="shrink-0">
+                      {chk.outcome === "pass"
+                        ? "OK"
+                        : chk.outcome === "deny"
+                          ? t("verdictDenySingle")
+                          : chk.outcome === "require_approval"
+                            ? t("requireApproval")
+                            : chk.outcome === "warn"
+                              ? locale === "fr"
+                                ? "Alerte"
+                                : "Warning"
+                              : "—"}
+                    </Badge>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+
+          {result.verdict !== "allow" ? (
+            <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-medium text-[var(--ovpt-text-secondary)]">
+                  {locale === "fr"
+                    ? "Besoin d’aide pour comprendre ce blocage ou préparer une correction sûre ?"
+                    : "Need help understanding this block or preparing a safe fix?"}
+                </span>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  loading={explaining}
+                  onClick={() => void handleOptInExplain()}
+                  data-testid="simulator-ai-explain-btn"
+                >
+                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t("aiExplainCta")}</span>
+                </Button>
+              </div>
+
+              {explainError ? (
+                <p role="alert" className="text-xs text-[var(--ovpt-danger-ink)]">
+                  {explainError}
+                </p>
+              ) : null}
+
+              {explanation ? (
+                <div
+                  data-testid="simulator-ai-result"
+                  className="rounded-xl border border-[var(--ovpt-border-strong)] bg-[var(--ovpt-surface)] p-4 space-y-3 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Badge tone={explanation.source === "ai_assistant" ? "indigo" : "neutral"}>
+                      {explanation.source === "ai_assistant" ? (
+                        <Bot className="h-3 w-3" aria-hidden="true" />
+                      ) : (
+                        <Cpu className="h-3 w-3" aria-hidden="true" />
+                      )}
+                      <span>
+                        {explanation.source === "ai_assistant"
+                          ? `${t("aiSourceAssistant")}${explanation.provider_label ? ` · ${explanation.provider_label}` : ""}`
+                          : t("aiSourceDeterministic")}
+                      </span>
+                    </Badge>
+                    <Badge tone={explanation.server_validation.valid ? "emerald" : "amber"} dot>
+                      <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                      <span>
+                        {explanation.server_validation.valid ? t("aiServerValidated") : t("aiServerInvalid")}
+                      </span>
+                    </Badge>
+                  </div>
+
+                  <p className="text-[var(--ovpt-text-primary)] leading-relaxed">
+                    {locale === "fr" ? explanation.explanation_fr : explanation.explanation_en}
+                  </p>
+
+                  {explanation.root_causes.length > 0 ? (
+                    <ul className="list-disc pl-4 space-y-1 text-[var(--ovpt-text-secondary)]">
+                      {explanation.root_causes.map((rc, i) => (
+                        <li key={`${rc.code}-${i}`}>{locale === "fr" ? rc.message_fr : rc.message_en}</li>
+                      ))}
+                    </ul>
+                  ) : null}
+
+                  {explanation.proposed_destinations.length > 0 &&
+                  explanation.server_validation.valid &&
+                  onOpenEgressWithHosts ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--ovpt-border)] pt-3">
+                      <span className="text-[11px] text-[var(--ovpt-text-secondary)]">{t("aiNoAutoApplyNote")}</span>
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        data-testid="simulator-apply-to-egress-btn"
+                        onClick={() => {
+                          onAfterApply?.();
+                          onOpenEgressWithHosts(explanation.proposed_destinations);
+                        }}
+                      >
+                        {t("aiApplyProposal")}
+                      </Button>
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-[var(--ovpt-text-secondary)]">{t("aiNoAutoApplyNote")}</p>
+                  )}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+
+  if (!standalone) {
+    return formContent;
+  }
+
+  return (
+    <div className="space-y-6" data-testid="policy-simulator-workspace">
+      <div className="space-y-1">
+        <h1 className="text-2xl font-semibold tracking-tight text-[var(--ovpt-text-primary)]">
+          {t("simulateActionTitle")}
+        </h1>
+        <p className="text-sm text-[var(--ovpt-text-secondary)]">{t("simulateActionSub")}</p>
+      </div>
+      <Card className="p-5 sm:p-6 max-w-3xl">{formContent}</Card>
+    </div>
+  );
+}
+
+export function ActionSimulatorModal({
+  open,
+  onClose,
+  api,
+  capabilities,
+  onOpenEgressWithHosts,
+  onSimulated,
+}: {
+  open: boolean;
+  onClose: () => void;
+  api: HumanApiClient;
+  capabilities: HumanCapabilitiesV1 | null;
+  onOpenEgressWithHosts?: (hosts: { host: string; port: number; protocol: "https" | "http" | "tcp" }[]) => void;
+  onSimulated?: () => void;
+}) {
+  const { t } = useI18n();
+  const [running, setRunning] = useState(false);
+  const [runTrigger, setRunTrigger] = useState(0);
+
   return (
     <NativeDialog
       open={open}
@@ -254,9 +632,9 @@ export function ActionSimulatorModal({
             {t("close")}
           </Button>
           <Button
-            variant="accent"
+            variant="primary"
             loading={running}
-            onClick={() => void handleSimulate()}
+            onClick={() => setRunTrigger((n) => n + 1)}
             data-testid="simulator-run-btn"
           >
             <Play className="h-3.5 w-3.5" aria-hidden="true" />
@@ -265,262 +643,17 @@ export function ActionSimulatorModal({
         </>
       }
     >
-      <div className="space-y-4">
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div className="space-y-1.5">
-            <span className="block text-xs font-semibold text-[var(--ink)]">
-              {locale === "fr" ? "Type d’action" : "Action type"}
-            </span>
-            <Combobox
-              value={actionKind}
-              onChange={handleActionChange}
-              options={actionOptions}
-              placeholder={locale === "fr" ? "Choisir une action…" : "Select an action…"}
-              ariaLabel={locale === "fr" ? "Type d’action" : "Action type"}
-              dataTestId="simulator-action-kind"
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <span className="block text-xs font-semibold text-[var(--ink)]">
-              {locale === "fr" ? "Niveau de confinement" : "Isolation level"}
-            </span>
-            <RadixSelect
-              value={isolationMode}
-              onValueChange={(v) => setIsolationMode(v as "strict" | "standard")}
-              placeholder="Strict"
-              ariaLabel={locale === "fr" ? "Niveau de confinement" : "Isolation level"}
-              className="w-full h-10"
-              options={[
-                { value: "strict", label: locale === "fr" ? "Strict (recommandé)" : "Strict (recommended)" },
-                { value: "standard", label: "Standard" },
-              ]}
-            />
-          </div>
-        </div>
-
-        <div className="space-y-1.5">
-          <label htmlFor="simulator-target-input" className="block text-xs font-semibold text-[var(--ink)]">
-            {locale === "fr" ? "Cible à vérifier" : "Target to verify"}
-          </label>
-          {isNetworkAction && hostOptions.length > 0 ? (
-            <Combobox
-              value={target}
-              onChange={(val) => {
-                setTarget(val);
-                setResult(null);
-                setExplanation(null);
-              }}
-              options={hostOptions}
-              allowCustom
-              placeholder="api.github.com:443"
-              searchPlaceholder={
-                locale === "fr" ? "Choisir un domaine connu ou saisir un hôte…" : "Pick a known host or type a custom host…"
-              }
-              ariaLabel={locale === "fr" ? "Cible réseau à vérifier" : "Network target to verify"}
-              dataTestId="simulator-target-combobox"
-            />
-          ) : (
-            <input
-              id="simulator-target-input"
-              type="text"
-              value={target}
-              onChange={(e) => {
-                setTarget(e.target.value);
-                setResult(null);
-                setExplanation(null);
-              }}
-              autoComplete="off"
-              spellCheck={false}
-              data-testid="simulator-target-input"
-              placeholder={selectedActionDef?.example_target ?? "/workspace/README.md"}
-              className="h-10 w-full rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] px-3 text-sm text-[var(--ink)] placeholder:text-[var(--ink-muted)]"
-            />
-          )}
-        </div>
-
-        {error ? (
-          <div
-            role="alert"
-            data-testid="simulator-error"
-            className="flex items-start gap-2.5 rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-4 py-3 text-xs text-[var(--rose-ink)]"
-          >
-            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
-            <span>{error}</span>
-          </div>
-        ) : null}
-
-        {result ? (
-          <div className="space-y-4" data-testid="simulator-result">
-            {/* Big Clear Verdict Banner */}
-            <div
-              className={cn(
-                "rounded-2xl border p-4 space-y-2",
-                result.verdict === "allow"
-                  ? "border-[var(--emerald-border)] bg-[var(--emerald-bg)] text-[var(--emerald-ink)]"
-                  : result.verdict === "require_approval"
-                    ? "border-[var(--amber-border)] bg-[var(--amber-bg)] text-[var(--amber-ink)]"
-                    : "border-[var(--rose-border)] bg-[var(--rose-bg)] text-[var(--rose-ink)]",
-              )}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-2 text-sm font-semibold">
-                  {result.verdict === "allow" ? (
-                    <CheckCircle2 className="h-5 w-5" aria-hidden="true" />
-                  ) : result.verdict === "require_approval" ? (
-                    <ShieldAlert className="h-5 w-5" aria-hidden="true" />
-                  ) : (
-                    <XCircle className="h-5 w-5" aria-hidden="true" />
-                  )}
-                  <span>
-                    {result.verdict === "allow"
-                      ? locale === "fr"
-                        ? "Action autorisée"
-                        : "Action allowed"
-                      : result.verdict === "require_approval"
-                        ? t("requireApproval")
-                        : locale === "fr"
-                          ? "Action bloquée"
-                          : "Action denied"}
-                  </span>
-                </span>
-                <Badge tone={verdictTone(result.verdict)}>
-                  {locale === "fr" ? "Simulation sans effet" : "Dry run · no effect"}
-                </Badge>
-              </div>
-              <p className="text-xs leading-relaxed">
-                {locale === "fr" ? result.summary_fr : result.summary_en}
-              </p>
-            </div>
-
-            {/* Layer-by-Layer Checks */}
-            {result.checks.length > 0 ? (
-              <div className="space-y-2">
-                <p className="text-xs font-semibold text-[var(--ink-secondary)]">
-                  {locale === "fr" ? "Contrôles évalués" : "Evaluated controls"}
-                </p>
-                <ul className="divide-y divide-[var(--border)] rounded-xl border border-[var(--border)] bg-[var(--surface)]">
-                  {result.checks.map((chk, idx) => (
-                    <li key={`${chk.layer}-${idx}`} className="flex items-start justify-between gap-3 px-3.5 py-2.5 text-xs">
-                      <div className="min-w-0">
-                        <p className="font-semibold text-[var(--ink)]">
-                          {humanSimulationLayerLabel(chk.layer, locale)}
-                        </p>
-                        <p className="text-[var(--ink-secondary)]">
-                          {locale === "fr" ? chk.message_fr : chk.message_en}
-                        </p>
-                      </div>
-                      <Badge tone={checkTone(chk.outcome)} className="shrink-0">
-                        {chk.outcome === "pass"
-                          ? "OK"
-                          : chk.outcome === "deny"
-                            ? t("verdictDenySingle")
-                            : chk.outcome === "require_approval"
-                              ? t("requireApproval")
-                              : chk.outcome === "warn"
-                                ? locale === "fr"
-                                  ? "Alerte"
-                                  : "Warning"
-                                : "—"}
-                      </Badge>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ) : null}
-
-            {/* Explicit Opt-in AI Explain/Fix CTA when blocked or approval-gated */}
-            {result.verdict !== "allow" ? (
-              <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)]/60 p-3.5 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-[var(--ink-secondary)]">
-                    {locale === "fr"
-                      ? "Besoin d’aide pour comprendre ce blocage ou préparer une correction sûre ?"
-                      : "Need help understanding this block or preparing a safe fix?"}
-                  </span>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    loading={explaining}
-                    onClick={() => void handleOptInExplain()}
-                    data-testid="simulator-ai-explain-btn"
-                  >
-                    <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>{t("aiExplainCta")}</span>
-                  </Button>
-                </div>
-
-                {explainError ? (
-                  <p role="alert" className="text-xs text-[var(--rose-ink)]">
-                    {explainError}
-                  </p>
-                ) : null}
-
-                {explanation ? (
-                  <div
-                    data-testid="simulator-ai-result"
-                    className="rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] p-4 space-y-3 text-xs"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <Badge tone={explanation.source === "ai_assistant" ? "indigo" : "neutral"}>
-                        {explanation.source === "ai_assistant" ? (
-                          <Bot className="h-3 w-3" aria-hidden="true" />
-                        ) : (
-                          <Cpu className="h-3 w-3" aria-hidden="true" />
-                        )}
-                        <span>
-                          {explanation.source === "ai_assistant"
-                            ? `${t("aiSourceAssistant")}${explanation.provider_label ? ` · ${explanation.provider_label}` : ""}`
-                            : t("aiSourceDeterministic")}
-                        </span>
-                      </Badge>
-                      <Badge tone={explanation.server_validation.valid ? "emerald" : "amber"} dot>
-                        <ShieldCheck className="h-3 w-3" aria-hidden="true" />
-                        <span>
-                          {explanation.server_validation.valid ? t("aiServerValidated") : t("aiServerInvalid")}
-                        </span>
-                      </Badge>
-                    </div>
-
-                    <p className="text-[var(--ink)] leading-relaxed">
-                      {locale === "fr" ? explanation.explanation_fr : explanation.explanation_en}
-                    </p>
-
-                    {explanation.root_causes.length > 0 ? (
-                      <ul className="list-disc pl-4 space-y-1 text-[var(--ink-secondary)]">
-                        {explanation.root_causes.map((rc, i) => (
-                          <li key={`${rc.code}-${i}`}>{locale === "fr" ? rc.message_fr : rc.message_en}</li>
-                        ))}
-                      </ul>
-                    ) : null}
-
-                    {explanation.proposed_destinations.length > 0 &&
-                    explanation.server_validation.valid &&
-                    onOpenEgressWithHosts ? (
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-3">
-                        <span className="text-[11px] text-[var(--ink-muted)]">{t("aiNoAutoApplyNote")}</span>
-                        <Button
-                          variant="accent"
-                          size="sm"
-                          data-testid="simulator-apply-to-egress-btn"
-                          onClick={() => {
-                            onClose();
-                            onOpenEgressWithHosts(explanation.proposed_destinations);
-                          }}
-                        >
-                          {t("aiApplyProposal")}
-                        </Button>
-                      </div>
-                    ) : (
-                      <p className="text-[11px] text-[var(--ink-muted)]">{t("aiNoAutoApplyNote")}</p>
-                    )}
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-      </div>
+      <PolicySimulatorWorkspace
+        api={api}
+        capabilities={capabilities}
+        standalone={false}
+        syncUrl={false}
+        externalRunTrigger={runTrigger}
+        onRunningChange={setRunning}
+        onAfterApply={onClose}
+        onSimulated={onSimulated}
+        onOpenEgressWithHosts={onOpenEgressWithHosts}
+      />
     </NativeDialog>
   );
 }

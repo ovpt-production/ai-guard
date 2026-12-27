@@ -17,11 +17,12 @@ export interface ComboboxOption {
 }
 
 /**
- * Accessible, filterable Select / Combobox built strictly without inline styles or portals
- * that inject `<style>` tags (100% compatible with strict `style-src 'self'` CSP).
- * Supports instant filtering, optional custom entry, and full keyboard navigation.
+ * Accessible, filterable Select / Combobox promoted into the browser Top Layer via
+ * `popover="manual"` + CSS Anchor Positioning (UX-04 / UX-24 / UX-49).
+ * Zero inline styles (`style-src 'self'` CSP safe), zero clipping inside `<dialog>.showModal()`.
  */
 export function Combobox({
+  id,
   value,
   onChange,
   options,
@@ -35,6 +36,7 @@ export function Combobox({
   className,
   dataTestId,
 }: {
+  id?: string;
   value: string;
   onChange: (nextValue: string, matchedOption?: ComboboxOption) => void;
   options: ComboboxOption[];
@@ -57,6 +59,7 @@ export function Combobox({
     query: string;
   } | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const listboxId = useId();
@@ -106,11 +109,31 @@ export function Combobox({
       if (cursor) setCursor(null);
       return;
     }
-    const value = filtered[activeIndex]?.value;
-    if (cursor?.index !== activeIndex || cursor.value !== value || cursor.query !== query) {
-      setCursor({ index: activeIndex, value, query });
+    const nextVal = filtered[activeIndex]?.value;
+    if (cursor?.index !== activeIndex || cursor.value !== nextVal || cursor.query !== query) {
+      setCursor({ index: activeIndex, value: nextVal, query });
     }
   }, [open, query, cursor, totalCount, activeIndex, filtered]);
+
+  // Promote dropdown panel into Top Layer via Popover API (UX-04: escapes <dialog> clipping).
+  useEffect(() => {
+    const el = panelRef.current as (HTMLDivElement & { showPopover?: () => void; hidePopover?: () => void }) | null;
+    if (!el || typeof el.showPopover !== "function" || typeof el.hidePopover !== "function") return;
+    if (open) {
+      try {
+        if (!el.matches(":popover-open")) el.showPopover();
+      } catch {
+        // Fallback positioning remains active if Popover API rejects
+      }
+      return () => {
+        try {
+          if (el.matches(":popover-open")) el.hidePopover();
+        } catch {
+          // Ignore teardown errors
+        }
+      };
+    }
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -170,12 +193,13 @@ export function Combobox({
   return (
     <div
       ref={containerRef}
-      className={cn("relative", className)}
+      className={cn("ag-combobox relative", className)}
       onBlur={(event) => {
         if (open && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
       }}
     >
       <button
+        id={id}
         type="button"
         role="combobox"
         ref={triggerRef}
@@ -187,24 +211,26 @@ export function Combobox({
         data-testid={dataTestId}
         onClick={() => (open ? setOpen(false) : openPanel())}
         className={cn(
-          "flex h-10 w-full items-center justify-between gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] px-3 text-left text-sm text-[var(--ink)] shadow-[var(--shadow-xs)] transition-colors hover:bg-[var(--surface-hover)] cursor-pointer disabled:cursor-not-allowed disabled:opacity-50",
+          "ag-combobox-trigger flex h-10 w-full items-center justify-between gap-2 rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-3 text-left text-sm text-[var(--ovpt-text-primary)] shadow-[var(--ovpt-shadow-sm)] transition-colors hover:bg-[var(--ovpt-surface-elevated)] hover:border-[var(--ovpt-control-border-hover)] cursor-pointer disabled:cursor-not-allowed disabled:opacity-100 disabled:bg-[var(--ovpt-surface-muted)] disabled:text-[var(--ovpt-text-secondary)]",
         )}
       >
         <span className="flex min-w-0 flex-1 items-center gap-2">
-          <span className={cn("truncate", !selectedOption && !value && "text-[var(--ink-muted)]")}>
+          <span className={cn("truncate", !selectedOption && !value && "text-[var(--ovpt-text-muted)]")}>
             {selectedOption ? selectedOption.label : value || placeholder}
           </span>
           {selectedOption?.badge ? <Badge tone="neutral">{selectedOption.badge}</Badge> : null}
         </span>
         <ChevronDown
-          className={cn("h-4 w-4 shrink-0 text-[var(--ink-muted)] transition-transform", open && "rotate-180")}
+          className={cn("h-4 w-4 shrink-0 text-[var(--ovpt-text-secondary)] transition-transform", open && "rotate-180")}
           aria-hidden="true"
         />
       </button>
 
       {open ? (
         <div
-          className="absolute left-0 right-0 top-full z-40 mt-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--surface-raised)] p-1.5 shadow-[var(--shadow-md)]"
+          ref={panelRef}
+          popover="manual"
+          className="ag-combobox-panel absolute left-0 right-0 top-full z-40"
           data-testid={dataTestId ? `${dataTestId}-panel` : undefined}
           onKeyDown={(event) => {
             if (event.key !== "Escape" || event.nativeEvent?.isComposing) return;
@@ -215,12 +241,15 @@ export function Combobox({
         >
           <div className="relative mb-1.5">
             <Search
-              className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]"
+              className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ovpt-text-secondary)]"
               aria-hidden="true"
             />
             <input
               ref={inputRef}
               type="text"
+              role="combobox"
+              aria-expanded={open}
+              aria-autocomplete="list"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {
@@ -261,7 +290,7 @@ export function Combobox({
               aria-controls={listboxId}
               aria-activedescendant={activeDescendantId}
               data-testid={dataTestId ? `${dataTestId}-search` : undefined}
-              className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] pl-8 pr-8 text-xs text-[var(--ink)] placeholder:text-[var(--ink-muted)]"
+              className="h-9 w-full rounded-lg border border-[var(--ovpt-control-border)] bg-[var(--ovpt-surface)] pl-8 pr-9 text-xs text-[var(--ovpt-text-primary)] placeholder:text-[var(--ovpt-text-muted)]"
             />
             {query ? (
               <button
@@ -271,7 +300,7 @@ export function Combobox({
                   inputRef.current?.focus();
                 }}
                 aria-label={t("clearSearch")}
-                className="absolute right-2 top-1/2 -translate-y-1/2 flex h-5 w-5 items-center justify-center rounded text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 flex h-[26px] w-[26px] min-h-[26px] min-w-[26px] items-center justify-center rounded text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)] cursor-pointer"
               >
                 <X className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
@@ -285,7 +314,7 @@ export function Combobox({
             className="max-h-60 overflow-y-auto space-y-0.5"
           >
             {filtered.length === 0 && !canUseCustom ? (
-              <li className="px-3 py-4 text-center text-xs text-[var(--ink-muted)]">
+              <li className="px-3 py-4 text-center text-xs text-[var(--ovpt-text-secondary)]">
                 {emptyLabel ?? t("noResults")}
               </li>
             ) : null}
@@ -302,27 +331,34 @@ export function Combobox({
                 >
                   <button
                     type="button"
+                    tabIndex={-1}
                     onMouseMove={() => { if (!active) setActiveIndex(idx); }}
+                    onMouseDown={(e) => e.preventDefault()}
                     onClick={() => commitOption(opt)}
                     data-testid={dataTestId ? `${dataTestId}-option-${opt.value}` : undefined}
                     className={cn(
                       "flex w-full items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition-colors cursor-pointer",
                       active
-                        ? "bg-[var(--accent)] text-[var(--accent-ink)]"
-                        : "text-[var(--ink)] hover:bg-[var(--surface-hover)]",
+                        ? "bg-[var(--ovpt-accent-subtle)] text-[var(--ovpt-accent-subtle-ink)] font-medium"
+                        : "text-[var(--ovpt-text-primary)] hover:bg-[var(--ovpt-surface-elevated)]",
                     )}
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
                         <span className={cn("truncate", selected && "font-semibold")}>{opt.label}</span>
                         {opt.badge ? (
-                          <span className="shrink-0 rounded-md border border-current/20 px-1.5 py-0.2 text-[10px] opacity-80">
+                          <span className="shrink-0 rounded-md border border-[var(--ovpt-border-strong)] bg-[var(--ovpt-surface)] px-1.5 py-0.5 text-[10px] text-[var(--ovpt-text-secondary)]">
                             {opt.badge}
                           </span>
                         ) : null}
                       </div>
                       {opt.hint ? (
-                        <p className={cn("mt-0.5 truncate text-[11px]", active ? "opacity-80" : "text-[var(--ink-muted)]")}>
+                        <p
+                          className={cn(
+                            "mt-0.5 truncate text-[11px]",
+                            active ? "text-[var(--ovpt-accent-subtle-ink)]" : "text-[var(--ovpt-text-secondary)]",
+                          )}
+                        >
                           {opt.hint}
                         </p>
                       ) : null}
@@ -341,14 +377,16 @@ export function Combobox({
               >
                 <button
                   type="button"
+                  tabIndex={-1}
                   onMouseMove={() => { if (activeIndex !== filtered.length) setActiveIndex(filtered.length); }}
+                  onMouseDown={(e) => e.preventDefault()}
                   onClick={commitCustom}
                   data-testid={dataTestId ? `${dataTestId}-custom` : undefined}
                   className={cn(
-                    "flex w-full items-center gap-2 rounded-lg border-t border-[var(--border)] px-2.5 py-2 text-left text-xs font-medium cursor-pointer",
+                    "flex w-full items-center gap-2 rounded-lg border-t border-[var(--ovpt-border)] px-2.5 py-2 text-left text-xs font-medium cursor-pointer",
                     activeIndex === filtered.length
-                      ? "bg-[var(--accent)] text-[var(--accent-ink)]"
-                      : "text-[var(--ink)] hover:bg-[var(--surface-hover)]",
+                      ? "bg-[var(--ovpt-accent-subtle)] text-[var(--ovpt-accent-subtle-ink)]"
+                      : "text-[var(--ovpt-text-primary)] hover:bg-[var(--ovpt-surface-elevated)]",
                   )}
                 >
                   <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />

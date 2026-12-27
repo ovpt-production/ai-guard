@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CheckCircle2, ChevronDown, ShieldAlert, ShieldCheck, Sliders } from "lucide-react";
+import { ArrowRight, CheckCircle2, ChevronDown, Cpu, HardDrive, ShieldAlert, ShieldCheck, Sliders } from "lucide-react";
 import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import type { HumanApiClient } from "../human-api.ts";
 import { HumanSuperseded } from "../human-api.ts";
@@ -32,7 +32,7 @@ const AXIS_LABELS: Record<"fr" | "en", Record<string, string>> = {
     identity: "Identité",
     storage: "Stockage",
     decision: "Décision",
-    runtime: "Runtimes",
+    runtime: "Moteurs d'exécution",
     egress: "Sorties réseau",
     providers: "Clients IA",
   },
@@ -48,6 +48,27 @@ const AXIS_LABELS: Record<"fr" | "en", Record<string, string>> = {
   },
 };
 
+function readAxisFromUrl(): string {
+  if (typeof window === "undefined") return "all";
+  return new URLSearchParams(window.location.search).get("axis") || "all";
+}
+
+function writeAxisToUrl(axis: string): void {
+  if (typeof window === "undefined") return;
+  const params = new URLSearchParams(window.location.search);
+  if (axis && axis !== "all") params.set("axis", axis);
+  else params.delete("axis");
+  const qs = params.toString();
+  const nextUrl = `${window.location.pathname}${qs ? `?${qs}` : ""}`;
+  window.history.replaceState(window.history.state, "", nextUrl);
+}
+
+function navigateSpa(targetPath: string): void {
+  if (typeof window === "undefined") return;
+  window.history.pushState({}, "", targetPath);
+  window.dispatchEvent(new PopStateEvent("popstate"));
+}
+
 export function ConfigurationView({
   api,
   capabilities,
@@ -62,7 +83,11 @@ export function ConfigurationView({
   const [config, setConfig] = useState<HumanConfiguration | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [axisFilter, setAxisFilter] = useState<string>("all");
+  const [axisFilter, setAxisFilterState] = useState<string>(readAxisFromUrl);
+  const setAxisFilter = useCallback((next: string) => {
+    setAxisFilterState(next);
+    writeAxisToUrl(next);
+  }, []);
   const [showAdvanced, setShowAdvanced] = useState(false);
 
   // On-demand Audit Chain Integrity (NEVER called automatically!)
@@ -154,12 +179,82 @@ export function ConfigurationView({
           <TechDetailsButton
             label={t("techDetailsShort")}
             entries={[
-              { label: "Read Receipt Request ID", value: config.read_receipt.request_id },
-              { label: "Audit Event ID", value: config.read_receipt.audit_event_id },
-              { label: "Evaluated At", value: config.evaluated_at },
+              {
+                label: locale === "fr" ? "Identifiant de requête (reçu)" : "Read Receipt Request ID",
+                value: config.read_receipt.request_id,
+              },
+              {
+                label: locale === "fr" ? "Identifiant d'événement d'audit" : "Audit Event ID",
+                value: config.read_receipt.audit_event_id,
+              },
+              {
+                label: locale === "fr" ? "Évalué à" : "Evaluated At",
+                value: config.evaluated_at,
+              },
             ]}
           />
         ) : null}
+      </div>
+
+      {/* Enterprise Governance Direct Access (/providers & /policies) */}
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <a
+          href="/providers"
+          onClick={(e) => {
+            if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+              e.preventDefault();
+              navigateSpa("/providers");
+            }
+          }}
+          data-testid="config-link-providers"
+          className="group flex items-center justify-between gap-4 rounded-2xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] p-4 shadow-[var(--shadow-xs)] hover:border-[var(--ovpt-accent)] transition-colors"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] text-[var(--ovpt-accent-subtle-ink)]">
+              <Cpu className="h-5 w-5" aria-hidden="true" />
+            </span>
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-[var(--ovpt-text-primary)] truncate" title={locale === "fr" ? "Fournisseurs IA & Modèles" : "AI Providers & Models"}>
+                {locale === "fr" ? "Fournisseurs IA & Modèles" : "AI Providers & Models"}
+              </p>
+              <p className="text-xs text-[var(--ovpt-text-secondary)] truncate" title={locale === "fr" ? "Gérer les fournisseurs, le coffre de secrets et le catalogue dynamique" : "Manage providers, secret vault references and dynamic model catalog"}>
+                {locale === "fr"
+                  ? "Gérer les fournisseurs, le coffre de secrets et le catalogue dynamique"
+                  : "Manage providers, secret vault references and dynamic model catalog"}
+              </p>
+            </div>
+          </div>
+          <ArrowRight className="h-4 w-4 shrink-0 text-[var(--ovpt-text-secondary)] group-hover:text-[var(--ovpt-accent-subtle-ink)]" aria-hidden="true" />
+        </a>
+
+        <a
+          href="/policies"
+          onClick={(e) => {
+            if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+              e.preventDefault();
+              navigateSpa("/policies");
+            }
+          }}
+          data-testid="config-link-policies"
+          className="group flex items-center justify-between gap-4 rounded-2xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] p-4 shadow-[var(--shadow-xs)] hover:border-[var(--ovpt-accent)] transition-colors"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] text-[var(--ovpt-accent-subtle-ink)]">
+              <HardDrive className="h-5 w-5" aria-hidden="true" />
+            </span>
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-[var(--ovpt-text-primary)] truncate" title={locale === "fr" ? "Politique Espaces & Stockage PVC" : "Workspaces & PVC Storage Policy"}>
+                {locale === "fr" ? "Politique Espaces & Stockage PVC" : "Workspaces & PVC Storage Policy"}
+              </p>
+              <p className="text-xs text-[var(--ovpt-text-secondary)] truncate" title={locale === "fr" ? "Cycle de vie, quotas 256–512 Mio, auto-veille et compétences AIFM" : "Lifecycle mode, 256–512 MiB storage, idle sleep and AIFM skills sync"}>
+                {locale === "fr"
+                  ? "Cycle de vie, quotas 256–512 Mio, auto-veille et compétences AIFM"
+                  : "Lifecycle mode, 256–512 MiB storage, idle sleep and AIFM skills sync"}
+              </p>
+            </div>
+          </div>
+          <ArrowRight className="h-4 w-4 shrink-0 text-[var(--ovpt-text-secondary)] group-hover:text-[var(--ovpt-accent-subtle-ink)]" aria-hidden="true" />
+        </a>
       </div>
 
       {!loading && error ? (
@@ -220,7 +315,7 @@ export function ConfigurationView({
                 )}
                 <span>{integrity.valid ? t("chainValid") : t("chainBroken")}</span>
               </div>
-              <div className="flex items-center gap-2 text-xs opacity-80">
+              <div className="flex items-center gap-2 text-xs font-medium">
                 <span>{t("integrityVerifiedAt")}:</span>
                 <RelativeTime iso={integrity.read_receipt.received_at} />
                 <span className="tabular-nums">
@@ -232,24 +327,24 @@ export function ConfigurationView({
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-              <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)]/60 p-3.5">
-                <p className="text-xs text-[var(--ink-muted)]">{t("totalEvents")}</p>
-                <p className="mt-1 text-2xl font-semibold text-[var(--ink)] tabular-nums">
+              <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3.5">
+                <p className="text-xs text-[var(--ovpt-text-secondary)]">{t("totalEvents")}</p>
+                <p className="mt-1 text-2xl font-semibold text-[var(--ovpt-text-primary)] tabular-nums">
                   {integrity.event_count.toLocaleString(locale === "fr" ? "fr-FR" : "en-US")}
                 </p>
               </div>
-              <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)]/60 p-3.5">
-                <p className="text-xs text-[var(--ink-muted)]">{t("liveEvents")}</p>
-                <p className="mt-1 text-2xl font-semibold text-[var(--ink)] tabular-nums">
+              <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3.5">
+                <p className="text-xs text-[var(--ovpt-text-secondary)]">{t("liveEvents")}</p>
+                <p className="mt-1 text-2xl font-semibold text-[var(--ovpt-text-primary)] tabular-nums">
                   {integrity.stored_events.toLocaleString(locale === "fr" ? "fr-FR" : "en-US")}
                 </p>
               </div>
-              <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)]/60 p-3.5">
-                <p className="text-xs text-[var(--ink-muted)]">{t("archivedEvents")}</p>
-                <p className="mt-1 text-2xl font-semibold text-[var(--ink)] tabular-nums">
+              <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3.5">
+                <p className="text-xs text-[var(--ovpt-text-secondary)]">{t("archivedEvents")}</p>
+                <p className="mt-1 text-2xl font-semibold text-[var(--ovpt-text-primary)] tabular-nums">
                   {integrity.retention.reclaimed_events.toLocaleString(locale === "fr" ? "fr-FR" : "en-US")}
                 </p>
-                <p className="mt-0.5 text-[11px] text-[var(--ink-muted)] tabular-nums">
+                <p className="mt-0.5 text-[11px] text-[var(--ovpt-text-secondary)] tabular-nums">
                   {formatCount(integrity.retention.segments, locale, {
                     fr: ["segment", "segments"],
                     en: ["segment", "segments"],
@@ -262,7 +357,14 @@ export function ConfigurationView({
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={integrityChartData} layout="vertical" margin={{ top: 0, right: 16, left: 10, bottom: 0 }}>
                   <XAxis type="number" allowDecimals={false} hide />
-                  <YAxis type="category" dataKey="name" width={110} tickLine={false} axisLine={false} />
+                  <YAxis
+                    type="category"
+                    dataKey="name"
+                    width={145}
+                    tickLine={false}
+                    axisLine={false}
+                    tick={{ fill: "var(--ovpt-text-secondary)", fontSize: 11 }}
+                  />
                   <Tooltip
                     content={({ active, payload }) => {
                       if (!active || !payload?.length) return null;
@@ -272,7 +374,7 @@ export function ConfigurationView({
                           ? row.value.toLocaleString(locale === "fr" ? "fr-FR" : "en-US")
                           : row?.value;
                       return (
-                        <div className="rounded-lg border border-[var(--border-strong)] bg-[var(--surface-raised)] px-2.5 py-1.5 text-xs shadow-[var(--shadow-sm)]">
+                        <div className="rounded-lg border border-[var(--ovpt-border-strong)] bg-[var(--ovpt-popover)] text-[var(--ovpt-text-primary)] px-2.5 py-1.5 text-xs shadow-[var(--shadow-sm)]">
                           <span>{row?.name}: </span>
                           <strong className="tabular-nums">{num}</strong>
                         </div>
@@ -294,7 +396,7 @@ export function ConfigurationView({
                 { label: t("integrityHeadHash"), value: integrity.head_hash },
                 { label: t("integrityReceiptId"), value: integrity.read_receipt.audit_event_id },
                 { label: t("integrityRequestId"), value: integrity.read_receipt.request_id },
-                { label: "Verified At (UTC)", value: integrity.read_receipt.received_at },
+                { label: locale === "fr" ? "Vérifié à (UTC)" : "Verified At (UTC)", value: integrity.read_receipt.received_at },
                 { label: t("integrityArchivedSeq"), value: String(integrity.retention.archived_through_seq) },
                 ...(integrity.error ? [{ label: t("integrityErrorLabel"), value: integrity.error }] : []),
               ]}
@@ -311,46 +413,44 @@ export function ConfigurationView({
           <CardHeader
             title={t("settingsTitle")}
             icon={<Sliders className="h-4 w-4" />}
-            action={
-              <div className="flex flex-wrap gap-1">
-                <button
-                  type="button"
-                  onClick={() => setAxisFilter("all")}
-                  aria-pressed={axisFilter === "all"}
-                  className={cn(
-                    "rounded-lg px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors",
-                    axisFilter === "all"
-                      ? "bg-[var(--primary)] text-[var(--primary-ink)]"
-                      : "bg-[var(--bg-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink)]",
-                  )}
-                >
-                  {t("allCategories")}
-                </button>
-                {axes.map((axis) => (
-                  <button
-                    key={axis}
-                    type="button"
-                    onClick={() => setAxisFilter(axis)}
-                    aria-pressed={axisFilter === axis}
-                    className={cn(
-                      "rounded-lg px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors",
-                      axisFilter === axis
-                        ? "bg-[var(--primary)] text-[var(--primary-ink)]"
-                        : "bg-[var(--bg-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink)]",
-                    )}
-                  >
-                    {AXIS_LABELS[locale][axis] ?? axis}
-                  </button>
-                ))}
-              </div>
-            }
           />
           <div className="px-5 pb-5 space-y-4">
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => setAxisFilter("all")}
+                aria-pressed={axisFilter === "all"}
+                className={cn(
+                  "min-h-8 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer transition-colors",
+                  axisFilter === "all"
+                    ? "bg-[var(--primary)] text-[var(--primary-ink)]"
+                    : "bg-[var(--ovpt-surface-elevated)] text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]",
+                )}
+              >
+                {t("allCategories")}
+              </button>
+              {axes.map((axis) => (
+                <button
+                  key={axis}
+                  type="button"
+                  onClick={() => setAxisFilter(axis)}
+                  aria-pressed={axisFilter === axis}
+                  className={cn(
+                    "min-h-8 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer transition-colors",
+                    axisFilter === axis
+                      ? "bg-[var(--primary)] text-[var(--primary-ink)]"
+                      : "bg-[var(--ovpt-surface-elevated)] text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]",
+                  )}
+                >
+                  {AXIS_LABELS[locale][axis] ?? axis}
+                </button>
+              ))}
+            </div>
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
               {visibleEntries.map((entry) => (
                 <div
                   key={`${entry.axis}/${entry.key}`}
-                  className="flex items-start justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)]/40 px-4 py-3"
+                  className="flex items-start justify-between gap-3 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-4 py-3"
                 >
                   <div className="min-w-0">
                     <p className="text-xs text-[var(--ink-muted)]">

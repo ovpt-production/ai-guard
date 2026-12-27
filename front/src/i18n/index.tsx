@@ -38,11 +38,15 @@ const MESSAGES = {
 
     // Navigation
     navOverviewAdmin: "Vue d’ensemble",
-    navOverviewPersonal: "Vue d’ensemble",
+    navOverviewPersonal: "Mon espace",
     navApprovals: "Validations",
-    navSessions: "Sessions & Workers",
+    navSessions: "Espaces Unleash",
+    navMyWorkspace: "Mon espace Unleash",
     navEgress: "Accès réseau",
-    navSupervision: "Flotte & Brokers",
+    navSupervision: "Flotte & relais",
+    navSimulator: "Simulateur de politique",
+    navProviders: "Fournisseurs IA & modèles",
+    navPolicies: "Politique espaces & PVC",
     navJournal: "Journal d’activité",
     navUsers: "Utilisateurs",
     navUsage: "Quotas",
@@ -121,9 +125,10 @@ const MESSAGES = {
     runtimeInventoryUnknown: "Nombre de workers connectés inconnu",
 
     // Technical details & Structured inspection drawer
-    techDetails: "Preuve cryptographique / JSON brut",
-    techDetailsShort: "Preuve technique",
-    cryptoProofTab: "Preuve cryptographique / JSON brut",
+    techDetails: "Détails techniques (audit)",
+    techDetailsShort: "Détails techniques",
+    cryptoProofTab: "Détails techniques (audit)",
+    rawAuditDetails: "Détails techniques (audit)",
     copyId: "Copier l’ID",
     copied: "Copié dans le presse-papiers",
     close: "Fermer",
@@ -154,7 +159,7 @@ const MESSAGES = {
     exportMenu: "Exporter",
     exportCsv: "Exporter en CSV (propre)",
     exportMarkdown: "Exporter en Markdown",
-    onboardingTitle: "Démarrer avec ai-guard en 3 étapes",
+    onboardingTitle: "Démarrer avec OVPT · AI-Guard en 3 étapes",
     onboardingDismiss: "Masquer le guide",
     persistentSessionsTitle: "Sessions isolées persistantes",
     newPersistentSession: "Nouvelle session isolée",
@@ -436,11 +441,15 @@ const MESSAGES = {
     copyUnavailable: "Copy unavailable",
 
     navOverviewAdmin: "Overview",
-    navOverviewPersonal: "Overview",
+    navOverviewPersonal: "My Space",
     navApprovals: "Approvals",
-    navSessions: "Sessions & Workers",
+    navSessions: "Unleash Workspaces",
+    navMyWorkspace: "My Unleash Space",
     navEgress: "Network Access",
-    navSupervision: "Fleet & Brokers",
+    navSupervision: "Fleet & Relays",
+    navSimulator: "Policy Simulator",
+    navProviders: "AI Providers & Models",
+    navPolicies: "Workspace & PVC Policy",
     navJournal: "Activity Log",
     navUsers: "Users",
     navUsage: "Quotas",
@@ -516,9 +525,10 @@ const MESSAGES = {
     scopeSummary: "Scope & permissions",
     runtimeInventoryUnknown: "Number of connected workers unknown",
 
-    techDetails: "Cryptographic proof / Raw JSON",
-    techDetailsShort: "Technical proof",
-    cryptoProofTab: "Cryptographic proof / Raw JSON",
+    techDetails: "Technical details (audit)",
+    techDetailsShort: "Technical details",
+    cryptoProofTab: "Technical details (audit)",
+    rawAuditDetails: "Technical details (audit)",
     copyId: "Copy ID",
     copied: "Copied to clipboard",
     close: "Close",
@@ -548,7 +558,7 @@ const MESSAGES = {
     exportMenu: "Export",
     exportCsv: "Export clean CSV",
     exportMarkdown: "Export Markdown",
-    onboardingTitle: "Get started with ai-guard in 3 steps",
+    onboardingTitle: "Get started with OVPT · AI-Guard in 3 steps",
     onboardingDismiss: "Dismiss guide",
     persistentSessionsTitle: "Isolated persistent sessions",
     newPersistentSession: "New isolated session",
@@ -798,39 +808,40 @@ interface I18nContextValue {
   t: (key: MessageKey) => string;
 }
 
+import { readStoredLocale, writeStoredLocale } from "../router.ts";
+
 const I18nContext = createContext<I18nContextValue | null>(null);
 
 function readUrlLocale(fallback: Locale): Locale {
   if (typeof window === "undefined") return fallback;
   try {
-    const hash = window.location?.hash ?? "";
-    const match = /(?:^#|&)lang=(fr|en)(?:&|$)/.exec(hash);
-    if (match?.[1] === "fr" || match?.[1] === "en") return match[1];
+    return readStoredLocale(fallback);
   } catch {
-    // Ignore restricted location environments
+    return fallback;
   }
-  return fallback;
 }
 
 function writeUrlLocale(next: Locale) {
-  if (typeof window === "undefined" || !window.history?.replaceState) return;
+  if (typeof window === "undefined") return;
   try {
-    const raw = (window.location?.hash ?? "").replace(/^#/, "");
-    const parts = raw ? raw.split("&").filter((p) => p && !p.startsWith("lang=")) : [];
-    if (next === "en" || parts.length > 0) {
-      parts.push(`lang=${next}`);
-    }
-    const nextHash = parts.length > 0 ? `#${parts.join("&")}` : "";
-    if (nextHash !== (window.location?.hash ?? "")) {
-      window.history.replaceState(window.history.state, "", `${window.location.pathname}${window.location.search}${nextHash}`);
+    writeStoredLocale(next);
+    if (window.history?.replaceState && window.location?.search?.includes("lang=")) {
+      const params = new URLSearchParams(window.location.search);
+      params.set("lang", next);
+      const qs = params.toString();
+      window.history.replaceState(
+        window.history.state,
+        "",
+        `${window.location.pathname}${qs ? `?${qs}` : ""}`,
+      );
     }
   } catch {
     // Ignore history restrictions in sandboxed environments
   }
 }
 
-export function I18nProvider({ children, initialLocale = "fr" }: { children: ReactNode; initialLocale?: Locale }) {
-  const [locale, setLocaleState] = useState<Locale>(readUrlLocale(initialLocale));
+export function I18nProvider({ children, initialLocale }: { children: ReactNode; initialLocale?: Locale }) {
+  const [locale, setLocaleState] = useState<Locale>(initialLocale ?? readUrlLocale("fr"));
 
   useEffect(() => {
     if (typeof document !== "undefined" && document.documentElement) {

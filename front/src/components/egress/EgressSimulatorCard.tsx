@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 import { CheckCircle2, Play, ShieldAlert, ShieldCheck, XCircle } from "lucide-react";
 import type { HumanApiClient } from "../../human-api.ts";
 import { HumanSuperseded } from "../../human-api.ts";
@@ -12,6 +12,36 @@ import { Badge } from "../../ui/Badge.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { TechDetailsButton } from "../../ui/TechDetailsDrawer.tsx";
 
+function readSimUrlDefaults(): { host: string; port: string; protocol: "https" | "http" | "tcp" } {
+  if (typeof window === "undefined" || window.location.protocol === "about:") {
+    return { host: "", port: "443", protocol: "https" };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const rawProto = params.get("sim_proto");
+  return {
+    host: params.get("sim_host") ?? "",
+    port: params.get("sim_port") || "443",
+    protocol: rawProto === "http" || rawProto === "tcp" ? rawProto : "https",
+  };
+}
+
+function writeSimUrlParams(host: string, port: string, protocol: "https" | "http" | "tcp"): void {
+  if (typeof window === "undefined" || window.location.protocol === "about:") return;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (host.trim()) params.set("sim_host", host.trim());
+    else params.delete("sim_host");
+    if (port.trim() && port.trim() !== "443") params.set("sim_port", port.trim());
+    else params.delete("sim_port");
+    if (protocol !== "https") params.set("sim_proto", protocol);
+    else params.delete("sim_proto");
+    const qs = params.toString();
+    window.history.replaceState(window.history.state, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
+  } catch {
+    // Ignore in opaque-origin harnesses
+  }
+}
+
 export function EgressSimulatorCard({
   api,
   sessions,
@@ -24,31 +54,33 @@ export function EgressSimulatorCard({
   onResult: (next: EgressSimulateResultV1 | null) => void;
 }) {
   const { t, locale } = useI18n();
-  const [host, setHost] = useState("");
-  const [port, setPort] = useState("443");
-  const [protocol, setProtocol] = useState<"https" | "http" | "tcp">("https");
+  const initialSim = useMemo(readSimUrlDefaults, []);
+  const [host, setHost] = useState(initialSim.host);
+  const [port, setPort] = useState(initialSim.port);
+  const [protocol, setProtocol] = useState<"https" | "http" | "tcp">(initialSim.protocol);
   const [sessionId, setSessionId] = useState("");
   const [running, setRunning] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [hostError, setHostError] = useState<string | null>(null);
+  const [portError, setPortError] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+
+  const displayedError = hostError ?? portError ?? submitError;
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (running) return;
     const hostCheck = validateEgressTargetInput(host, locale);
-    if (!hostCheck.valid) {
-      onResult(null);
-      setError(hostCheck.message);
-      return;
-    }
     const portCheck = validateEgressPortInput(port, locale);
-    if (!portCheck.valid) {
+    setHostError(hostCheck.valid ? null : hostCheck.message);
+    setPortError(portCheck.valid ? null : portCheck.message);
+    setSubmitError(null);
+    if (!hostCheck.valid || !portCheck.valid) {
       onResult(null);
-      setError(portCheck.message);
       return;
     }
 
+    writeSimUrlParams(hostCheck.normalized, String(portCheck.port), protocol);
     setRunning(true);
-    setError(null);
     try {
       const res = await api.egressSimulate({
         host: hostCheck.normalized,
@@ -60,7 +92,7 @@ export function EgressSimulatorCard({
     } catch (err) {
       if (err instanceof HumanSuperseded) return;
       onResult(null);
-      setError(
+      setSubmitError(
         locale === "fr"
           ? translateControlError(err)
           : err instanceof Error
@@ -88,8 +120,8 @@ export function EgressSimulatorCard({
       </div>
 
       <form onSubmit={(e) => void handleSubmit(e)} noValidate className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12">
-        <label className="sm:col-span-2 lg:col-span-4 space-y-1">
-          <span className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+        <label className="sm:col-span-2 lg:col-span-3 space-y-1">
+          <span className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
             {t("hostLabel")}
           </span>
           <input
@@ -97,18 +129,19 @@ export function EgressSimulatorCard({
             value={host}
             onChange={(e) => {
               setHost(e.target.value);
-              if (error) setError(null);
+              if (hostError) setHostError(null);
+              if (submitError) setSubmitError(null);
             }}
-            aria-invalid={error !== null}
-            aria-describedby={error ? "egress-sim-error-msg" : undefined}
+            aria-invalid={hostError !== null}
+            aria-describedby={hostError ? "egress-sim-error-msg" : undefined}
             data-testid="egress-sim-host-input"
             placeholder={t("egressSimHostPlaceholder")}
-            className="h-9 w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg)] px-3 text-sm text-[var(--ink)] placeholder:text-[var(--ink-muted)]"
+            className="h-9 w-full rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-3 text-xs text-[var(--ovpt-text-primary)] placeholder:text-[var(--ovpt-text-muted)]"
           />
         </label>
 
-        <label className="lg:col-span-2 space-y-1">
-          <span className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+        <label className="lg:col-span-1 space-y-1">
+          <span className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
             {t("portLabel")}
           </span>
           <input
@@ -117,24 +150,25 @@ export function EgressSimulatorCard({
             value={port}
             onChange={(e) => {
               setPort(e.target.value);
-              if (error) setError(null);
+              if (portError) setPortError(null);
+              if (submitError) setSubmitError(null);
             }}
-            aria-invalid={error !== null}
-            aria-describedby={error ? "egress-sim-error-msg" : undefined}
+            aria-invalid={portError !== null}
+            aria-describedby={portError ? "egress-sim-error-msg" : undefined}
             data-testid="egress-sim-port-input"
-            className="h-9 w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg)] px-3 text-sm text-[var(--ink)] tabular-nums"
+            className="h-9 w-full rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2.5 text-xs text-[var(--ovpt-text-primary)] tabular-nums"
           />
         </label>
 
         <label className="lg:col-span-2 space-y-1">
-          <span className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+          <span className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
             {t("protocolLabel")}
           </span>
           <select
             value={protocol}
             onChange={(e) => setProtocol(e.target.value as "https" | "http" | "tcp")}
             data-testid="egress-sim-protocol-select"
-            className="h-9 w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 text-sm text-[var(--ink)]"
+            className="h-9 w-full rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2.5 py-1.5 text-xs leading-tight text-[var(--ovpt-text-primary)]"
           >
             <option value="https">HTTPS</option>
             <option value="http">HTTP</option>
@@ -142,15 +176,20 @@ export function EgressSimulatorCard({
           </select>
         </label>
 
-        <label className="sm:col-span-2 lg:col-span-2 space-y-1">
-          <span className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+        <label className="sm:col-span-2 lg:col-span-3 space-y-1">
+          <span className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
             {t("sessionIdLabel")}
           </span>
           <select
             value={sessionId}
             onChange={(e) => setSessionId(e.target.value)}
+            title={
+              sessionId
+                ? (sessions.find((s) => s.id === sessionId)?.label ?? sessionId)
+                : t("egressSimAllSessions")
+            }
             data-testid="egress-sim-session-select"
-            className="h-9 w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 text-sm text-[var(--ink)]"
+            className="h-9 w-full rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2.5 py-1.5 text-xs leading-tight text-[var(--ovpt-text-primary)]"
           >
             <option value="">{t("egressSimAllSessions")}</option>
             {sessions.map((s) => (
@@ -161,7 +200,7 @@ export function EgressSimulatorCard({
           </select>
         </label>
 
-        <div className="sm:col-span-2 lg:col-span-2 flex items-end">
+        <div className="sm:col-span-2 lg:col-span-3 flex items-end">
           <Button
             type="submit"
             variant="primary"
@@ -176,14 +215,14 @@ export function EgressSimulatorCard({
         </div>
       </form>
 
-      {error ? (
+      {displayedError ? (
         <div
           id="egress-sim-error-msg"
           role="alert"
           data-testid="egress-sim-error"
           className="rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-3.5 py-2.5 text-xs text-[var(--rose-ink)]"
         >
-          {error}
+          {displayedError}
         </div>
       ) : null}
 
@@ -228,12 +267,30 @@ export function EgressSimulatorCard({
             <TechDetailsButton
               label={t("techDetailsShort")}
               entries={[
-                { label: "Reason Code", value: result.reason_code },
-                { label: "Matched Policy", value: result.matched_policy_id ?? "none" },
-                { label: "Matched Grant", value: result.matched_grant_id ?? "none" },
-                { label: "Mutated", value: String(result.mutated) },
-                { label: "Read Receipt ID", value: result.read_receipt.request_id },
-                { label: "Audit Event ID", value: result.read_receipt.audit_event_id },
+                {
+                  label: locale === "fr" ? "Code motif" : "Reason Code",
+                  value: result.reason_code,
+                },
+                {
+                  label: locale === "fr" ? "Politique associée" : "Matched Policy",
+                  value: result.matched_policy_id ?? (locale === "fr" ? "aucune" : "none"),
+                },
+                {
+                  label: locale === "fr" ? "Autorisation associée" : "Matched Grant",
+                  value: result.matched_grant_id ?? (locale === "fr" ? "aucune" : "none"),
+                },
+                {
+                  label: locale === "fr" ? "Modifié" : "Mutated",
+                  value: locale === "fr" ? (result.mutated ? "oui" : "non") : String(result.mutated),
+                },
+                {
+                  label: locale === "fr" ? "Identifiant de reçu" : "Read Receipt ID",
+                  value: result.read_receipt.request_id,
+                },
+                {
+                  label: locale === "fr" ? "Identifiant d'événement d'audit" : "Audit Event ID",
+                  value: result.read_receipt.audit_event_id,
+                },
               ]}
             />
           </div>

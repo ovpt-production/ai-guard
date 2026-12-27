@@ -43,7 +43,6 @@ import { NativeDialog } from "../ui/Dialog.tsx";
 import { Combobox, type ComboboxOption } from "../ui/Combobox.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
-import { RadixSelect } from "../ui/RadixPrimitives.tsx";
 import { useToast } from "../ui/Toast.tsx";
 import { cn } from "../ui/cn.ts";
 
@@ -659,7 +658,7 @@ export function EgressPolicyWizardModal({
             </Button>
           ) : (
             <Button
-              variant="accent"
+              variant="primary"
               loading={committing}
               onClick={() => void handleCommit()}
               data-testid="egress-wizard-confirm-btn"
@@ -673,7 +672,7 @@ export function EgressPolicyWizardModal({
     >
       <div className="space-y-5">
         {/* 3-Step Visual Stepper */}
-        <ol className="grid grid-cols-3 gap-2" aria-label={t("addRule")}>
+        <ol className="grid grid-cols-1 gap-2 sm:grid-cols-3" aria-label={t("addRule")}>
           {[
             { num: 1, label: locale === "fr" ? "1. Profil & destinations" : "1. Preset & hosts" },
             { num: 2, label: locale === "fr" ? "2. Simulation" : "2. Live check" },
@@ -685,10 +684,10 @@ export function EgressPolicyWizardModal({
               className={cn(
                 "rounded-xl border px-3 py-2 text-center text-xs font-medium transition-colors",
                 step === st.num
-                  ? "border-transparent bg-[var(--accent)] text-[var(--accent-ink)] font-semibold"
+                  ? "border-transparent bg-[var(--primary)] text-[var(--primary-ink)] font-semibold"
                   : st.num < step
                     ? "border-[var(--emerald-border)] bg-[var(--emerald-bg)] text-[var(--emerald-ink)]"
-                    : "border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--ink-muted)]",
+                    : "border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] text-[var(--ovpt-text-secondary)]",
               )}
             >
               {st.label}
@@ -728,8 +727,8 @@ export function EgressPolicyWizardModal({
                       className={cn(
                         "rounded-xl border p-3 text-left transition-colors cursor-pointer space-y-1",
                         active
-                          ? "border-[var(--primary)] bg-[var(--accent)]/25"
-                          : "border-[var(--border)] bg-[var(--surface)] hover:border-[var(--border-strong)]",
+                          ? "border-[var(--ovpt-accent)] bg-[var(--ovpt-accent-subtle)]"
+                          : "border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] hover:border-[var(--ovpt-border-strong)]",
                       )}
                     >
                       <div className="flex items-center justify-between gap-1">
@@ -749,44 +748,40 @@ export function EgressPolicyWizardModal({
               </div>
             </div>
 
-            {/* Scope + TTL */}
+            {/* Scope + TTL (native Top-Layer-safe selects inside <dialog>) */}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <span className="block text-xs font-semibold text-[var(--ink)]">{t("scope")}</span>
-                <RadixSelect
+              <label className="space-y-1.5">
+                <span className="block text-xs font-semibold text-[var(--ovpt-text-primary)]">{t("scope")}</span>
+                <select
                   value={targetScope}
-                  onValueChange={(v) => setTargetScope(v as "tenant" | "session")}
-                  placeholder={locale === "fr" ? "Plafond organisation" : "Organization ceiling"}
-                  ariaLabel={t("scope")}
-                  className="w-full h-10"
-                  options={[
-                    {
-                      value: "tenant",
-                      label: locale === "fr" ? "Plafond organisation (global)" : "Organization ceiling (global)",
-                    },
-                    {
-                      value: "session",
-                      label: locale === "fr" ? "Session spécifique" : "Specific session",
-                    },
-                  ]}
-                />
-              </div>
+                  onChange={(e) => setTargetScope(e.target.value as "tenant" | "session")}
+                  aria-label={t("scope")}
+                  data-testid="egress-wizard-scope-select"
+                  className="ovpt-select h-10 w-full rounded-xl border border-[var(--ovpt-control-border)] bg-[var(--ovpt-surface)] px-3 text-sm text-[var(--ovpt-text-primary)]"
+                >
+                  <option value="tenant">
+                    {locale === "fr" ? "Plafond organisation (global)" : "Organization ceiling (global)"}
+                  </option>
+                  <option value="session">
+                    {locale === "fr" ? "Session spécifique" : "Specific session"}
+                  </option>
+                </select>
+              </label>
 
-              <div className="space-y-1.5">
-                <span className="block text-xs font-semibold text-[var(--ink)]">{t("expiresAt")}</span>
-                <RadixSelect
+              <label className="space-y-1.5">
+                <span className="block text-xs font-semibold text-[var(--ovpt-text-primary)]">{t("expiresAt")}</span>
+                <select
                   value={String(ttlHours)}
-                  onValueChange={(v) => setTtlHours(Number(v))}
-                  placeholder="24 h"
-                  ariaLabel={t("expiresAt")}
-                  className="w-full h-10"
-                  options={[
-                    { value: "1", label: locale === "fr" ? "Temporaire · 1 heure" : "Temporary · 1 hour" },
-                    { value: "24", label: locale === "fr" ? "Temporaire · 24 heures" : "Temporary · 24 hours" },
-                    { value: "168", label: locale === "fr" ? "Temporaire · 7 jours" : "Temporary · 7 days" },
-                  ]}
-                />
-              </div>
+                  onChange={(e) => setTtlHours(Number(e.target.value))}
+                  aria-label={t("expiresAt")}
+                  data-testid="egress-wizard-ttl-select"
+                  className="ovpt-select h-10 w-full rounded-xl border border-[var(--ovpt-control-border)] bg-[var(--ovpt-surface)] px-3 text-sm text-[var(--ovpt-text-primary)]"
+                >
+                  <option value="1">{locale === "fr" ? "Temporaire · 1 heure" : "Temporary · 1 hour"}</option>
+                  <option value="24">{locale === "fr" ? "Temporaire · 24 heures" : "Temporary · 24 hours"}</option>
+                  <option value="168">{locale === "fr" ? "Temporaire · 7 jours" : "Temporary · 7 days"}</option>
+                </select>
+              </label>
             </div>
 
             {targetScope === "session" ? (
@@ -823,7 +818,7 @@ export function EgressPolicyWizardModal({
 
               {bulkOpen ? (
                 <div
-                  className="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-subtle)]/70 p-3 space-y-2"
+                  className="rounded-xl border border-[var(--ovpt-border-strong)] bg-[var(--ovpt-surface-elevated)] p-3 space-y-2"
                   data-testid="egress-wizard-bulk-panel"
                 >
                   <textarea
@@ -901,7 +896,7 @@ export function EgressPolicyWizardModal({
             </div>
 
             {/* Selected Destinations List */}
-            <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)]/50 p-3.5 space-y-2.5">
+            <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3.5 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-xs font-semibold text-[var(--ink-secondary)] tabular-nums">
                   {locale === "fr"
@@ -975,9 +970,9 @@ export function EgressPolicyWizardModal({
                         onClick={() => removeDestinationAt(idx)}
                         aria-label={`${locale === "fr" ? "Retirer" : "Remove"} ${dest.host}`}
                         data-testid={`egress-wizard-remove-dest-${idx}`}
-                        className="rounded p-0.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)] cursor-pointer"
+                        className="inline-flex min-h-6 min-w-6 items-center justify-center rounded-md text-[var(--ovpt-text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ovpt-text-primary)] cursor-pointer"
                       >
-                        <X className="h-3 w-3" aria-hidden="true" />
+                        <X className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
                     </span>
                   ))}
@@ -1047,8 +1042,8 @@ export function EgressPolicyWizardModal({
                         className={cn(
                           "rounded-xl border px-3.5 py-2.5 text-xs space-y-1",
                           c.severity === "error"
-                            ? "border-[var(--rose-border)] bg-[var(--rose-bg)]/60 text-[var(--rose-ink)]"
-                            : "border-[var(--amber-border)] bg-[var(--amber-bg)]/60 text-[var(--amber-ink)]",
+                            ? "border-[var(--rose-border)] bg-[var(--rose-bg)] text-[var(--rose-ink)]"
+                            : "border-[var(--amber-border)] bg-[var(--amber-bg)] text-[var(--amber-ink)]",
                         )}
                       >
                         <div className="flex items-center justify-between gap-2">
@@ -1066,7 +1061,7 @@ export function EgressPolicyWizardModal({
                           </Badge>
                         </div>
                         {c.suggested_fix ? (
-                          <p className="text-[11px] opacity-90">{c.suggested_fix}</p>
+                          <p className="text-[11px] font-medium">{c.suggested_fix}</p>
                         ) : null}
                       </li>
                     ))}
@@ -1099,7 +1094,7 @@ export function EgressPolicyWizardModal({
 
             {/* Opt-in Safe AI Explain & Fix Proposal whenever blocked/conflicts/warnings */}
             {(hasErrors || (simulation && simulation.conflicts.length > 0)) ? (
-              <div className="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-subtle)]/70 p-4 space-y-3">
+              <div className="rounded-xl border border-[var(--ovpt-border-strong)] bg-[var(--ovpt-surface-elevated)] p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-medium text-[var(--ink)]">
                     {locale === "fr"
@@ -1189,7 +1184,7 @@ export function EgressPolicyWizardModal({
                     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-3">
                       <span className="text-[11px] text-[var(--ink-muted)]">{t("aiNoAutoApplyNote")}</span>
                       <Button
-                        variant="accent"
+                        variant="primary"
                         size="sm"
                         disabled={!explanation.server_validation.valid}
                         onClick={() => void applyAiProposal()}

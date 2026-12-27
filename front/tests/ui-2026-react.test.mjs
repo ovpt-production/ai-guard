@@ -385,19 +385,22 @@ test("UX-18/19 (M74): localized FR modal control errors (audit_unavailable) & ca
     assert.match(src, /translateControlError/, `${rel} must localize control-plane errors in FR`);
   }
 
+  const mainSrc = readFileSync(join(frontRoot, "src", "main.tsx"), "utf8");
   const cssSrc = readFileSync(join(frontRoot, "src", "styles", "app.css"), "utf8");
-  // Light mode canonical OVPT §0
-  assert.match(cssSrc, /--bg:\s*#fafaf8;/i);
-  assert.match(cssSrc, /--nav-bg:\s*#161714;/i);
-  assert.match(cssSrc, /--accent:\s*#e2f471;/i);
-  // Dark mode canonical OVPT §0 (warm charcoal #151713 / #1c1f19 / #272b23 / #393a34 / #f2f4eb / #8a8aff)
-  const darkBlock = cssSrc.slice(cssSrc.indexOf(':root[data-theme="dark"]'));
-  assert.match(darkBlock, /--bg:\s*#151713;/i);
-  assert.match(darkBlock, /--surface:\s*#1c1f19;/i);
-  assert.match(darkBlock, /--bg-subtle:\s*#272b23;/i);
-  assert.match(darkBlock, /--border:\s*#393a34;/i);
-  assert.match(darkBlock, /--ink:\s*#f2f4eb;/i);
-  assert.match(darkBlock, /--focus-ring:\s*#8a8aff;/i);
+  const tokensSrc = readFileSync(join(frontRoot, "src", "styles", "ovpt-v2", "tokens.css"), "utf8");
+  // OVPT Design System v2 canonical tokens (Light #F8FAFC/#FFFFFF/#0F172A/#2563EB + Slate Dark #0B0F14/#11161D/#18202A/#1C2532/#F3F6FA)
+  assert.match(mainSrc, /import\s+"\.\/styles\/ovpt-v2\/tokens\.css";/);
+  assert.match(mainSrc, /import\s+"\.\/styles\/ovpt-v2\/components\.css";/);
+  assert.match(mainSrc, /import\s+"\.\/styles\/ovpt-v2\/auth-gate\.css";/);
+  assert.match(cssSrc, /--bg:\s*var\(--ovpt-canvas/);
+  assert.match(cssSrc, /--surface:\s*var\(--ovpt-surface/);
+  assert.match(cssSrc, /--accent:\s*var\(--ovpt-accent/);
+  assert.doesNotMatch(cssSrc, /#151713|#161714|#1c1f19|#272b23|#e2f471/i, "zero legacy olive/lime hex in app.css");
+  assert.match(tokensSrc, /--ovpt-canvas:\s*#F8FAFC;/i);
+  assert.match(tokensSrc, /--ovpt-canvas:\s*#0B0F14;/i);
+  assert.match(tokensSrc, /--ovpt-surface:\s*#11161D;/i);
+  assert.match(tokensSrc, /--ovpt-popover:\s*#1C2532;/i);
+  assert.match(tokensSrc, /--ovpt-text-primary:\s*#F3F6FA;/i);
 });
 
 test("P2-CONC-01 (M159): App.tsx clears stale context cards immediately on invalidation and cleanly reloads identity without auto-select", () => {

@@ -17,6 +17,8 @@ import { Button } from "../ui/Button.tsx";
 import { useToast } from "../ui/Toast.tsx";
 import { cn } from "../ui/cn.ts";
 
+const DEFAULT_FALLBACK_IMAGE = "agentsandbox-unleash-worker:latest";
+
 export function PersistentSessionWizardModal({
   open,
   onClose,
@@ -52,14 +54,14 @@ export function PersistentSessionWizardModal({
     }
     return [
       {
-        value: "agentsandbox-unleash-worker:307c3350",
-        label: locale === "fr" ? "Worker isolé Unleash" : "Unleash Isolated Worker",
-        hint: "agentsandbox-unleash-worker:307c3350",
+        value: DEFAULT_FALLBACK_IMAGE,
+        label: locale === "fr" ? "Espace isolé Unleash" : "Unleash Isolated Worker",
+        hint: DEFAULT_FALLBACK_IMAGE,
         badge: locale === "fr" ? "Défaut" : "Default",
       },
       {
         value: "agentsandbox-worker:local",
-        label: locale === "fr" ? "Worker standard local" : "Standard Local Worker",
+        label: locale === "fr" ? "Instance standard locale" : "Standard Local Worker",
         hint: "agentsandbox-worker:local",
       },
     ];
@@ -76,7 +78,7 @@ export function PersistentSessionWizardModal({
   }, [capabilities, locale]);
 
   const [step, setStep] = useState<1 | 2 | 3>(1);
-  const [imageRef, setImageRef] = useState(imageOptions[0]?.value ?? "agentsandbox-unleash-worker:307c3350");
+  const [imageRef, setImageRef] = useState(imageOptions[0]?.value ?? DEFAULT_FALLBACK_IMAGE);
   const [ttlSecs, setTtlSecs] = useState("3600");
   const [idleSecs, setIdleSecs] = useState("900");
   const [memoryMb, setMemoryMb] = useState("512");
@@ -103,7 +105,7 @@ export function PersistentSessionWizardModal({
     setStep(1);
     setCreated(null);
     setError(null);
-    setImageRef(imageOptions[0]?.value ?? "agentsandbox-unleash-worker:307c3350");
+    setImageRef(imageOptions[0]?.value ?? DEFAULT_FALLBACK_IMAGE);
   }, [imageOptions, open, providerOptions]);
 
   const handleLaunch = async () => {
@@ -184,7 +186,7 @@ export function PersistentSessionWizardModal({
             </Button>
           ) : step === 2 && !created ? (
             <Button
-              variant="accent"
+              variant="primary"
               loading={launching}
               onClick={() => void handleLaunch()}
               data-testid="ps-wizard-launch-btn"
@@ -198,7 +200,7 @@ export function PersistentSessionWizardModal({
     >
       <div className="space-y-5">
         {/* Stepper */}
-        <ol className="grid grid-cols-3 gap-2">
+        <ol className="grid grid-cols-1 gap-2 sm:grid-cols-3">
           {[
             { num: 1, label: locale === "fr" ? "1. Image & profil" : "1. Image & profile" },
             { num: 2, label: locale === "fr" ? "2. Confinement" : "2. Hardening" },
@@ -210,10 +212,10 @@ export function PersistentSessionWizardModal({
               className={cn(
                 "rounded-xl border px-3 py-2 text-center text-xs font-medium",
                 step === st.num
-                  ? "border-transparent bg-[var(--accent)] text-[var(--accent-ink)] font-semibold"
+                  ? "border-transparent bg-[var(--primary)] text-[var(--primary-ink)] font-semibold"
                   : st.num < step
                     ? "border-[var(--emerald-border)] bg-[var(--emerald-bg)] text-[var(--emerald-ink)]"
-                    : "border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--ink-muted)]",
+                    : "border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] text-[var(--ovpt-text-secondary)]",
               )}
             >
               {st.label}
@@ -255,24 +257,25 @@ export function PersistentSessionWizardModal({
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
-                <span className="block text-xs font-semibold text-[var(--ink)]">
+                <span className="block text-xs font-semibold text-[var(--ovpt-text-primary)]">
                   {locale === "fr" ? "Durée maximale" : "Maximum duration"}
                 </span>
                 <RadixSelect
                   value={ttlSecs}
                   onValueChange={setTtlSecs}
-                  placeholder="1 h"
+                  placeholder={locale === "fr" ? "1 heure" : "1 hour"}
                   ariaLabel={locale === "fr" ? "Durée maximale" : "Maximum duration"}
-                  className="w-full h-10"
+                  dataTestId="ps-wizard-ttl-select"
+                  className="w-full"
                   options={[
-                    { value: "1800", label: locale === "fr" ? "30 minutes" : "30 minutes" },
+                    { value: "1800", label: "30 minutes" },
                     { value: "3600", label: locale === "fr" ? "1 heure" : "1 hour" },
                     { value: "14400", label: locale === "fr" ? "4 heures" : "4 hours" },
                   ]}
                 />
               </div>
               <div className="space-y-1.5">
-                <span className="block text-xs font-semibold text-[var(--ink)]">
+                <span className="block text-xs font-semibold text-[var(--ovpt-text-primary)]">
                   {locale === "fr" ? "Délai d’inactivité" : "Idle timeout"}
                 </span>
                 <RadixSelect
@@ -280,7 +283,8 @@ export function PersistentSessionWizardModal({
                   onValueChange={setIdleSecs}
                   placeholder="15 min"
                   ariaLabel={locale === "fr" ? "Délai d’inactivité" : "Idle timeout"}
-                  className="w-full h-10"
+                  dataTestId="ps-wizard-idle-select"
+                  className="w-full"
                   options={[
                     { value: "600", label: "10 min" },
                     { value: "900", label: "15 min" },
@@ -296,33 +300,37 @@ export function PersistentSessionWizardModal({
           <div className="space-y-4" data-testid="ps-wizard-step-2">
             {/* Non-negotiable Confinement Summary */}
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 text-xs">
-              <div className="flex items-start gap-2.5 rounded-xl border border-[var(--emerald-border)] bg-[var(--emerald-bg)]/50 p-3">
+              <div className="flex items-start gap-2.5 rounded-xl border border-[var(--emerald-border)] bg-[var(--emerald-bg)] p-3">
                 <ShieldCheck className="h-4 w-4 text-[var(--emerald-solid)] shrink-0 mt-0.5" aria-hidden="true" />
                 <div>
-                  <p className="font-semibold text-[var(--ink)]">Zero-Secret</p>
-                  <p className="text-[var(--ink-secondary)]">
+                  <p className="font-semibold text-[var(--ovpt-text-primary)]">
+                    {locale === "fr" ? "Zéro secret exposé" : "Zero secrets exposed"}
+                  </p>
+                  <p className="text-[var(--ovpt-text-secondary)]">
                     {locale === "fr" ? "Aucun jeton humain ni secret du contrôle monté." : "No human token or control secret mounted."}
                   </p>
                 </div>
               </div>
-              <div className="flex items-start gap-2.5 rounded-xl border border-[var(--emerald-border)] bg-[var(--emerald-bg)]/50 p-3">
+              <div className="flex items-start gap-2.5 rounded-xl border border-[var(--emerald-border)] bg-[var(--emerald-bg)] p-3">
                 <Lock className="h-4 w-4 text-[var(--emerald-solid)] shrink-0 mt-0.5" aria-hidden="true" />
                 <div>
-                  <p className="font-semibold text-[var(--ink)]">
-                    {locale === "fr" ? "Système en lecture seule" : "Read-only root FS"}
+                  <p className="font-semibold text-[var(--ovpt-text-primary)]">
+                    {locale === "fr" ? "Système en lecture seule" : "Read-only system"}
                   </p>
-                  <p className="text-[var(--ink-secondary)]">
-                    {locale === "fr" ? "Non-root (UID 1000) · toutes capacités retirées." : "Non-root (UID 1000) · all capabilities dropped."}
+                  <p className="text-[var(--ovpt-text-secondary)]">
+                    {locale === "fr"
+                      ? "Exécution non privilégiée · toutes capacités système retirées."
+                      : "Unprivileged execution · all system capabilities dropped."}
                   </p>
                 </div>
               </div>
-              <div className="flex items-start gap-2.5 rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)]/60 p-3 sm:col-span-2">
+              <div className="flex items-start gap-2.5 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3 sm:col-span-2">
                 <GlobeLock className="h-4 w-4 text-[var(--indigo-solid)] shrink-0 mt-0.5" aria-hidden="true" />
                 <div>
-                  <p className="font-semibold text-[var(--ink)]">
+                  <p className="font-semibold text-[var(--ovpt-text-primary)]">
                     {locale === "fr" ? "Réseau coupé par défaut" : "Network isolated by default"}
                   </p>
-                  <p className="text-[var(--ink-secondary)]">
+                  <p className="text-[var(--ovpt-text-secondary)]">
                     {locale === "fr"
                       ? "Aucun accès Internet direct. Les sorties autorisées restent gouvernées par Accès réseau."
                       : "No direct Internet access. Outbound access remains governed by Network Access."}
@@ -331,18 +339,19 @@ export function PersistentSessionWizardModal({
               </div>
             </div>
 
-            {/* Bounded Quotas */}
-            <div className="grid grid-cols-3 gap-2.5">
+            {/* Bounded Quotas (native Top-Layer-safe RadixSelect inside <dialog>) */}
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
               <div className="space-y-1">
-                <span className="flex items-center gap-1 text-[11px] font-semibold text-[var(--ink-secondary)]">
-                  <Cpu className="h-3 w-3" aria-hidden="true" /> CPU
+                <span className="flex items-center gap-1 text-[11px] font-semibold text-[var(--ovpt-text-secondary)]">
+                  <Cpu className="h-3 w-3" aria-hidden="true" /> {locale === "fr" ? "Processeur" : "CPU"}
                 </span>
                 <RadixSelect
                   value={cpuMillis}
                   onValueChange={setCpuMillis}
                   placeholder="1 vCPU"
                   ariaLabel="CPU"
-                  className="w-full h-9 text-xs"
+                  dataTestId="ps-wizard-cpu-select"
+                  className="w-full"
                   options={[
                     { value: "500", label: locale === "fr" ? "0,5 vCPU" : "0.5 vCPU" },
                     { value: "1000", label: "1 vCPU" },
@@ -351,13 +360,16 @@ export function PersistentSessionWizardModal({
                 />
               </div>
               <div className="space-y-1">
-                <span className="block text-[11px] font-semibold text-[var(--ink-secondary)]">RAM</span>
+                <span className="block text-[11px] font-semibold text-[var(--ovpt-text-secondary)]">
+                  {locale === "fr" ? "Mémoire" : "Memory"}
+                </span>
                 <RadixSelect
                   value={memoryMb}
                   onValueChange={setMemoryMb}
                   placeholder={locale === "fr" ? "512 Mio" : "512 MiB"}
                   ariaLabel="RAM"
-                  className="w-full h-9 text-xs"
+                  dataTestId="ps-wizard-ram-select"
+                  className="w-full"
                   options={[
                     { value: "256", label: locale === "fr" ? "256 Mio" : "256 MiB" },
                     { value: "512", label: locale === "fr" ? "512 Mio" : "512 MiB" },
@@ -366,13 +378,16 @@ export function PersistentSessionWizardModal({
                 />
               </div>
               <div className="space-y-1">
-                <span className="block text-[11px] font-semibold text-[var(--ink-secondary)]">PIDs</span>
+                <span className="block text-[11px] font-semibold text-[var(--ovpt-text-secondary)]">
+                  {locale === "fr" ? "Processus max" : "Max processes"}
+                </span>
                 <RadixSelect
                   value={pidsLimit}
                   onValueChange={setPidsLimit}
                   placeholder="128"
-                  ariaLabel="PIDs"
-                  className="w-full h-9 text-xs"
+                  ariaLabel={locale === "fr" ? "Processus max" : "Max processes"}
+                  dataTestId="ps-wizard-pids-select"
+                  className="w-full"
                   options={[
                     { value: "64", label: "64" },
                     { value: "128", label: "128" },
@@ -408,8 +423,12 @@ export function PersistentSessionWizardModal({
                 {humanPersistentSessionState(created.state, locale)}
               </Badge>
             </div>
-            <p className="text-[var(--ink-secondary)]">
-              {created.image_ref} · {created.hardening.cpus_millicores} mCPU · {created.hardening.memory_mb} {locale === "fr" ? "Mio" : "MiB"} RAM
+            <p className="text-[var(--ovpt-text-secondary)]">
+              {created.image_ref} ·{" "}
+              {(created.hardening.cpus_millicores / 1000).toLocaleString(locale === "fr" ? "fr-FR" : "en-US", {
+                maximumFractionDigits: 2,
+              })}{" "}
+              vCPU · {created.hardening.memory_mb} {locale === "fr" ? "Mio" : "MiB"} RAM
             </p>
           </div>
         ) : null}

@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowUpRight,
   CheckCircle2,
+  ChevronDown,
   Clock,
   Cpu,
   Gauge,
@@ -24,7 +25,6 @@ import {
   formatCount,
   formatGroupedInteger,
   formatPerSecond,
-  formatGibSeconds,
   humanAttentionKind,
   humanBrokerState,
   humanRuntimeLabel,
@@ -87,6 +87,36 @@ function formatBucketTick(iso: string, period: OverviewPeriod | TrendWindow, loc
   }).format(d);
 }
 
+function readPeriodFromUrl(): OverviewPeriod {
+  if (typeof window === "undefined" || window.location.protocol === "about:") return "24h";
+  const raw = new URLSearchParams(window.location.search).get("period");
+  if (raw === "1h" || raw === "24h" || raw === "7d" || raw === "30d") return raw;
+  return "24h";
+}
+
+function writePeriodToUrl(period: OverviewPeriod): void {
+  if (typeof window === "undefined" || window.location.protocol === "about:") return;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (period !== "24h") params.set("period", period);
+    else params.delete("period");
+    const qs = params.toString();
+    window.history.replaceState(window.history.state, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
+  } catch {
+    // Ignore in opaque-origin test harnesses
+  }
+}
+
+function navigateSpa(targetPath: string): void {
+  if (typeof window === "undefined" || window.location.protocol === "about:") return;
+  try {
+    window.history.pushState({}, "", targetPath);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  } catch {
+    // Ignore
+  }
+}
+
 export function OverviewView({
   api,
   context,
@@ -116,29 +146,39 @@ export function OverviewView({
 }) {
   const { t, locale } = useI18n();
   const [telemetryUnavailable, setTelemetryUnavailable] = useState(false);
-  const [period, setPeriod] = useState<OverviewPeriod>("24h");
+  const [period, setPeriodState] = useState<OverviewPeriod>(readPeriodFromUrl);
+  const setPeriod = useCallback((next: OverviewPeriod) => {
+    setPeriodState(next);
+    writePeriodToUrl(next);
+  }, []);
   const [cadenceMs, setCadenceMs] = useState<number>(120000);
   const [summary, setSummary] = useState<HumanSummary | null>(null);
   const [trends, setTrends] = useState<JournalTrends | null>(null);
   const [telemetry, setTelemetry] = useState<GuardTelemetry | null>(null);
   const [showAllFacts, setShowAllFacts] = useState(false);
+  const [showFleetGroups, setShowFleetGroups] = useState(false);
   const [pendingCount, setPendingCount] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const reading = useRef(false);
+  const hasLoadedRef = useRef(false);
 
   const canSummary = can(context, "summary_read");
   const canTrends = can(context, "journal_trends_read");
   const canApprovals = can(context, "launch_approve");
   const isAdmin = context.mode === "administration";
 
+  useEffect(() => {
+    hasLoadedRef.current = false;
+  }, [context.id]);
+
   const loadData = useCallback(async () => {
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
     reading.current = true;
-    if (!summary) {
+    if (!hasLoadedRef.current) {
       setError(null);
       setLoading(true);
     }
@@ -157,8 +197,10 @@ export function OverviewView({
     if (summaryRes.status === "fulfilled") {
       setError(null);
       setSummary(summaryRes.value);
+      if (summaryRes.value) hasLoadedRef.current = true;
     } else if (!(summaryRes.reason instanceof HumanSuperseded)) {
       if (summaryRes.reason instanceof HumanApiError && summaryRes.reason.status === 403) {
+        hasLoadedRef.current = false;
         setSummary(null);
         setTrends(null);
         setTelemetry(null);
@@ -200,13 +242,12 @@ export function OverviewView({
     }
 
     setLoading(false);
-  }, [api, canApprovals, canSummary, canTrends, onAccessDoubt, onPendingApprovalsCount, period, summary, t]);
+  }, [api, canApprovals, canSummary, canTrends, onAccessDoubt, onPendingApprovalsCount, period, t]);
 
   useEffect(() => {
     void loadData();
     return () => abortRef.current?.abort();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [context.id, period, refreshSignal]);
+  }, [context.id, loadData, refreshSignal]);
 
   const latestLoad = useRef(loadData);
   useEffect(() => {
@@ -354,9 +395,20 @@ export function OverviewView({
 
         {/* Single unified toolbar: 1-Click Action Simulator CTA + Period pills + Auto-refresh cadence */}
         <div className="flex flex-wrap items-center gap-2">
-          {onOpenSimulator ? (
+          {!isAdmin ? (
             <Button
-              variant="accent"
+              variant="primary"
+              size="sm"
+              data-testid="overview-open-workspaces-btn"
+              onClick={() => navigateSpa("/workspaces")}
+            >
+              <span>{locale === "fr" ? "Ouvrir mon espace Unleash" : "Open my Unleash workspace"}</span>
+              <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </Button>
+          ) : null}
+          {isAdmin && onOpenSimulator ? (
+            <Button
+              variant="primary"
               size="sm"
               onClick={onOpenSimulator}
               data-testid="open-action-simulator"
@@ -369,7 +421,7 @@ export function OverviewView({
           <div
             role="group"
             aria-label={t("periodLabel")}
-            className="inline-flex rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1 shadow-[var(--shadow-xs)]"
+            className="inline-flex rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] p-1 shadow-[var(--shadow-xs)]"
           >
             {(["1h", "24h", "7d", "30d"] as const).map((win) => (
               <button
@@ -383,10 +435,10 @@ export function OverviewView({
                   setPeriod(win);
                 }}
                 className={cn(
-                  "rounded-lg px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
+                  "min-h-[26px] min-w-[32px] rounded-lg px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
                   period === win
                     ? "bg-[var(--primary)] text-[var(--primary-ink)]"
-                    : "text-[var(--ink-secondary)] hover:text-[var(--ink)]",
+                    : "text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]",
                 )}
               >
                 {win === "7d" && locale === "fr" ? "7j" : win === "30d" && locale === "fr" ? "30j" : win}
@@ -443,13 +495,13 @@ export function OverviewView({
             <TechDetailsButton
               label={t("techDetailsShort")}
               entries={[
-                { label: "Tenant ID", value: context.tenant_id },
-                { label: "Organization Scope", value: context.organization_scope },
-                { label: "Read Receipt Request ID", value: summary.read_receipt.request_id },
-                { label: "Audit Event ID", value: summary.read_receipt.audit_event_id },
-                { label: "Authorization Version", value: summary.authorization_version },
+                { label: locale === "fr" ? "Identifiant locataire" : "Tenant ID", value: context.tenant_id },
+                { label: locale === "fr" ? "Périmètre d'organisation" : "Organization Scope", value: context.organization_scope },
+                { label: locale === "fr" ? "Identifiant de requête (reçu)" : "Read Receipt Request ID", value: summary.read_receipt.request_id },
+                { label: locale === "fr" ? "Identifiant d'événement d'audit" : "Audit Event ID", value: summary.read_receipt.audit_event_id },
+                { label: locale === "fr" ? "Version d'autorisation" : "Authorization Version", value: summary.authorization_version },
                 ...(telemetry
-                  ? [{ label: "Telemetry Receipt ID", value: telemetry.read_receipt.request_id }]
+                  ? [{ label: locale === "fr" ? "Identifiant de reçu télémétrie" : "Telemetry Receipt ID", value: telemetry.read_receipt.request_id }]
                   : []),
               ]}
             />
@@ -629,77 +681,125 @@ export function OverviewView({
       )}
 
       {workersSec ? (
-        <details className="rounded-xl border border-[var(--border)] p-4 text-sm">
-          <summary className="cursor-pointer">
-            {locale === "fr" ? "Flotte par groupe de lancement" : "Fleet by launch group"}
-          </summary>
-          <p className="my-2">{renderWorkerCounts(workersSec.by_state, workersSec.quota_held)}</p>
-          {!workersSec.groups_complete ? (
-            <p role="status">
-              {locale === "fr"
-                ? "Liste des groupes partielle. Les comptes ci-dessus couvrent toute la flotte enregistrée."
-                : "Partial list of groups. Counts above cover the entire registered fleet."}
+        <Card className="overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowFleetGroups((v) => !v)}
+            aria-expanded={showFleetGroups}
+            data-testid="overview-fleet-toggle"
+            className="flex w-full min-h-12 items-center justify-between gap-3 px-5 py-3.5 text-left transition-colors hover:bg-[var(--ovpt-surface-elevated)] cursor-pointer"
+          >
+            <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+              <Cpu className="h-4 w-4 text-[var(--ovpt-text-secondary)] shrink-0" aria-hidden="true" />
+              <span className="text-sm font-semibold text-[var(--ovpt-text-primary)]">
+                {locale === "fr" ? "Flotte par groupe de lancement" : "Fleet by launch group"}
+              </span>
+              <Badge tone="neutral">
+                {formatCount(workersSec.groups.length, locale, {
+                  fr: ["groupe", "groupes"],
+                  en: ["group", "groups"],
+                })}
+              </Badge>
+            </div>
+            <ChevronDown
+              className={cn(
+                "h-4 w-4 shrink-0 text-[var(--ovpt-text-secondary)] transition-transform",
+                showFleetGroups && "rotate-180",
+              )}
+              aria-hidden="true"
+            />
+          </button>
+          <div
+            hidden={!showFleetGroups}
+            className={cn(
+              "border-t border-[var(--ovpt-border)] px-5 py-4 space-y-3 text-sm",
+              !showFleetGroups && "hidden",
+            )}
+          >
+            <p className="text-xs font-medium text-[var(--ovpt-text-secondary)]">
+              {renderWorkerCounts(workersSec.by_state, workersSec.quota_held)}
             </p>
-          ) : null}
-          <ul className="space-y-2">
-            {workersSec.groups.map((group, i) => (
-              <li key={i}>
-                <span>{humanRuntimeLabel(group.runtime_kind)} #{i + 1} · </span>
-                <span>
-                  {group.broker
-                    ? humanBrokerState(group.broker.state, locale)
-                    : group.association === "unregistered"
-                      ? locale === "fr"
-                        ? "Autorité non enregistrée"
-                        : "Unregistered authority"
-                      : locale === "fr"
-                        ? "Rattachement inconnu"
-                        : "Association unknown"}
-                </span>
-                {" · "}
-                {renderWorkerCounts(group.by_state, group.quota_held)}
-              </li>
-            ))}
-          </ul>
-        </details>
+            {!workersSec.groups_complete ? (
+              <p
+                role="status"
+                className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3.5 py-2 text-xs text-[var(--amber-ink)]"
+              >
+                {locale === "fr"
+                  ? "Liste des groupes partielle. Les comptes ci-dessus couvrent toute la flotte enregistrée."
+                  : "Partial list of groups. Counts above cover the entire registered fleet."}
+              </p>
+            ) : null}
+            <ul className="divide-y divide-[var(--ovpt-border)] rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)]">
+              {workersSec.groups.map((group, i) => (
+                <li key={i} className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs">
+                  <span className="font-semibold text-[var(--ovpt-text-primary)]">
+                    {humanRuntimeLabel(group.runtime_kind)} #{i + 1} ·{" "}
+                    <span className="font-normal text-[var(--ovpt-text-secondary)]">
+                      {group.broker
+                        ? humanBrokerState(group.broker.state, locale)
+                        : group.association === "unregistered"
+                          ? locale === "fr"
+                            ? "Autorité non enregistrée"
+                            : "Unregistered authority"
+                          : locale === "fr"
+                            ? "Rattachement inconnu"
+                            : "Association unknown"}
+                    </span>
+                  </span>
+                  <span className="text-[var(--ovpt-text-secondary)]">
+                    {renderWorkerCounts(group.by_state, group.quota_held)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </Card>
       ) : null}
 
-      {(usage?.status === "ready" || usage?.status === "unavailable") ? (
+      {usage?.status === "ready" || usage?.status === "unavailable" ? (
         <Card>
-          <div className="space-y-2 p-5 text-sm" data-testid="overview-usage">
-            <h2 className="font-semibold">
-              {locale === "fr" ? "Usage observé" : "Observed usage"} · {windowLabel(period)}
-            </h2>
-            {usage.status === "ready" ? (
-              <>
-                <p>
-                  {formatCount(BigInt(usage.data.allocations), locale, {
-                    fr: ["allocation", "allocations"],
-                    en: ["allocation", "allocations"],
-                  })} · {locale === "fr" ? "Méthode" : "Method"} {usage.data.method_version} · {t("notBillable")}
+          <div className="flex flex-wrap items-center justify-between gap-3 p-5 text-sm" data-testid="overview-usage">
+            <div className="space-y-1">
+              <h2 className="font-semibold text-[var(--ovpt-text-primary)]">
+                {locale === "fr" ? "Usage observé" : "Observed usage"} · {windowLabel(period)}
+              </h2>
+              {usage.status === "ready" ? (
+                <p className="text-xs text-[var(--ovpt-text-secondary)] tabular-nums">
+                  {usage.data.allocations !== "0" ? (
+                    <>
+                      {formatCount(BigInt(usage.data.allocations), locale, {
+                        fr: ["allocation", "allocations"],
+                        en: ["allocation", "allocations"],
+                      })}{" "}
+                      · {t("durationColumn")} {formatPerSecond(usage.data.duration_ns, locale)} s
+                      <span className="sr-only">
+                        {" "}
+                        · {formatPerSecond(usage.data.cpu_millicore_nanoseconds, locale)} mCPU·s
+                      </span>
+                    </>
+                  ) : (
+                    t("noAllocationsTitle")
+                  )}
                 </p>
-                {usage.data.allocations !== "0" ? (
-                  <p className="tabular-nums">
-                    {t("durationColumn")} {formatPerSecond(usage.data.duration_ns, locale)} s ·{" "}
-                    {formatPerSecond(usage.data.cpu_millicore_nanoseconds, locale)} mCPU·s ·{" "}
-                    {formatGibSeconds(usage.data.memory_byte_nanoseconds, locale)}
-                  </p>
-                ) : (
-                  <p>{t("noAllocationsTitle")}</p>
-                )}
-              </>
-            ) : (
-              <p>
-                {t("unavailable")} ·{" "}
-                {usage.code === "capacity_exceeded"
-                  ? locale === "fr"
-                    ? "Capacité dépassée"
-                    : "Capacity exceeded"
-                  : locale === "fr"
-                    ? "Profil indisponible"
-                    : "Profile unavailable"}
-              </p>
-            )}
+              ) : (
+                <p className="text-xs text-[var(--ovpt-text-secondary)]">
+                  {t("unavailable")} ·{" "}
+                  {usage.code === "capacity_exceeded"
+                    ? locale === "fr"
+                      ? "Capacité dépassée"
+                      : "Capacity exceeded"
+                    : locale === "fr"
+                      ? "Profil indisponible"
+                      : "Profile unavailable"}
+                </p>
+              )}
+            </div>
+            {can(context, "usage_read") ? (
+              <Button variant="ghost" size="sm" onClick={() => onNavigate("usage")}>
+                <span>{locale === "fr" ? "Détails des quotas et allocations" : "Quotas & allocations details"}</span>
+                <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+            ) : null}
           </div>
         </Card>
       ) : null}
@@ -777,8 +877,14 @@ export function OverviewView({
               <TechDetailsButton
                 label={locale === "fr" ? "Reçu des tendances" : "Trends receipt"}
                 entries={[
-                  { label: "Read receipt ID", value: trends.read_receipt.request_id },
-                  { label: "Audit event ID", value: trends.read_receipt.audit_event_id },
+                  {
+                    label: locale === "fr" ? "Identifiant de reçu" : "Read receipt ID",
+                    value: trends.read_receipt.request_id,
+                  },
+                  {
+                    label: locale === "fr" ? "Identifiant d'événement d'audit" : "Audit event ID",
+                    value: trends.read_receipt.audit_event_id,
+                  },
                 ]}
               />
             </div>
@@ -794,7 +900,7 @@ export function OverviewView({
                 <ActivityLatencyChart points={activityPoints} showLatency={activityTelemetry !== null} />
               </>
             ) : (
-              <div className="flex h-56 flex-col items-center justify-center rounded-xl border border-dashed border-[var(--border)] bg-[var(--bg-subtle)]/40 text-center px-4">
+              <div className="flex h-56 flex-col items-center justify-center rounded-xl border border-dashed border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] text-center px-4">
                 <Activity className="h-6 w-6 text-[var(--ink-muted)]" aria-hidden="true" />
                 <p className="mt-2 text-xs text-[var(--ink-muted)]">{t(telemetry && totalVerdicts === 0 ? "noEventsTitle" : "unavailable")}</p>
               </div>
@@ -870,7 +976,7 @@ export function OverviewView({
                 </Button>
               ) : null}
               {attentionSec.items.length === 0 ? (
-                <div className="flex items-center gap-3 rounded-xl border border-[var(--emerald-border)] bg-[var(--emerald-bg)]/60 px-4 py-3 text-xs text-[var(--emerald-ink)]">
+                <div className="flex items-center gap-3 rounded-xl border border-[var(--emerald-border)] bg-[var(--emerald-bg)] px-4 py-3 text-xs text-[var(--emerald-ink)]">
                   <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
                   <span>{t("attentionEmpty")}</span>
                 </div>

@@ -27,8 +27,16 @@ function displayedPct(held: bigint, max: bigint, pct: number, locale: "fr" | "en
   return pct.toLocaleString(locale === "fr" ? "fr-FR" : "en-US") + "%";
 }
 
+function formatVcpuFromMillis(millis: string | number, locale: "fr" | "en"): string {
+  const num = Number(millis);
+  if (!Number.isFinite(num)) return `${millis} vCPU`;
+  const vcpu = num / 1000;
+  return `${vcpu.toLocaleString(locale === "fr" ? "fr-FR" : "en-US", { maximumFractionDigits: 2 })} vCPU`;
+}
+
 export const QuotaGaugeChart = memo(function QuotaGaugeChart({ quota }: { quota: SummaryQuota }) {
   const { t, locale } = useI18n();
+  const bytes = locale === "fr" ? "o" : "B";
 
   const metrics = [
     {
@@ -38,14 +46,16 @@ export const QuotaGaugeChart = memo(function QuotaGaugeChart({ quota }: { quota:
       max: BigInt(quota.max_active_workers),
       heldText: formatGroupedInteger(quota.held_workers, locale),
       maxText: formatGroupedInteger(quota.max_active_workers, locale),
+      exactTitle: null as string | null,
     },
     {
       key: "cpu",
       label: t("cpu"),
       held: BigInt(quota.held_cpu_millis),
       max: BigInt(quota.max_cpu_millis),
-      heldText: `${formatGroupedInteger(quota.held_cpu_millis, locale)} mCPU`,
-      maxText: `${formatGroupedInteger(quota.max_cpu_millis, locale)} mCPU`,
+      heldText: formatVcpuFromMillis(quota.held_cpu_millis, locale),
+      maxText: formatVcpuFromMillis(quota.max_cpu_millis, locale),
+      exactTitle: `${formatGroupedInteger(quota.held_cpu_millis, locale)} mCPU / ${formatGroupedInteger(quota.max_cpu_millis, locale)} mCPU`,
     },
     {
       key: "memory",
@@ -54,6 +64,7 @@ export const QuotaGaugeChart = memo(function QuotaGaugeChart({ quota }: { quota:
       max: BigInt(quota.max_memory_bytes),
       heldText: formatGibibytes(quota.held_memory_bytes, locale),
       maxText: formatGibibytes(quota.max_memory_bytes, locale),
+      exactTitle: `${formatGroupedInteger(quota.held_memory_bytes, locale)} ${bytes} / ${formatGroupedInteger(quota.max_memory_bytes, locale)} ${bytes}`,
     },
   ];
 
@@ -70,18 +81,18 @@ export const QuotaGaugeChart = memo(function QuotaGaugeChart({ quota }: { quota:
                 ? "var(--border-strong)"
                 : "var(--emerald-solid)";
         const barData = [{ name: m.label, value: pct, fill }];
-        const bytes = locale === "fr" ? "o" : "B";
-        const exact = m.key === "memory"
-          ? `${formatGroupedInteger(quota.held_memory_bytes, locale)} ${bytes} / ${formatGroupedInteger(quota.max_memory_bytes, locale)} ${bytes}`
-          : null;
         const percent = displayedPct(m.held, m.max, pct, locale);
 
         return (
           <div
             key={m.key}
-            className="flex flex-col items-center rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)]/50 p-3.5 text-center"
+            className="flex flex-col items-center rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3.5 text-center"
           >
-            <div className="relative h-28 w-28" role="img" aria-label={`${m.label}: ${m.heldText} / ${m.maxText}${exact ? ` · ${exact}` : ""} (${percent})`}>
+            <div
+              className="relative h-28 w-28 text-[var(--ovpt-text-primary)]"
+              role="img"
+              aria-label={`${m.label}: ${m.heldText} / ${m.maxText}${m.exactTitle ? ` (${m.exactTitle})` : ""} (${percent})`}
+            >
               <ResponsiveContainer width="100%" height="100%">
                 <RadialBarChart
                   cx="50%"
@@ -95,7 +106,7 @@ export const QuotaGaugeChart = memo(function QuotaGaugeChart({ quota }: { quota:
                 >
                   <PolarAngleAxis type="number" domain={[0, 100]} angleAxisId={0} tick={false} />
                   <RadialBar
-                    background={{ fill: "var(--border)" }}
+                    background={{ fill: "var(--ovpt-border)" }}
                     dataKey="value"
                     cornerRadius={6}
                     isAnimationActive={false}
@@ -110,18 +121,28 @@ export const QuotaGaugeChart = memo(function QuotaGaugeChart({ quota }: { quota:
                       ? "text-[var(--rose-ink)]"
                       : level === "warn"
                         ? "text-[var(--amber-ink)]"
-                        : "text-[var(--ink)]",
+                        : "text-[var(--ovpt-text-primary)]",
                   )}
                 >
                   {percent}
                 </span>
               </div>
             </div>
-            <p className="mt-1 text-xs font-semibold text-[var(--ink)]">{m.label}</p>
-            <p className="mt-0.5 text-[11px] text-[var(--ink-muted)] tabular-nums">
+            <p className="mt-1 text-xs font-semibold text-[var(--ovpt-text-primary)]">{m.label}</p>
+            <p
+              className="mt-0.5 text-[11px] text-[var(--ovpt-text-secondary)] tabular-nums"
+              title={m.exactTitle ?? undefined}
+            >
               {m.heldText} / {m.maxText}
             </p>
-            {exact && <p className="mt-1 break-words text-[11px] tabular-nums text-[var(--ink-secondary)]">{exact}</p>}
+            {m.key === "memory" && m.exactTitle ? (
+              <p
+                className="mt-0.5 max-w-full truncate font-mono text-[10px] text-[var(--ovpt-text-secondary)] tabular-nums"
+                title={m.exactTitle}
+              >
+                {m.exactTitle}
+              </p>
+            ) : null}
           </div>
         );
       })}

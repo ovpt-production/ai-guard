@@ -133,20 +133,25 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         return next;
       });
       const spoken = toast.description ? `${toast.title}. ${toast.description}` : toast.title;
-      setAnnouncement("");
-      const announcementTimer = setTimeout(() => {
-        announcementTimers.current.delete(announcementTimer);
-        setAnnouncement(spoken);
-      }, 20);
-      announcementTimers.current.add(announcementTimer);
-      // Announce via ariaNotify when supported (Modern Web Guidance)
+      // UX-55: Announce via document.ariaNotify when supported, and only populate the
+      // fallback aria-live region if ariaNotify is unavailable or throws (zero double reading).
       const doc = document as Document & { ariaNotify?: (msg: string) => void };
+      let announcedViaApi = false;
       if (typeof doc.ariaNotify === "function") {
         try {
           doc.ariaNotify(spoken);
+          announcedViaApi = true;
         } catch {
-          // live region handles fallback
+          announcedViaApi = false;
         }
+      }
+      if (!announcedViaApi) {
+        setAnnouncement("");
+        const announcementTimer = setTimeout(() => {
+          announcementTimers.current.delete(announcementTimer);
+          setAnnouncement(spoken);
+        }, 20);
+        announcementTimers.current.add(announcementTimer);
       }
       // UX-14: Auto-dismiss error toasts after 12s (paused on focus/hover per WCAG 2.2.1)
       // while non-error toasts dismiss after 4.5s; context/locale switches also call clear().

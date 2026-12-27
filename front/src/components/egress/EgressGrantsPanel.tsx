@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { CheckCircle2, Clock, Eye, Globe, Plus, ShieldOff, Trash2 } from "lucide-react";
 import type { EgressGrantItemV1, EgressGrantStatus } from "../../egress-model.ts";
 import {
@@ -67,6 +67,30 @@ function RevocationProgression({ status }: { status: EgressGrantStatus }) {
   );
 }
 
+function readGrantStatusFromUrl(mode: "grants" | "revocations"): "all" | EgressGrantStatus {
+  if (typeof window === "undefined" || window.location.protocol === "about:") return "all";
+  const raw = new URLSearchParams(window.location.search).get("status");
+  if (!raw) return "all";
+  const allowed: readonly string[] =
+    mode === "revocations"
+      ? ["active", "revoke_requested", "revoked"]
+      : ["active", "pending", "expired", "revoke_requested", "revoked"];
+  return allowed.includes(raw) ? (raw as EgressGrantStatus) : "all";
+}
+
+function writeGrantStatusToUrl(status: "all" | EgressGrantStatus): void {
+  if (typeof window === "undefined" || window.location.protocol === "about:") return;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (status !== "all") params.set("status", status);
+    else params.delete("status");
+    const qs = params.toString();
+    window.history.replaceState(window.history.state, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
+  } catch {
+    // Ignore in opaque-origin harnesses
+  }
+}
+
 /** Views 4 & 5: Temporary bounded grants (`mode="grants"`) and Live revocations (`mode="revocations"`). */
 export function EgressGrantsPanel({
   mode,
@@ -86,7 +110,11 @@ export function EgressGrantsPanel({
   onInspectGrant: (grant: EgressGrantItemV1) => void;
 }) {
   const { t, locale } = useI18n();
-  const [statusFilter, setStatusFilter] = useState<"all" | EgressGrantStatus>("all");
+  const [statusFilter, setStatusFilter] = useState<"all" | EgressGrantStatus>(() => readGrantStatusFromUrl(mode));
+
+  useEffect(() => {
+    writeGrantStatusToUrl(statusFilter);
+  }, [statusFilter]);
 
   const visibleGrants = useMemo(() => {
     const base =
@@ -120,10 +148,10 @@ export function EgressGrantsPanel({
               aria-pressed={statusFilter === st}
               onClick={() => setStatusFilter(st)}
               className={cn(
-                "rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
+                "min-h-[26px] rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
                 statusFilter === st
                   ? "border-transparent bg-[var(--primary)] text-[var(--primary-ink)]"
-                  : "border-[var(--border)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:text-[var(--ink)]",
+                  : "border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]",
               )}
             >
               {st === "all" ? t("allCategories") : humanEgressStatus(st, locale)}
