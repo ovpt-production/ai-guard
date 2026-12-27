@@ -1481,6 +1481,83 @@ impl OwnedHumanGateway {
         .map_err(human::guard_decision_change_failure)
     }
 
+    pub(super) fn enterprise_providers_snapshot(
+        &self,
+        index: usize,
+        store: &Store,
+        scope: &AuthorizedScopeV1,
+        redactor: &Redactor,
+    ) -> ApiResult<crate::audit::human::enterprise_governance::EnterpriseProvidersSnapshotV1> {
+        self.read(index, store, |access| {
+            store.modern_enterprise_providers_snapshot(access, scope, redactor)
+        })
+    }
+
+    pub(super) fn enterprise_workspace_policy_snapshot(
+        &self,
+        index: usize,
+        store: &Store,
+        scope: &AuthorizedScopeV1,
+        redactor: &Redactor,
+    ) -> ApiResult<crate::audit::human::enterprise_governance::EnterpriseWorkspacePolicySnapshotV1>
+    {
+        self.read(index, store, |access| {
+            store.modern_enterprise_workspace_policy_snapshot(access, scope, redactor)
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn enterprise_upsert_provider(
+        &self,
+        index: usize,
+        store: &Store,
+        scope: &AuthorizedScopeV1,
+        record: crate::audit::human::enterprise_governance::EnterpriseProviderRecordV1,
+        must_not_exist: bool,
+        must_exist: bool,
+        extra_redactor: &Redactor,
+        before_commit: impl FnOnce() -> anyhow::Result<()>,
+    ) -> ApiResult<crate::audit::human::enterprise_governance::StoredEnterpriseProviderWriteV1>
+    {
+        self.with_guard_store_access(index, store, |access| {
+            store.enterprise_upsert_provider(
+                Some(access),
+                scope,
+                record,
+                must_not_exist,
+                must_exist,
+                extra_redactor,
+                before_commit,
+            )
+        })
+        .map_err(human::enterprise_governance_change_failure)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn enterprise_update_workspace_policy(
+        &self,
+        index: usize,
+        store: &Store,
+        scope: &AuthorizedScopeV1,
+        policy: crate::audit::human::enterprise_governance::EnterpriseWorkspacePolicyV1,
+        actor_display_name: &str,
+        extra_redactor: &Redactor,
+        before_commit: impl FnOnce() -> anyhow::Result<()>,
+    ) -> ApiResult<crate::audit::human::enterprise_governance::StoredEnterpriseWorkspacePolicyWriteV1>
+    {
+        self.with_guard_store_access(index, store, |access| {
+            store.enterprise_update_workspace_policy(
+                Some(access),
+                scope,
+                policy,
+                actor_display_name,
+                extra_redactor,
+                before_commit,
+            )
+        })
+        .map_err(human::enterprise_governance_change_failure)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn human_workers(
         &self,
@@ -3124,6 +3201,9 @@ pub(super) async fn route_gate(
         return next.run(request).await;
     }
     if human::persistent_workspaces::is_persistent_workspace_human_template(template) {
+        return next.run(request).await;
+    }
+    if human::enterprise_governance::is_enterprise_governance_template(template) {
         return next.run(request).await;
     }
     let Some((_, methods)) = REGISTERED_ROUTES.iter().find(|(path, _)| *path == template) else {

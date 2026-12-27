@@ -5764,14 +5764,19 @@ impl AifmStore {
     /// per installation when `max_total_workspace_storage_gib` is not explicitly configured.
     pub const DEFAULT_MAX_TOTAL_WORKSPACE_STORAGE_GIB: u32 = 100;
 
-    fn allocated_workspace_storage_gib_tx(
+    fn allocated_workspace_storage_mib_tx(
         tx: &rusqlite::Transaction<'_>,
         installation_id: Uuid,
         exclude_workspace_id: Option<&str>,
     ) -> Result<u64, AifmStoreError> {
         let total: i64 = tx
             .query_row(
-                "SELECT COALESCE(SUM(COALESCE(CAST(json_extract(resources_json, '$.storage_gib') AS INTEGER), 10)), 0)
+                "SELECT COALESCE(SUM(
+                     COALESCE(
+                         CAST(json_extract(resources_json, '$.storage_mib') AS INTEGER),
+                         COALESCE(CAST(json_extract(resources_json, '$.storage_gib') AS INTEGER), 10) * 1024
+                     )
+                 ), 0)
                  FROM persistent_workspaces
                  WHERE installation_id = ?1
                    AND state != 'KILLED'
@@ -5780,7 +5785,7 @@ impl AifmStore {
                 |row| row.get(0),
             )
             .map_err(|_| {
-                AifmStoreError::Unavailable("query aggregate workspace storage_gib failed".into())
+                AifmStoreError::Unavailable("query aggregate workspace storage_mib failed".into())
             })?;
         Ok(u64::try_from(total).unwrap_or(0))
     }
@@ -5911,10 +5916,11 @@ impl AifmStore {
                 }
             }
         }
-        let allocated_gib =
-            Self::allocated_workspace_storage_gib_tx(&tx, record.installation_id, None)?;
-        let requested_gib = u64::from(record.resources.storage_gib);
-        if allocated_gib.saturating_add(requested_gib) > u64::from(max_total_storage_gib) {
+        let allocated_mib =
+            Self::allocated_workspace_storage_mib_tx(&tx, record.installation_id, None)?;
+        let requested_mib = record.resources.storage_mib_effective();
+        let max_total_storage_mib = u64::from(max_total_storage_gib).saturating_mul(1024);
+        if allocated_mib.saturating_add(requested_mib) > max_total_storage_mib {
             let seq = append_audit_event_tx(
                 &tx,
                 &self.redactor,
@@ -5925,9 +5931,12 @@ impl AifmStore {
                 &json!({
                     "workspace_id": record.workspace_id,
                     "data_workspace_id": record.data_workspace_id,
-                    "allocated_storage_gib": allocated_gib,
-                    "requested_storage_gib": requested_gib,
+                    "allocated_storage_mib": allocated_mib,
+                    "requested_storage_mib": requested_mib,
+                    "allocated_storage_gib": allocated_mib / 1024,
+                    "requested_storage_gib": record.resources.storage_gib,
                     "max_total_workspace_storage_gib": max_total_storage_gib,
+                    "max_total_workspace_storage_mib": max_total_storage_mib,
                 }),
                 now_unix,
             )
@@ -6533,6 +6542,7 @@ impl AifmStore {
             workspace_id,
             ticket: raw_ticket,
             exchange_path: format!("{UI_PROXY_PATH_PREFIX}/{workspace_id}/_auth/exchange"),
+            launch_path: format!("{UI_PROXY_PATH_PREFIX}/{workspace_id}/_auth/launch"),
             ui_base_path: record.ui_base_path,
             expires_at,
             generation: record.generation,
@@ -7048,10 +7058,11 @@ impl AifmStore {
             ));
         }
         let ws_id_str = workspace_id.to_string();
-        let other_allocated_gib =
-            Self::allocated_workspace_storage_gib_tx(&tx, installation_id, Some(&ws_id_str))?;
-        let requested_gib = u64::from(record.resources.storage_gib);
-        if other_allocated_gib.saturating_add(requested_gib) > u64::from(max_total_storage_gib) {
+        let other_allocated_mib =
+            Self::allocated_workspace_storage_mib_tx(&tx, installation_id, Some(&ws_id_str))?;
+        let requested_mib = record.resources.storage_mib_effective();
+        let max_total_storage_mib = u64::from(max_total_storage_gib).saturating_mul(1024);
+        if other_allocated_mib.saturating_add(requested_mib) > max_total_storage_mib {
             let seq = append_audit_event_tx(
                 &tx,
                 &self.redactor,
@@ -7062,9 +7073,12 @@ impl AifmStore {
                 &json!({
                     "workspace_id": workspace_id,
                     "data_workspace_id": record.data_workspace_id,
-                    "allocated_storage_gib": other_allocated_gib,
-                    "requested_storage_gib": requested_gib,
+                    "allocated_storage_mib": other_allocated_mib,
+                    "requested_storage_mib": requested_mib,
+                    "allocated_storage_gib": other_allocated_mib / 1024,
+                    "requested_storage_gib": record.resources.storage_gib,
                     "max_total_workspace_storage_gib": max_total_storage_gib,
+                    "max_total_workspace_storage_mib": max_total_storage_mib,
                 }),
                 now_unix,
             )
@@ -7345,6 +7359,79 @@ impl AifmStore {
             .map(Uuid::parse_str)
             .transpose()
             .map_err(|_| AifmStoreError::Unavailable("corrupt persistent workspace tenant".into()))
+    }
+
+    /// Minimal lookup by `workspace_id` for the public same-origin `/_auth/readiness` probe (`UX-23`).
+    pub fn get_persistent_workspace_by_id(
+        &self,
+        installation_id: Uuid,
+        workspace_id: Uuid,
+    ) -> Result<Option<PersistentWorkspaceRecordV1>, AifmStoreError> {
+        let Some(tenant_id) = self.persistent_workspace_tenant(installation_id, workspace_id)?
+        else {
+            return Ok(None);
+        };
+        self.get_persistent_workspace(installation_id, tenant_id, workspace_id)
+    }
+
+    /// Durable audit-before-effect record for an explicit AIFM skills synchronization trigger (`UX-27`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_persistent_workspace_skills_sync(
+        &self,
+        installation_id: Uuid,
+        tenant_id: Uuid,
+        workspace_id: Uuid,
+        actor_id: &str,
+        aifm_skills_url: &str,
+        now_unix: i64,
+    ) -> Result<(i64, String), AifmStoreError> {
+        let mut conn = self
+            .db
+            .lock()
+            .map_err(|_| AifmStoreError::Unavailable("AIFM store mutex poisoned".into()))?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| AifmStoreError::Unavailable("begin skills sync tx failed".into()))?;
+        let Some((record, _)) =
+            load_persistent_workspace_conn(&tx, installation_id, tenant_id, workspace_id)?
+        else {
+            return Err(AifmStoreError::NotFound);
+        };
+        if record.state == PersistentWorkspaceStateV1::Killed || record.kill_reason.is_some() {
+            return Err(AifmStoreError::Conflict(
+                "cannot sync skills for a killed persistent workspace".into(),
+            ));
+        }
+        let seq = append_audit_event_tx(
+            &tx,
+            &self.redactor,
+            installation_id,
+            tenant_id,
+            actor_id,
+            "persistent_workspace.skills_sync_requested",
+            &json!({
+                "workspace_id": workspace_id,
+                "data_workspace_id": record.data_workspace_id,
+                "generation": record.generation,
+                "state": record.state.as_str(),
+                "aifm_skills_url": aifm_skills_url,
+            }),
+            now_unix,
+        )
+        .map_err(|_| AifmStoreError::Unavailable("append skills sync audit failed".into()))?;
+        let audit_hash: String = tx
+            .query_row(
+                "SELECT hash FROM aifm_audit_events WHERE seq = ?1",
+                params![seq],
+                |row| row.get(0),
+            )
+            .map_err(|_| {
+                AifmStoreError::Unavailable("read skills sync audit hash failed".into())
+            })?;
+        tx.commit()
+            .map_err(|_| AifmStoreError::Unavailable("commit skills sync tx failed".into()))?;
+        self.last_audit_seq.store(seq, Ordering::Release);
+        Ok((seq, audit_hash))
     }
 
     pub fn revoke_all_tenant_workspace_ui_sessions(

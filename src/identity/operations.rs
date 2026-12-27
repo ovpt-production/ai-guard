@@ -200,15 +200,18 @@ fn permission(
         | O::EventsReadMetadata
         | O::EventsStream
         | O::JournalTrendsRead
-        | O::SessionAttributionRead
-        | O::EgressPoliciesRead
-        | O::EgressAttemptsRead
-        | O::EgressGrantsRead
-        | O::EgressCoverageRead
-        | O::EgressSummaryRead => match metadata_scope {
+        | O::SessionAttributionRead => match metadata_scope {
             Some(scope) => granted(scope),
             None => refused(P::NotGranted),
         },
+        O::EgressPoliciesRead
+        | O::EgressAttemptsRead
+        | O::EgressGrantsRead
+        | O::EgressCoverageRead
+        | O::EgressSummaryRead => {
+            let (perm, scope) = admin(administration, context, &[C::ReadTenantMetadata], elsewhere);
+            (perm, scope.map(|_| S::Organization))
+        }
         O::EventsReadContent | O::SessionMessagesRead
             if has(C::ReadContent) && metadata_scope.is_some() =>
         {
@@ -219,8 +222,10 @@ fn permission(
         O::SummaryRead => {
             if administration && context.iter().any(|c| c.opens_administration_context()) {
                 granted(S::Tenant)
-            } else if !administration && has(C::ReadMetadata) {
-                granted(S::OwnAndShared)
+            } else if administration {
+                refused(P::NotGranted)
+            } else if membership.iter().any(|c| c.opens_administration_context()) {
+                refused(P::RequiresAdministration)
             } else {
                 refused(P::NotGranted)
             }
@@ -625,6 +630,101 @@ mod tests {
         assert_eq!(
             entry(&administration, HumanOperationV1::EgressGrantApprove).permission,
             OperationPermissionV1::NotGranted
+        );
+    }
+
+    #[test]
+    fn ux25_egress_reads_and_summary_require_administration() {
+        use HumanCapabilityV1 as C;
+        use OperationPermissionV1 as P;
+        use OperationScopeV1 as S;
+
+        let facts = OperationFactsV1 {
+            owned_profile: true,
+            native_event_content: true,
+            human_rights_marker: true,
+        };
+        let user_caps = BTreeSet::from([
+            C::ReadMetadata,
+            C::LaunchSession,
+            C::SendSessionMessage,
+            C::StopSession,
+        ]);
+        let user_ops = context_operations(ContextModeV1::Personal, &user_caps, &user_caps, facts);
+        for op in [
+            HumanOperationV1::SummaryRead,
+            HumanOperationV1::EgressPoliciesRead,
+            HumanOperationV1::EgressAttemptsRead,
+            HumanOperationV1::EgressGrantsRead,
+            HumanOperationV1::EgressCoverageRead,
+            HumanOperationV1::EgressSummaryRead,
+        ] {
+            let item = entry(&user_ops, op);
+            assert_eq!(item.permission, P::NotGranted, "{op:?}");
+            assert_eq!(item.scope, None, "{op:?}");
+        }
+
+        // An administrator viewing their Personal context sees RequiresAdministration.
+        let admin_membership = BTreeSet::from([C::ReadMetadata, C::ReadTenantMetadata]);
+        let admin_personal = context_operations(
+            ContextModeV1::Personal,
+            &BTreeSet::from([C::ReadMetadata]),
+            &admin_membership,
+            facts,
+        );
+        for op in [
+            HumanOperationV1::SummaryRead,
+            HumanOperationV1::EgressPoliciesRead,
+            HumanOperationV1::EgressSummaryRead,
+        ] {
+            assert_eq!(
+                entry(&admin_personal, op).permission,
+                P::RequiresAdministration,
+                "{op:?}"
+            );
+        }
+
+        // Administration mode with ReadTenantMetadata grants egress reads at Organization scope
+        // and SummaryRead at Tenant scope.
+        let admin_ops = context_operations(
+            ContextModeV1::Administration,
+            &admin_membership,
+            &admin_membership,
+            facts,
+        );
+        assert_eq!(
+            (
+                entry(&admin_ops, HumanOperationV1::SummaryRead).permission,
+                entry(&admin_ops, HumanOperationV1::SummaryRead).scope,
+            ),
+            (P::Granted, Some(S::Tenant))
+        );
+        for op in [
+            HumanOperationV1::EgressPoliciesRead,
+            HumanOperationV1::EgressAttemptsRead,
+            HumanOperationV1::EgressGrantsRead,
+            HumanOperationV1::EgressCoverageRead,
+            HumanOperationV1::EgressSummaryRead,
+        ] {
+            let item = entry(&admin_ops, op);
+            assert_eq!(item.permission, P::Granted, "{op:?}");
+            assert_eq!(item.scope, Some(S::Organization), "{op:?}");
+        }
+
+        // Administration mode lacking ReadTenantMetadata / admin capabilities denies both.
+        let empty_admin = context_operations(
+            ContextModeV1::Administration,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            facts,
+        );
+        assert_eq!(
+            entry(&empty_admin, HumanOperationV1::SummaryRead).permission,
+            P::NotGranted
+        );
+        assert_eq!(
+            entry(&empty_admin, HumanOperationV1::EgressPoliciesRead).permission,
+            P::NotGranted
         );
     }
 }

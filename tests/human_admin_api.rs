@@ -222,7 +222,11 @@ async fn each_context_announces_what_its_mode_and_capabilities_allow() {
     assert_eq!(personal["resources_read"], granted("own_and_shared"));
     assert_eq!(personal["brokers_read"], refused("requires_administration"));
     assert_eq!(personal["workers_read"], refused("requires_administration"));
-    assert_eq!(personal["summary_read"], granted("own_and_shared"));
+    assert_eq!(personal["summary_read"], refused("requires_administration"));
+    assert_eq!(
+        personal["egress_policies_read"],
+        refused("requires_administration")
+    );
 
     // workers_only_a: the worker registry and nothing else.
     let workers = operations(&stack.context("workers_only_a", "administration").await);
@@ -409,25 +413,9 @@ async fn each_section_follows_the_capabilities_of_the_context() {
     assert_eq!(status(&brokers_only, "workers"), "not_granted");
     assert_eq!(status(&brokers_only, "quota"), "not_granted");
 
+    // UX-25: Personal-mode user is strictly refused (403 Forbidden) on governance summary.
     let personal = summary(&stack, "user_a2", "personal", "7d").await;
-    assert_eq!(personal.status, StatusCode::OK);
-    assert_eq!(personal.body["mode"], "personal");
-    assert!(personal.body["period"]["from"].is_string());
-    assert_eq!(status(&personal, "resources"), "ready");
-    assert_eq!(
-        personal.body["sections"]["resources"]["coverage"],
-        "authorized_selection"
-    );
-    for section in [
-        "workers",
-        "brokers",
-        "quota",
-        "usage",
-        "attention",
-        "memberships",
-    ] {
-        assert_eq!(status(&personal, section), "not_granted", "{section}");
-    }
+    assert_eq!(personal.status, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]

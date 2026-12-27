@@ -97,6 +97,18 @@ pub(in crate::api) fn invalid_approval_decide_request() -> (StatusCode, Json<Val
     )
 }
 
+fn require_administration_mode(scope: &AuthorizedScopeV1) -> ApiResult<()> {
+    if scope.mode() != ContextModeV1::Administration {
+        return Err(failure(
+            StatusCode::FORBIDDEN,
+            "permission_denied",
+            "An Administration context is required for governance, telemetry, approval, and egress views.",
+            "review_permissions",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) async fn guard_telemetry(
     proof: VerifiedHuman,
     State(state): State<GatewayState>,
@@ -108,6 +120,7 @@ pub(super) async fn guard_telemetry(
     let selected = headers.clone();
     run_human(&state, &proof, Some(&selected), move |state, proof| {
         let (context, tenant, scope) = selected_context(&state, &proof, &headers)?;
+        require_administration_mode(&scope)?;
         let owned = state
             .owned_human
             .as_ref()
@@ -248,6 +261,7 @@ pub(super) async fn approvals_list(
     let selected = headers.clone();
     run_human(&state, &proof, Some(&selected), move |state, proof| {
         let (context, tenant, scope) = selected_context(&state, &proof, &headers)?;
+        require_administration_mode(&scope)?;
         let owned = state
             .owned_human
             .as_ref()
@@ -447,6 +461,7 @@ pub(super) async fn egress_policies_list(
     let selected = headers.clone();
     run_human(&state, &proof, Some(&selected), move |state, proof| {
         let (context, tenant, scope) = selected_context(&state, &proof, &headers)?;
+        require_administration_mode(&scope)?;
         let owned = state
             .owned_human
             .as_ref()
@@ -578,6 +593,7 @@ pub(super) async fn egress_attempts_list(
     let selected = headers.clone();
     run_human(&state, &proof, Some(&selected), move |state, proof| {
         let (context, tenant, scope) = selected_context(&state, &proof, &headers)?;
+        require_administration_mode(&scope)?;
         let owned = state
             .owned_human
             .as_ref()
@@ -645,6 +661,7 @@ pub(super) async fn egress_grants_list(
     let selected = headers.clone();
     run_human(&state, &proof, Some(&selected), move |state, proof| {
         let (context, tenant, scope) = selected_context(&state, &proof, &headers)?;
+        require_administration_mode(&scope)?;
         let owned = state
             .owned_human
             .as_ref()
@@ -696,6 +713,7 @@ pub(super) async fn egress_coverage_get(
     let selected = headers.clone();
     run_human(&state, &proof, Some(&selected), move |state, proof| {
         let (context, tenant, scope) = selected_context(&state, &proof, &headers)?;
+        require_administration_mode(&scope)?;
         let owned = state
             .owned_human
             .as_ref()
@@ -744,6 +762,7 @@ pub(super) async fn egress_summary_get(
     let selected = headers.clone();
     run_human(&state, &proof, Some(&selected), move |state, proof| {
         let (context, tenant, scope) = selected_context(&state, &proof, &headers)?;
+        require_administration_mode(&scope)?;
         let owned = state
             .owned_human
             .as_ref()
@@ -797,6 +816,19 @@ pub(super) async fn egress_simulate_post(
     }
     let proof = VerifiedHuman::from_request_parts(&mut parts, &state).await?;
     let headers = parts.headers.clone();
+    // UX-25: Pre-body RBAC gate — fail closed (403) for non-Administration contexts before body read.
+    let preflight_selected = headers.clone();
+    let preflight_headers = headers.clone();
+    run_human(
+        &state,
+        &proof,
+        Some(&preflight_selected),
+        move |state, proof| {
+            let (_, _, scope) = selected_context(&state, &proof, &preflight_headers)?;
+            require_administration_mode(&scope)
+        },
+    )
+    .await?;
     let (_, req) = delegated_change_body::<HumanEgressSimulateRequestV1>(
         Request::from_parts(parts, body),
         EGRESS_SIMULATE_BODY_MAX_BYTES,
@@ -873,6 +905,7 @@ pub(super) async fn egress_simulate_post(
     let selected = headers.clone();
     run_human(&state, &proof, Some(&selected), move |state, proof| {
         let (context, tenant, scope) = selected_context(&state, &proof, &headers)?;
+        require_administration_mode(&scope)?;
         let owned = state
             .owned_human
             .as_ref()

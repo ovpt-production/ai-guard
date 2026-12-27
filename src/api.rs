@@ -1485,9 +1485,30 @@ async fn gateway_security_headers(
 
     // PISTE-GUARD-04: `/ui-proxy/workspaces/{id}/_auth/exchange` is strictly POST-only and
     // is NEVER exempted from Origin / Sec-Fetch-Site checks.
+    // UX-23: Top-level browser GET navigation to `/ui-proxy/workspaces/{id}/_auth/launch`
+    // (no query string, no Origin header, Host == ws_origin already validated above) is
+    // admitted so AI-Guard/Hector can navigate cross-origin with the single-use ticket in
+    // the URL fragment (`#ticket=...`), which never leaves the browser.
     let callback = configured.is_some()
         && request.method() == "GET"
         && request.uri().path() == "/auth/oidc/callback";
+    let launch_navigation = is_ui_proxy
+        && request.method() == "GET"
+        && ui_proxy::is_launch_page_path(request.uri().path())
+        && request.uri().query().is_none()
+        && request.headers().get(header::ORIGIN).is_none()
+        && request.headers().get("sec-fetch-site").is_none_or(|site| {
+            site != "cross-site"
+                || [
+                    ("sec-fetch-mode", "navigate"),
+                    ("sec-fetch-dest", "document"),
+                ]
+                .into_iter()
+                .all(|(name, expected)| {
+                    let mut values = request.headers().get_all(name).iter();
+                    values.next().is_some_and(|v| v == expected) && values.next().is_none()
+                })
+        });
     let ui_proxy_trusted_origin = is_ui_proxy
         && dedicated_ui_origin.is_some_and(|ws| ui_proxy_same_origin(request.headers(), ws));
     let trusted_origin = ui_proxy_trusted_origin
@@ -1502,8 +1523,14 @@ async fn gateway_security_headers(
     let guard_route = control_transport::matched_template(&request).is_some_and(|template| {
         guard_v1::is_guard_v1_template(template, state.guard_v1.path_prefix().as_deref())
     });
-    let response =
-        security_headers_inner(request, next, trusted_origin, callback, guard_route).await;
+    let response = security_headers_inner(
+        request,
+        next,
+        trusted_origin,
+        callback || launch_navigation,
+        guard_route,
+    )
+    .await;
     write_rate_retry_header(response).await
 }
 
@@ -1551,7 +1578,17 @@ async fn write_rate_retry_header(response: Response) -> Response {
     }
     response
 }
+/// Extension marker attached exclusively to UX-30 SPA `index.html` fallback responses
+/// so they emit `Cache-Control: no-cache` while every API, OIDC, and error response
+/// unconditionally keeps `Cache-Control: no-store`.
+#[derive(Clone, Copy)]
+struct SpaIndexCacheControl;
+
 fn apply_security_headers(mut response: Response) -> Response {
+    let use_spa_no_cache = response
+        .extensions()
+        .get::<SpaIndexCacheControl>()
+        .is_some();
     let headers = response.headers_mut();
     headers.insert(
         "x-content-type-options",
@@ -1559,8 +1596,20 @@ fn apply_security_headers(mut response: Response) -> Response {
     );
     headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
     headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    headers.insert("content-security-policy",HeaderValue::from_static("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"));
+    headers.insert(
+        header::CACHE_CONTROL,
+        if use_spa_no_cache {
+            HeaderValue::from_static("no-cache")
+        } else {
+            HeaderValue::from_static("no-store")
+        },
+    );
+    headers.insert(
+        "content-security-policy",
+        HeaderValue::from_static(
+            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+        ),
+    );
     response
 }
 
@@ -2703,6 +2752,7 @@ struct DashboardState {
     owned_sources: bool,
     deployment_mode: crate::build_identity::DeploymentMode,
     persistent_sessions_enabled: bool,
+    front_dir: PathBuf,
     proxy: DashboardProxyBounds,
 }
 pub fn dashboard_router(
@@ -2829,6 +2879,7 @@ fn dashboard_router_with_bounds(
         owned_sources,
         deployment_mode,
         persistent_sessions_enabled: owned_sources && persistent_sessions_enabled,
+        front_dir: front.clone(),
         proxy,
         client: reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(3))
@@ -2899,6 +2950,14 @@ fn dashboard_router_with_bounds(
             .route(HUMAN_EPHEMERAL_SANDBOX_KILL_ROUTE, post(dashboard_proxy))
             .route(HUMAN_PERSISTENT_WORKSPACES_PATH, get(dashboard_proxy))
             .route(
+                HUMAN_PERSISTENT_WORKSPACE_READINESS_ROUTE,
+                get(dashboard_proxy),
+            )
+            .route(
+                HUMAN_PERSISTENT_WORKSPACE_START_ROUTE,
+                post(dashboard_proxy),
+            )
+            .route(
                 HUMAN_PERSISTENT_WORKSPACE_PAUSE_ROUTE,
                 post(dashboard_proxy),
             )
@@ -2908,8 +2967,25 @@ fn dashboard_router_with_bounds(
                 post(dashboard_proxy),
             )
             .route(
+                HUMAN_PERSISTENT_WORKSPACE_SYNC_SKILLS_ROUTE,
+                post(dashboard_proxy),
+            )
+            .route(
                 HUMAN_DATA_WORKSPACE_KILL_SWITCH_ROUTE,
                 post(dashboard_proxy),
+            )
+            .route(
+                HUMAN_ADMIN_PROVIDERS_PATH,
+                get(dashboard_proxy).post(dashboard_proxy),
+            )
+            .route(
+                HUMAN_ADMIN_PROVIDER_ITEM_ROUTE,
+                axum::routing::patch(dashboard_proxy),
+            )
+            .route(HUMAN_ADMIN_MODELS_PATH, get(dashboard_proxy))
+            .route(
+                HUMAN_ADMIN_WORKSPACE_POLICY_PATH,
+                get(dashboard_proxy).put(dashboard_proxy),
             );
         if persistent_sessions_enabled {
             owned_router
@@ -2950,7 +3026,7 @@ fn dashboard_router_with_bounds(
             "/auth/oidc/complete",
             tower_http::services::ServeFile::new(front.join("index.html")),
         )
-        .fallback_service(tower_http::services::ServeDir::new(front))
+        .fallback(dashboard_spa_fallback)
         .layer(middleware::from_fn_with_state(
             s.clone(),
             dashboard_security_headers,
@@ -2966,6 +3042,180 @@ fn dashboard_router_with_bounds(
 }
 async fn opaque_machine_not_found() -> Response {
     StatusCode::NOT_FOUND.into_response()
+}
+
+fn is_reserved_spa_prefix(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    ["/api", "/auth", "/v1", "/ui-proxy", "/healthz", "/readyz"]
+        .iter()
+        .any(|prefix| {
+            lower
+                .strip_prefix(prefix)
+                .is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))
+        })
+}
+
+fn has_static_file_extension(path: &str) -> bool {
+    let Some(last) = path.rsplit('/').next() else {
+        return false;
+    };
+    let Some((_, ext)) = last.rsplit_once('.') else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "js" | "mjs"
+            | "cjs"
+            | "css"
+            | "svg"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "webp"
+            | "gif"
+            | "ico"
+            | "map"
+            | "json"
+            | "woff"
+            | "woff2"
+            | "ttf"
+            | "otf"
+            | "txt"
+            | "xml"
+            | "wasm"
+            | "webmanifest"
+            | "html"
+            | "htm"
+    )
+}
+
+fn static_content_type(path: &std::path::Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("html" | "htm") => "text/html; charset=utf-8",
+        Some("js" | "mjs" | "cjs") => "application/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("ico") => "image/x-icon",
+        Some("json" | "map" | "webmanifest") => "application/json; charset=utf-8",
+        Some("woff2") => "font/woff2",
+        Some("woff") => "font/woff",
+        Some("ttf") => "font/ttf",
+        Some("otf") => "font/otf",
+        Some("txt") => "text/plain; charset=utf-8",
+        Some("xml") => "application/xml; charset=utf-8",
+        Some("wasm") => "application/wasm",
+        _ => "application/octet-stream",
+    }
+}
+
+fn sanitize_spa_relative_path(raw: &str) -> Option<PathBuf> {
+    if raw
+        .bytes()
+        .any(|b| b == 0 || b == b'\\' || b < 0x20 || b == 0x7f)
+    {
+        return None;
+    }
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c") {
+        return None;
+    }
+    let trimmed = raw.trim_start_matches('/');
+    let mut rel = PathBuf::new();
+    for seg in trimmed.split('/') {
+        if seg.is_empty() {
+            continue;
+        }
+        if seg == "." || seg == ".." {
+            return None;
+        }
+        rel.push(seg);
+    }
+    Some(rel)
+}
+
+async fn serve_front_file(
+    canonical_root: &std::path::Path,
+    candidate: &std::path::Path,
+    is_head: bool,
+    is_spa_index: bool,
+) -> Option<Response> {
+    let canonical = tokio::fs::canonicalize(candidate).await.ok()?;
+    if !canonical.starts_with(canonical_root) {
+        return None;
+    }
+    let meta = tokio::fs::metadata(&canonical).await.ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let content_type = static_content_type(&canonical);
+    let body = if is_head {
+        Body::empty()
+    } else {
+        let bytes = tokio::fs::read(&canonical).await.ok()?;
+        Body::from(bytes)
+    };
+    let mut resp = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CONTENT_LENGTH, meta.len())
+        .body(body)
+        .ok()?;
+    if is_spa_index {
+        resp.extensions_mut().insert(SpaIndexCacheControl);
+    }
+    Some(resp)
+}
+
+/// UX-30: Static asset server + History-API SPA fallback for the AI-Guard dashboard.
+/// Serves existing files strictly confined inside `front_dir` (blocking `..` and symlink
+/// escapes), refuses unknown reserved API/auth prefixes with `404`, and returns `200 OK`
+/// + `front/index.html` (`Cache-Control: no-cache`) for extensionless `GET`/`HEAD` SPA routes.
+async fn dashboard_spa_fallback(State(state): State<DashboardState>, request: Request) -> Response {
+    let method = request.method();
+    let is_head = *method == axum::http::Method::HEAD;
+    if *method != axum::http::Method::GET && !is_head {
+        return (
+            StatusCode::METHOD_NOT_ALLOWED,
+            [(header::ALLOW, HeaderValue::from_static("GET, HEAD"))],
+        )
+            .into_response();
+    }
+    let raw_path = request.uri().path();
+    if is_reserved_spa_prefix(raw_path) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Some(rel_path) = sanitize_spa_relative_path(raw_path) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(canonical_root) = tokio::fs::canonicalize(&state.front_dir).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if rel_path.as_os_str().is_empty() {
+        let index = canonical_root.join("index.html");
+        return serve_front_file(&canonical_root, &index, is_head, true)
+            .await
+            .unwrap_or_else(|| StatusCode::NOT_FOUND.into_response());
+    }
+    let candidate = canonical_root.join(&rel_path);
+    if let Some(resp) = serve_front_file(&canonical_root, &candidate, is_head, false).await {
+        return resp;
+    }
+    if has_static_file_extension(raw_path) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let index = canonical_root.join("index.html");
+    serve_front_file(&canonical_root, &index, is_head, true)
+        .await
+        .unwrap_or_else(|| StatusCode::NOT_FOUND.into_response())
 }
 
 async fn dashboard_api_get_only(
@@ -3346,14 +3596,24 @@ const HUMAN_EPHEMERAL_SANDBOXES_PATH: &str = "/api/v1/human/ephemeral-sandboxes"
 const HUMAN_EPHEMERAL_SANDBOX_KILL_ROUTE: &str =
     "/api/v1/human/ephemeral-sandboxes/{operation_id}/kill";
 const HUMAN_PERSISTENT_WORKSPACES_PATH: &str = "/api/v1/human/persistent-workspaces";
+const HUMAN_PERSISTENT_WORKSPACE_READINESS_ROUTE: &str =
+    "/api/v1/human/persistent-workspaces/{workspace_id}/readiness";
+const HUMAN_PERSISTENT_WORKSPACE_START_ROUTE: &str =
+    "/api/v1/human/persistent-workspaces/{workspace_id}/start";
 const HUMAN_PERSISTENT_WORKSPACE_PAUSE_ROUTE: &str =
     "/api/v1/human/persistent-workspaces/{workspace_id}/pause";
 const HUMAN_PERSISTENT_WORKSPACE_KILL_ROUTE: &str =
     "/api/v1/human/persistent-workspaces/{workspace_id}/kill";
 const HUMAN_PERSISTENT_WORKSPACE_UI_TICKET_ROUTE: &str =
     "/api/v1/human/persistent-workspaces/{workspace_id}/ui-ticket";
+const HUMAN_PERSISTENT_WORKSPACE_SYNC_SKILLS_ROUTE: &str =
+    "/api/v1/human/persistent-workspaces/{workspace_id}/sync-skills";
 const HUMAN_DATA_WORKSPACE_KILL_SWITCH_ROUTE: &str =
     "/api/v1/human/data-workspaces/{data_workspace_id}/kill-switch";
+const HUMAN_ADMIN_PROVIDERS_PATH: &str = "/api/v1/human/admin/providers";
+const HUMAN_ADMIN_PROVIDER_ITEM_ROUTE: &str = "/api/v1/human/admin/providers/{provider_id}";
+const HUMAN_ADMIN_MODELS_PATH: &str = "/api/v1/human/admin/models";
+const HUMAN_ADMIN_WORKSPACE_POLICY_PATH: &str = "/api/v1/human/admin/workspace-policy";
 
 #[derive(Clone, Copy)]
 enum DashboardPersistentSessionChange {
@@ -3445,6 +3705,7 @@ enum DashboardHumanChange<'a> {
     PolicyExplain,
     PersistentSession(DashboardPersistentSessionChange),
     PersistentWorkspaceControl,
+    EnterpriseGovernance,
 }
 
 async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> ApiResult<Response> {
@@ -3465,93 +3726,120 @@ async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> A
     {
         return Err(human_sources::unavailable());
     }
-    // These are the only POSTs admitted here. Check the target before
+    // These are the only mutating human routes admitted here. Check the target before
     // processing authentication, context or body.
-    let change = if s.owned_sources && request.method() == "POST" {
-        Some(if path == human_sources::HUMAN_GRANT_CHANGE_PATH {
-            if request.uri().query().is_some() {
-                return Err(human::invalid_grant_request());
-            }
-            DashboardHumanChange::Grant
-        } else if let Some(session) = DashboardSessionChange::from_path(path) {
-            if request.uri().query().is_some() {
-                return Err(session.invalid());
-            }
-            DashboardHumanChange::Session(session)
-        } else if path
-            .strip_prefix("/api/v1/human/approvals/")
-            .and_then(|tail| tail.strip_suffix("/decide"))
-            .is_some_and(human::guard_telemetry::valid_approval_id_path_segment)
-            || path
-                .strip_prefix("/api/v1/human/egress/attempts/")
-                .and_then(|tail| tail.strip_suffix("/keep-denied"))
-                .is_some_and(human::guard_telemetry::valid_approval_id_path_segment)
-        {
-            if request.uri().query().is_some() {
-                return Err(human::guard_telemetry::invalid_approval_decide_request());
-            }
-            DashboardHumanChange::ApprovalDecide
-        } else if let Some(ps_change) = DashboardPersistentSessionChange::from_path(path) {
-            if request.uri().query().is_some() {
-                return Err(human::persistent_sessions::invalid_persistent_session_request());
-            }
-            DashboardHumanChange::PersistentSession(ps_change)
-        } else if path
-            .strip_prefix("/api/v1/human/ephemeral-sandboxes/")
-            .and_then(|tail| tail.split_once('/'))
-            .is_some_and(|(id, action)| {
-                uuid::Uuid::parse_str(id).is_ok_and(|u| !u.is_nil() && u.to_string() == id)
-                    && action == "kill"
-            })
-            || path
-                .strip_prefix("/api/v1/human/persistent-workspaces/")
-                .and_then(|tail| tail.split_once('/'))
-                .is_some_and(|(id, action)| {
-                    uuid::Uuid::parse_str(id).is_ok_and(|u| !u.is_nil() && u.to_string() == id)
-                        && matches!(action, "pause" | "kill" | "ui-ticket")
-                })
-            || path
-                .strip_prefix("/api/v1/human/data-workspaces/")
-                .and_then(|tail| tail.split_once('/'))
-                .is_some_and(|(id, action)| {
-                    uuid::Uuid::parse_str(id).is_ok_and(|u| !u.is_nil() && u.to_string() == id)
-                        && action == "kill-switch"
-                })
-        {
-            if request.uri().query().is_some() {
-                return Err(human::invalid_request());
-            }
-            DashboardHumanChange::PersistentWorkspaceControl
-        } else if path == human_sources::HUMAN_POLICY_SIMULATE_PATH
-            || path == human_sources::HUMAN_EGRESS_SIMULATE_PATH
-        {
-            if request.uri().query().is_some() {
-                return Err(human::policy_tools::invalid_policy_tool_request());
-            }
-            DashboardHumanChange::PolicySimulate
-        } else if path == human_sources::HUMAN_POLICY_EXPLAIN_PATH {
-            if request.uri().query().is_some() {
-                return Err(human::policy_tools::invalid_policy_tool_request());
-            }
-            DashboardHumanChange::PolicyExplain
-        } else if matches!(
-            path,
-            EGRESS_POLICY_INSPECT_PATH | EGRESS_POLICY_REPLACE_PATH | EGRESS_POLICY_REVOKE_PATH
+    let change = if s.owned_sources
+        && matches!(
+            *request.method(),
+            axum::http::Method::POST | axum::http::Method::PATCH | axum::http::Method::PUT
         ) {
-            if request.uri().query().is_some() {
-                return Err(egress_policy::failure(
-                    crate::control::egress_policy::EgressPolicyAdminErrorV1::InvalidRequest,
-                ));
-            }
-            DashboardHumanChange::EgressPolicy
-        } else {
-            let membership_id = human_sources::membership_change_id(
-                request.uri(),
-                human_sources::HUMAN_MEMBERSHIP_CHANGE_PATH,
-            )
-            .ok_or_else(human::invalid_membership_request)?;
-            DashboardHumanChange::Membership(membership_id)
-        })
+        let is_post = *request.method() == axum::http::Method::POST;
+        let is_patch = *request.method() == axum::http::Method::PATCH;
+        let is_put = *request.method() == axum::http::Method::PUT;
+        Some(
+            if (is_post && path == HUMAN_ADMIN_PROVIDERS_PATH)
+                || (is_patch
+                    && path
+                        .strip_prefix("/api/v1/human/admin/providers/")
+                        .is_some_and(human::enterprise_governance::valid_provider_id))
+                || (is_put && path == HUMAN_ADMIN_WORKSPACE_POLICY_PATH)
+            {
+                if request.uri().query().is_some() {
+                    return Err(
+                        human::enterprise_governance::invalid_enterprise_governance_request(),
+                    );
+                }
+                DashboardHumanChange::EnterpriseGovernance
+            } else if !is_post {
+                return Err(human_sources::unavailable());
+            } else if path == human_sources::HUMAN_GRANT_CHANGE_PATH {
+                if request.uri().query().is_some() {
+                    return Err(human::invalid_grant_request());
+                }
+                DashboardHumanChange::Grant
+            } else if let Some(session) = DashboardSessionChange::from_path(path) {
+                if request.uri().query().is_some() {
+                    return Err(session.invalid());
+                }
+                DashboardHumanChange::Session(session)
+            } else if path
+                .strip_prefix("/api/v1/human/approvals/")
+                .and_then(|tail| tail.strip_suffix("/decide"))
+                .is_some_and(human::guard_telemetry::valid_approval_id_path_segment)
+                || path
+                    .strip_prefix("/api/v1/human/egress/attempts/")
+                    .and_then(|tail| tail.strip_suffix("/keep-denied"))
+                    .is_some_and(human::guard_telemetry::valid_approval_id_path_segment)
+            {
+                if request.uri().query().is_some() {
+                    return Err(human::guard_telemetry::invalid_approval_decide_request());
+                }
+                DashboardHumanChange::ApprovalDecide
+            } else if let Some(ps_change) = DashboardPersistentSessionChange::from_path(path) {
+                if request.uri().query().is_some() {
+                    return Err(human::persistent_sessions::invalid_persistent_session_request());
+                }
+                DashboardHumanChange::PersistentSession(ps_change)
+            } else if path
+                .strip_prefix("/api/v1/human/ephemeral-sandboxes/")
+                .and_then(|tail| tail.split_once('/'))
+                .is_some_and(|(id, action)| {
+                    uuid::Uuid::parse_str(id).is_ok_and(|u| !u.is_nil() && u.to_string() == id)
+                        && action == "kill"
+                })
+                || path
+                    .strip_prefix("/api/v1/human/persistent-workspaces/")
+                    .and_then(|tail| tail.split_once('/'))
+                    .is_some_and(|(id, action)| {
+                        uuid::Uuid::parse_str(id).is_ok_and(|u| !u.is_nil() && u.to_string() == id)
+                            && matches!(
+                                action,
+                                "start" | "pause" | "kill" | "ui-ticket" | "sync-skills"
+                            )
+                    })
+                || path
+                    .strip_prefix("/api/v1/human/data-workspaces/")
+                    .and_then(|tail| tail.split_once('/'))
+                    .is_some_and(|(id, action)| {
+                        uuid::Uuid::parse_str(id).is_ok_and(|u| !u.is_nil() && u.to_string() == id)
+                            && action == "kill-switch"
+                    })
+            {
+                if request.uri().query().is_some() {
+                    return Err(human::invalid_request());
+                }
+                DashboardHumanChange::PersistentWorkspaceControl
+            } else if path == human_sources::HUMAN_POLICY_SIMULATE_PATH
+                || path == human_sources::HUMAN_EGRESS_SIMULATE_PATH
+            {
+                if request.uri().query().is_some() {
+                    return Err(human::policy_tools::invalid_policy_tool_request());
+                }
+                DashboardHumanChange::PolicySimulate
+            } else if path == human_sources::HUMAN_POLICY_EXPLAIN_PATH {
+                if request.uri().query().is_some() {
+                    return Err(human::policy_tools::invalid_policy_tool_request());
+                }
+                DashboardHumanChange::PolicyExplain
+            } else if matches!(
+                path,
+                EGRESS_POLICY_INSPECT_PATH | EGRESS_POLICY_REPLACE_PATH | EGRESS_POLICY_REVOKE_PATH
+            ) {
+                if request.uri().query().is_some() {
+                    return Err(egress_policy::failure(
+                        crate::control::egress_policy::EgressPolicyAdminErrorV1::InvalidRequest,
+                    ));
+                }
+                DashboardHumanChange::EgressPolicy
+            } else {
+                let membership_id = human_sources::membership_change_id(
+                    request.uri(),
+                    human_sources::HUMAN_MEMBERSHIP_CHANGE_PATH,
+                )
+                .ok_or_else(human::invalid_membership_request)?;
+                DashboardHumanChange::Membership(membership_id)
+            },
+        )
     } else {
         None
     };
@@ -3582,6 +3870,9 @@ async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> A
             "/api/v1/human/admin/integrity",
             "/api/v1/human/admin/quota",
             "/api/v1/human/admin/usage",
+            HUMAN_ADMIN_PROVIDERS_PATH,
+            HUMAN_ADMIN_MODELS_PATH,
+            HUMAN_ADMIN_WORKSPACE_POLICY_PATH,
             HUMAN_PERSISTENT_SESSIONS_PATH,
             HUMAN_PERSISTENT_SESSIONS_PAGES_PATH,
             HUMAN_EPHEMERAL_SANDBOXES_PATH,
@@ -3600,6 +3891,9 @@ async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> A
                     && request.uri().query().is_none()
                 || versioned_human
                     && human_dashboard_persistent_session_item(&canonical_path)
+                    && request.uri().query().is_none()
+                || versioned_human
+                    && human_dashboard_persistent_workspace_readiness(&canonical_path)
                     && request.uri().query().is_none()
                 || owned_session_read && request.uri().query().is_none());
         if !allowed {
@@ -3692,7 +3986,8 @@ async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> A
             | DashboardHumanChange::PolicySimulate
             | DashboardHumanChange::PolicyExplain
             | DashboardHumanChange::PersistentSession(_)
-            | DashboardHumanChange::PersistentWorkspaceControl,
+            | DashboardHumanChange::PersistentWorkspaceControl
+            | DashboardHumanChange::EnterpriseGovernance,
         ) => {
             // The exact admitted path; a query was refused before admission.
             url.set_path(path);
@@ -3878,6 +4173,14 @@ async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> A
                     }
                     (axum::body::Bytes::from_static(b"{}"), json)
                 }
+            }
+            DashboardHumanChange::EnterpriseGovernance => {
+                dashboard_json_change_body(
+                    request,
+                    human::enterprise_governance::ENTERPRISE_GOV_BODY_MAX_BYTES,
+                    human::enterprise_governance::invalid_enterprise_governance_request,
+                )
+                .await?
             }
         };
         // Forward the exact change and its operation ID. The gateway rechecks
@@ -4102,6 +4405,9 @@ fn human_dashboard_path(path: &str) -> bool {
         "/api/human/admin/grants",
         "/api/human/admin/configuration",
         "/api/human/admin/integrity",
+        "/api/human/admin/providers",
+        "/api/human/admin/models",
+        "/api/human/admin/workspace-policy",
         "/api/human/resources",
         "/api/human/events",
         "/api/human/events/recent",
@@ -4127,6 +4433,16 @@ fn human_dashboard_path(path: &str) -> bool {
         || human_dashboard_session_preparation(path)
         || human_dashboard_session_conversation(path)
         || human_dashboard_persistent_session_item(path)
+        || human_dashboard_persistent_workspace_readiness(path)
+}
+
+fn human_dashboard_persistent_workspace_readiness(path: &str) -> bool {
+    path.strip_prefix("/api/human/persistent-workspaces/")
+        .and_then(|tail| tail.strip_suffix("/readiness"))
+        .is_some_and(|id| {
+            uuid::Uuid::parse_str(id)
+                .is_ok_and(|parsed| !parsed.is_nil() && parsed.to_string() == id)
+        })
 }
 
 fn human_dashboard_persistent_session_item(path: &str) -> bool {

@@ -821,24 +821,21 @@ async fn wave2_policy_simulator_actions_egress_preview_ssrf_and_kill_switch() {
             .status(),
         StatusCode::FORBIDDEN
     );
-    // Non-admin simulating own action without subject_key is unaffected by other subject's revocation
-    let personal_unaffected: Value = http
+    // UX-25: Personal-mode context is strictly refused (403 Forbidden) on policy/simulate.
+    let personal_sim_resp = http
         .post(&sim_url)
         .bearer_auth(&stack.admin_token)
         .header("x-aiguard-context", &stack.personal_ctx)
         .json(&json!({"version":1,"kind":"action","action_kind":"file_read","target":"/workspace/README.md"}))
         .send()
         .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
         .unwrap();
-    assert_eq!(personal_unaffected["verdict"], "allow");
+    assert_eq!(personal_sim_resp.status(), StatusCode::FORBIDDEN);
     assert!(
-        !personal_unaffected
-            .to_string()
+        !personal_sim_resp
+            .text()
+            .await
+            .unwrap()
             .contains("secret-incident-subject-99")
     );
 
@@ -874,26 +871,19 @@ async fn wave2_policy_simulator_actions_egress_preview_ssrf_and_kill_switch() {
             .contains("emergency stop secret ticket 777")
     );
 
-    // Non-admin still gets KILL_SWITCH_ACTIVE deny on tenant stop, WITHOUT privileged reason leak!
-    let personal_ks_deny: Value = http
+    // UX-25: Non-admin (Personal) remains 403 Forbidden and never receives privileged kill-switch reason!
+    let personal_ks_resp = http
         .post(&sim_url)
         .bearer_auth(&stack.admin_token)
         .header("x-aiguard-context", &stack.personal_ctx)
         .json(&json!({"version":1,"kind":"action","action_kind":"file_read","target":"/workspace/README.md"}))
         .send()
         .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
         .unwrap();
-    assert_eq!(personal_ks_deny["verdict"], "deny");
-    assert_eq!(personal_ks_deny["reason_code"], "KILL_SWITCH_ACTIVE");
+    assert_eq!(personal_ks_resp.status(), StatusCode::FORBIDDEN);
+    let personal_ks_text = personal_ks_resp.text().await.unwrap();
     assert!(
-        !personal_ks_deny
-            .to_string()
-            .contains("emergency stop secret ticket 777"),
+        !personal_ks_text.contains("emergency stop secret ticket 777"),
         "non-admin simulate must never leak privileged kill-switch reason"
     );
 }
@@ -1028,7 +1018,9 @@ async fn wave2_policy_explain_zero_secret_deterministic_fallback_and_ai_revalida
         .error_for_status()
         .unwrap();
 
-    let user_denial_explain: Value = http
+    // UX-25: Personal-mode context is strictly refused (403 Forbidden) on policy/explain
+    // and never sees active tenant allowlist hosts.
+    let user_denial_resp = http
         .post(&explain_url)
         .bearer_auth(&stack.admin_token)
         .header("x-aiguard-context", &stack.personal_ctx)
@@ -1041,21 +1033,11 @@ async fn wave2_policy_explain_zero_secret_deterministic_fallback_and_ai_revalida
         }))
         .send()
         .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
         .unwrap();
-    let user_proposed = user_denial_explain["proposed_destinations"]
-        .as_array()
-        .unwrap();
-    assert_eq!(user_proposed.len(), 1);
-    assert_eq!(user_proposed[0]["host"], "docs.rs");
+    assert_eq!(user_denial_resp.status(), StatusCode::FORBIDDEN);
+    let user_denial_text = user_denial_resp.text().await.unwrap();
     assert!(
-        !user_denial_explain
-            .to_string()
-            .contains("secret-partner.example.org"),
+        !user_denial_text.contains("secret-partner.example.org"),
         "non-admin explain must never leak active tenant allowlist hosts"
     );
 

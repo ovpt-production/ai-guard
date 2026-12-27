@@ -2,6 +2,7 @@
 use super::*;
 use crate::identity::*;
 use rusqlite::named_params;
+pub(crate) mod enterprise_governance;
 pub(crate) mod guard_telemetry;
 pub(crate) mod policy_tools;
 mod recent;

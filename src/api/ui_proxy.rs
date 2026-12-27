@@ -30,9 +30,9 @@ use axum::{
     Json, Router,
     body::Body,
     extract::{Path, Request, State},
-    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri, header},
     response::{IntoResponse, Response},
-    routing::{any, post},
+    routing::{any, get, post},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use futures_util::{SinkExt, StreamExt};
@@ -178,9 +178,23 @@ async fn connect_upstream_websocket(
 
 pub(super) const UI_PROXY_EXCHANGE_TEMPLATE: &str =
     "/ui-proxy/workspaces/{workspace_id}/_auth/exchange";
+pub(super) const UI_PROXY_LAUNCH_TEMPLATE: &str =
+    "/ui-proxy/workspaces/{workspace_id}/_auth/launch";
+pub(super) const UI_PROXY_LAUNCH_JS_TEMPLATE: &str =
+    "/ui-proxy/workspaces/{workspace_id}/_auth/launch.js";
+pub(super) const UI_PROXY_LAUNCH_CSS_TEMPLATE: &str =
+    "/ui-proxy/workspaces/{workspace_id}/_auth/launch.css";
+pub(super) const UI_PROXY_READINESS_TEMPLATE: &str =
+    "/ui-proxy/workspaces/{workspace_id}/_auth/readiness";
 pub(super) const UI_PROXY_ROOT_TEMPLATE: &str = "/ui-proxy/workspaces/{workspace_id}";
 const UI_PROXY_INDEX_TEMPLATE: &str = "/ui-proxy/workspaces/{workspace_id}/";
 pub(super) const UI_PROXY_WILDCARD_TEMPLATE: &str = "/ui-proxy/workspaces/{workspace_id}/{*rest}";
+
+/// Strict zero-inline CSP for the UX-23 same-origin interstitial launch page and its assets.
+pub(super) const UI_PROXY_LAUNCH_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+
+const LAUNCH_JS_SOURCE: &str = include_str!("ui_proxy/launch.js");
+const LAUNCH_CSS_SOURCE: &str = include_str!("ui_proxy/launch.css");
 
 /// CSP for `/ui-proxy/workspaces/{workspace_id}/*`. It replaces the `unleash-web` CSP, so it must
 /// stay at least as strict; CSP3 `'self'` already covers same-origin WebSockets and SSE. The
@@ -206,6 +220,11 @@ pub(super) fn routes() -> Router<GatewayState> {
         // PISTE-GUARD-04: ticket exchange is strictly POST-only (no GET query-string ticket,
         // no cross-site GET login-CSRF exemption).
         .route(UI_PROXY_EXCHANGE_TEMPLATE, post(exchange_ticket_post))
+        // UX-23: same-origin interstitial launch handoff on ws_origin (zero inline JS/CSS).
+        .route(UI_PROXY_LAUNCH_TEMPLATE, get(launch_page_get))
+        .route(UI_PROXY_LAUNCH_JS_TEMPLATE, get(launch_js_get))
+        .route(UI_PROXY_LAUNCH_CSS_TEMPLATE, get(launch_css_get))
+        .route(UI_PROXY_READINESS_TEMPLATE, get(readiness_get))
         .route(UI_PROXY_ROOT_TEMPLATE, any(proxy_workspace_root))
         .route(UI_PROXY_INDEX_TEMPLATE, any(proxy_workspace_root))
         .route(UI_PROXY_WILDCARD_TEMPLATE, any(proxy_workspace_subpath))
@@ -215,10 +234,27 @@ pub(super) fn is_ui_proxy_template(template: &str) -> bool {
     matches!(
         template,
         UI_PROXY_EXCHANGE_TEMPLATE
+            | UI_PROXY_LAUNCH_TEMPLATE
+            | UI_PROXY_LAUNCH_JS_TEMPLATE
+            | UI_PROXY_LAUNCH_CSS_TEMPLATE
+            | UI_PROXY_READINESS_TEMPLATE
             | UI_PROXY_ROOT_TEMPLATE
             | UI_PROXY_INDEX_TEMPLATE
             | UI_PROXY_WILDCARD_TEMPLATE
     )
+}
+
+pub(super) fn is_launch_page_path(path: &str) -> bool {
+    let Some(tail) = path
+        .strip_prefix(UI_PROXY_PATH_PREFIX)
+        .and_then(|rest| rest.strip_prefix('/'))
+    else {
+        return false;
+    };
+    let Some((raw_id, suffix)) = tail.split_once('/') else {
+        return false;
+    };
+    suffix == "_auth/launch" && parse_workspace_id(raw_id).is_some()
 }
 
 pub(super) fn is_ui_proxy_path(path: &str) -> bool {
@@ -289,6 +325,264 @@ fn apply_ui_proxy_security_headers(response: &mut Response) {
     if !headers.contains_key(header::CACHE_CONTROL) {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
+}
+
+fn apply_launch_security_headers(response: &mut Response) {
+    let headers = response.headers_mut();
+    headers.insert(
+        HeaderName::from_static("content-security-policy"),
+        HeaderValue::from_static(UI_PROXY_LAUNCH_CSP),
+    );
+    headers.insert(
+        HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        HeaderName::from_static("referrer-policy"),
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-frame-options"),
+        HeaderValue::from_static("DENY"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+}
+
+fn extract_ovpt_theme(headers: &HeaderMap) -> &'static str {
+    for val in headers.get_all(header::COOKIE) {
+        let Ok(raw) = val.to_str() else {
+            continue;
+        };
+        for part in raw.split(';') {
+            let trimmed = part.trim();
+            if let Some((name, value)) = trimmed.split_once('=')
+                && name.trim() == "ovpt_theme"
+            {
+                let normalized = value.trim();
+                if normalized.eq_ignore_ascii_case("dark") {
+                    return "dark";
+                }
+                if normalized.eq_ignore_ascii_case("light") {
+                    return "light";
+                }
+            }
+        }
+    }
+    "light"
+}
+
+fn escape_html_attr(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn render_launch_html(workspace_id: Uuid, theme: &str, return_url: &str) -> String {
+    let ws = workspace_id.to_string();
+    let safe_return = escape_html_attr(return_url);
+    let css_href = format!("{UI_PROXY_PATH_PREFIX}/{ws}/_auth/launch.css");
+    let js_src = format!("{UI_PROXY_PATH_PREFIX}/{ws}/_auth/launch.js");
+    format!(
+        "<!DOCTYPE html>\n\
+<html lang=\"fr\" data-theme=\"{theme}\">\n\
+<head>\n\
+  <meta charset=\"utf-8\">\n\
+  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+  <meta name=\"referrer\" content=\"no-referrer\">\n\
+  <title>AI-Guard — Ouverture de l'espace Unleash</title>\n\
+  <link rel=\"stylesheet\" href=\"{css_href}\">\n\
+  <script src=\"{js_src}\" defer></script>\n\
+</head>\n\
+<body>\n\
+  <main class=\"launch-shell\">\n\
+    <section id=\"launch-card\" class=\"launch-card\" data-workspace-id=\"{ws}\" data-stage=\"pod_starting\" aria-labelledby=\"launch-title\">\n\
+      <div class=\"launch-brand\">\n\
+        <span class=\"launch-badge\"><span class=\"launch-badge-dot\" aria-hidden=\"true\"></span>AI-Guard · OVPT</span>\n\
+        <span class=\"launch-pill\">Connexion sécurisée</span>\n\
+      </div>\n\
+      <h1 id=\"launch-title\" class=\"launch-title\">Ouverture de votre espace Unleash</h1>\n\
+      <p class=\"launch-subtitle\">Vérification de la disponibilité de l'espace isolé et établissement de votre session.</p>\n\
+      <div class=\"launch-progress-wrap\" aria-hidden=\"true\">\n\
+        <div class=\"launch-progress-track\">\n\
+          <div class=\"launch-progress-fill\"></div>\n\
+        </div>\n\
+      </div>\n\
+      <div class=\"launch-status-row\" aria-live=\"polite\">\n\
+        <span class=\"launch-spinner\" aria-hidden=\"true\"></span>\n\
+        <span id=\"launch-status-text\">Préparation de la connexion…</span>\n\
+      </div>\n\
+      <ol class=\"launch-steps\">\n\
+        <li class=\"launch-step\" data-step=\"pod_starting\" data-status=\"active\"><span class=\"launch-step-dot\" aria-hidden=\"true\"></span><span>Démarrage du conteneur isolé</span></li>\n\
+        <li class=\"launch-step\" data-step=\"workspace_mounting\" data-status=\"pending\"><span class=\"launch-step-dot\" aria-hidden=\"true\"></span><span>Montage du volume persistant et des compétences</span></li>\n\
+        <li class=\"launch-step\" data-step=\"ui_booting\" data-status=\"pending\"><span class=\"launch-step-dot\" aria-hidden=\"true\"></span><span>Démarrage de l'interface Unleash</span></li>\n\
+        <li class=\"launch-step\" data-step=\"ready\" data-status=\"pending\"><span class=\"launch-step-dot\" aria-hidden=\"true\"></span><span>Validation du ticket à usage unique</span></li>\n\
+      </ol>\n\
+      <div id=\"launch-error\" class=\"launch-error\" role=\"alert\" hidden>\n\
+        <p id=\"launch-error-title\" class=\"launch-error-title\"></p>\n\
+        <p id=\"launch-error-detail\" class=\"launch-error-detail\"></p>\n\
+      </div>\n\
+      <div class=\"launch-actions\">\n\
+        <a id=\"launch-return-link\" class=\"launch-btn launch-btn-secondary\" href=\"{safe_return}\" rel=\"noopener noreferrer\">Retour vers AI-Guard</a>\n\
+      </div>\n\
+      <div class=\"launch-meta\">\n\
+        <span>Handoff same-origin</span>\n\
+        <span>Espace {ws}</span>\n\
+      </div>\n\
+    </section>\n\
+  </main>\n\
+</body>\n\
+</html>\n"
+    )
+}
+
+async fn launch_page_get(
+    State(state): State<GatewayState>,
+    Path(workspace_raw): Path<String>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    if state.aifm.is_none() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Some(workspace_id) = parse_workspace_id(&workspace_raw) else {
+        return invalid_workspace_id_response();
+    };
+    if uri.query().is_some() {
+        let mut resp = (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "query_not_allowed" })),
+        )
+            .into_response();
+        apply_launch_security_headers(&mut resp);
+        return resp;
+    }
+    let theme = extract_ovpt_theme(&headers);
+    let return_url = state
+        .oidc
+        .as_ref()
+        .map(|o| o.config.web_origin.as_str())
+        .unwrap_or("/");
+    let html = render_launch_html(workspace_id, theme, return_url);
+    let mut resp = (
+        StatusCode::OK,
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/html; charset=utf-8"),
+        )],
+        html,
+    )
+        .into_response();
+    apply_launch_security_headers(&mut resp);
+    resp
+}
+
+async fn launch_js_get(
+    State(state): State<GatewayState>,
+    Path(workspace_raw): Path<String>,
+) -> Response {
+    if state.aifm.is_none() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if parse_workspace_id(&workspace_raw).is_none() {
+        return invalid_workspace_id_response();
+    }
+    let mut resp = (
+        StatusCode::OK,
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/javascript; charset=utf-8"),
+        )],
+        LAUNCH_JS_SOURCE,
+    )
+        .into_response();
+    apply_launch_security_headers(&mut resp);
+    resp
+}
+
+async fn launch_css_get(
+    State(state): State<GatewayState>,
+    Path(workspace_raw): Path<String>,
+) -> Response {
+    if state.aifm.is_none() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if parse_workspace_id(&workspace_raw).is_none() {
+        return invalid_workspace_id_response();
+    }
+    let mut resp = (
+        StatusCode::OK,
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/css; charset=utf-8"),
+        )],
+        LAUNCH_CSS_SOURCE,
+    )
+        .into_response();
+    apply_launch_security_headers(&mut resp);
+    resp
+}
+
+async fn readiness_get(
+    State(state): State<GatewayState>,
+    Path(workspace_raw): Path<String>,
+    uri: Uri,
+) -> Response {
+    let Some(service) = state.aifm.as_ref().cloned() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Some(workspace_id) = parse_workspace_id(&workspace_raw) else {
+        return invalid_workspace_id_response();
+    };
+    if uri.query().is_some() {
+        let mut resp = (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "query_not_allowed" })),
+        )
+            .into_response();
+        apply_launch_security_headers(&mut resp);
+        return resp;
+    }
+    let ks = Arc::clone(state.kill_switch());
+    let result = tokio::task::spawn_blocking(move || {
+        service.persistent_workspace_readiness_public(workspace_id, &ks)
+    })
+    .await;
+    let mut resp = match result {
+        Ok(Ok(readiness)) => (
+            StatusCode::OK,
+            Json(json!({
+                "state": readiness.state,
+                "ready": readiness.ready,
+                "stage": readiness.stage,
+            })),
+        )
+            .into_response(),
+        Ok(Err(err)) => {
+            let status = err.status_code();
+            let code = match status {
+                StatusCode::NOT_FOUND => "not_found",
+                StatusCode::FORBIDDEN => "forbidden",
+                _ => "service_unavailable",
+            };
+            (status, Json(json!({ "error": code }))).into_response()
+        }
+        Err(_) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "service_unavailable" })),
+        )
+            .into_response(),
+    };
+    apply_launch_security_headers(&mut resp);
+    resp
 }
 
 /// Strictly workspace-scoped session cookie (`PISTE-GUARD-04`):

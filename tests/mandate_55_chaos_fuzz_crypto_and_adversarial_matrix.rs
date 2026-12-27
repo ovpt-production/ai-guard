@@ -130,6 +130,7 @@ fn sample_workspace_record(
             cpu_millicores: 1000,
             memory_mib: 1024,
             storage_gib: 10,
+            storage_mib: None,
             pids_limit: 256,
         },
         idle_sleep_secs: 1800,
@@ -1007,6 +1008,7 @@ fn m55_persistent_workspace_request_and_c14_relay_validation_boundary_matrix() {
         cpu_millicores: 1000,
         memory_mib: 1024,
         storage_gib: 10,
+        storage_mib: None,
         pids_limit: 256,
     };
     assert!(res.validate().is_ok());
@@ -1053,6 +1055,7 @@ fn m55_persistent_workspace_request_and_c14_relay_validation_boundary_matrix() {
             cpu_millicores: 1000,
             memory_mib: 1024,
             storage_gib: 10,
+            storage_mib: None,
             pids_limit: 256,
         },
         idle_sleep_secs: 900,
