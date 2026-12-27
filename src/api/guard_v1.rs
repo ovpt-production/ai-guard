@@ -733,6 +733,36 @@ struct GuardCallContext {
     client_timeout_ms: Option<u64>,
     tenant_index: usize,
     tenant: TenantState,
+    workspace_auth: Option<crate::aifm::WorkspaceGuardIdentity>,
+}
+
+impl GuardCallContext {
+    fn signing_hmac_key<'a>(
+        &'a self,
+        tenant_cfg: &'a crate::guard_v1::policy::GuardV1TenantConfig,
+    ) -> Option<&'a [u8]> {
+        match &self.workspace_auth {
+            Some(ws) => Some(ws.signing_hmac_key.as_slice()),
+            None => tenant_cfg.hmac_key.as_deref(),
+        }
+    }
+
+    fn signing_hmac_key_id<'a>(
+        &'a self,
+        tenant_cfg: &'a crate::guard_v1::policy::GuardV1TenantConfig,
+    ) -> Option<&'a str> {
+        match &self.workspace_auth {
+            Some(_) => None,
+            None => tenant_cfg.hmac_key_id.as_deref(),
+        }
+    }
+
+    fn rate_limit_key(&self) -> String {
+        match &self.workspace_auth {
+            Some(ws) => format!("ws:{}:{}", self.tenant.tenant_id, ws.workspace_id),
+            None => self.tenant.tenant_id.clone(),
+        }
+    }
 }
 
 impl FromRequestParts<GatewayState> for GuardCallContext {
@@ -740,20 +770,26 @@ impl FromRequestParts<GatewayState> for GuardCallContext {
 
     async fn from_request_parts(parts: &mut Parts, state: &GatewayState) -> Result<Self, Response> {
         let is_write = parts.method == Method::POST;
-        let is_capabilities_route = parts.method == Method::GET
-            && match state.guard_v1.path_prefix() {
-                Some(prefix) => {
-                    parts.uri.path() == "/v1/capabilities"
-                        || parts.uri.path().strip_prefix(&prefix) == Some("/v1/capabilities")
-                }
-                None => parts.uri.path() == "/v1/capabilities",
-            };
+        let rel_path = match state.guard_v1.path_prefix() {
+            Some(prefix) => parts
+                .uri
+                .path()
+                .strip_prefix(&prefix)
+                .unwrap_or(parts.uri.path()),
+            None => parts.uri.path(),
+        };
+        let is_capabilities_route = parts.method == Method::GET && rel_path == "/v1/capabilities";
+        let is_workspace_allowed_route = matches!(
+            (&parts.method, rel_path),
+            (&Method::GET, "/v1/health" | "/v1/capabilities") | (&Method::POST, "/v1/evaluate")
+        );
         let ctx = authenticate_guard_request(
             state,
             &parts.headers,
             parts.extensions.get::<PeerClientCert>(),
             is_write,
             is_capabilities_route,
+            is_workspace_allowed_route,
         )
         .map_err(|response| *response)?;
         if super::has_forbidden_identity_header(&parts.headers) {
@@ -1189,6 +1225,7 @@ fn authenticate_guard_request(
     peer_cert: Option<&PeerClientCert>,
     require_runner: bool,
     is_capabilities_route: bool,
+    is_workspace_allowed_route: bool,
 ) -> Result<GuardCallContext, Box<Response>> {
     let started_at = Instant::now();
     // Keep valid correlation on auth refusals. Unauthenticated callers get the
@@ -1229,32 +1266,139 @@ fn authenticate_guard_request(
         ));
     };
 
-    let binding = if state.guard_v1.has_dedicated_credentials() {
-        state.guard_v1.lookup_dedicated_token(token)
-    } else {
-        state
-            .credential_index
-            .lookup(token)
-            .map(|b: CredentialBinding| GuardCredentialBinding {
-                tenant_index: b.tenant_index,
-                role: b.role,
+    let (binding, workspace_auth) = if token.starts_with(crate::aifm::WORKSPACE_GUARD_TOKEN_PREFIX)
+    {
+        let Some(aifm) = &state.aifm else {
+            return Err(error_box(
+                StatusCode::UNAUTHORIZED,
+                GuardErrorCodeV1::Unauthorized,
+                "Jeton Bearer d'atelier non pris en charge sur cette passerelle.",
+                false,
+                None,
+                contract,
+                request_id_header,
+                None,
+                None,
+                None,
+            ));
+        };
+        let ws_auth =
+            match aifm.authenticate_workspace_guard_token(token, state.guard_v1.kill_switch()) {
+                Ok(ws) => ws,
+                Err(crate::aifm::WorkspaceGuardAuthError::Unauthorized) => {
+                    return Err(error_box(
+                        StatusCode::UNAUTHORIZED,
+                        GuardErrorCodeV1::Unauthorized,
+                        "Jeton Bearer d'atelier invalide, inactif ou expiré.",
+                        false,
+                        None,
+                        contract,
+                        request_id_header,
+                        None,
+                        None,
+                        None,
+                    ));
+                }
+                Err(crate::aifm::WorkspaceGuardAuthError::Forbidden) => {
+                    return Err(error_box(
+                        StatusCode::FORBIDDEN,
+                        GuardErrorCodeV1::ForbiddenRole,
+                        "Atelier, propriétaire, espace de données ou tenant révoqué.",
+                        false,
+                        None,
+                        contract,
+                        request_id_header,
+                        None,
+                        None,
+                        None,
+                    ));
+                }
+                Err(crate::aifm::WorkspaceGuardAuthError::Unavailable) => {
+                    return Err(error_box(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        GuardErrorCodeV1::ServiceUnavailable,
+                        "Registre des ateliers persistants indisponible.",
+                        true,
+                        None,
+                        contract,
+                        request_id_header,
+                        None,
+                        None,
+                        None,
+                    ));
+                }
+            };
+        let tenant_id_str = ws_auth.tenant_id.to_string();
+        let Some(tenant_index) = state
+            .tenants
+            .iter()
+            .position(|t| t.tenant_id == tenant_id_str)
+        else {
+            return Err(error_box(
+                StatusCode::UNAUTHORIZED,
+                GuardErrorCodeV1::Unauthorized,
+                "Tenant d'atelier non enregistré sur cette passerelle.",
+                false,
+                None,
+                contract,
+                request_id_header,
+                None,
+                None,
+                None,
+            ));
+        };
+        if !is_workspace_allowed_route {
+            return Err(error_box(
+                StatusCode::FORBIDDEN,
+                GuardErrorCodeV1::ForbiddenRole,
+                "Le jeton d'atelier est strictement limité à health, capabilities et evaluate.",
+                false,
+                None,
+                contract,
+                request_id_header,
+                None,
+                None,
+                None,
+            ));
+        }
+        (
+            GuardCredentialBinding {
+                tenant_index,
+                role: CredentialRole::Runner,
                 mtls_allowed_identities: Vec::new(),
-                required_contract_version: None,
-            })
-    };
-    let Some(binding) = binding else {
-        return Err(error_box(
-            StatusCode::UNAUTHORIZED,
-            GuardErrorCodeV1::Unauthorized,
-            "Jeton Bearer invalide.",
-            false,
-            None,
-            contract,
-            request_id_header,
-            None,
-            None,
-            None,
-        ));
+                required_contract_version: Some(ContractVersion::V1_1),
+            },
+            Some(ws_auth),
+        )
+    } else {
+        let binding = if state.guard_v1.has_dedicated_credentials() {
+            state.guard_v1.lookup_dedicated_token(token)
+        } else {
+            state
+                .credential_index
+                .lookup(token)
+                .map(|b: CredentialBinding| GuardCredentialBinding {
+                    tenant_index: b.tenant_index,
+                    role: b.role,
+                    mtls_allowed_identities: Vec::new(),
+                    required_contract_version: None,
+                })
+        };
+        let Some(binding) = binding else {
+            return Err(error_box(
+                StatusCode::UNAUTHORIZED,
+                GuardErrorCodeV1::Unauthorized,
+                "Jeton Bearer invalide.",
+                false,
+                None,
+                contract,
+                request_id_header,
+                None,
+                None,
+                None,
+            ));
+        };
+        (binding, None)
     };
 
     let Some(tenant) = state.tenants.get(binding.tenant_index).cloned() else {
@@ -1349,6 +1493,7 @@ fn authenticate_guard_request(
         client_timeout_ms,
         tenant_index: binding.tenant_index,
         tenant,
+        workspace_auth,
     })
 }
 
@@ -1767,7 +1912,7 @@ async fn health(State(state): State<GatewayState>, ctx: GuardCallContext) -> Res
                 checked_at_ms,
                 signature_sha256: None,
             };
-            if let Some(key) = &tenant_cfg.hmac_key
+            if let Some(key) = ctx.signing_hmac_key(tenant_cfg)
                 && resp.sign_hmac(key).is_err()
             {
                 return error_response(
@@ -1788,7 +1933,7 @@ async fn health(State(state): State<GatewayState>, ctx: GuardCallContext) -> Res
                     &resp,
                     ctx.contract,
                     ctx.request_id_header.as_deref(),
-                    tenant_cfg.hmac_key_id.as_deref(),
+                    ctx.signing_hmac_key_id(tenant_cfg),
                 ),
                 tenant_cfg.require_local_human_approval,
             )
@@ -1819,7 +1964,7 @@ async fn health(State(state): State<GatewayState>, ctx: GuardCallContext) -> Res
                 checked_at_ms,
                 signature_sha256: None,
             };
-            if let Some(key) = &tenant_cfg.hmac_key
+            if let Some(key) = ctx.signing_hmac_key(tenant_cfg)
                 && resp.sign_hmac(key).is_err()
             {
                 return error_response(
@@ -1840,7 +1985,7 @@ async fn health(State(state): State<GatewayState>, ctx: GuardCallContext) -> Res
                     &resp,
                     ctx.contract,
                     ctx.request_id_header.as_deref(),
-                    tenant_cfg.hmac_key_id.as_deref(),
+                    ctx.signing_hmac_key_id(tenant_cfg),
                 ),
                 tenant_cfg.require_local_human_approval,
             )
@@ -1872,7 +2017,7 @@ async fn capabilities(State(state): State<GatewayState>, ctx: GuardCallContext) 
         checked_at_ms: now_unix_ms(),
         signature_sha256: None,
     };
-    if let Some(key) = &tenant_cfg.hmac_key
+    if let Some(key) = ctx.signing_hmac_key(tenant_cfg)
         && resp.sign_hmac(key).is_err()
     {
         return error_response(
@@ -1893,7 +2038,7 @@ async fn capabilities(State(state): State<GatewayState>, ctx: GuardCallContext) 
             &resp,
             ctx.contract,
             ctx.request_id_header.as_deref(),
-            tenant_cfg.hmac_key_id.as_deref(),
+            ctx.signing_hmac_key_id(tenant_cfg),
         ),
         tenant_cfg.require_local_human_approval,
     )
@@ -2186,9 +2331,10 @@ async fn evaluate(
         .clone();
     let rules = &tenant_cfg.rules;
 
+    let rate_key = ctx.rate_limit_key();
     if let Err(retry_after_s) = state
         .guard_v1
-        .check_rate_limit(&ctx.tenant.tenant_id, rules.max_requests_per_second)
+        .check_rate_limit(&rate_key, rules.max_requests_per_second)
     {
         return error_response(
             StatusCode::TOO_MANY_REQUESTS,
@@ -2285,6 +2431,36 @@ async fn evaluate(
         }
         input.data_workspace_id = Some(hdr_dws);
     }
+    if let Some(ws) = &ctx.workspace_auth {
+        if let Some(ws_dws) = ws.data_workspace_id {
+            if let Some(req_dws) = input.data_workspace_id
+                && req_dws != ws_dws
+            {
+                return error_response(
+                    StatusCode::FORBIDDEN,
+                    GuardErrorCodeV1::TenantMismatch,
+                    "Conflit de périmètre data_workspace_id entre l'atelier authentifié et la requête.",
+                    false,
+                    None,
+                    ctx.contract,
+                    ctx.request_id_header.as_deref(),
+                    Some(input.request_id.clone()),
+                    None,
+                    None,
+                );
+            }
+            input.data_workspace_id = Some(ws_dws);
+            if input.data_workspace_slug.is_none() {
+                input.data_workspace_slug = ws.data_workspace_slug.clone();
+            }
+        }
+        // CLDB-114: Bind authenticated persistent workspace identity into canonical_request_hash
+        // and approval context so cached evaluations and approvals cannot cross workspace boundaries.
+        let bound = format!("{}:ws:{}", input.canonical_request_hash, ws.workspace_id);
+        input.canonical_request_hash = hex::encode(Sha256::digest(bound.as_bytes()));
+        input.persistent_workspace_id = Some(ws.workspace_id);
+        input.persistent_workspace_owner = Some(ws.owner_principal_id.clone());
+    }
 
     if state
         .guard_v1
@@ -2300,6 +2476,10 @@ async fn evaluate(
     //    SQLite turnstile round-trips in half under high concurrency.
     let mut subject_keys = input.subject_keys_for_revocation();
     subject_keys.push(format!("tenant:{}", ctx.tenant.tenant_id));
+    if let Some(ws) = &ctx.workspace_auth {
+        subject_keys.push(format!("principal:{}", ws.owner_principal_id));
+        subject_keys.push(format!("workspace:{}", ws.workspace_id));
+    }
     let live_revoked = state
         .kill_switch()
         .is_subject_revoked_in_project(
@@ -2403,8 +2583,8 @@ async fn evaluate(
                         &ctx.tenant.tenant_id,
                         &input.request_id,
                         ctx.contract,
-                        tenant_cfg.hmac_key.as_deref(),
-                        tenant_cfg.hmac_key_id.as_deref(),
+                        ctx.signing_hmac_key(&tenant_cfg),
+                        ctx.signing_hmac_key_id(&tenant_cfg),
                         tenant_cfg.require_local_human_approval,
                         ctx.request_id_header.as_deref(),
                     ),
@@ -2443,8 +2623,8 @@ async fn evaluate(
                 &ctx.tenant.tenant_id,
                 &input.request_id,
                 ctx.contract,
-                tenant_cfg.hmac_key.as_deref(),
-                tenant_cfg.hmac_key_id.as_deref(),
+                ctx.signing_hmac_key(&tenant_cfg),
+                ctx.signing_hmac_key_id(&tenant_cfg),
                 tenant_cfg.require_local_human_approval,
                 ctx.request_id_header.as_deref(),
             );
@@ -3256,6 +3436,8 @@ async fn evaluate(
     let eval_dws_id_str = input.data_workspace_id.map(|id| id.to_string());
     let eval_dws_id_for_log = eval_dws_id_str.clone();
     let eval_dws_slug = input.data_workspace_slug.clone();
+    let eval_ws_id_str = input.persistent_workspace_id.map(|id| id.to_string());
+    let eval_ws_owner = input.persistent_workspace_owner.clone();
     let eval_duration_us = u64::try_from(ctx.started_at.elapsed().as_micros()).unwrap_or(u64::MAX);
     let committed = match run_guard_store(&state, &ctx, true, move |store, access| {
         store.guard_v1_record_evaluation(
@@ -3281,6 +3463,8 @@ async fn evaluate(
                 agent_id: input.agent_id.as_deref(),
                 data_workspace_id: eval_dws_id_str.as_deref(),
                 data_workspace_slug: eval_dws_slug.as_deref(),
+                persistent_workspace_id: eval_ws_id_str.as_deref(),
+                persistent_workspace_owner: eval_ws_owner.as_deref(),
                 observed_at_ms,
                 duration_us: Some(eval_duration_us),
             },
@@ -3348,8 +3532,8 @@ async fn evaluate(
                 &ctx.tenant.tenant_id,
                 &request_id,
                 ctx.contract,
-                tenant_cfg.hmac_key.as_deref(),
-                tenant_cfg.hmac_key_id.as_deref(),
+                ctx.signing_hmac_key(&tenant_cfg),
+                ctx.signing_hmac_key_id(&tenant_cfg),
                 tenant_cfg.require_local_human_approval,
                 ctx.request_id_header.as_deref(),
             );
@@ -4717,3 +4901,7 @@ mod historical_receipt_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "cldb_114_tests.rs"]
+mod cldb_114_tests;

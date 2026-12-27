@@ -3317,13 +3317,32 @@ fn opus_032_kubernetes_workspace_mounts_only_the_worker_mtls_keys() {
         .find(|volume| volume["name"] == "worker-mtls")
         .unwrap();
     assert_eq!(
-        mtls["secret"]["items"],
+        mtls["projected"]["defaultMode"],
+        json!(256),
+        "OPUS-032 + CLDB-114: worker-mtls projected volume must keep defaultMode 256 (0400)"
+    );
+    let sources = mtls["projected"]["sources"]
+        .as_array()
+        .expect("CLDB-114: worker-mtls must use projected sources");
+    assert_eq!(sources.len(), 2);
+    assert_eq!(sources[0]["secret"]["name"], json!("unleash-worker-mtls"),);
+    assert_eq!(
+        sources[0]["secret"]["items"],
         json!([
             { "key": "tls.crt", "path": "tls.crt" },
             { "key": "tls.key", "path": "tls.key" },
             { "key": "ca.crt", "path": "ca.crt" }
         ]),
-        "OPUS-032: the whole worker mTLS Secret is mounted"
+        "OPUS-032: only tls.crt, tls.key, ca.crt may be mounted from the worker mTLS Secret"
+    );
+    assert_eq!(sources[1]["secret"]["name"], json!("ws-hmac-secret"),);
+    assert_eq!(
+        sources[1]["secret"]["items"],
+        json!([
+            { "key": "workspace-guard.token", "path": "workspace-guard.token" },
+            { "key": "workspace-guard-hmac.key", "path": "workspace-guard-hmac.key" }
+        ]),
+        "CLDB-114: only per-workspace GuardPort credentials may be projected from the workspace Secret"
     );
 }
 

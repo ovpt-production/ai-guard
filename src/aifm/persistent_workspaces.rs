@@ -594,6 +594,77 @@ pub fn generate_proxy_hmac_key() -> Result<Vec<u8>, &'static str> {
     Ok(buf.to_vec())
 }
 
+/// Prefix identifying per-workspace GuardPort v1.1 Bearer tokens (`CLDB-114`).
+pub const WORKSPACE_GUARD_TOKEN_PREFIX: &str = "aigw1.";
+
+const WORKSPACE_GUARD_TOKEN_DOMAIN: &[u8] = b"aiguard.guardport.workspace_token.v1\0";
+const WORKSPACE_GUARD_HMAC_DOMAIN: &[u8] = b"aiguard.guardport.workspace_hmac.v1\0";
+
+/// Deterministically derive `(workspace-guard.token, workspace-guard-hmac.key)` from the
+/// workspace's per-workspace `proxy_hmac_key` (no SQLite migration required, `CLDB-114`).
+///
+/// The returned signing key is lowercase ASCII hex text whose raw UTF-8 bytes ARE the HMAC key
+/// (matching `workspace-guard-hmac.key` without hex decoding).
+pub fn derive_workspace_guard_credentials(
+    proxy_hmac_key: &[u8],
+    tenant_id: Uuid,
+    workspace_id: Uuid,
+) -> Result<(String, String), &'static str> {
+    if proxy_hmac_key.is_empty() {
+        return Err("empty_hmac_key");
+    }
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, proxy_hmac_key);
+    let tenant_s = tenant_id.to_string();
+    let ws_s = workspace_id.to_string();
+
+    let mut tok_msg = Vec::with_capacity(
+        WORKSPACE_GUARD_TOKEN_DOMAIN.len() + tenant_s.len() + ws_s.len() + 1,
+    );
+    tok_msg.extend_from_slice(WORKSPACE_GUARD_TOKEN_DOMAIN);
+    tok_msg.extend_from_slice(tenant_s.as_bytes());
+    tok_msg.push(b'\n');
+    tok_msg.extend_from_slice(ws_s.as_bytes());
+    let tok_mac = hex::encode(ring::hmac::sign(&key, &tok_msg).as_ref());
+    let token = format!("{WORKSPACE_GUARD_TOKEN_PREFIX}{tenant_s}.{ws_s}.{tok_mac}");
+
+    let mut hmac_msg = Vec::with_capacity(
+        WORKSPACE_GUARD_HMAC_DOMAIN.len() + tenant_s.len() + ws_s.len() + 1,
+    );
+    hmac_msg.extend_from_slice(WORKSPACE_GUARD_HMAC_DOMAIN);
+    hmac_msg.extend_from_slice(tenant_s.as_bytes());
+    hmac_msg.push(b'\n');
+    hmac_msg.extend_from_slice(ws_s.as_bytes());
+    let signing_key = hex::encode(ring::hmac::sign(&key, &hmac_msg).as_ref());
+
+    Ok((token, signing_key))
+}
+
+/// Parse a `aigw1.<tenant_uuid>.<workspace_uuid>.<mac_hex>` per-workspace GuardPort token.
+pub fn parse_workspace_guard_token(token: &str) -> Option<(Uuid, Uuid, &str)> {
+    let rest = token.strip_prefix(WORKSPACE_GUARD_TOKEN_PREFIX)?;
+    let mut parts = rest.split('.');
+    let tenant_raw = parts.next()?;
+    let ws_raw = parts.next()?;
+    let mac_hex = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let tenant_id = Uuid::parse_str(tenant_raw)
+        .ok()
+        .filter(|id| !id.is_nil() && id.to_string() == tenant_raw)?;
+    let workspace_id = Uuid::parse_str(ws_raw)
+        .ok()
+        .filter(|id| !id.is_nil() && id.to_string() == ws_raw)?;
+    if mac_hex.len() != 64
+        || !mac_hex
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return None;
+    }
+    Some((tenant_id, workspace_id, mac_hex))
+}
+
 /// Compute the deterministic HMAC-SHA256 signature attached by AI-Guard's UI proxy to
 /// every forwarded HTTP/SSE/WebSocket request toward `unleash-web` (Mandat 42).
 ///
@@ -930,6 +1001,29 @@ pub fn build_docker_run_args(
     guard_creds_volume: Option<&str>,
     ui_proxy_origin: Option<&str>,
 ) -> Result<Vec<String>, String> {
+    build_docker_run_args_with_workspace_creds(
+        record,
+        internal_network,
+        runtime,
+        proxy_key_host_file,
+        guard_creds_volume,
+        None,
+        None,
+        ui_proxy_origin,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_docker_run_args_with_workspace_creds(
+    record: &PersistentWorkspaceRecordV1,
+    internal_network: &str,
+    runtime: &str,
+    proxy_key_host_file: Option<&Path>,
+    guard_creds_volume: Option<&str>,
+    guard_token_host_file: Option<&Path>,
+    guard_hmac_host_file: Option<&Path>,
+    ui_proxy_origin: Option<&str>,
+) -> Result<Vec<String>, String> {
     if internal_network.trim().is_empty()
         || internal_network
             .chars()
@@ -993,6 +1087,20 @@ pub fn build_docker_run_args(
         args.push(format!(
             "type=volume,src={creds_vol},dst=/run/secrets/guardport,readonly"
         ));
+        if let Some(token_file) = guard_token_host_file {
+            args.push("--mount".to_owned());
+            args.push(format!(
+                "type=bind,src={},dst=/run/secrets/guardport/workspace-guard.token,readonly",
+                token_file.display()
+            ));
+        }
+        if let Some(hmac_file) = guard_hmac_host_file {
+            args.push("--mount".to_owned());
+            args.push(format!(
+                "type=bind,src={},dst=/run/secrets/guardport/workspace-guard-hmac.key,readonly",
+                hmac_file.display()
+            ));
+        }
     }
     for (k, v) in env {
         args.push("-e".to_owned());
@@ -1406,14 +1514,29 @@ pub fn build_kubernetes_workspace_pod_with_ids(
         }));
         volumes.push(json!({
             "name": "worker-mtls",
-            "secret": {
-                "secretName": mtls_secret,
-                "items": [
-                    { "key": "tls.crt", "path": "tls.crt" },
-                    { "key": "tls.key", "path": "tls.key" },
-                    { "key": "ca.crt", "path": "ca.crt" }
-                ],
-                "defaultMode": 256
+            "projected": {
+                "defaultMode": 256,
+                "sources": [
+                    {
+                        "secret": {
+                            "name": mtls_secret,
+                            "items": [
+                                { "key": "tls.crt", "path": "tls.crt" },
+                                { "key": "tls.key", "path": "tls.key" },
+                                { "key": "ca.crt", "path": "ca.crt" }
+                            ]
+                        }
+                    },
+                    {
+                        "secret": {
+                            "name": proxy_key_secret_name,
+                            "items": [
+                                { "key": "workspace-guard.token", "path": "workspace-guard.token" },
+                                { "key": "workspace-guard-hmac.key", "path": "workspace-guard-hmac.key" }
+                            ]
+                        }
+                    }
+                ]
             }
         }));
     }
@@ -1887,10 +2010,10 @@ impl DockerPersistentWorkspaceBackend {
         Ok(())
     }
 
-    fn write_proxy_key_file(
+    fn write_private_workspace_file(
         &self,
-        workspace_id: Uuid,
-        key: &[u8],
+        file_name: &str,
+        bytes: &[u8],
     ) -> Result<PathBuf, PersistentWorkspaceBackendError> {
         std::fs::create_dir_all(&self.key_dir).map_err(|e| {
             PersistentWorkspaceBackendError::new(format!("create proxy key dir failed: {e}"), true)
@@ -1900,7 +2023,7 @@ impl DockerPersistentWorkspaceBackend {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&self.key_dir, std::fs::Permissions::from_mode(0o700));
         }
-        let path = self.key_dir.join(format!("ws-{workspace_id}.hmac.key"));
+        let path = self.key_dir.join(file_name);
         // Atomic replace via a private temp file so restarting a PAUSED workspace
         // (whose previous key file is 0o400 read-only) succeeds as non-root without
         // ever leaving a partially written or overly permissive key file on disk.
@@ -1909,7 +2032,7 @@ impl DockerPersistentWorkspaceBackend {
             PersistentWorkspaceBackendError::new("proxy key temp nonce CSPRNG failed", true)
         })?;
         let tmp_path = self.key_dir.join(format!(
-            "ws-{workspace_id}.hmac.key.tmp.{}",
+            "{file_name}.tmp.{}",
             hex::encode(nonce)
         ));
         let mut opts = std::fs::OpenOptions::new();
@@ -1922,10 +2045,7 @@ impl DockerPersistentWorkspaceBackend {
         let mut f = opts.open(&tmp_path).map_err(|e| {
             PersistentWorkspaceBackendError::new(format!("create proxy key file failed: {e}"), true)
         })?;
-        if let Err(e) = f
-            .write_all(hex::encode(key).as_bytes())
-            .and_then(|()| f.sync_all())
-        {
+        if let Err(e) = f.write_all(bytes).and_then(|()| f.sync_all()) {
             drop(f);
             let _ = std::fs::remove_file(&tmp_path);
             return Err(PersistentWorkspaceBackendError::new(
@@ -1947,6 +2067,17 @@ impl DockerPersistentWorkspaceBackend {
             )
         })?;
         Ok(path)
+    }
+
+    fn write_proxy_key_file(
+        &self,
+        workspace_id: Uuid,
+        key: &[u8],
+    ) -> Result<PathBuf, PersistentWorkspaceBackendError> {
+        self.write_private_workspace_file(
+            &format!("ws-{workspace_id}.hmac.key"),
+            hex::encode(key).as_bytes(),
+        )
     }
 }
 
@@ -1979,12 +2110,33 @@ impl PersistentWorkspaceBackend for DockerPersistentWorkspaceBackend {
             .args(["rm", "-f", &record.workload_name])
             .output();
         let key_path = self.write_proxy_key_file(record.workspace_id, proxy_hmac_key)?;
-        let run_args = build_docker_run_args(
+        let (guard_token_path, guard_hmac_path) = if self.guard_creds_volume.is_some() {
+            let (ws_tok, ws_hmac) = derive_workspace_guard_credentials(
+                proxy_hmac_key,
+                record.tenant_id,
+                record.workspace_id,
+            )
+            .map_err(|e| PersistentWorkspaceBackendError::new(e, false))?;
+            let tok_p = self.write_private_workspace_file(
+                &format!("ws-{}.guard.token", record.workspace_id),
+                ws_tok.as_bytes(),
+            )?;
+            let hmac_p = self.write_private_workspace_file(
+                &format!("ws-{}.guard.hmac.key", record.workspace_id),
+                ws_hmac.as_bytes(),
+            )?;
+            (Some(tok_p), Some(hmac_p))
+        } else {
+            (None, None)
+        };
+        let run_args = build_docker_run_args_with_workspace_creds(
             record,
             &self.internal_network,
             &self.runtime,
             Some(&key_path),
             self.guard_creds_volume.as_deref(),
+            guard_token_path.as_deref(),
+            guard_hmac_path.as_deref(),
             self.ui_proxy_origin.as_deref(),
         )
         .map_err(|e| PersistentWorkspaceBackendError::new(e, false))?;
@@ -2049,6 +2201,14 @@ impl PersistentWorkspaceBackend for DockerPersistentWorkspaceBackend {
         let _ = Command::new(&self.program)
             .args(["rm", "-f", &record.workload_name])
             .output();
+        let _ = std::fs::remove_file(
+            self.key_dir
+                .join(format!("ws-{}.guard.token", record.workspace_id)),
+        );
+        let _ = std::fs::remove_file(
+            self.key_dir
+                .join(format!("ws-{}.guard.hmac.key", record.workspace_id)),
+        );
         Ok(())
     }
 
@@ -2117,6 +2277,14 @@ impl PersistentWorkspaceBackend for DockerPersistentWorkspaceBackend {
         let _ = std::fs::remove_file(
             self.key_dir
                 .join(format!("ws-{}.hmac.key", record.workspace_id)),
+        );
+        let _ = std::fs::remove_file(
+            self.key_dir
+                .join(format!("ws-{}.guard.token", record.workspace_id)),
+        );
+        let _ = std::fs::remove_file(
+            self.key_dir
+                .join(format!("ws-{}.guard.hmac.key", record.workspace_id)),
         );
         let mut removed = false;
         if remove_volume {
@@ -2625,6 +2793,16 @@ impl KubernetesPersistentWorkspaceBackend {
         let secret_name = format!("{}-hmac", record.workload_name);
         let encoded_key = base64::engine::general_purpose::STANDARD
             .encode(hex::encode(proxy_hmac_key).as_bytes());
+        let (ws_guard_token, ws_guard_hmac_key) = derive_workspace_guard_credentials(
+            proxy_hmac_key,
+            record.tenant_id,
+            record.workspace_id,
+        )
+        .map_err(|e| PersistentWorkspaceBackendError::new(e, false))?;
+        let encoded_ws_guard_token =
+            base64::engine::general_purpose::STANDARD.encode(ws_guard_token.as_bytes());
+        let encoded_ws_guard_hmac =
+            base64::engine::general_purpose::STANDARD.encode(ws_guard_hmac_key.as_bytes());
         let secret_manifest = json!({
             "apiVersion": "v1",
             "kind": "Secret",
@@ -2636,6 +2814,8 @@ impl KubernetesPersistentWorkspaceBackend {
             "type": "Opaque",
             "data": {
                 "ui-proxy-hmac.key": encoded_key,
+                "workspace-guard.token": encoded_ws_guard_token,
+                "workspace-guard-hmac.key": encoded_ws_guard_hmac,
             }
         });
         let pvc = build_kubernetes_workspace_pvc_with_access_mode(

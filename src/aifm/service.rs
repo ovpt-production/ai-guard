@@ -105,6 +105,36 @@ pub trait AifmClock: Send + Sync {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkspaceGuardAuthError {
+    Unauthorized,
+    Forbidden,
+    Unavailable,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct WorkspaceGuardIdentity {
+    pub tenant_id: Uuid,
+    pub workspace_id: Uuid,
+    pub owner_principal_id: String,
+    pub data_workspace_id: Option<Uuid>,
+    pub data_workspace_slug: Option<String>,
+    pub signing_hmac_key: Vec<u8>,
+}
+
+impl fmt::Debug for WorkspaceGuardIdentity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WorkspaceGuardIdentity")
+            .field("tenant_id", &self.tenant_id)
+            .field("workspace_id", &self.workspace_id)
+            .field("owner_principal_id", &self.owner_principal_id)
+            .field("data_workspace_id", &self.data_workspace_id)
+            .field("data_workspace_slug", &self.data_workspace_slug)
+            .field("signing_hmac_key", &"[REDACTED]")
+            .finish()
+    }
+}
+
 #[derive(Default)]
 pub struct SystemClock;
 
@@ -1686,6 +1716,97 @@ impl AifmService {
             origin,
             workspace_id,
         ))
+    }
+
+    /// CLDB-114: Authenticate a per-workspace GuardPort v1.1 Bearer token
+    /// (`aigw1.<tenant_uuid>.<workspace_uuid>.<mac_hex>`) directly against the durable
+    /// workspace record, verifying HMAC-SHA256 in constant time, `RUNNING` state,
+    /// non-expiration, and active tenant/data-workspace/owner/workspace revocations.
+    pub fn authenticate_workspace_guard_token(
+        &self,
+        token: &str,
+        kill_switch: &KillSwitchCoordinator,
+    ) -> std::result::Result<WorkspaceGuardIdentity, WorkspaceGuardAuthError> {
+        let Some((tenant_id, workspace_id, _mac)) =
+            super::persistent_workspaces::parse_workspace_guard_token(token)
+        else {
+            return Err(WorkspaceGuardAuthError::Unauthorized);
+        };
+        if !self.is_allowed_tenant(tenant_id) {
+            return Err(WorkspaceGuardAuthError::Unauthorized);
+        }
+        let loaded = self
+            .store
+            .get_persistent_workspace_with_hmac_key(self.installation_id, tenant_id, workspace_id)
+            .map_err(|_| WorkspaceGuardAuthError::Unavailable)?;
+        let Some((record, proxy_hmac_key)) = loaded else {
+            return Err(WorkspaceGuardAuthError::Unauthorized);
+        };
+        if record.tenant_id != tenant_id || record.workspace_id != workspace_id {
+            return Err(WorkspaceGuardAuthError::Unauthorized);
+        }
+        let Ok((expected_token, signing_hmac_key_text)) =
+            super::persistent_workspaces::derive_workspace_guard_credentials(
+                &proxy_hmac_key,
+                record.tenant_id,
+                record.workspace_id,
+            )
+        else {
+            return Err(WorkspaceGuardAuthError::Unauthorized);
+        };
+        if token.len() != expected_token.len()
+            || !crate::audit::constant_time_eq(token.as_bytes(), expected_token.as_bytes())
+        {
+            return Err(WorkspaceGuardAuthError::Unauthorized);
+        }
+        let now = self.clock.now_unix();
+        if record.state != PersistentWorkspaceStateV1::Running
+            || record.kill_reason.is_some()
+            || now >= record.expires_at
+        {
+            return Err(WorkspaceGuardAuthError::Unauthorized);
+        }
+        let tenant_str = record.tenant_id.to_string();
+        if self
+            .store
+            .is_tenant_revoked(record.tenant_id)
+            .map_err(|_| WorkspaceGuardAuthError::Unavailable)?
+            || kill_switch.is_tenant_revoked(&tenant_str).is_some()
+        {
+            return Err(WorkspaceGuardAuthError::Forbidden);
+        }
+        if let Some(dws_id) = record.data_workspace_id
+            && (self
+                .store
+                .is_data_workspace_revoked(record.tenant_id, dws_id)
+                .map_err(|_| WorkspaceGuardAuthError::Unavailable)?
+                || kill_switch
+                    .is_data_workspace_revoked(&tenant_str, dws_id)
+                    .is_some())
+        {
+            return Err(WorkspaceGuardAuthError::Forbidden);
+        }
+        if kill_switch.is_egress_revoked(
+            &tenant_str,
+            &record.workspace_id.to_string(),
+            &record.workload_name,
+            None,
+        ) || workspace_ui_revoked(
+            kill_switch,
+            &tenant_str,
+            &record.owner_principal_id,
+            record.workspace_id,
+        ) {
+            return Err(WorkspaceGuardAuthError::Forbidden);
+        }
+        Ok(WorkspaceGuardIdentity {
+            tenant_id: record.tenant_id,
+            workspace_id: record.workspace_id,
+            owner_principal_id: record.owner_principal_id,
+            data_workspace_id: record.data_workspace_id,
+            data_workspace_slug: record.data_workspace_slug,
+            signing_hmac_key: signing_hmac_key_text.into_bytes(),
+        })
     }
 
     /// Attach a durable or in-memory `WarmPoolManager` to this Mode 2 AIFM service

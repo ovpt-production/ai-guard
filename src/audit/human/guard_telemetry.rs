@@ -3055,6 +3055,8 @@ mod m309_coverage_tests {
                     agent_id: Some("m309"),
                     data_workspace_id: None,
                     data_workspace_slug: None,
+                    persistent_workspace_id: None,
+                    persistent_workspace_owner: None,
                     observed_at_ms: start_ms,
                     duration_us: None,
                 },
