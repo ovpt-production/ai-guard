@@ -3,6 +3,7 @@ import { Activity, CheckCircle2, AlertTriangle, RefreshCw, Server, ShieldCheck }
 import {
   acquireSharedBuildIdentityStore,
   BuildIdentityAnnouncements,
+  identityRowDiverges,
   identityRows,
   identitySummary,
   type BuildIdentityStore,
@@ -24,6 +25,7 @@ export function HealthStatusPill({
   onOpenExternalChange,
   onVersionsChecked,
   onRefreshCapabilities,
+  announce = true,
 }: {
   capabilities: HumanCapabilitiesV1 | null;
   authMethod?: "oidc" | "local";
@@ -31,15 +33,17 @@ export function HealthStatusPill({
   onOpenExternalChange?: (open: boolean) => void;
   onVersionsChecked?: (versionsMatch: boolean) => void;
   onRefreshCapabilities?: () => void | Promise<void>;
+  /** Single live-region owner control (AUI-4411). */
+  announce?: boolean;
 }) {
   const { t, locale } = useI18n();
   const storeRef = useRef<BuildIdentityStore | null>(null);
   const announcementsRef = useRef<BuildIdentityAnnouncements | null>(null);
   const [announcement, setAnnouncement] = useState("");
-  const [versionsCheckedAt, setVersionsCheckedAt] = useState<string | null>(null);
   const [state, setState] = useState<ServiceIdentities>({
     dashboard: { kind: "loading" },
     gateway: { kind: "loading" },
+    checkedAt: null,
   });
   const [internalOpen, setInternalOpen] = useState(false);
 
@@ -66,14 +70,14 @@ export function HealthStatusPill({
   const versionsMatch = allReachable && !summary.mismatch;
 
   useEffect(() => {
+    if (!announce) return;
     if (!announcementsRef.current) {
       announcementsRef.current = new BuildIdentityAnnouncements(FRONTEND_IDENTITY, setAnnouncement);
     }
     announcementsRef.current.update(state, locale);
-    if (!loading) {
-      setVersionsCheckedAt(new Date().toISOString());
-    }
-  }, [state, locale, loading]);
+  }, [state, locale, announce]);
+
+  const versionsCheckedAt = state.checkedAt ?? null;
 
   useEffect(() => {
     onVersionsChecked?.(versionsMatch);
@@ -95,15 +99,17 @@ export function HealthStatusPill({
 
   return (
     <>
-      <span
-        className="sr-only"
-        role="status"
-        aria-live="polite"
-        aria-atomic="true"
-        data-testid="health-status-announcement"
-      >
-        {announcement}
-      </span>
+      {announce ? (
+        <span
+          className="sr-only"
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          data-testid="health-status-announcement"
+        >
+          {announcement}
+        </span>
+      ) : null}
       <button
         type="button"
         onClick={() => setOpen(true)}
@@ -209,10 +215,16 @@ export function HealthStatusPill({
                 <Server className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{locale === "fr" ? "Services observés" : "Observed services"}</span>
               </p>
-              {versionsCheckedAt ? (
+              {loading ? (
+                <span className="text-[11px] text-[var(--ovpt-text-secondary)]">
+                  {t("healthChecking")}
+                </span>
+              ) : versionsCheckedAt ? (
                 <time dateTime={versionsCheckedAt} className="text-[11px] text-[var(--ovpt-text-secondary)] tabular-nums">
-                  {locale === "fr" ? "Versions relues : " : "Versions read: "}
+                  {locale === "fr" ? "Dernière vérification : " : "Last checked: "}
                   {new Intl.DateTimeFormat(locale === "fr" ? "fr-FR" : "en-US", {
+                    day: "2-digit",
+                    month: "2-digit",
                     hour: "2-digit",
                     minute: "2-digit",
                     second: "2-digit",
@@ -222,25 +234,20 @@ export function HealthStatusPill({
             </div>
             {rows.map((row) => {
               const ok = row.version !== null;
-              const divergent =
-                ok &&
-                (row.version !== FRONTEND_IDENTITY.version ||
-                  (FRONTEND_IDENTITY.build.id && row.build?.id && row.build.id !== FRONTEND_IDENTITY.build.id) ||
-                  (FRONTEND_IDENTITY.build.revision &&
-                    row.build?.revision &&
-                    row.build.revision.toLowerCase() !== FRONTEND_IDENTITY.build.revision.toLowerCase()));
+              const divergent = identityRowDiverges(FRONTEND_IDENTITY, rows, row);
               return (
                 <div
                   key={row.component}
                   data-component={row.component}
+                  data-divergent={divergent ? "true" : "false"}
                   className={cn(
-                    "flex items-start justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs",
+                    "flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between rounded-xl border px-3.5 py-2.5 text-xs",
                     divergent
                       ? "border-[var(--rose-border)] bg-[var(--rose-bg)]"
                       : "border-[var(--ovpt-border)] bg-[var(--ovpt-surface)]",
                   )}
                 >
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <p className="font-semibold text-[var(--ovpt-text-primary)]">{row.label}</p>
                       {divergent ? (
@@ -255,12 +262,12 @@ export function HealthStatusPill({
                       </p>
                     ) : null}
                   </div>
-                  <div className="text-right shrink-0 space-y-1">
+                  <div className="min-w-0 sm:max-w-[45%] sm:text-right space-y-1">
                     <Badge tone={divergent ? "rose" : ok ? "emerald" : "amber"} dot>
                       {ok ? row.version : t("unavailable")}
                     </Badge>
                     {row.build?.id ? (
-                      <p className="text-[11px] font-mono text-[var(--ovpt-text-secondary)]">{row.build.id}</p>
+                      <p className="text-[11px] font-mono text-[var(--ovpt-text-secondary)] break-all">{row.build.id}</p>
                     ) : null}
                   </div>
                 </div>
@@ -274,8 +281,12 @@ export function HealthStatusPill({
                 <ShieldCheck className="h-3.5 w-3.5 text-[var(--ovpt-ok-solid)] shrink-0" aria-hidden="true" />
                 <span>
                   {capabilities.features.ai_assistant_enabled
-                    ? `${t("aiSourceAssistant")} : ${capabilities.features.ai_assistant_provider_label ?? t("active")}`
-                    : t("aiSourceDeterministic")}
+                    ? locale === "fr"
+                      ? `Explication des décisions : ${t("aiSourceAssistant")} (${capabilities.features.ai_assistant_provider_label ?? t("active")})`
+                      : `Decision explanations: ${t("aiSourceAssistant")} (${capabilities.features.ai_assistant_provider_label ?? t("active")})`
+                    : locale === "fr"
+                      ? `Explication des décisions : ${t("aiSourceDeterministic")}`
+                      : `Decision explanations: ${t("aiSourceDeterministic")}`}
                 </span>
                 {capabilities.features.persistent_sessions_enabled ? (
                   <span className="inline-flex items-center gap-1">

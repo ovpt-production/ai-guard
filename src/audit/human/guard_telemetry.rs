@@ -60,6 +60,8 @@ impl GuardTelemetrySectionCoverageV1 {
 pub(crate) struct GuardTelemetryCoverageV1 {
     pub verdicts: GuardTelemetrySectionCoverageV1,
     pub egress: GuardTelemetrySectionCoverageV1,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub egress_grants: Option<GuardTelemetrySectionCoverageV1>,
     pub kill_switches: GuardTelemetrySectionCoverageV1,
 }
 
@@ -911,7 +913,8 @@ impl Store {
             // strictly scoped by organization and per-session resource ACLs.
             let mut egress_blocked: u64 = 0;
             let mut egress_allowed: u64 = 0;
-            let mut egress_truncated = false;
+            let mut egress_decisions_truncated = false;
+            let mut egress_grants_truncated = false;
             let mut recent_blocks: Vec<GuardEgressBlockItemV1> = Vec::new();
             {
                 let mut stmt = tx.prepare(
@@ -930,7 +933,7 @@ impl Store {
                 while let Some(row) = rows.next()? {
                     egress_rows_seen += 1;
                     if egress_rows_seen > MAX_TELEMETRY_EGRESS_EVENTS {
-                        egress_truncated = true;
+                        egress_decisions_truncated = true;
                         break;
                     }
                     let received_at: String = row.get(0)?;
@@ -1030,7 +1033,7 @@ impl Store {
                 while let Some(row) = rows.next()? {
                     grant_rows_seen += 1;
                     if grant_rows_seen > MAX_TELEMETRY_EGRESS_GRANTS {
-                        egress_truncated = true;
+                        egress_grants_truncated = true;
                         break;
                     }
                     let kind: String = row.get(0)?;
@@ -1126,9 +1129,13 @@ impl Store {
                     GuardTelemetrySectionCoverageV1::unavailable()
                 },
                 egress: GuardTelemetrySectionCoverageV1::observed(
-                    egress_truncated,
+                    egress_decisions_truncated,
                     MAX_TELEMETRY_EGRESS_EVENTS,
                 ),
+                egress_grants: Some(GuardTelemetrySectionCoverageV1::observed(
+                    egress_grants_truncated,
+                    MAX_TELEMETRY_EGRESS_GRANTS,
+                )),
                 kill_switches: if ks_observed {
                     GuardTelemetrySectionCoverageV1::observed(
                         ks_truncated,
@@ -3262,6 +3269,85 @@ mod m309_coverage_tests {
         assert_eq!(
             over_cap.egress.blocked_count,
             MAX_TELEMETRY_EGRESS_EVENTS as u64
+        );
+        assert_eq!(
+            over_cap
+                .coverage
+                .egress_grants
+                .as_ref()
+                .map(|g| g.truncated),
+            Some(false)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn aui_4413_egress_grants_truncation_stays_independent_from_decisions() -> anyhow::Result<()> {
+        let (_temp, bundle, source_id, scope, redactor) = setup_store(
+            BTreeSet::from([
+                HumanCapabilityV1::ReadMetadata,
+                HumanCapabilityV1::ReadTenantMetadata,
+            ]),
+            ContextModeV1::Administration,
+        )?;
+        let now = Utc::now();
+        seed_egress_decisions(&bundle, source_id, 3, now - TimeDelta::minutes(5))?;
+
+        let store = &bundle.stores[&source_id];
+        let token = bundle.owner.source_token(source_id)?;
+        let total_grants = MAX_TELEMETRY_EGRESS_GRANTS + 1;
+        let mut idx = 0usize;
+        while idx < total_grants {
+            let chunk_end = (idx + 512).min(total_grants);
+            let epoch = bundle.owner.try_write_epoch()?;
+            let access = HumanSourceAccess::write(&epoch, &token)?;
+            let mut db = store.db.lock().unwrap();
+            let tx = store.begin_checked_scoped(&mut db, &access, StoreOperationClass::Business)?;
+            for i in idx..chunk_end {
+                let mut event = Event::new(crate::audit::egress_decisions::GRANT_ISSUED_KIND);
+                event.source = "ai-guard-gateway".into();
+                event.provenance = "observed".into();
+                event.coverage = "native".into();
+                event.data = json!({
+                    "grant": {
+                        "grant_id": format!("grant-m309-{i}"),
+                        "not_before_ms": (now - TimeDelta::minutes(10)).timestamp_millis(),
+                        "expires_at_ms": (now + TimeDelta::hours(1)).timestamp_millis(),
+                    }
+                });
+                let payload = serde_json::to_string(&event)?;
+                store.append_in_transaction(&tx, event, payload)?;
+            }
+            store.commit_checked(tx)?;
+            idx = chunk_end;
+        }
+
+        let epoch = bundle.owner.try_read_epoch()?;
+        let access = HumanSourceAccess::read(&epoch, &token)?;
+        let resp = store.modern_guard_telemetry_at(
+            &access,
+            &scope,
+            TrendWindow::Day,
+            &[],
+            None,
+            None,
+            &redactor,
+            Utc::now() + TimeDelta::seconds(5),
+        )?;
+        assert_eq!(resp.egress.blocked_count, 3);
+        assert!(
+            !resp.coverage.egress.truncated,
+            "AUI-4413: grant cap must never flag egress decisions as truncated"
+        );
+        let grants_cov = resp
+            .coverage
+            .egress_grants
+            .expect("egress_grants coverage must be present");
+        assert_eq!(grants_cov.status, "observed");
+        assert!(grants_cov.truncated);
+        assert_eq!(
+            grants_cov.sample_limit,
+            Some(MAX_TELEMETRY_EGRESS_GRANTS as u64)
         );
         Ok(())
     }

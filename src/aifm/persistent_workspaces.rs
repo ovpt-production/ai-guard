@@ -504,6 +504,12 @@ pub struct PersistentWorkspaceReadinessV1 {
     pub state: PersistentWorkspaceStateV1,
     pub ready: bool,
     pub stage: String,
+    /// AUI-3832: true when `expires_at <= now` so callers distinguish expiry from sleep.
+    #[serde(default)]
+    pub expired: bool,
+    /// AUI-3564: true when a provisioning/start transition is actively running.
+    #[serde(default)]
+    pub transition_active: bool,
 }
 
 /// Audited result of an operator/owner-triggered AIFM skills sync request (`UX-27`).

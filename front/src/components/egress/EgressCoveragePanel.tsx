@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -18,10 +19,11 @@ import {
   humanEgressUncoveredPath,
 } from "../../human-display.ts";
 import { useI18n } from "../../i18n/index.tsx";
-import { Card, CardHeader, KpiCard } from "../../ui/Card.tsx";
+import { Card, CardHeader } from "../../ui/Card.tsx";
 import { Badge } from "../../ui/Badge.tsx";
 import { RelativeTime } from "../../ui/RelativeTime.tsx";
 import { TechDetailsButton } from "../../ui/TechDetailsDrawer.tsx";
+import { cn } from "../../ui/cn.ts";
 
 export type EgressTabId =
   | "policies"
@@ -32,13 +34,74 @@ export type EgressTabId =
   | "attempts"
   | "denied";
 
+/**
+ * AUI-4105: Row-aligned KPI card reserving a uniform 2-line title zone (`min-h-[2.5rem]`)
+ * so numeric values stay horizontally aligned across 2-column and 4-column grids even when
+ * one label wraps onto two lines.
+ */
+function AlignedEgressKpiCard({
+  label,
+  value,
+  sublabel,
+  icon,
+  tone = "neutral",
+  onClick,
+  testId,
+}: {
+  label: string;
+  value: ReactNode;
+  sublabel?: ReactNode;
+  icon?: ReactNode;
+  tone?: "neutral" | "emerald" | "rose" | "amber";
+  onClick: () => void;
+  testId: string;
+}) {
+  const accentBar =
+    tone === "emerald"
+      ? "bg-[var(--emerald-solid)]"
+      : tone === "rose"
+        ? "bg-[var(--rose-solid)]"
+        : tone === "amber"
+          ? "bg-[var(--amber-solid)]"
+          : "bg-transparent";
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      data-testid={testId}
+      className="block h-full w-full text-left cursor-pointer rounded-2xl"
+    >
+      <div className="relative flex h-full flex-col overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow-sm)] transition-colors hover:border-[var(--border-strong)]">
+        {tone !== "neutral" ? (
+          <span aria-hidden="true" className={cn("absolute inset-x-0 top-0 h-0.5", accentBar)} />
+        ) : null}
+        <div className="flex min-h-[2.5rem] items-start gap-2">
+          {icon ? <span className="mt-0.5 shrink-0 text-[var(--ink-secondary)]">{icon}</span> : null}
+          <span className="text-xs font-medium uppercase leading-5 tracking-wider text-[var(--ink-muted)]">
+            {label}
+          </span>
+        </div>
+        <div className="mt-2 flex items-baseline gap-2">
+          <span className="text-3xl font-semibold tracking-tight text-[var(--ink)] tabular-nums">
+            {value}
+          </span>
+        </div>
+        {sublabel ? <p className="mt-auto pt-2 text-xs text-[var(--ink-muted)]">{sublabel}</p> : null}
+      </div>
+    </button>
+  );
+}
+
 /** Compact 4-KPI summary strip shown at the top of EgressView (clicks jump straight to tabs). */
 export function EgressSummaryKpiStrip({
   summary,
   onJumpTab,
+  onJumpActiveGrants,
 }: {
   summary: EgressSummaryV1;
   onJumpTab: (tab: EgressTabId) => void;
+  onJumpActiveGrants?: () => void;
 }) {
   const { t, locale } = useI18n();
   const blockedTotal = summary.denied_attempts + summary.direct_drops;
@@ -46,7 +109,8 @@ export function EgressSummaryKpiStrip({
   return (
     <div className="space-y-2">
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4" data-testid="egress-summary-kpi-grid">
-        <KpiCard
+        <AlignedEgressKpiCard
+          testId="egress-kpi-active-policies"
           label={t("egressKpiActivePolicies")}
           value={summary.active_policies}
           tone={summary.active_policies > 0 ? "emerald" : "neutral"}
@@ -61,7 +125,8 @@ export function EgressSummaryKpiStrip({
           }
           onClick={() => onJumpTab("policies")}
         />
-        <KpiCard
+        <AlignedEgressKpiCard
+          testId="egress-kpi-pending-reviews"
           label={t("egressKpiPendingReviews")}
           value={summary.pending_reviews}
           tone={summary.pending_reviews > 0 ? "amber" : "neutral"}
@@ -77,24 +142,26 @@ export function EgressSummaryKpiStrip({
           }
           onClick={() => onJumpTab("pending")}
         />
-        <KpiCard
-          label={t("egressKpiActiveGrants")}
+        <AlignedEgressKpiCard
+          testId="egress-kpi-active-grants"
+          label={locale === "fr" ? "Autorisations temporaires actives" : "Active temporary grants"}
           value={summary.active_grants}
           tone={summary.active_grants > 0 ? "emerald" : "neutral"}
           icon={<GlobeLock className="h-4 w-4" aria-hidden="true" />}
           sublabel={
             summary.allowed_attempts > 0
-              ? formatCount(summary.allowed_attempts, locale, {
+              ? `${formatCount(summary.allowed_attempts, locale, {
                   fr: ["autorisée", "autorisées"],
                   en: ["allowed", "allowed"],
-                })
+                })} · ${locale === "fr" ? "filtre actives" : "active filter"}`
               : locale === "fr"
-                ? "Bornées dans le temps"
-                : "Time-bounded"
+                ? "Actives uniquement · ouvre le filtre actives"
+                : "Active only · opens active filter"
           }
-          onClick={() => onJumpTab("grants")}
+          onClick={() => (onJumpActiveGrants ? onJumpActiveGrants() : onJumpTab("grants"))}
         />
-        <KpiCard
+        <AlignedEgressKpiCard
+          testId="egress-kpi-denied-drops"
           label={t("egressKpiDeniedAndDrops")}
           value={blockedTotal}
           tone={blockedTotal > 0 ? "rose" : "neutral"}
@@ -159,10 +226,10 @@ export function EgressCoveragePanel({
   const mediatorConfigured = coverage?.web_egress_mediator.status === "configured";
 
   return (
-    <div className="space-y-4" data-testid="egress-coverage-panel">
+    <div className="space-y-4 scroll-mt-20 sm:scroll-mt-24" data-testid="egress-coverage-panel">
       {/* Decision & Drop Breakdown Bar (SVG — zero inline style, strict CSP) */}
       {summary ? (
-        <Card className="p-5 space-y-4" data-testid="egress-coverage-breakdown">
+        <Card className="p-5 space-y-4 scroll-mt-20 sm:scroll-mt-24" data-testid="egress-coverage-breakdown">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-base font-semibold text-[var(--ink)]">{t("egressDecisionBreakdown")}</h2>
@@ -181,7 +248,12 @@ export function EgressCoveragePanel({
                 </Badge>
               ) : null}
               <TechDetailsButton
-                label={t("techDetailsShort")}
+                label={locale === "fr" ? "Preuve technique des tentatives" : "Attempts technical proof"}
+                title={
+                  locale === "fr"
+                    ? "Preuve technique — répartition des tentatives"
+                    : "Technical proof — attempts breakdown"
+                }
                 entries={[
                   {
                     label: locale === "fr" ? "Identifiant de requête" : "Request ID",
@@ -201,30 +273,36 @@ export function EgressCoveragePanel({
           </div>
 
           <div className="space-y-2">
-            <svg
-              viewBox="0 0 100 6"
-              preserveAspectRatio="none"
-              className="h-3 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]"
-              role="img"
-              aria-label={t("egressDecisionBreakdown")}
-            >
-              {totalAttempts > 0 ? (
-                <>
-                  <rect x={0} y={0} width={allowPct} height={6} className="fill-[var(--emerald-solid)]" />
-                  <rect x={allowPct} y={0} width={reviewPct} height={6} className="fill-[var(--amber-solid)]" />
-                  <rect x={allowPct + reviewPct} y={0} width={denyPct} height={6} className="fill-[var(--rose-solid)]" />
-                  <rect
-                    x={allowPct + reviewPct + denyPct}
-                    y={0}
-                    width={dropPct}
-                    height={6}
-                    className="fill-[var(--indigo-solid)]"
-                  />
-                </>
-              ) : (
-                <rect x={0} y={0} width={100} height={6} className="fill-[var(--border)]" />
-              )}
-            </svg>
+            {totalAttempts > 0 ? (
+              <svg
+                viewBox="0 0 100 6"
+                preserveAspectRatio="none"
+                className="h-3 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]"
+                role="img"
+                data-testid="egress-breakdown-bar"
+                aria-label={t("egressDecisionBreakdown")}
+              >
+                <rect x={0} y={0} width={allowPct} height={6} className="fill-[var(--emerald-solid)]" />
+                <rect x={allowPct} y={0} width={reviewPct} height={6} className="fill-[var(--amber-solid)]" />
+                <rect x={allowPct + reviewPct} y={0} width={denyPct} height={6} className="fill-[var(--rose-solid)]" />
+                <rect
+                  x={allowPct + reviewPct + denyPct}
+                  y={0}
+                  width={dropPct}
+                  height={6}
+                  className="fill-[var(--indigo-solid)]"
+                />
+              </svg>
+            ) : (
+              <p
+                data-testid="egress-breakdown-empty"
+                className="rounded-xl border border-dashed border-[var(--border)] bg-[var(--bg-subtle)] px-3.5 py-2 text-xs text-[var(--ink-secondary)]"
+              >
+                {locale === "fr"
+                  ? "Aucune tentative réseau observée dans la fenêtre récente (0 sur 4 096 événements)."
+                  : "No network attempts observed in the recent window (0 of 4,096 events)."}
+              </p>
+            )}
             <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs text-[var(--ink-secondary)] tabular-nums">
               <span className="inline-flex items-center gap-1.5">
                 <span className="h-2 w-2 rounded-full bg-[var(--emerald-solid)]" aria-hidden="true" />
@@ -273,7 +351,12 @@ export function EgressCoveragePanel({
                 {humanEgressEnforcementMode(coverage.enforcement_mode, locale)}
               </Badge>
               <TechDetailsButton
-                label={t("techDetailsShort")}
+                label={locale === "fr" ? "Preuve technique de la couverture" : "Coverage technical proof"}
+                title={
+                  locale === "fr"
+                    ? "Preuve technique — couverture réseau"
+                    : "Technical proof — network coverage"
+                }
                 entries={[
                   {
                     label: locale === "fr" ? "Matrice évaluée à" : "Coverage Evaluated At",

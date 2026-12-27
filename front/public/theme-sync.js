@@ -103,7 +103,10 @@
       ];
       if (typeof window !== "undefined" && window.location) {
         var domain = resolveCookieDomain(window.location.hostname);
+        var secureAttr = window.location.protocol === "https:" ? "; Secure" : "";
         if (domain) {
+          // M310-C05: Expire any stale host-only cookie first so it can never shadow the shared domain cookie after F5.
+          document.cookie = COOKIE_NAME + "=; Path=/; SameSite=Lax; Max-Age=0" + secureAttr;
           parts.push("Domain=" + domain);
         }
         if (window.location.protocol === "https:") {

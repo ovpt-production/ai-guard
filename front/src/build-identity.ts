@@ -11,7 +11,12 @@ export interface BuildStatus extends FrontendIdentity {
 }
 export type IdentityReading = { kind: "loading" } | { kind: "available"; identity: BuildStatus } |
   { kind: "unavailable"; reason: "unsupported" | "invalid" | "timeout" | "network" | "http" };
-export interface ServiceIdentities { dashboard: IdentityReading; gateway: IdentityReading }
+export interface ServiceIdentities {
+  dashboard: IdentityReading;
+  gateway: IdentityReading;
+  /** ISO-8601 timestamp recorded strictly when a refresh completes (AUI-4409 / AUI-4790). */
+  checkedAt?: string | null;
+}
 
 const MAX_BYTES = 4096;
 const TIMEOUT_MS = 4000;
@@ -245,6 +250,31 @@ export function identitySummary(frontend: FrontendIdentity, state: ServiceIdenti
   return { mismatch, complete, message };
 }
 
+/** Shared row divergence calculation used identically by HealthStatusPill and BuildIdentityPill (AUI-4410). */
+export function identityRowDiverges(
+  frontend: FrontendIdentity,
+  rows: ReturnType<typeof identityRows>,
+  row: ReturnType<typeof identityRows>[number],
+): boolean {
+  if (row.version === null) return false;
+  if (row.version !== frontend.version) return true;
+  if (frontend.build.id && row.build?.id && row.build.id !== frontend.build.id) return true;
+  if (
+    frontend.build.revision &&
+    row.build?.revision &&
+    row.build.revision.toLowerCase() !== frontend.build.revision.toLowerCase()
+  ) {
+    return true;
+  }
+  const peerIds = new Set(rows.flatMap((r) => (r.build?.id ? [r.build.id] : [])));
+  const peerRevs = new Set(rows.flatMap((r) => (r.build?.revision ? [r.build.revision.toLowerCase()] : [])));
+  if (row.component !== "frontend") {
+    if (peerIds.size > 1 && row.build?.id && !frontend.build.id) return true;
+    if (peerRevs.size > 1 && row.build?.revision && !frontend.build.revision) return true;
+  }
+  return false;
+}
+
 /** Tracks completed announcements, independently of intermediate visual updates. */
 export class BuildIdentityAnnouncements {
   #frontend: FrontendIdentity;
@@ -264,7 +294,7 @@ export class BuildIdentityAnnouncements {
 
 export class BuildIdentityStore {
   #request: typeof fetch;
-  #state: ServiceIdentities = { dashboard: { kind: "loading" }, gateway: { kind: "loading" } };
+  #state: ServiceIdentities = { dashboard: { kind: "loading" }, gateway: { kind: "loading" }, checkedAt: null };
   #listeners = new Set<(state: ServiceIdentities) => void>();
   #inFlight: Promise<void> | null = null;
   #closed = false;
@@ -278,13 +308,19 @@ export class BuildIdentityStore {
   refresh(): Promise<void> {
     if (this.#closed) return Promise.resolve();
     if (this.#inFlight) return this.#inFlight;
-    this.#state = { dashboard: { kind: "loading" }, gateway: { kind: "loading" } };
+    const prevCheckedAt = this.#state.checkedAt ?? null;
+    this.#state = { dashboard: { kind: "loading" }, gateway: { kind: "loading" }, checkedAt: prevCheckedAt };
     this.#publish();
     const request = this.#request;
     this.#inFlight = Promise.all((["dashboard", "gateway"] as const).map(async (component) => {
       const reading = await readBuildStatus(component, request, TIMEOUT_MS, this.#abort.signal);
       if (this.#closed) return;
-      this.#state = { ...this.#state, [component]: reading }; this.#publish();
+      const next: ServiceIdentities = { ...this.#state, [component]: reading };
+      if (next.dashboard.kind !== "loading" && next.gateway.kind !== "loading") {
+        next.checkedAt = new Date().toISOString();
+      }
+      this.#state = next;
+      this.#publish();
     })).then(() => {}).finally(() => { this.#inFlight = null; });
     return this.#inFlight;
   }

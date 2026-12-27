@@ -103,7 +103,9 @@ test("UX-30 router: parseRoute & routeToPath cover 100% of canonical static, dyn
 
   // Unknown path with legacy hash vs unknown path without hash
   assert.equal(parseRoute("/unknown-page", "", "#view=journal").view, "journal");
-  assert.equal(parseRoute("/unknown-page", "", "#foo=bar").view, "root");
+  const unknownPage = parseRoute("/unknown-page", "", "#foo=bar");
+  assert.equal(unknownPage.view, "not_found");
+  assert.equal(unknownPage.unknownPath, "/unknown-page");
   assert.equal(parseRoute("/", "", "#view=nonexistent").view, "root");
   assert.equal(parseRoute("/", "?view=nonexistent").view, "root");
 
@@ -126,13 +128,13 @@ test("UX-30 router: parseRoute & routeToPath cover 100% of canonical static, dyn
   assert.equal(routeToPath("journal_event", { eventId: uuid }), `/audit/${uuid}`);
   assert.equal(routeToPath("journal_event"), "/audit");
 
-  // Invalid / malformed URI segments fail safely to root
-  assert.equal(parseRoute("/workspaces/%E0%A4%A/launch").view, "root");
-  assert.equal(parseRoute("/workspaces/%E0%A4%A").view, "root");
-  assert.equal(parseRoute("/audit/%E0%A4%A").view, "root");
-  assert.equal(parseRoute("/workspaces/-invalid").view, "root");
-  assert.equal(parseRoute("/workspaces/-invalid/launch").view, "root");
-  assert.equal(parseRoute("/audit/-invalid").view, "root");
+  // Invalid / malformed URI segments resolve explicitly to not_found (AUI-3550)
+  assert.equal(parseRoute("/workspaces/%E0%A4%A/launch").view, "not_found");
+  assert.equal(parseRoute("/workspaces/%E0%A4%A").view, "not_found");
+  assert.equal(parseRoute("/audit/%E0%A4%A").view, "not_found");
+  assert.equal(parseRoute("/workspaces/-invalid").view, "not_found");
+  assert.equal(parseRoute("/workspaces/-invalid/launch").view, "not_found");
+  assert.equal(parseRoute("/audit/-invalid").view, "not_found");
 });
 
 test("UX-25 & UX-30 router: RBAC admin-only view classification & nav destination mapping", () => {
@@ -730,6 +732,73 @@ test("UX-19: HumanApiClient retries 504 GET up to 2 times then surfaces HumanApi
       (err) => err instanceof HumanApiError && err.status === 504,
     );
     assert.equal(calls, 3, "initial attempt + 2 transient 504 retries");
+  } finally {
+    client.close();
+  }
+});
+
+test("AUI-3562 & AUI-3563: HumanApiClient propagates server-authoritative can_sync_skills and can_start on workspace-policy and persistent-workspaces", async () => {
+  const receiptObj = {
+    request_id: uuid,
+    audit_event_id: uuid,
+    received_at: new Date().toISOString(),
+  };
+  let flagMode = "allow";
+  const client = new HumanApiClient(
+    "bearer-aui3562-token",
+    { onAuthentication() {}, onContextInvalidated() {} },
+    async (path) => {
+      if (path === "/api/v1/human/identity") {
+        return Response.json({ ...identity(), contexts: [context("ctx-a", "administration")] });
+      }
+      if (path === "/api/v1/human/admin/workspace-policy") {
+        return Response.json({
+          version: 1,
+          tenant_id: "tenant-a",
+          can_manage: false,
+          can_sync_skills: flagMode === "allow",
+          is_default: true,
+          policy: {
+            instance_lifecycle_mode: "persistent",
+            default_storage_mib: 512,
+            default_idle_sleep_secs: 3600,
+            allowed_model_ids: ["astra-6.3"],
+            default_model_id: "astra-6.3",
+            aifm_skills_auto_sync: true,
+          },
+          updated_at: new Date().toISOString(),
+          read_receipt: receiptObj,
+        });
+      }
+      if (path === "/api/v1/human/persistent-workspaces") {
+        return Response.json({
+          schema_version: "aifm.persistent-workspace.v1",
+          items: [],
+          can_sync_skills: flagMode === "allow",
+          can_start: flagMode === "allow",
+        });
+      }
+      return new Response("Not found", { status: 404 });
+    },
+  );
+  try {
+    await client.identity();
+    client.selectContext("ctx-a");
+
+    const allowPolicy = await client.enterpriseWorkspacePolicy();
+    assert.equal(allowPolicy.can_sync_skills, true);
+    assert.equal(allowPolicy.is_default, true);
+    const allowList = await client.listPersistentWorkspaces();
+    assert.equal(Array.isArray(allowList), true);
+    assert.equal(allowList.can_sync_skills, true);
+    assert.equal(allowList.can_start, true);
+
+    flagMode = "deny";
+    const denyPolicy = await client.enterpriseWorkspacePolicy();
+    assert.equal(denyPolicy.can_sync_skills, false);
+    const denyList = await client.listPersistentWorkspaces();
+    assert.equal(denyList.can_sync_skills, false);
+    assert.equal(denyList.can_start, false);
   } finally {
     client.close();
   }

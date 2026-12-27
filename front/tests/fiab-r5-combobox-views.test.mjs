@@ -264,7 +264,7 @@ test("FIAB-1184: OverviewView renders period-matched usage allocations, distingu
   assert.ok(usageBox, "FIAB-1184: overview-usage section must render for matching 24h window");
   const usageText = textOf([usageBox]);
   assert.match(usageText, /3 allocations/);
-  assert.match(usageText, /500 mCPU·s/);
+  assert.match(usageText, /0,5 vCPU·s/);
 
   // Switch to 1h (summary still 24h) -> must NOT attribute 24h usage to 1h
   nodes.find((n) => n["data-testid"] === "overview-period-1h").onClick();

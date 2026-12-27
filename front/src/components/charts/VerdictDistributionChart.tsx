@@ -39,9 +39,13 @@ export const VerdictDistributionChart = memo(function VerdictDistributionChart({
   const chartData = nonZero.length > 0 ? nonZero : [{ key: "empty", name: "—", value: 1, color: "var(--ovpt-border-strong)" }];
 
   return (
-    <div className="flex flex-col sm:flex-row items-center gap-3.5 xl:gap-5 pr-1">
+    <div className="@container w-full">
+    <div
+      data-testid="verdict-distribution-layout"
+      className="flex flex-col @[420px]:flex-row items-center gap-4 @[420px]:gap-5"
+    >
       <div
-        className="relative h-36 w-36 xl:h-40 xl:w-40 shrink-0 text-[var(--ovpt-text-primary)]"
+        className="relative h-36 w-36 @[460px]:h-40 @[460px]:w-40 shrink-0 text-[var(--ovpt-text-primary)]"
         role="img"
         aria-label={`${t("verdictDistribution")}: ${total}`}
       >
@@ -94,11 +98,11 @@ export const VerdictDistributionChart = memo(function VerdictDistributionChart({
         </div>
       </div>
 
-      <ul className="flex-1 min-w-0 w-full space-y-2 pr-1">
+      <ul className="flex-1 min-w-0 w-full space-y-2">
         {slices.map((s) => {
           const pct = share(s.value);
           return (
-            <li key={s.key} className="flex items-center justify-between gap-2 text-xs xl:text-sm">
+            <li key={s.key} className="flex items-center justify-between gap-2 text-xs @[460px]:text-sm">
               <span className="flex items-center gap-2 min-w-0 text-[var(--ovpt-text-secondary)]">
                 <span
                   aria-hidden="true"
@@ -115,6 +119,7 @@ export const VerdictDistributionChart = memo(function VerdictDistributionChart({
           );
         })}
       </ul>
+    </div>
     </div>
   );
 });

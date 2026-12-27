@@ -31,6 +31,8 @@ spec:
   routes:
     - kind: Rule
       match: Host(`ws-ai-guard-airgap.qa.k8s.home.arpa`) && PathPrefix(`/ui-proxy/workspaces/`)
+      middlewares:
+        - name: ai-guard-hsts
       services:
         - name: gateway
           port: 8787

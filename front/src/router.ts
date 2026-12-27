@@ -22,13 +22,16 @@ export type AppViewId =
   | "supervision"
   | "memberships"
   | "usage"
-  | "configuration";
+  | "configuration"
+  | "not_found";
 
 export interface ParsedRoute {
   view: AppViewId;
   pathname: string;
   workspaceId?: string;
   eventId?: string;
+  /** Original unrecognized pathname when `view === "not_found"` (AUI-3550). */
+  unknownPath?: string;
   query: Record<string, string>;
   isLegacyRedirect: boolean;
 }
@@ -199,6 +202,8 @@ export function routeToPath(
       return "/usage";
     case "configuration":
       return "/configuration";
+    case "not_found":
+      return "/";
   }
 }
 
@@ -294,6 +299,11 @@ export function parseRoute(pathname: string, search = "", hash = ""): ParsedRout
     };
   }
 
+  // AUI-3550: Distinguish unrecognized non-root paths from `/` so the app can render
+  // an explicit Not Found state with a return button instead of silently rewriting to `/`.
+  if (norm !== "/") {
+    return { view: "not_found", pathname: norm, unknownPath: norm, query, isLegacyRedirect: false };
+  }
   return { view: "root", pathname: "/", query, isLegacyRedirect: false };
 }
 

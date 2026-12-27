@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, Download, FileSpreadsheet, FileText, Radio, RefreshCw, Search } from "lucide-react";
 import { HumanApiError, HumanSuperseded, type HumanApiClient } from "../human-api.ts";
-import type { HumanContext, HumanEvent, ReadReceipt } from "../human-model.ts";
+import { HumanContractError, type HumanContext, type HumanEvent, type ReadReceipt } from "../human-model.ts";
 import { can } from "../access-model.ts";
 import type { JournalTrends, TrendWindow } from "../journal-trends-model.ts";
 import {
@@ -285,19 +285,24 @@ export const JournalEventRow = memo(function JournalEventRow({
         <RelativeTime formats={rowTimes} iso={ev.metadata.received_at} className="text-xs text-[var(--ink-muted)]" />
       </td>
       <td data-label={eventLabel}>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <p className="font-medium text-[var(--ink)]">{humanEventKind(ev.metadata.kind, locale)}</p>
-          {wsLabel ? (
-            <Badge tone="indigo" data-testid="journal-workspace-badge">
-              {wsLabel}
-            </Badge>
-          ) : null}
+        <div className="min-w-0 flex-1 max-w-full">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <p className="font-medium text-[var(--ink)] break-words min-w-0">{humanEventKind(ev.metadata.kind, locale)}</p>
+            {wsLabel ? (
+              <Badge tone="indigo" data-testid="journal-workspace-badge">
+                {wsLabel}
+              </Badge>
+            ) : null}
+          </div>
+          <p
+            className="text-xs text-[var(--ink-muted)] break-all [overflow-wrap:anywhere] min-w-0 max-w-full"
+            data-testid="journal-row-actor"
+          >
+            {actorLabel}
+          </p>
         </div>
-        <p className="text-xs text-[var(--ink-muted)]" data-testid="journal-row-actor">
-          {actorLabel}
-        </p>
       </td>
-      <td data-label={resourceColumnLabel} className="text-sm text-[var(--ink-secondary)]">
+      <td data-label={resourceColumnLabel} className="text-sm text-[var(--ink-secondary)] break-words">
         {resLabel}
       </td>
       <td data-label={provenanceLabel}>
@@ -353,6 +358,14 @@ export function JournalView({
   const toast = useToast();
   const initialUrl = useMemo(readJournalUrlState, []);
   const pendingEventIdRef = useRef<string | null>(initialUrl.eventId);
+  const [requestedEventId, setRequestedEventId] = useState<string | null>(initialUrl.eventId);
+  const [eventLookup, setEventLookup] = useState<
+    | { status: "idle" }
+    | { status: "loading"; eventId: string }
+    | { status: "not_found"; eventId: string }
+    | { status: "unavailable"; eventId: string; detail?: string }
+  >(() => (initialUrl.eventId ? { status: "loading", eventId: initialUrl.eventId } : { status: "idle" }));
+  const eventLookupAbortRef = useRef<AbortController | null>(null);
   const readingList = useRef(false);
   const retryList = useRef<HTMLButtonElement>(null);
   const newestButton = useRef<HTMLButtonElement>(null);
@@ -366,6 +379,8 @@ export function JournalView({
     trimmed: false,
     received: 0,
   });
+  const eventsRef = useRef<HumanEvent[]>(events);
+  eventsRef.current = events;
   const [lastPageReceipt, setLastPageReceipt] = useState<ReadReceipt | null>(null);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -396,6 +411,58 @@ export function JournalView({
   const [selectedEvent, setSelectedEvent] = useState<{ event: HumanEvent; index: number } | null>(null);
 
   const [trendWindow, setTrendWindow] = useState<TrendWindow>(initialUrl.trendWindow);
+  const [showZeroTrendChart, setShowZeroTrendChart] = useState(false);
+
+  const resolveRequestedEvent = useCallback(
+    async (eventId: string, loadedEvents: HumanEvent[]) => {
+      eventLookupAbortRef.current?.abort();
+      const idx = loadedEvents.findIndex((ev) => ev.metadata.id === eventId);
+      if (idx >= 0) {
+        setSelectedEvent({ event: loadedEvents[idx]!, index: idx });
+        setRequestedEventId(null);
+        setEventLookup({ status: "idle" });
+        return;
+      }
+      setSelectedEvent(null);
+      setRequestedEventId(eventId);
+      if (typeof api.event !== "function") {
+        setEventLookup({ status: "not_found", eventId });
+        return;
+      }
+      const controller = new AbortController();
+      eventLookupAbortRef.current = controller;
+      setEventLookup({ status: "loading", eventId });
+      try {
+        const page = await api.event(eventId, "metadata", controller.signal);
+        if (controller.signal.aborted) return;
+        const found = page.items[0];
+        if (found) {
+          setSelectedEvent({ event: found, index: 0 });
+          setRequestedEventId(null);
+          setEventLookup({ status: "idle" });
+        } else {
+          setEventLookup({ status: "not_found", eventId });
+        }
+      } catch (err) {
+        if (controller.signal.aborted || err instanceof HumanSuperseded) return;
+        if (
+          (err instanceof HumanApiError && (err.status === 404 || err.status === 410)) ||
+          err instanceof HumanContractError
+        ) {
+          setEventLookup({ status: "not_found", eventId });
+        } else {
+          setEventLookup({
+            status: "unavailable",
+            eventId,
+            detail: err instanceof Error ? err.message.trim() : undefined,
+          });
+        }
+      } finally {
+        if (eventLookupAbortRef.current === controller) eventLookupAbortRef.current = null;
+      }
+    },
+    [api],
+  );
 
   useEffect(() => {
     writeJournalUrlState({
@@ -404,10 +471,10 @@ export function JournalView({
       kind,
       workspace: workspaceFilter,
       trendWindow,
-      eventId: selectedEvent?.event.metadata.id ?? null,
+      eventId: selectedEvent?.event.metadata.id ?? requestedEventId ?? null,
       scope,
     });
-  }, [decisionFilter, origin, kind, workspaceFilter, trendWindow, selectedEvent, scope]);
+  }, [decisionFilter, origin, kind, workspaceFilter, trendWindow, selectedEvent, requestedEventId, scope]);
 
   useEffect(() => {
     if (typeof window === "undefined" || window.location.protocol === "about:" || typeof window.addEventListener !== "function") {
@@ -421,12 +488,27 @@ export function JournalView({
       setWorkspaceFilter(next.workspace);
       setTrendWindow(next.trendWindow);
       setScope(next.scope);
-      if (!next.eventId) setSelectedEvent(null);
-      else pendingEventIdRef.current = next.eventId;
+      if (!next.eventId) {
+        eventLookupAbortRef.current?.abort();
+        pendingEventIdRef.current = null;
+        setRequestedEventId(null);
+        setEventLookup({ status: "idle" });
+        setSelectedEvent(null);
+      } else {
+        setSelectedEvent((current) => (current?.event.metadata.id === next.eventId ? current : null));
+        if (readingList.current) {
+          pendingEventIdRef.current = next.eventId;
+          setRequestedEventId(next.eventId);
+          setEventLookup({ status: "loading", eventId: next.eventId });
+        } else {
+          pendingEventIdRef.current = null;
+          void resolveRequestedEvent(next.eventId, eventsRef.current);
+        }
+      }
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, []);
+  }, [resolveRequestedEvent]);
   const [trends, setTrends] = useState<JournalTrends | null>(null);
   const [trendsLoading, setTrendsLoading] = useState(false);
   const [showTrendRetry, setShowTrendRetry] = useState(false);
@@ -438,34 +520,40 @@ export function JournalView({
   const streamAbortRef = useRef<AbortController | null>(null);
   const trendAbortRef = useRef<AbortController | null>(null);
   const pendingTrend = useRef<TrendWindow | null>(null);
+  const trendReqIdRef = useRef(0);
+  const lastTrendLoadKeyRef = useRef<string | null>(null);
 
   const loadTrends = useCallback(
     async (win: TrendWindow) => {
       if (!canTrends) return;
+      lastTrendLoadKeyRef.current = `${context.id}:${refreshSignal}:${win}`;
       trendAbortRef.current?.abort();
       const controller = new AbortController();
       trendAbortRef.current = controller;
+      const reqId = ++trendReqIdRef.current;
       pendingTrend.current = win;
       setTrends(null);
       setTrendsLoading(true);
       try {
         const res = await api.journalTrends(win, controller.signal);
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || reqId !== trendReqIdRef.current) return;
         const retry = trendRetryRef.current;
         if (retry && retry.ownerDocument.activeElement === retry) trendRegionRef.current?.focus();
         setTrends(res);
         setShowTrendRetry(false);
       } catch (err) {
-        if (!controller.signal.aborted) setShowTrendRetry(!(err instanceof HumanSuperseded));
+        if (!controller.signal.aborted && reqId === trendReqIdRef.current) {
+          setShowTrendRetry(!(err instanceof HumanSuperseded));
+        }
       } finally {
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && reqId === trendReqIdRef.current) {
           trendAbortRef.current = null;
           pendingTrend.current = null;
           setTrendsLoading(false);
         }
       }
     },
-    [api, canTrends],
+    [api, canTrends, context.id, refreshSignal],
   );
 
   const openJournal = useCallback(async () => {
@@ -661,11 +749,12 @@ export function JournalView({
       if (button && button.ownerDocument.activeElement === button) journal.current?.focus();
       setError(null);
       setLiveStale(false);
+      eventsRef.current = page.items;
       setList({ events: page.items, history: false, trimmed: false, received: 0 });
       if (pendingEventIdRef.current) {
-        const idx = page.items.findIndex((ev) => ev.metadata.id === pendingEventIdRef.current);
+        const targetEventId = pendingEventIdRef.current;
         pendingEventIdRef.current = null;
-        if (idx >= 0) setSelectedEvent({ event: page.items[idx]!, index: idx });
+        void resolveRequestedEvent(targetEventId, page.items);
       }
       setLastPageReceipt(page.read_receipt);
       setNextCursor(page.next_cursor);
@@ -720,15 +809,20 @@ export function JournalView({
     return () => {
       abortRef.current?.abort();
       streamAbortRef.current?.abort();
+      eventLookupAbortRef.current?.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [context.id, refreshSignal, scope]);
 
   useEffect(() => {
-    if (canTrends) void loadTrends(trendWindow);
-    return () => trendAbortRef.current?.abort();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [context.id, refreshSignal]);
+    setShowZeroTrendChart(false);
+    const loadKey = `${context.id}:${refreshSignal}:${trendWindow}`;
+    if (canTrends && lastTrendLoadKeyRef.current !== loadKey) {
+      void loadTrends(trendWindow);
+    }
+  }, [canTrends, context.id, loadTrends, refreshSignal, trendWindow]);
+
+  useEffect(() => () => trendAbortRef.current?.abort(), [context.id]);
 
   useEffect(() => {
     if (!canStream || history || typeof document === "undefined" ||
@@ -803,6 +897,15 @@ export function JournalView({
           trimmed: false,
         };
       });
+      if (requestedEventId) {
+        const matchInPage = page.items.find((ev) => ev.metadata.id === requestedEventId);
+        if (matchInPage) {
+          eventLookupAbortRef.current?.abort();
+          setSelectedEvent({ event: matchInPage, index: 0 });
+          setRequestedEventId(null);
+          setEventLookup({ status: "idle" });
+        }
+      }
       setLiveAnnouncement(
         locale === "fr"
           ? `${addedCount} événement${addedCount > 1 ? "s" : ""} plus ancien${addedCount > 1 ? "s" : ""} chargé${addedCount > 1 ? "s" : ""}.`
@@ -931,7 +1034,9 @@ export function JournalView({
       announcedReceivedRef.current = received;
       setLiveAnnouncement(
         locale === "fr"
-          ? `${totalNew} nouvel${totalNew > 1 ? "s" : ""} événement${totalNew > 1 ? "s" : ""} reçu${totalNew > 1 ? "s" : ""} en direct.`
+          ? totalNew === 1
+            ? "1 nouvel événement reçu en direct."
+            : `${totalNew} nouveaux événements reçus en direct.`
           : `${totalNew} new live event${totalNew !== 1 ? "s" : ""} received.`,
       );
     }, FILTER_ANNOUNCE_MS);
@@ -972,7 +1077,7 @@ export function JournalView({
   }, [search, decisionFilter, workspaceFilter, origin, kind, locale]);
 
   const trendPoints = useMemo<ActivityLatencyPoint[]>(() => {
-    if (!trends) return [];
+    if (!trends || (trends.window !== undefined && trends.window !== trendWindow)) return [];
     const fmt =
       trendWindow === "7d"
         ? new Intl.DateTimeFormat(locale === "fr" ? "fr-FR" : "en-US", {
@@ -995,6 +1100,12 @@ export function JournalView({
       indeterminate: b.counts === null,
     }));
   }, [locale, trendWindow, trends]);
+
+  const allTrendBucketsKnownAndZero =
+    trendPoints.length > 0 &&
+    trendPoints.every(
+      (p) => !p.indeterminate && p.allow === 0 && p.deny === 0 && p.review === 0 && (p.unspecified ?? 0) === 0,
+    );
 
   const handleExportCsv = () => {
     const dateStamp = new Date().toISOString().slice(0, 10);
@@ -1052,6 +1163,10 @@ export function JournalView({
   }, []);
 
   const handleInspectEvent = useCallback((ev: HumanEvent, idx: number) => {
+    eventLookupAbortRef.current?.abort();
+    pendingEventIdRef.current = null;
+    setRequestedEventId(null);
+    setEventLookup({ status: "idle" });
     setSelectedEvent({ event: ev, index: idx });
   }, []);
 
@@ -1175,9 +1290,18 @@ export function JournalView({
                                 : "Live unavailable"
                               : t("liveOff")}
                 {canStream && !loading && !error && !history ? (
-                  <span>
-                    {locale === "fr" ? " · reçus " : " · received "}
-                    {received}
+                  <span data-testid="journal-live-counter">
+                    {locale === "fr"
+                      ? received === 0
+                        ? " · 0 nouvel événement en direct depuis l’ouverture"
+                        : received === 1
+                          ? " · 1 nouvel événement en direct depuis l’ouverture"
+                          : ` · ${received} nouveaux événements en direct depuis l’ouverture`
+                      : received === 0
+                        ? " · received 0 new live events since load"
+                        : received === 1
+                          ? " · received 1 new live event since load"
+                          : ` · received ${received} new live events since load`}
                   </span>
                 ) : null}
               </span>
@@ -1204,12 +1328,19 @@ export function JournalView({
             </p>
           ) : null}
           {liveStale && !history && !loading && !error ? (
-            <p
+            <div
               role="status"
-              className="mt-2 inline-flex items-center gap-2 rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3 py-1.5 text-xs font-medium text-[var(--amber-ink)]"
+              data-testid="journal-live-stale-warning"
+              className="mt-2 inline-flex flex-wrap items-center gap-1.5 rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3 py-1.5 text-xs font-medium text-[var(--amber-ink)]"
             >
-              {t("staleWarning")}
-            </p>
+              <span>{locale === "fr" ? "Liste en direct :" : "Live event list:"}</span>
+              <span>{t("staleWarning")}</span>
+              <span className="font-normal">
+                {locale === "fr"
+                  ? "(les tendances ci-dessous sont évaluées séparément)."
+                  : "(trends below are evaluated separately)."}
+              </span>
+            </div>
           ) : null}
         </div>
 
@@ -1218,57 +1349,129 @@ export function JournalView({
           {liveAnnouncement}
         </span>
         {/* Clean CSV & Markdown Export Dropdown (formula-injection safe, zero secrets) */}
-        <DropdownMenu.Root modal={false}>
-          <DropdownMenu.Trigger asChild>
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={loading || filtered.length === 0}
-              data-testid="journal-export-menu"
+        <div className="flex flex-col items-start sm:items-end gap-1">
+          <DropdownMenu.Root modal={false}>
+            <DropdownMenu.Trigger asChild>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={loading || filtered.length === 0}
+                aria-describedby={loading || filtered.length === 0 ? "journal-export-disabled-reason" : undefined}
+                data-testid="journal-export-menu"
+              >
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t("exportMenu")}</span>
+              </Button>
+            </DropdownMenu.Trigger>
+            <DropdownMenu.Portal>
+              <DropdownMenu.Content
+                align="end"
+                sideOffset={6}
+                className="z-50 min-w-[240px] max-w-[320px] rounded-xl border border-[var(--border-strong)] bg-[var(--surface-raised)] p-1.5 shadow-[var(--shadow-md)]"
+              >
+                <p
+                  data-testid="journal-export-scope"
+                  className="px-3 py-2 text-[11px] leading-snug text-[var(--ovpt-text-secondary)] border-b border-[var(--ovpt-border)] mb-1"
+                >
+                  {locale === "fr"
+                    ? `Limité aux ${filtered.length} ligne${filtered.length > 1 ? "s" : ""} affichée${filtered.length > 1 ? "s" : ""} sur ${events.length} chargée${events.length > 1 ? "s" : ""}.`
+                    : `Limited to ${filtered.length} shown row${filtered.length !== 1 ? "s" : ""} of ${events.length} loaded.`}
+                  {nextCursor || trimmed
+                    ? locale === "fr"
+                      ? " Fenêtre partielle : des événements hors fenêtre ne sont pas inclus."
+                      : " Partial window: out-of-window events are not included."
+                    : ""}
+                </p>
+                <DropdownMenu.Item
+                  onSelect={handleExportCsv}
+                  data-testid="journal-export-csv"
+                  className="flex cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-xs text-[var(--ink)] outline-none data-[highlighted]:bg-[var(--surface-hover)]"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5 text-[var(--emerald-solid)]" aria-hidden="true" />
+                  <span>{t("exportCsv")}</span>
+                </DropdownMenu.Item>
+                <DropdownMenu.Item
+                  onSelect={handleExportMarkdown}
+                  data-testid="journal-export-md"
+                  className="flex cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-xs text-[var(--ink)] outline-none data-[highlighted]:bg-[var(--surface-hover)]"
+                >
+                  <FileText className="h-3.5 w-3.5 text-[var(--indigo-solid)]" aria-hidden="true" />
+                  <span>{t("exportMarkdown")}</span>
+                </DropdownMenu.Item>
+              </DropdownMenu.Content>
+            </DropdownMenu.Portal>
+          </DropdownMenu.Root>
+          {loading || filtered.length === 0 ? (
+            <p
+              id="journal-export-disabled-reason"
+              data-testid="journal-export-disabled-reason"
+              className="text-[11px] text-[var(--ovpt-text-secondary)]"
             >
-              <Download className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{t("exportMenu")}</span>
-            </Button>
-          </DropdownMenu.Trigger>
-          <DropdownMenu.Portal>
-            <DropdownMenu.Content
-              align="end"
-              sideOffset={6}
-              className="z-50 min-w-[240px] max-w-[320px] rounded-xl border border-[var(--border-strong)] bg-[var(--surface-raised)] p-1.5 shadow-[var(--shadow-md)]"
-            >
-              <p
-                data-testid="journal-export-scope"
-                className="px-3 py-2 text-[11px] leading-snug text-[var(--ovpt-text-secondary)] border-b border-[var(--ovpt-border)] mb-1"
-              >
-                {locale === "fr"
-                  ? `Limité aux ${filtered.length} ligne${filtered.length > 1 ? "s" : ""} affichée${filtered.length > 1 ? "s" : ""} sur ${events.length} chargée${events.length > 1 ? "s" : ""}.`
-                  : `Limited to ${filtered.length} shown row${filtered.length !== 1 ? "s" : ""} of ${events.length} loaded.`}
-                {nextCursor || trimmed
-                  ? locale === "fr"
-                    ? " Fenêtre partielle : des événements hors fenêtre ne sont pas inclus."
-                    : " Partial window: out-of-window events are not included."
-                  : ""}
-              </p>
-              <DropdownMenu.Item
-                onSelect={handleExportCsv}
-                data-testid="journal-export-csv"
-                className="flex cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-xs text-[var(--ink)] outline-none data-[highlighted]:bg-[var(--surface-hover)]"
-              >
-                <FileSpreadsheet className="h-3.5 w-3.5 text-[var(--emerald-solid)]" aria-hidden="true" />
-                <span>{t("exportCsv")}</span>
-              </DropdownMenu.Item>
-              <DropdownMenu.Item
-                onSelect={handleExportMarkdown}
-                data-testid="journal-export-md"
-                className="flex cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-xs text-[var(--ink)] outline-none data-[highlighted]:bg-[var(--surface-hover)]"
-              >
-                <FileText className="h-3.5 w-3.5 text-[var(--indigo-solid)]" aria-hidden="true" />
-                <span>{t("exportMarkdown")}</span>
-              </DropdownMenu.Item>
-            </DropdownMenu.Content>
-          </DropdownMenu.Portal>
-        </DropdownMenu.Root>
+              {loading
+                ? locale === "fr"
+                  ? "Export disponible après le chargement."
+                  : "Export available after loading."
+                : locale === "fr"
+                  ? "Aucune ligne exportable dans la sélection courante."
+                  : "No exportable rows in the current selection."}
+            </p>
+          ) : null}
+        </div>
       </div>
+
+      {eventLookup.status !== "idle" ? (
+        <div
+          role={eventLookup.status === "unavailable" ? "alert" : "status"}
+          data-testid="journal-event-lookup-notice"
+          className={cn(
+            "flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-5 py-3.5 text-xs",
+            eventLookup.status === "unavailable"
+              ? "border-[var(--rose-border)] bg-[var(--rose-bg)] text-[var(--rose-ink)]"
+              : "border-[var(--amber-border)] bg-[var(--amber-bg)] text-[var(--amber-ink)]",
+          )}
+        >
+          <span>
+            {eventLookup.status === "loading"
+              ? locale === "fr"
+                ? "Recherche de l’événement ciblé par le lien…"
+                : "Looking up the event referenced by this link…"
+              : eventLookup.status === "not_found"
+                ? locale === "fr"
+                  ? "Événement introuvable : cette référence ne correspond à aucune fiche accessible dans ce contexte."
+                  : "Event not found: this reference does not match any accessible record in this context."
+                : locale === "fr"
+                  ? `Événement indisponible : impossible de lire cette fiche pour le moment${eventLookup.detail ? ` (${eventLookup.detail})` : ""}.`
+                  : `Event unavailable: unable to read this record right now${eventLookup.detail ? ` (${eventLookup.detail})` : ""}.`}
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {eventLookup.status === "unavailable" ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                data-testid="journal-event-lookup-retry"
+                onClick={() => void resolveRequestedEvent(eventLookup.eventId, eventsRef.current)}
+              >
+                {t("retry")}
+              </Button>
+            ) : null}
+            {eventLookup.status !== "loading" ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                data-testid="journal-event-lookup-dismiss"
+                onClick={() => {
+                  eventLookupAbortRef.current?.abort();
+                  pendingEventIdRef.current = null;
+                  setRequestedEventId(null);
+                  setEventLookup({ status: "idle" });
+                }}
+              >
+                {locale === "fr" ? "Revenir au journal" : "Back to journal"}
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
 
       {error ? (
         <div
@@ -1289,7 +1492,11 @@ export function JournalView({
         <Card>
           <CardHeader
             title={t("activityOnlyTitle")}
-            subtitle={t("activityOnlySub")}
+            subtitle={
+              locale === "fr"
+                ? "Événements visibles dans le périmètre courant, par décision et tranche horaire vérifiée (UTC)"
+                : "Visible events in the current scope, by decision and verified time bucket (UTC)"
+            }
             icon={<Activity className="h-4 w-4" />}
             action={
               <div className="inline-flex flex-wrap gap-1.5 rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface-elevated)] p-1">
@@ -1301,8 +1508,12 @@ export function JournalView({
                     data-testid={`journal-trend-${win}`}
                     onClick={() => {
                       if (pendingTrend.current === win) return;
-                      setTrendWindow(win);
-                      void loadTrends(win);
+                      if (win !== trendWindow) {
+                        setTrendWindow(win);
+                        void loadTrends(win);
+                      } else if (showTrendRetry) {
+                        void loadTrends(win);
+                      }
                     }}
                     className={cn(
                       "min-h-11 sm:min-h-8 min-w-[40px] rounded-lg px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors",
@@ -1327,15 +1538,33 @@ export function JournalView({
                 : `This chart covers the full authorized context, independent of the resource limit applied to the list (${scopeText}).`}
             </p>
           ) : null}
-          {trends?.read_receipt ? (
-            <div className="flex flex-wrap items-center gap-2 px-5 pb-3 text-xs">
+          {trends?.read_receipt && (trends.window === undefined || trends.window === trendWindow) ? (
+            <div className="flex flex-wrap items-center gap-2 px-5 pb-3 text-xs" data-testid="journal-trends-freshness">
               <span>{locale === "fr" ? "Tendances évaluées le " : "Trends evaluated at "}</span>
-              <time dateTime={trends.evaluated_at}>
+              <time dateTime={trends.evaluated_at} data-testid="journal-trends-evaluated-at">
                 {new Intl.DateTimeFormat(locale === "fr" ? "fr-FR" : "en-US", {
                   dateStyle: "medium",
                   timeStyle: "long",
                 }).format(new Date(trends.evaluated_at))}
               </time>
+              <span
+                data-testid="journal-trends-evaluated-utc"
+                className="text-[var(--ovpt-text-secondary)] tabular-nums"
+              >
+                (
+                {new Intl.DateTimeFormat(locale === "fr" ? "fr-FR" : "en-US", {
+                  dateStyle: "medium",
+                  timeStyle: "medium",
+                  timeZone: "UTC",
+                }).format(new Date(trends.evaluated_at))}{" "}
+                UTC)
+              </span>
+              <span className="text-[var(--ovpt-text-secondary)]">
+                ·{" "}
+                {locale === "fr"
+                  ? "Relevé indépendant du flux en direct"
+                  : "Snapshot independent of live stream"}
+              </span>
               <TechDetailsButton
                 label={locale === "fr" ? "Reçu des tendances" : "Trends receipt"}
                 entries={[
@@ -1373,6 +1602,26 @@ export function JournalView({
               </div>
             ) : trendsLoading ? (
               <p className="text-xs text-[var(--ink-muted)] py-8 text-center">{t("loading")}</p>
+            ) : allTrendBucketsKnownAndZero && !showZeroTrendChart ? (
+              <div
+                data-testid="journal-trends-zero-summary"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-4 py-3 text-xs text-[var(--ovpt-text-secondary)]"
+              >
+                <span>
+                  {locale === "fr"
+                    ? `Aucune activité sur les ${trendPoints.length} tranches vérifiées (${trendWindow === "7d" ? "7j" : trendWindow}) : tous les compteurs valent 0.`
+                    : `No activity across ${trendPoints.length} verified time buckets (${trendWindow}): all counts are 0.`}
+                </span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  data-testid="journal-trends-show-details"
+                  onClick={() => setShowZeroTrendChart(true)}
+                >
+                  {locale === "fr" ? "Afficher le graphique et les tranches" : "Show chart and time buckets"}
+                </Button>
+              </div>
             ) : trendPoints.length > 0 ? (
               <ActivityLatencyChart points={trendPoints} showLatency={false} />
             ) : null}
@@ -1416,7 +1665,7 @@ export function JournalView({
             onChange={(e) => setOrigin(e.target.value as Origin | "all")}
             className="h-9 rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2.5 py-1 text-xs font-medium leading-tight text-[var(--ovpt-text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--focus-ring)]"
           >
-            <option value="all">{t("allCategories")}</option>
+            <option value="all">{locale === "fr" ? "Toutes" : "All"}</option>
             {(["observed", "declared", "inferred"] as const).map((value) => (
               <option key={value} value={value}>
                 {provenanceText(value)}
@@ -1431,7 +1680,7 @@ export function JournalView({
             onChange={(e) => setKind(e.target.value as Kind | "all")}
             className="h-9 rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2.5 py-1 text-xs font-medium leading-tight text-[var(--ovpt-text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--focus-ring)]"
           >
-            <option value="all">{t("allCategories")}</option>
+            <option value="all">{locale === "fr" ? "Toutes" : "All"}</option>
             {(["project", "agent", "session", "sandbox"] as const).map((value) => (
               <option key={value} value={value}>
                 {humanResourceKind(value, locale)}
@@ -1441,21 +1690,49 @@ export function JournalView({
         </label>
       </div>
       {/* Filter Bar */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="relative flex-1 max-w-md">
-          <Search
-            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[var(--ink-muted)]"
-            aria-hidden="true"
-          />
-          <input
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            data-testid="journal-search-input"
-            placeholder={t("filterPlaceholder")}
-            aria-label={t("filterPlaceholder")}
-            className="h-9 w-full rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] pl-9 pr-3 text-sm text-[var(--ovpt-text-primary)] placeholder:text-[var(--ovpt-text-muted)]"
-          />
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div className="flex-1 max-w-md space-y-1">
+          <label
+            htmlFor="journal-search-input"
+            className="block text-xs font-medium text-[var(--ovpt-text-secondary)]"
+          >
+            {locale === "fr" ? "Filtrer les lignes chargées" : "Filter loaded rows"}
+          </label>
+          <div className="relative">
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[var(--ink-muted)]"
+              aria-hidden="true"
+            />
+            <input
+              id="journal-search-input"
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              data-testid="journal-search-input"
+              aria-describedby="journal-search-help"
+              placeholder={
+                locale === "fr"
+                  ? "Type, source, acteur, ressource ou espace (lignes chargées)…"
+                  : "Type, source, actor, resource, or workspace (loaded rows)…"
+              }
+              aria-label={locale === "fr" ? "Filtrer les lignes chargées" : "Filter loaded rows"}
+              className="h-9 w-full rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] pl-9 pr-3 text-sm text-[var(--ovpt-text-primary)] placeholder:text-[var(--ovpt-text-muted)]"
+            />
+          </div>
+          <p
+            id="journal-search-help"
+            data-testid="journal-search-help"
+            className="text-[11px] text-[var(--ovpt-text-secondary)]"
+          >
+            {locale === "fr"
+              ? "Portée : lignes déjà chargées uniquement (type, source, acteur, ressource, espace). Utilisez les filtres dédiés pour décision et provenance."
+              : "Scope: loaded rows only (type, source, actor, resource, workspace). Use dedicated controls for decision and provenance."}
+            {nextCursor
+              ? locale === "fr"
+                ? " Chargez les événements plus anciens pour étendre la recherche."
+                : " Load older events to extend the search."
+              : ""}
+          </p>
         </div>
 
         <div role="group" aria-label={t("verdictDistribution")} className="inline-flex flex-wrap gap-1.5 rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] p-1">
@@ -1463,8 +1740,8 @@ export function JournalView({
             [
               ["all", t("allCategories")],
               ["allow", t("allow")],
-              ["deny", t("deny")],
               ["review", t("review")],
+              ["deny", t("deny")],
               ["none", t("unspecified")],
             ] as const
           ).map(([key, label]) => (
@@ -1491,7 +1768,7 @@ export function JournalView({
         <div className="flex flex-wrap items-center gap-3 text-sm">
           <p>{locale === "fr" ? "Répartition des dernières lignes affichées" : "Latest matching rows"} ({recentMatches.length})</p>
           <dl className="flex flex-wrap gap-3">
-            {(["allow", "deny", "review", null] as const).map((outcome) => (
+            {(["allow", "review", "deny", null] as const).map((outcome) => (
               <div key={outcome ?? "none"} className="flex items-center gap-1">
                 <dt>{decisionText(outcome)}</dt>
                 <dd className="font-semibold tabular-nums" data-testid={"journal-count-" + (outcome ?? "none")}>
@@ -1563,19 +1840,78 @@ export function JournalView({
           icon={<FileText className="h-6 w-6" />}
           title={t("noEventsTitle")}
           description={
-            nextCursor
-              ? locale === "fr"
-                ? "Chargez les événements plus anciens pour poursuivre la recherche."
-                : "Load older events to continue searching."
-              : history
+            events.length > 0
+              ? nextCursor
                 ? locale === "fr"
-                  ? "Modifiez les filtres ou revenez aux plus récents pour reprendre le direct."
-                  : "Change the filters or return to newest to resume live updates."
-                : liveStatus === "live"
-                  ? t("noEventsDesc")
+                  ? "Modifiez ou réinitialisez les filtres, ou chargez les événements plus anciens pour poursuivre la recherche."
+                  : "Adjust or reset filters, or load older events to continue searching."
+                : history
+                  ? locale === "fr"
+                    ? "Modifiez les filtres ou revenez aux plus récents pour reprendre le direct."
+                    : "Adjust filters or return to newest to resume live updates."
                   : locale === "fr"
-                    ? "Modifiez les filtres ou actualisez le journal."
-                    : "Change the filters or refresh the journal."
+                    ? "Aucune ligne chargée ne correspond aux filtres. Modifiez ou réinitialisez les filtres pour afficher les lignes déjà chargées."
+                    : "No loaded rows match the active filters. Adjust or reset filters to display the already loaded rows."
+              : nextCursor
+                ? locale === "fr"
+                  ? "Aucune ligne sur cette page. Chargez les événements plus anciens ou actualisez le journal."
+                  : "No rows on this page. Load older events or refresh the journal."
+                : history
+                  ? locale === "fr"
+                    ? "Aucun événement sur cette tranche d’historique. Revenez aux plus récents pour reprendre le direct."
+                    : "No events in this history slice. Return to newest to resume live updates."
+                  : liveStale
+                    ? locale === "fr"
+                      ? "Aucune ligne chargée et le flux en direct est interrompu. Actualisez le journal pour reprendre la lecture."
+                      : "No rows loaded and live updates are interrupted. Refresh the journal to read again."
+                    : liveStatus === "live"
+                      ? t("noEventsDesc")
+                      : locale === "fr"
+                        ? "Aucun événement chargé pour le moment. Actualisez le journal pour lancer une nouvelle lecture."
+                        : "No events loaded yet. Refresh the journal to start a new read."
+          }
+          action={
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {events.length > 0 ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  data-testid="journal-empty-reset-filters"
+                  onClick={() => {
+                    setSearch("");
+                    setDecisionFilter("all");
+                    setOrigin("all");
+                    setKind("all");
+                    setWorkspaceFilter("all");
+                  }}
+                >
+                  {locale === "fr" ? "Réinitialiser les filtres" : "Reset filters"}
+                </Button>
+              ) : (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  data-testid="journal-empty-refresh-btn"
+                  loading={loading}
+                  onClick={() => {
+                    if (!readingList.current) void openJournal();
+                  }}
+                >
+                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{locale === "fr" ? "Actualiser le journal" : "Refresh journal"}</span>
+                </Button>
+              )}
+              {nextCursor ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  loading={loadingOlder}
+                  onClick={() => void loadOlder()}
+                >
+                  {t("loadOlder")}
+                </Button>
+              ) : null}
+            </div>
           }
         />
       ) : (
@@ -1600,19 +1936,24 @@ export function JournalView({
                       <RelativeTime formats={rowTimes} iso={row.ev.metadata.received_at} className="text-xs text-[var(--ink-muted)]" />
                     </td>
                     <td data-label={row.eventLabel}>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <p className="font-medium text-[var(--ink)]">{row.kindLabel}</p>
-                        {row.wsLabel ? (
-                          <Badge tone="indigo" data-testid="journal-workspace-badge">
-                            {row.wsLabel}
-                          </Badge>
-                        ) : null}
+                      <div className="min-w-0 flex-1 max-w-full">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="font-medium text-[var(--ink)] break-words min-w-0">{row.kindLabel}</p>
+                          {row.wsLabel ? (
+                            <Badge tone="indigo" data-testid="journal-workspace-badge">
+                              {row.wsLabel}
+                            </Badge>
+                          ) : null}
+                        </div>
+                        <p
+                          className="text-xs text-[var(--ink-muted)] break-all [overflow-wrap:anywhere] min-w-0 max-w-full"
+                          data-testid="journal-row-actor"
+                        >
+                          {row.actorLabel}
+                        </p>
                       </div>
-                      <p className="text-xs text-[var(--ink-muted)]" data-testid="journal-row-actor">
-                        {row.actorLabel}
-                      </p>
                     </td>
-                    <td data-label={row.resourceColumnLabel} className="text-sm text-[var(--ink-secondary)]">
+                    <td data-label={row.resourceColumnLabel} className="text-sm text-[var(--ink-secondary)] break-words">
                       {row.resLabel}
                     </td>
                     <td data-label={row.provenanceLabel}>

@@ -123,11 +123,12 @@ for (const locale of ["fr", "en"]) {
       value: "", ariaLabel: "Destination", options: rows, placeholder: "Ville",
       allowCustom: true, onChange: v => calls.push(v),
     }, locale);
-    const trigger = () => ui.nodes.find(n => n.role === "combobox");
+    const trigger = () => ui.nodes.find(n => n.tag === "button" && n["aria-haspopup"] === "listbox");
     const input = () => ui.nodes.find(n => n.tag === "input");
     const panel = () => ui.nodes.find(n => n.tag === "div" && typeof n.onKeyDown === "function");
     try {
       await ui.do(() => trigger().onClick());
+      assert.equal(ui.nodes.filter(n => n.role === "combobox").length, 1, "AUI-3195: exactly one combobox when open");
       assert.equal(trigger()["aria-controls"], input()["aria-controls"]);
       await ui.do(() => input().onChange({ target: { value: "Bordeaux" } }));
       assert.equal(ui.nodes.filter(n => n.role === "option").length, 1);

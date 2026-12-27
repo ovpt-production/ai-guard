@@ -70,6 +70,29 @@ export function formatPerSecond(nsStr: string, locale: Locale): string {
   return fraction ? whole + (locale === "fr" ? "," : ".") + fraction : whole;
 }
 
+/** Exact vCPU·s formatting from millicore-nanoseconds without float loss (AUI-3390). */
+export function formatVcpuSeconds(cpuMillicoreNs: string, locale: Locale): string {
+  try {
+    const raw = BigInt(cpuMillicoreNs);
+    const scale = 1_000_000_000_000n;
+    const whole = formatGroupedInteger(String(raw / scale), locale);
+    const fracFull = String(raw % scale).padStart(12, "0");
+    // Preserve at least 3 significant decimals (or up to 6 for very small non-zero values) without rounding non-zero to 0.
+    const trimmed = fracFull.replace(/0+$/, "");
+    if (!trimmed) return `${whole} vCPU·s`;
+    const kept =
+      raw < 1_000_000_000n
+        ? trimmed.slice(0, 6).replace(/0+$/, "") || trimmed
+        : trimmed.slice(0, 3).replace(/0+$/, "");
+    if (!kept && raw > 0n) {
+      return locale === "fr" ? "< 0,001 vCPU·s" : "< 0.001 vCPU·s";
+    }
+    return kept ? `${whole}${locale === "fr" ? "," : "."}${kept} vCPU·s` : `${whole} vCPU·s`;
+  } catch {
+    return `${formatPerSecond(cpuMillicoreNs, locale)} mCPU·s`;
+  }
+}
+
 /** Localized revision tag: `rév. 1` in FR, `rev 1` in EN. */
 export function formatRevision(revision: string | number | bigint, locale: Locale): string {
   return locale === "fr" ? `rév. ${String(revision)}` : `rev ${String(revision)}`;
@@ -293,7 +316,7 @@ const CONFIG_KEY_LABELS: Record<Locale, Record<string, string>> = {
     "storage/human_rights_marker": "Marqueur des droits humains",
     "decision/engine": "Moteur de décision actif",
     "decision/selection": "Mode de sélection du moteur",
-    "runtime/declared_runtime_kinds": "Runtimes d’exécution déclarés",
+    "runtime/declared_runtime_kinds": "Environnements d’exécution déclarés",
     "runtime/kubernetes_held_create": "Création Kubernetes réservée",
     "egress/mode": "Politique de sorties réseau",
     "providers/availability": "Disponibilité des clients IA",
@@ -459,6 +482,8 @@ const GUARD_SCOPE_PREFIX_LABELS: Record<Locale, Record<string, string>> = {
     mission: "Mission",
     principal: "Principal",
     sandbox: "Sandbox",
+    workspace: "Espace métier",
+    data_workspace: "Espace métier",
   },
   en: {
     project: "Project",
@@ -468,8 +493,56 @@ const GUARD_SCOPE_PREFIX_LABELS: Record<Locale, Record<string, string>> = {
     mission: "Mission",
     principal: "Principal",
     sandbox: "Sandbox",
+    workspace: "Workspace",
+    data_workspace: "Workspace",
   },
 };
+
+const REVOCATION_SUBJECT_PREFIX_MAP: Record<
+  string,
+  { matchPrefixes: readonly string[]; fr: string; en: string }
+> = {
+  data_workspace: { matchPrefixes: ["workspace", "data_workspace"], fr: "Espace métier", en: "Workspace" },
+  workspace: { matchPrefixes: ["workspace", "data_workspace"], fr: "Espace métier", en: "Workspace" },
+  mission: { matchPrefixes: ["mission"], fr: "Mission", en: "Mission" },
+  project: { matchPrefixes: ["project", "projet"], fr: "Projet", en: "Project" },
+  tenant: { matchPrefixes: ["tenant"], fr: "Organisation", en: "Organization" },
+  session: { matchPrefixes: ["session"], fr: "Session", en: "Session" },
+  agent: { matchPrefixes: ["agent"], fr: "Agent", en: "Agent" },
+  principal: { matchPrefixes: ["principal"], fr: "Principal", en: "Principal" },
+};
+
+/**
+ * Localizes the generated scope prefix of a GuardPort revocation subject using its distinct
+ * `subject_kind` key (AUI-4659), without modifying user-supplied names.
+ */
+export function humanGuardRevocationSubject(
+  subjectKind: string | null | undefined,
+  subjectLabel: string | null | undefined,
+  locale: Locale,
+): string {
+  const cleanLabel = stripBidiControls(subjectLabel).trim();
+  const kind = (subjectKind ?? "").trim().toLowerCase();
+  const entry = kind ? REVOCATION_SUBJECT_PREFIX_MAP[kind] : undefined;
+  if (entry && cleanLabel) {
+    const localizedKind = locale === "fr" ? entry.fr : entry.en;
+    for (const prefix of entry.matchPrefixes) {
+      const re = new RegExp(`^${prefix}(?:\\s+|:)(.+)$`, "i");
+      const m = re.exec(cleanLabel);
+      if (m) {
+        const rest = (m[1] ?? "").trim();
+        if (!rest || isOpaqueMachineId(rest)) {
+          return localizedKind;
+        }
+        return `${localizedKind} ${rest}`;
+      }
+      if (cleanLabel.toLowerCase() === prefix) {
+        return localizedKind;
+      }
+    }
+  }
+  return humanGuardScopeLabel(cleanLabel, locale);
+}
 
 /**
  * Humanizes GuardPort machine-formatted scope/requester strings such as

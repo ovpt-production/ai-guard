@@ -113,6 +113,7 @@ export interface RuntimeFeaturesV1 {
   kubernetes_enabled: boolean;
   ai_assistant_enabled: boolean;
   ai_assistant_provider_label: string | null;
+  enterprise_governance_enabled?: boolean;
 }
 
 export interface DecisionEngineInfoV1 {
@@ -189,15 +190,19 @@ export function parseHumanCapabilities(value: unknown): HumanCapabilitiesV1 {
       value.caller_capabilities.every((c) => boundedText(c, 64)),
   );
 
-  closed(value.features, [
-    "guard_v1_enabled",
-    "aifm_mode2_enabled",
-    "persistent_sessions_enabled",
-    "multi_tenant_enabled",
-    "kubernetes_enabled",
-    "ai_assistant_enabled",
-    "ai_assistant_provider_label",
-  ]);
+  closed(
+    value.features,
+    [
+      "guard_v1_enabled",
+      "aifm_mode2_enabled",
+      "persistent_sessions_enabled",
+      "multi_tenant_enabled",
+      "kubernetes_enabled",
+      "ai_assistant_enabled",
+      "ai_assistant_provider_label",
+    ],
+    ["enterprise_governance_enabled"],
+  );
   requireContract(
     typeof value.features.guard_v1_enabled === "boolean" &&
       typeof value.features.aifm_mode2_enabled === "boolean" &&
@@ -206,7 +211,9 @@ export function parseHumanCapabilities(value: unknown): HumanCapabilitiesV1 {
       typeof value.features.kubernetes_enabled === "boolean" &&
       typeof value.features.ai_assistant_enabled === "boolean" &&
       (value.features.ai_assistant_provider_label === null ||
-        boundedText(value.features.ai_assistant_provider_label, 128)),
+        boundedText(value.features.ai_assistant_provider_label, 128)) &&
+      (value.features.enterprise_governance_enabled === undefined ||
+        typeof value.features.enterprise_governance_enabled === "boolean"),
   );
 
   closed(value.decision_engine, ["kind", "label", "selection_source"]);
@@ -366,6 +373,9 @@ export function parseHumanCapabilities(value: unknown): HumanCapabilitiesV1 {
       kubernetes_enabled: value.features.kubernetes_enabled as boolean,
       ai_assistant_enabled: value.features.ai_assistant_enabled as boolean,
       ai_assistant_provider_label: value.features.ai_assistant_provider_label as string | null,
+      ...(typeof value.features.enterprise_governance_enabled === "boolean"
+        ? { enterprise_governance_enabled: value.features.enterprise_governance_enabled }
+        : {}),
     },
     decision_engine: {
       kind: value.decision_engine.kind as string,

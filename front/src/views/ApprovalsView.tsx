@@ -118,9 +118,18 @@ export function ApprovalsView({
   const { t, locale } = useI18n();
   const toast = useToast();
   const initialUrl = useMemo(readApprovalsUrlParams, []);
-  const pendingInspectIdRef = useRef<string | null>(initialUrl.inspectId);
+  const [requestedInspectId, setRequestedInspectId] = useState<string | null>(initialUrl.inspectId);
+  const requestedInspectIdRef = useRef<string | null>(initialUrl.inspectId);
+  requestedInspectIdRef.current = requestedInspectId;
+  const [inspectLookupState, setInspectLookupState] = useState<"idle" | "loading" | "found" | "missing" | "error">(
+    initialUrl.inspectId ? "loading" : "idle",
+  );
   const [items, setItems] = useState<PendingApprovalItem[]>([]);
+  const itemsRef = useRef<PendingApprovalItem[]>(items);
+  itemsRef.current = items;
   const [malformedCount, setMalformedCount] = useState(0);
+  const malformedCountRef = useRef(malformedCount);
+  malformedCountRef.current = malformedCount;
   const [hasLoaded, setHasLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
   const [endpointPending, setEndpointPending] = useState(false);
@@ -129,12 +138,22 @@ export function ApprovalsView({
   const [dialogError, setDialogError] = useState<string | null>(null);
   const [decisionUncertain, setDecisionUncertain] = useState(false);
   const [reconciling, setReconciling] = useState(false);
+  const [reconcileOutcome, setReconcileOutcome] = useState<{
+    approvalId: string;
+    generation: number;
+    status: "still_pending" | "missing" | "failed";
+    checkedAt: string;
+    detail?: string;
+  } | null>(null);
   const [decidedAtById, setDecidedAtById] = useState<Record<string, string>>({});
+  const [expandedSummaries, setExpandedSummaries] = useState<Record<string, boolean>>({});
   const [inspectItem, setInspectItem] = useState<PendingApprovalItem | null>(null);
   const [reason, setReason] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
-  const pendingDecisionOpRef = useRef<{ key: string; operationId: string } | null>(null);
+  const dialogGenerationRef = useRef(0);
+  const activeDialogRef = useRef<{ approvalId: string; generation: number } | null>(null);
+  const pendingDecisionOpRef = useRef<{ approvalId: string; key: string; operationId: string } | null>(null);
   const loadingInFlightRef = useRef(false);
   const mountedRef = useRef(true);
   const onCountChangeRef = useRef(onCountChange);
@@ -162,8 +181,34 @@ export function ApprovalsView({
   }, []);
 
   useEffect(() => {
-    writeApprovalsUrlParams(workspaceFilter, inspectItem?.approval_id ?? null);
-  }, [workspaceFilter, inspectItem]);
+    const urlInspectId =
+      inspectItem?.approval_id ??
+      (inspectLookupState === "loading" || inspectLookupState === "missing" || inspectLookupState === "error"
+        ? requestedInspectId
+        : null);
+    writeApprovalsUrlParams(workspaceFilter, urlInspectId);
+  }, [workspaceFilter, inspectItem, inspectLookupState, requestedInspectId]);
+
+  const openDecisionDialog = useCallback((item: PendingApprovalItem, decision: "approve" | "deny") => {
+    const nextGen = ++dialogGenerationRef.current;
+    activeDialogRef.current = { approvalId: item.approval_id, generation: nextGen };
+    setReason("");
+    setDialogError(null);
+    setDecisionUncertain(false);
+    setReconcileOutcome(null);
+    setReconciling(false);
+    setDialog({ item, decision });
+  }, []);
+
+  const closeDecisionDialog = useCallback(() => {
+    dialogGenerationRef.current += 1;
+    activeDialogRef.current = null;
+    setDialogError(null);
+    setDecisionUncertain(false);
+    setReconcileOutcome(null);
+    setReconciling(false);
+    setDialog(null);
+  }, []);
 
   const load = useCallback(
     async (force = false) => {
@@ -175,16 +220,26 @@ export function ApprovalsView({
       setLoading(true);
       setError(null);
       setEndpointPending(false);
+      if (requestedInspectIdRef.current) {
+        setInspectLookupState("loading");
+      }
       try {
         const page = await api.pendingApprovals(controller.signal);
         if (controller.signal.aborted || !mountedRef.current) return;
+        itemsRef.current = page.items;
+        malformedCountRef.current = page.malformed_count;
         setItems(page.items);
         setMalformedCount(page.malformed_count);
         setHasLoaded(true);
-        if (pendingInspectIdRef.current) {
-          const found = page.items.find((i) => i.approval_id === pendingInspectIdRef.current) ?? null;
-          pendingInspectIdRef.current = null;
-          if (found) setInspectItem(found);
+        if (requestedInspectIdRef.current) {
+          const found = page.items.find((i) => i.approval_id === requestedInspectIdRef.current) ?? null;
+          if (found) {
+            setInspectItem(found);
+            setRequestedInspectId(null);
+            setInspectLookupState("found");
+          } else {
+            setInspectLookupState("missing");
+          }
         }
         const pendingCount = page.items.filter((i) => i.status === "pending").length;
         onCountChangeRef.current?.(pendingCount);
@@ -195,15 +250,24 @@ export function ApprovalsView({
       } catch (err) {
         if (controller.signal.aborted || !mountedRef.current || err instanceof HumanSuperseded) return;
         // Clear any previously displayed items/dialogs on error or 403 refusal (AGENTS.md invariant).
+        itemsRef.current = [];
+        malformedCountRef.current = 0;
         setItems([]);
         setMalformedCount(0);
         setHasLoaded(false);
+        dialogGenerationRef.current += 1;
+        activeDialogRef.current = null;
         setDialog(null);
         setDialogError(null);
         setDecisionUncertain(false);
+        setReconcileOutcome(null);
+        setReconciling(false);
         setInspectItem(null);
         setReason("");
         pendingDecisionOpRef.current = null;
+        if (requestedInspectIdRef.current) {
+          setInspectLookupState("error");
+        }
         onCountChangeRef.current?.(0);
         onApprovalsStateChangeRef.current?.({ count: 0, malformedCount: 0 });
         if (err instanceof HumanApiError && err.status === 404) {
@@ -225,14 +289,19 @@ export function ApprovalsView({
   }, [load, refreshSignal]);
 
   const reconcileDecision = useCallback(
-    async (targetApprovalId: string) => {
+    async (targetApprovalId: string, targetGeneration: number) => {
       reconcileAbortRef.current?.abort();
       const controller = new AbortController();
       reconcileAbortRef.current = controller;
-      setReconciling(true);
+      const isSameDialog = () =>
+        activeDialogRef.current?.approvalId === targetApprovalId &&
+        activeDialogRef.current?.generation === targetGeneration;
+      if (isSameDialog()) setReconciling(true);
       try {
         const page = await api.pendingApprovals(controller.signal);
         if (controller.signal.aborted || !mountedRef.current) return;
+        itemsRef.current = page.items;
+        malformedCountRef.current = page.malformed_count;
         setItems(page.items);
         setMalformedCount(page.malformed_count);
         setHasLoaded(true);
@@ -242,27 +311,47 @@ export function ApprovalsView({
           count: pendingCount,
           malformedCount: page.malformed_count,
         });
+        const checkedAt = page.evaluated_at || page.read_receipt?.received_at || new Date().toISOString();
         const matched = page.items.find((i) => i.approval_id === targetApprovalId);
         if (matched && matched.status !== "pending") {
-          pendingDecisionOpRef.current = null;
-          setDecisionUncertain(false);
-          setDialog(null);
-          setDialogError(null);
-          setReason("");
+          if (pendingDecisionOpRef.current?.approvalId === targetApprovalId) {
+            pendingDecisionOpRef.current = null;
+          }
+          if (isSameDialog()) {
+            closeDecisionDialog();
+            setReason("");
+          }
           toast.info(
             locale === "fr"
               ? `Réconciliation effectuée : cette demande est désormais « ${humanApprovalStatus(matched.status, locale)} ».`
               : `Reconciled: this request is now "${humanApprovalStatus(matched.status, locale)}".`,
           );
+        } else if (isSameDialog()) {
+          setReconcileOutcome({
+            approvalId: targetApprovalId,
+            generation: targetGeneration,
+            status: matched ? "still_pending" : "missing",
+            checkedAt,
+          });
         }
-      } catch {
+      } catch (err) {
+        if (controller.signal.aborted || !mountedRef.current || err instanceof HumanSuperseded) return;
         // Keep the open dialog, uncertain status, and preserved operation_id so the operator can retry safely.
+        if (isSameDialog()) {
+          setReconcileOutcome({
+            approvalId: targetApprovalId,
+            generation: targetGeneration,
+            status: "failed",
+            checkedAt: new Date().toISOString(),
+            detail: err instanceof Error ? err.message.trim() : undefined,
+          });
+        }
       } finally {
         if (reconcileAbortRef.current === controller) reconcileAbortRef.current = null;
-        if (!controller.signal.aborted && mountedRef.current) setReconciling(false);
+        if (!controller.signal.aborted && mountedRef.current && isSameDialog()) setReconciling(false);
       }
     },
-    [api, locale, toast],
+    [api, closeDecisionDialog, locale, toast],
   );
 
   const handleConfirmDecision = async () => {
@@ -270,15 +359,17 @@ export function ApprovalsView({
     submittingRef.current = true;
     setSubmitting(true);
     setDialogError(null);
+    setReconcileOutcome(null);
     const targetId = dialog.item.approval_id;
     const targetDecision = dialog.decision;
+    const targetGeneration = activeDialogRef.current?.generation ?? dialogGenerationRef.current;
     const trimmedReason = reason.trim();
     const key = decisionIntentKey(targetId, targetDecision, trimmedReason);
     const operationId =
       pendingDecisionOpRef.current?.key === key
         ? pendingDecisionOpRef.current.operationId
         : crypto.randomUUID();
-    pendingDecisionOpRef.current = { key, operationId };
+    pendingDecisionOpRef.current = { approvalId: targetId, key, operationId };
     try {
       const receipt = await api.decideApproval(targetId, {
         operation_id: operationId,
@@ -292,32 +383,44 @@ export function ApprovalsView({
       }
       const nextStatus: PendingApprovalItem["status"] =
         targetDecision === "approve" ? "approved" : "denied";
-      setItems((prev) =>
-        prev.map((item) =>
-          item.approval_id === targetId ? { ...item, status: nextStatus, can_decide: false } : item,
-        ),
+      const nextItems = itemsRef.current.map((item) =>
+        item.approval_id === targetId ? { ...item, status: nextStatus, can_decide: false } : item,
       );
+      itemsRef.current = nextItems;
+      setItems(nextItems);
+      // AUI-4470: Synchronize parent shell badge immediately with local list count before background reload completes.
+      const nextPendingCount = nextItems.filter((i) => i.status === "pending").length;
+      onCountChangeRef.current?.(nextPendingCount);
+      onApprovalsStateChangeRef.current?.({
+        count: nextPendingCount,
+        malformedCount: malformedCountRef.current,
+      });
       toast.success(t("approvalRecorded"));
-      setDialog(null);
-      setDialogError(null);
+      closeDecisionDialog();
       setReason("");
       await load(true);
     } catch (err) {
       const msg = err instanceof Error ? err.message : t("unavailable");
-      setDialogError(msg);
+      const sameDialog =
+        activeDialogRef.current?.approvalId === targetId &&
+        activeDialogRef.current?.generation === targetGeneration;
+      if (sameDialog) setDialogError(msg);
       toast.error(msg);
       if (isDefinitiveDecisionError(err)) {
-        pendingDecisionOpRef.current = null;
-        setDecisionUncertain(false);
+        if (pendingDecisionOpRef.current?.approvalId === targetId) {
+          pendingDecisionOpRef.current = null;
+        }
+        if (sameDialog) setDecisionUncertain(false);
         if (err instanceof HumanApiError && (err.status === 409 || err.status === 410)) {
-          setDialog(null);
-          setDialogError(null);
-          setReason("");
+          if (sameDialog) {
+            closeDecisionDialog();
+            setReason("");
+          }
           await load(true);
         }
       } else {
-        setDecisionUncertain(true);
-        void reconcileDecision(targetId);
+        if (sameDialog) setDecisionUncertain(true);
+        void reconcileDecision(targetId, targetGeneration);
       }
     } finally {
       submittingRef.current = false;
@@ -381,6 +484,8 @@ export function ApprovalsView({
             });
 
   const historyDateHeader = locale === "fr" ? "Demandé le" : "Requested at";
+  const pageTitle = locale === "fr" ? "Validations" : "Approvals";
+  const pendingQueueHeading = locale === "fr" ? "File en attente" : "Pending queue";
   const blockingLoad = loading && !hasLoaded;
 
   return (
@@ -388,7 +493,7 @@ export function ApprovalsView({
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--ink)]">
-            {t("approvalsTitle")}
+            {pageTitle}
           </h1>
           <p className="mt-1 text-sm text-[var(--ink-secondary)]">{t("approvalsSub")}</p>
         </div>
@@ -396,6 +501,58 @@ export function ApprovalsView({
           {badgeLabel}
         </Badge>
       </div>
+
+      {requestedInspectId && inspectLookupState !== "idle" && inspectLookupState !== "found" ? (
+        <div
+          role={inspectLookupState === "error" ? "alert" : "status"}
+          data-testid="approval-inspect-lookup-notice"
+          className={`rounded-2xl border px-5 py-3.5 text-xs flex flex-wrap items-center justify-between gap-3 ${
+            inspectLookupState === "error"
+              ? "border-[var(--rose-border)] bg-[var(--rose-bg)] text-[var(--rose-ink)]"
+              : "border-[var(--amber-border)] bg-[var(--amber-bg)] text-[var(--amber-ink)]"
+          }`}
+        >
+          <span>
+            {inspectLookupState === "loading"
+              ? locale === "fr"
+                ? "Résolution de la demande de validation ciblée par le lien…"
+                : "Resolving the approval request referenced by this link…"
+              : inspectLookupState === "missing"
+                ? locale === "fr"
+                  ? "La demande de validation ciblée par ce lien est introuvable ou n’est plus présente dans la file actuelle."
+                  : "The approval request referenced by this link was not found or is no longer present in the current queue."
+                : locale === "fr"
+                  ? "Impossible de vérifier la demande ciblée par ce lien tant que la lecture de la file échoue."
+                  : "Unable to resolve the approval request referenced by this link while reading the queue fails."}
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {inspectLookupState === "error" ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={loading}
+                data-testid="approval-inspect-retry"
+                onClick={() => void load(true)}
+              >
+                {t("retry")}
+              </Button>
+            ) : null}
+            {inspectLookupState !== "loading" ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                data-testid="approval-inspect-dismiss"
+                onClick={() => {
+                  setRequestedInspectId(null);
+                  setInspectLookupState("idle");
+                }}
+              >
+                {locale === "fr" ? "Revenir à la file" : "Back to queue"}
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
 
       {blockingLoad ? <TableSkeleton rows={3} /> : null}
 
@@ -529,18 +686,24 @@ export function ApprovalsView({
 
       {!blockingLoad && (workspaceOptions.length > 0 || effectiveWorkspaceFilter !== "all") ? (
         <div
-          className="flex flex-wrap items-center gap-1.5"
+          className="flex flex-wrap items-center gap-2"
           data-testid="approvals-workspace-filter-bar"
         >
           <span className="text-xs font-medium text-[var(--ovpt-text-secondary)]">
             {locale === "fr" ? "Espace :" : "Workspace:"}
+          </span>
+          <span
+            data-testid="approvals-filter-scope-note"
+            className="text-[11px] text-[var(--ovpt-text-secondary)]"
+          >
+            {locale === "fr" ? "(toutes demandes : file et historique)" : "(all requests: queue and history)"}
           </span>
           <button
             type="button"
             aria-pressed={effectiveWorkspaceFilter === "all"}
             data-testid="approvals-ws-filter-all"
             onClick={() => setWorkspaceFilter("all")}
-            className={`min-h-7 rounded-full border px-3 py-1 text-xs font-medium cursor-pointer transition-colors tabular-nums ${
+            className={`min-h-[44px] sm:min-h-9 rounded-full border px-3.5 py-2 sm:py-1.5 text-xs font-medium cursor-pointer transition-colors tabular-nums ${
               effectiveWorkspaceFilter === "all"
                 ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-ink)]"
                 : "border-[var(--border)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:text-[var(--ink)]"
@@ -555,7 +718,7 @@ export function ApprovalsView({
               aria-pressed={effectiveWorkspaceFilter === opt.id}
               data-testid={`approvals-ws-filter-${opt.slug ?? opt.id}`}
               onClick={() => setWorkspaceFilter(opt.id)}
-              className={`min-h-7 rounded-full border px-3 py-1 text-xs font-medium cursor-pointer transition-colors tabular-nums ${
+              className={`min-h-[44px] sm:min-h-9 rounded-full border px-3.5 py-2 sm:py-1.5 text-xs font-medium cursor-pointer transition-colors tabular-nums ${
                 effectiveWorkspaceFilter === opt.id
                   ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-ink)]"
                   : "border-[var(--border)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:text-[var(--ink)]"
@@ -587,7 +750,11 @@ export function ApprovalsView({
       ) : null}
 
       {!blockingLoad && pendingItems.length > 0 ? (
-        <div className="space-y-4">
+        <section className="space-y-3" aria-label={pendingQueueHeading}>
+          <h2 className="text-sm font-semibold text-[var(--ink-secondary)]" data-testid="approvals-pending-heading">
+            {pendingQueueHeading}
+          </h2>
+          <div className="space-y-4">
           {pendingItems.map((item) => {
             const actionLabel = humanApprovalActionLabel(item.action_label, locale);
             const requesterLabel = humanGuardScopeLabel(item.requester_display_name, locale);
@@ -597,6 +764,10 @@ export function ApprovalsView({
               item.data_workspace_id,
               locale,
             );
+            const pendingInspectAria =
+              locale === "fr"
+                ? `${t("inspect")} : ${actionLabel}${workspaceLabel ? ` (${workspaceLabel})` : ""} · ${humanApprovalStatus(item.status, locale)} · ${requesterLabel}`
+                : `${t("inspect")}: ${actionLabel}${workspaceLabel ? ` (${workspaceLabel})` : ""} · ${humanApprovalStatus(item.status, locale)} · ${requesterLabel}`;
             return (
               <Card key={item.approval_id} data-testid="approval-pending-card" className="p-5 space-y-4">
                 <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
@@ -610,7 +781,7 @@ export function ApprovalsView({
                           {workspaceLabel}
                         </Badge>
                       ) : null}
-                      <h2 className="text-base font-semibold text-[var(--ink)]">{actionLabel}</h2>
+                      <h3 className="text-base font-semibold text-[var(--ink)]">{actionLabel}</h3>
                     </div>
                     <p data-audit-user-text="true" className="text-sm text-[var(--ink-secondary)] leading-relaxed">
                       {humanApprovalSummary(item.action_summary, locale)}
@@ -643,7 +814,12 @@ export function ApprovalsView({
                       variant="ghost"
                       size="sm"
                       data-testid="approval-inspect-btn"
-                      onClick={() => setInspectItem(item)}
+                      aria-label={pendingInspectAria}
+                      onClick={() => {
+                        setRequestedInspectId(null);
+                        setInspectLookupState("idle");
+                        setInspectItem(item);
+                      }}
                     >
                       <Eye className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>{t("inspect")}</span>
@@ -654,12 +830,7 @@ export function ApprovalsView({
                           variant="secondary"
                           size="sm"
                           data-testid="approval-deny-btn"
-                          onClick={() => {
-                            setReason("");
-                            setDialogError(null);
-                            setDecisionUncertain(false);
-                            setDialog({ item, decision: "deny" });
-                          }}
+                          onClick={() => openDecisionDialog(item, "deny")}
                         >
                           <XCircle className="h-4 w-4 text-[var(--rose-solid)]" aria-hidden="true" />
                           <span>{t("denyAction")}</span>
@@ -668,12 +839,7 @@ export function ApprovalsView({
                           variant="primary"
                           size="sm"
                           data-testid="approval-approve-btn"
-                          onClick={() => {
-                            setReason("");
-                            setDialogError(null);
-                            setDecisionUncertain(false);
-                            setDialog({ item, decision: "approve" });
-                          }}
+                          onClick={() => openDecisionDialog(item, "approve")}
                         >
                           <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
                           <span>{t("approve")}</span>
@@ -687,7 +853,8 @@ export function ApprovalsView({
               </Card>
             );
           })}
-        </div>
+          </div>
+        </section>
       ) : null}
 
       {!blockingLoad && historyItems.length > 0 ? (
@@ -715,29 +882,63 @@ export function ApprovalsView({
                       locale,
                     );
                     const recordedDecidedAt = decidedAtById[item.approval_id];
+                    const cleanSummary = stripBidiControls(item.action_summary);
+                    const isLongSummary = cleanSummary.length > 140;
+                    const isExpanded = Boolean(expandedSummaries[item.approval_id]);
+                    const historyStatusLabel = humanApprovalStatus(item.status, locale);
+                    const historyInspectAria =
+                      locale === "fr"
+                        ? `${t("inspect")} : ${actionLabel}${historyWorkspaceLabel ? ` (${historyWorkspaceLabel})` : ""} · ${historyStatusLabel} · ${requesterLabel}`
+                        : `${t("inspect")}: ${actionLabel}${historyWorkspaceLabel ? ` (${historyWorkspaceLabel})` : ""} · ${historyStatusLabel} · ${requesterLabel}`;
                     return (
                       <tr key={item.approval_id}>
                         <td data-label={t("actions")}>
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <p className="font-medium text-[var(--ink)]">{actionLabel}</p>
-                            {historyWorkspaceLabel ? (
-                              <Badge tone="indigo" data-testid="approval-history-workspace-badge">
-                                {historyWorkspaceLabel}
-                              </Badge>
+                          <div className="min-w-0 flex-1 space-y-1 text-left">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <p className="font-medium text-[var(--ink)] break-words">{actionLabel}</p>
+                              {historyWorkspaceLabel ? (
+                                <Badge tone="indigo" data-testid="approval-history-workspace-badge">
+                                  {historyWorkspaceLabel}
+                                </Badge>
+                              ) : null}
+                            </div>
+                            <p
+                              data-audit-user-text="true"
+                              title={cleanSummary}
+                              className={`text-xs text-[var(--ovpt-text-secondary)] w-full max-w-none lg:max-w-md break-words whitespace-normal ${
+                                isLongSummary && !isExpanded ? "line-clamp-2" : ""
+                              }`}
+                            >
+                              {cleanSummary}
+                            </p>
+                            {isLongSummary ? (
+                              <button
+                                type="button"
+                                data-testid="approval-history-expand-summary"
+                                aria-expanded={isExpanded}
+                                onClick={() =>
+                                  setExpandedSummaries((prev) => ({
+                                    ...prev,
+                                    [item.approval_id]: !prev[item.approval_id],
+                                  }))
+                                }
+                                className="text-[11px] font-medium text-[var(--ovpt-accent-subtle-ink)] underline underline-offset-2 cursor-pointer"
+                              >
+                                {isExpanded
+                                  ? locale === "fr"
+                                    ? "Réduire le résumé"
+                                    : "Show less"
+                                  : locale === "fr"
+                                    ? "Lire tout le résumé"
+                                    : "Read full summary"}
+                              </button>
                             ) : null}
                           </div>
-                          <p
-                            data-audit-user-text="true"
-                            title={stripBidiControls(item.action_summary)}
-                            className="text-xs text-[var(--ovpt-text-secondary)] line-clamp-2 max-w-[220px] lg:max-w-md"
-                          >
-                            {stripBidiControls(item.action_summary)}
-                          </p>
                         </td>
                         <td data-label={t("requester")}>{requesterLabel}</td>
                         <td data-label={t("status")}>
                           <Badge tone={statusTone(item.status)}>
-                            {humanApprovalStatus(item.status, locale)}
+                            {historyStatusLabel}
                           </Badge>
                         </td>
                         <td data-label={historyDateHeader}>
@@ -756,7 +957,12 @@ export function ApprovalsView({
                             variant="ghost"
                             size="sm"
                             data-testid="approval-history-inspect-btn"
-                            onClick={() => setInspectItem(item)}
+                            aria-label={historyInspectAria}
+                            onClick={() => {
+                              setRequestedInspectId(null);
+                              setInspectLookupState("idle");
+                              setInspectItem(item);
+                            }}
                           >
                             {t("inspect")}
                           </Button>
@@ -871,9 +1077,7 @@ export function ApprovalsView({
         open={dialog !== null}
         onClose={() => {
           if (submitting) return;
-          setDialogError(null);
-          setDecisionUncertain(false);
-          setDialog(null);
+          closeDecisionDialog();
         }}
         onConfirm={() => void handleConfirmDecision()}
         loading={submitting}
@@ -961,11 +1165,49 @@ export function ApprovalsView({
                 data-testid="approval-reconcile-btn"
                 loading={reconciling}
                 disabled={submitting || reconciling}
-                onClick={() => void reconcileDecision(dialog.item.approval_id)}
+                onClick={() =>
+                  void reconcileDecision(
+                    dialog.item.approval_id,
+                    activeDialogRef.current?.generation ?? dialogGenerationRef.current,
+                  )
+                }
               >
                 <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{locale === "fr" ? "Vérifier l’état" : "Check status"}</span>
               </Button>
+              {reconcileOutcome && reconcileOutcome.approvalId === dialog.item.approval_id ? (
+                <div
+                  role="status"
+                  data-testid="approval-reconcile-status"
+                  className="pt-1 border-t border-[var(--amber-border)] text-[11px] leading-relaxed"
+                >
+                  {reconcileOutcome.status === "still_pending" ? (
+                    <>
+                      {locale === "fr"
+                        ? "Dernière vérification : la demande est toujours en attente. La référence d’opération est conservée pour réessayer. ("
+                        : "Last check: this request is still pending. The operation identifier is preserved for retry. ("}
+                      <RelativeTime iso={reconcileOutcome.checkedAt} />
+                      {")"}
+                    </>
+                  ) : reconcileOutcome.status === "missing" ? (
+                    <>
+                      {locale === "fr"
+                        ? "Dernière vérification : la demande ne figure plus dans la file retournée ; son issue reste non confirmée et la référence d’opération est conservée. ("
+                        : "Last check: this request is no longer in the returned queue; its outcome remains unconfirmed and the operation identifier is preserved. ("}
+                      <RelativeTime iso={reconcileOutcome.checkedAt} />
+                      {")"}
+                    </>
+                  ) : (
+                    <>
+                      {locale === "fr"
+                        ? `Dernière vérification : lecture impossible${reconcileOutcome.detail ? ` (${reconcileOutcome.detail})` : ""}. La référence d’opération est conservée. (`
+                        : `Last check: unable to read queue${reconcileOutcome.detail ? ` (${reconcileOutcome.detail})` : ""}. The operation identifier is preserved. (`}
+                      <RelativeTime iso={reconcileOutcome.checkedAt} />
+                      {")"}
+                    </>
+                  )}
+                </div>
+              ) : null}
             </div>
           ) : null}
           {dialogError ? (

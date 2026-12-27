@@ -4,6 +4,7 @@ import {
   Ban,
   CheckCircle2,
   Eye,
+  FileText,
   Plus,
   Search,
   ShieldAlert,
@@ -22,6 +23,7 @@ import {
   humanEgressReason,
   humanGuardScopeLabel,
 } from "../../human-display.ts";
+import { formatEgressScopeLabel } from "./egress-ui-helpers.ts";
 import { useI18n } from "../../i18n/index.tsx";
 import { Card } from "../../ui/Card.tsx";
 import { Badge, type BadgeTone } from "../../ui/Badge.tsx";
@@ -204,6 +206,7 @@ export function EgressAttemptsPanel({
       const reasonText = humanEgressReason(item.reason, locale);
       const outcomeLabel = humanEgressOutcome(item.outcome, locale);
       const scopeLabel = humanGuardScopeLabel(item.session_label, locale);
+      const formattedScopeLabel = formatEgressScopeLabel(item.session_label, locale);
       const connLabel = humanEgressConnectionStatus(item.connection_status, locale);
       const directLabel =
         item.kind === "direct_drop"
@@ -222,7 +225,7 @@ export function EgressAttemptsPanel({
               ? "Sans permis"
               : "No permit";
       const haystack = normalizeSearchText(
-        `${item.destination} ${item.host} ${item.protocol} ${item.session_label} ${scopeLabel} ${reasonText} ${item.outcome} ${outcomeLabel} ${item.connection_status} ${connLabel} ${directLabel} ${permitLabel}`,
+        `${item.destination} ${item.host} ${item.protocol} ${item.session_label} ${scopeLabel} ${formattedScopeLabel} ${reasonText} ${item.outcome} ${outcomeLabel} ${item.connection_status} ${connLabel} ${directLabel} ${permitLabel}`,
       );
       return haystack.includes(q);
     });
@@ -243,6 +246,7 @@ export function EgressAttemptsPanel({
     if (hasActiveFilters) {
       return (
         <EmptyState
+          className="[&_p]:text-balance"
           icon={<Search className="h-6 w-6" />}
           title={
             locale === "fr"
@@ -284,6 +288,7 @@ export function EgressAttemptsPanel({
     if (hasMore) {
       return (
         <EmptyState
+          className="[&_p]:text-balance"
           icon={<AlertTriangle className="h-6 w-6 text-[var(--amber-solid)]" />}
           title={
             locale === "fr"
@@ -313,6 +318,7 @@ export function EgressAttemptsPanel({
     if (mode === "pending") {
       return (
         <EmptyState
+          className="[&_p]:text-balance"
           icon={<CheckCircle2 className="h-6 w-6 text-[var(--emerald-solid)]" />}
           title={t("egressPendingEmptyTitle")}
           description={t("egressPendingEmptyDesc")}
@@ -322,11 +328,12 @@ export function EgressAttemptsPanel({
 
     return (
       <EmptyState
+        className="[&_p]:text-balance"
         icon={
           mode === "denied" ? (
             <ShieldAlert className="h-6 w-6 text-[var(--emerald-solid)]" />
           ) : (
-            <AlertTriangle className="h-6 w-6" />
+            <FileText className="h-6 w-6" aria-hidden="true" />
           )
         }
         title={mode === "denied" ? t("egressDeniedEmptyTitle") : t("egressAttemptsEmptyTitle")}
@@ -335,24 +342,59 @@ export function EgressAttemptsPanel({
     );
   };
 
+  const searchInputId = `egress-${mode}-search-input`;
+  const searchFieldLabel =
+    mode === "pending"
+      ? locale === "fr"
+        ? "Filtrer les demandes chargées"
+        : "Filter loaded requests"
+      : mode === "denied"
+        ? locale === "fr"
+          ? "Filtrer les refus chargés"
+          : "Filter loaded denials"
+        : locale === "fr"
+          ? "Filtrer les tentatives chargées"
+          : "Filter loaded attempts";
+  const searchFieldPlaceholder =
+    mode === "pending"
+      ? locale === "fr"
+        ? "Domaine, portée ou motif (ex. api.github.com)…"
+        : "Host, scope, or reason (e.g. api.github.com)…"
+      : mode === "denied"
+        ? locale === "fr"
+          ? "Domaine, portée ou motif (ex. ssrf, api.github.com)…"
+          : "Host, scope, or reason (e.g. ssrf, api.github.com)…"
+        : locale === "fr"
+          ? "Domaine, portée, motif ou décision (ex. api.github.com)…"
+          : "Host, scope, reason, or decision (e.g. api.github.com)…";
+
   if (mode === "pending") {
     return (
-      <div className="space-y-4" data-testid="egress-pending-panel">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="relative w-full sm:w-80">
-            <Search
-              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[var(--ovpt-text-secondary)]"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              data-testid="egress-pending-search"
-              placeholder={t("filterPlaceholder")}
-              aria-label={t("filterPlaceholder")}
-              className="h-9 w-full rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] pl-9 pr-3 text-sm text-[var(--ovpt-text-primary)] placeholder:text-[var(--ovpt-text-muted)]"
-            />
+      <div className="space-y-4 scroll-mt-20 sm:scroll-mt-24" data-testid="egress-pending-panel">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+          <div className="w-full sm:w-96 space-y-1">
+            <label
+              htmlFor={searchInputId}
+              className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]"
+            >
+              {searchFieldLabel}
+            </label>
+            <div className="relative">
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[var(--ovpt-text-secondary)]"
+                aria-hidden="true"
+              />
+              <input
+                id={searchInputId}
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                data-testid="egress-pending-search"
+                placeholder={searchFieldPlaceholder}
+                aria-label={searchFieldLabel}
+                className="min-h-[44px] w-full rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] pl-9 pr-3 text-sm text-[var(--ovpt-text-primary)] placeholder:text-[var(--ovpt-text-muted)]"
+              />
+            </div>
           </div>
           {!canApprove ? (
             <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-4 py-2 text-xs text-[var(--ovpt-text-secondary)]">
@@ -385,7 +427,7 @@ export function EgressAttemptsPanel({
                         {humanEgressReason(item.reason, locale)}
                       </p>
                       <p className="text-xs text-[var(--ovpt-text-secondary)]">
-                        {humanGuardScopeLabel(item.session_label, locale)} · <RelativeTime iso={item.observed_at} />
+                        {formatEgressScopeLabel(item.session_label, locale)} · <RelativeTime iso={item.observed_at} />
                       </p>
                     </div>
 
@@ -453,7 +495,7 @@ export function EgressAttemptsPanel({
           </div>
         )}
 
-        {hasMore ? (
+        {hasMore && filtered.length > 0 ? (
           <div className="flex justify-center">
             <Button
               variant="secondary"
@@ -471,28 +513,40 @@ export function EgressAttemptsPanel({
   }
 
   return (
-    <div className="space-y-4" data-testid={mode === "journal" ? "egress-attempts-panel" : "egress-denied-panel"}>
-      {/* Search & Filter Toolbar */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="relative w-full sm:w-80">
-          <Search
-            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[var(--ink-muted)]"
-            aria-hidden="true"
-          />
-          <input
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            data-testid={`egress-${mode}-search`}
-            placeholder={t("filterPlaceholder")}
-            aria-label={t("filterPlaceholder")}
-            className="h-9 w-full rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] pl-9 pr-3 text-sm text-[var(--ovpt-text-primary)] placeholder:text-[var(--ovpt-text-muted)]"
-          />
+    <div
+      className="space-y-4 scroll-mt-20 sm:scroll-mt-24"
+      data-testid={mode === "journal" ? "egress-attempts-panel" : "egress-denied-panel"}
+    >
+      {/* Search & Filter Toolbar (AUI-4756 / AUI-4757: persistent label + unified 44px minimum touch target height) */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div className="w-full sm:w-96 space-y-1">
+          <label
+            htmlFor={searchInputId}
+            className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]"
+          >
+            {searchFieldLabel}
+          </label>
+          <div className="relative">
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[var(--ink-muted)]"
+              aria-hidden="true"
+            />
+            <input
+              id={searchInputId}
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              data-testid={`egress-${mode}-search`}
+              placeholder={searchFieldPlaceholder}
+              aria-label={searchFieldLabel}
+              className="min-h-[44px] w-full rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] pl-9 pr-3 text-sm text-[var(--ovpt-text-primary)] placeholder:text-[var(--ovpt-text-muted)]"
+            />
+          </div>
         </div>
 
         {mode === "journal" ? (
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t("decisionLabel")}>
+            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t("decisionLabel")}>
               {(["all", "allow", "deny", "review", "direct_drop"] as const).map((out) => (
                 <button
                   key={out}
@@ -501,7 +555,7 @@ export function EgressAttemptsPanel({
                   aria-pressed={outcomeFilter === out}
                   onClick={() => setOutcomeFilter(out)}
                   className={cn(
-                    "min-h-[26px] rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
+                    "min-h-[44px] rounded-lg border px-3 py-2 text-xs font-medium transition-colors cursor-pointer",
                     outcomeFilter === out
                       ? "border-transparent bg-[var(--primary)] text-[var(--primary-ink)]"
                       : "border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]",
@@ -516,7 +570,7 @@ export function EgressAttemptsPanel({
               onChange={(e) => setConnFilter(e.target.value as "all" | EgressConnectionStatus)}
               data-testid="egress-journal-conn-filter"
               aria-label={locale === "fr" ? "Statut de connexion" : "Connection status"}
-              className="h-8 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2 py-1 text-xs leading-tight text-[var(--ovpt-text-primary)]"
+              className="min-h-[44px] rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-3 py-2 text-xs leading-tight text-[var(--ovpt-text-primary)]"
             >
               <option value="all">{locale === "fr" ? "Toutes connexions" : "All connections"}</option>
               <option value="connected">{humanEgressConnectionStatus("connected", locale)}</option>
@@ -537,8 +591,8 @@ export function EgressAttemptsPanel({
           {modeItems.length > 0 ? (
             <span data-testid="egress-journal-scope-count" className="tabular-nums">
               {locale === "fr"
-                ? `${filtered.length} / ${modeItems.length} chargées${hasMore ? " (page partielle)" : ""}`
-                : `${filtered.length} / ${modeItems.length} loaded${hasMore ? " (partial page)" : ""}`}
+                ? `${filtered.length} sur ${formatCount(modeItems.length, "fr", { fr: ["tentative chargée", "tentatives chargées"], en: ["loaded attempt", "loaded attempts"] })}${hasMore ? " (page partielle)" : ""}`
+                : `${filtered.length} of ${formatCount(modeItems.length, "en", { fr: ["tentative chargée", "tentatives chargées"], en: ["loaded attempt", "loaded attempts"] })}${hasMore ? " (partial page)" : ""}`}
             </span>
           ) : null}
         </div>
@@ -592,7 +646,7 @@ export function EgressAttemptsPanel({
                       </td>
 
                       <td data-label={t("scope")} className="text-xs text-[var(--ink-secondary)]">
-                        <div>{humanGuardScopeLabel(item.session_label, locale)}</div>
+                        <div>{formatEgressScopeLabel(item.session_label, locale)}</div>
                         <span className="text-[11px] text-[var(--ink-muted)]">
                           {item.kind === "direct_drop" ? t("observed") : item.grant_id ? (locale === "fr" ? "Avec permis" : "Permit bound") : (locale === "fr" ? "Sans permis" : "No permit")}
                         </span>
@@ -679,7 +733,7 @@ export function EgressAttemptsPanel({
         </Card>
       )}
 
-      {hasMore ? (
+      {hasMore && filtered.length > 0 ? (
         <div className="flex justify-center">
           <Button
             variant="secondary"

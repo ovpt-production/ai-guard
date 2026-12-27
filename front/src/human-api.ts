@@ -117,6 +117,10 @@ export interface PersistentWorkspaceReadinessV1 {
   state: PersistentWorkspaceStateV1;
   ready: boolean;
   stage: string;
+  /** True when workspace validity (expires_at) has passed and wake/start cannot succeed (AUI-3832). */
+  expired?: boolean;
+  /** True when a lifecycle transition (provisioning/start) is actively running (AUI-3564). */
+  transition_active?: boolean;
 }
 
 export interface PersistentWorkspaceSkillsSyncResponseV1 {
@@ -200,6 +204,12 @@ export interface EnterpriseModelItemV1 {
   status: string;
   allowed_by_policy: boolean;
   is_default: boolean;
+  /** Origin of this entry: "live_discovered" | "builtin_sovereign" (AUI-3571). */
+  model_source?: string;
+  /** Whether capabilities were explicitly declared by the upstream source vs defaulted (AUI-3572). */
+  capabilities_declared?: boolean;
+  /** Whether context_window was explicitly declared by the upstream source vs defaulted (AUI-3572). */
+  context_window_declared?: boolean;
 }
 
 export interface EnterpriseModelsResponseV1 {
@@ -210,6 +220,12 @@ export interface EnterpriseModelsResponseV1 {
   policy_allowed_model_ids: string[];
   models: EnterpriseModelItemV1[];
   read_receipt: ReadReceipt;
+  /** True when a live catalog also merged a built-in fallback entry not returned by the upstream source (AUI-3571). */
+  mixed_with_builtin?: boolean;
+  /** True when the upstream catalog exceeded the discovery limit (128) and was truncated (AUI-3573). */
+  truncated?: boolean;
+  discovery_limit?: number;
+  total_discovered?: number;
 }
 
 export interface EnterpriseWorkspacePolicyV1 {
@@ -225,9 +241,12 @@ export interface EnterpriseWorkspacePolicyGetResponseV1 {
   version: number;
   tenant_id: string;
   can_manage: boolean;
+  can_sync_skills?: boolean;
   policy: EnterpriseWorkspacePolicyV1;
   updated_at: string;
   updated_by?: string;
+  /** True when no policy has been saved yet and built-in defaults are returned (AUI-3566). */
+  is_default?: boolean;
   read_receipt: ReadReceipt;
 }
 
@@ -250,6 +269,7 @@ export interface EnterpriseWorkspacePolicyWriteResponseV1 {
   audit_hash: string;
 }
 
+export const PROVIDER_ID_MAX_LEN = 64;
 const PROVIDER_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const WORKSPACE_STATES = new Set<PersistentWorkspaceStateV1>([
   "PROVISIONING",
@@ -260,7 +280,7 @@ const WORKSPACE_STATES = new Set<PersistentWorkspaceStateV1>([
   "ERROR",
 ]);
 
-function validProviderId(id: string): boolean {
+export function validProviderId(id: string): boolean {
   return PROVIDER_ID_RE.test(id) && !id.includes("..");
 }
 
@@ -351,7 +371,8 @@ const codes = new Set(["authentication_required", "credential_invalid", "credent
   "secret_rejected", "request_timeout", "payload_too_large",
   // Distinct SendSessionMessage control-plane refusals: unsupported channel, STOP, changed/expired binding, retained
   // delivery uncertainty, and a masking refusal before enqueue. Each stays named, never collapsed into a generic refusal.
-  "channel_not_admitted", "session_closed", "binding_changed", "binding_expired", "delivery_unknown", "content_requires_redaction"]);
+  "channel_not_admitted", "session_closed", "binding_changed", "binding_expired", "delivery_unknown", "content_requires_redaction",
+  "storage_capability_unavailable"]);
 const actions = new Set(["authenticate", "select_context", "review_permissions", "reduce_page", "retry", "contact_operator", "close_unused_streams", "reread", "remove_secrets", "none"]);
 
 /** Maps a validated SSE terminal `event: error` payload to its contract HTTP status; malformed frames fail closed to 403. */
@@ -454,8 +475,14 @@ export class HumanApiClient {
   }
   #parseError(value: unknown, status: number): HumanApiError {
     if (object(value) && object(value.error) && typeof value.error.code === "string" && codes.has(value.error.code) &&
-      boundedText(value.error.message, 1024) && typeof value.error.retry_action === "string" && actions.has(value.error.retry_action))
-      return new HumanApiError(status, value.error.code, value.error.message, value.error.retry_action);
+      boundedText(value.error.message, 1024)) {
+      if (typeof value.error.retry_action === "string" && actions.has(value.error.retry_action)) {
+        return new HumanApiError(status, value.error.code, value.error.message, value.error.retry_action);
+      }
+      if (value.error.code === "storage_capability_unavailable") {
+        return new HumanApiError(status, value.error.code, value.error.message, "contact_operator");
+      }
+    }
     if (object(value) && object(value.error) && typeof value.error.code === "string" && value.error.code.startsWith("egress_policy_")) {
       const code = value.error.code;
       const msg =
@@ -1289,13 +1316,21 @@ export class HumanApiClient {
     return this.#finishSessionAction(sessionId, parsePersistentSessionRevocationOutcome(body.value), snapshot, signal);
   }
   /** List Mode 2 Persistent Unleash Workspaces visible in the current tenant/principal scope. */
-  async listPersistentWorkspaces(signal?: AbortSignal): Promise<(PersistentWorkspaceRecordV1 & { storage_mib?: number })[]> {
+  async listPersistentWorkspaces(
+    signal?: AbortSignal,
+  ): Promise<(PersistentWorkspaceRecordV1 & { storage_mib?: number })[] & {
+    can_sync_skills?: boolean;
+    can_start?: boolean;
+  }> {
     const snapshot = this.#snapshot(true);
     const response = await this.#request(persistentWorkspaceUrls.list(), snapshot, signal);
     const body = await this.#json(response, snapshot, ADMIN_PAGE_BYTES);
     const parsed = parsePersistentWorkspaceList(body.value);
     const rawItems = object(body.value) && Array.isArray(body.value.items) ? body.value.items : [];
-    const enriched = parsed.map((rec, idx) => {
+    const enriched: (PersistentWorkspaceRecordV1 & { storage_mib?: number })[] & {
+      can_sync_skills?: boolean;
+      can_start?: boolean;
+    } = parsed.map((rec, idx) => {
       const raw = rawItems[idx];
       const storageMib =
         object(raw) && object(raw.resources) && typeof raw.resources.storage_mib === "number"
@@ -1303,6 +1338,12 @@ export class HumanApiClient {
           : undefined;
       return storageMib !== undefined ? { ...rec, storage_mib: storageMib } : rec;
     });
+    if (object(body.value) && typeof body.value.can_sync_skills === "boolean") {
+      enriched.can_sync_skills = body.value.can_sync_skills;
+    }
+    if (object(body.value) && typeof body.value.can_start === "boolean") {
+      enriched.can_start = body.value.can_start;
+    }
     return this.#finishRead(enriched, snapshot, signal);
   }
   /** UX-23: Poll non-sensitive readiness of a persistent Unleash workspace. */
@@ -1329,7 +1370,13 @@ export class HumanApiClient {
       throw new HumanContractError();
     }
     return this.#finishRead(
-      { state: val.state as PersistentWorkspaceStateV1, ready: val.ready, stage: val.stage },
+      {
+        state: val.state as PersistentWorkspaceStateV1,
+        ready: val.ready,
+        stage: val.stage,
+        ...(typeof val.expired === "boolean" ? { expired: val.expired } : {}),
+        ...(typeof val.transition_active === "boolean" ? { transition_active: val.transition_active } : {}),
+      },
       snapshot,
       signal,
     );
@@ -1655,6 +1702,9 @@ export class HumanApiClient {
         status: item.status,
         allowed_by_policy: item.allowed_by_policy,
         is_default: item.is_default,
+        ...(typeof item.model_source === "string" ? { model_source: item.model_source } : {}),
+        ...(typeof item.capabilities_declared === "boolean" ? { capabilities_declared: item.capabilities_declared } : {}),
+        ...(typeof item.context_window_declared === "boolean" ? { context_window_declared: item.context_window_declared } : {}),
       };
     });
     return this.#finishRead(
@@ -1666,6 +1716,10 @@ export class HumanApiClient {
         policy_allowed_model_ids: val.policy_allowed_model_ids.filter((id): id is string => typeof id === "string"),
         models,
         read_receipt: parseReadReceipt(val.read_receipt),
+        ...(typeof val.mixed_with_builtin === "boolean" ? { mixed_with_builtin: val.mixed_with_builtin } : {}),
+        ...(typeof val.truncated === "boolean" ? { truncated: val.truncated } : {}),
+        ...(typeof val.discovery_limit === "number" ? { discovery_limit: val.discovery_limit } : {}),
+        ...(typeof val.total_discovered === "number" ? { total_discovered: val.total_discovered } : {}),
       },
       snapshot,
       signal,
@@ -1691,9 +1745,11 @@ export class HumanApiClient {
         version: val.version,
         tenant_id: val.tenant_id,
         can_manage: val.can_manage,
+        ...(typeof val.can_sync_skills === "boolean" ? { can_sync_skills: val.can_sync_skills } : {}),
         policy: parseEnterprisePolicy(val.policy),
         updated_at: val.updated_at,
         updated_by: typeof val.updated_by === "string" ? val.updated_by : undefined,
+        ...(typeof val.is_default === "boolean" ? { is_default: val.is_default } : {}),
         read_receipt: parseReadReceipt(val.read_receipt),
       },
       snapshot,

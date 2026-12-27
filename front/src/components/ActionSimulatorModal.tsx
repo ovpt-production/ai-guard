@@ -260,14 +260,16 @@ export function PolicySimulatorWorkspace({
   );
 
   const selectedActionDef = useMemo(
-    () => actionKinds.find((a) => a.id === actionKind) ?? actionKinds[0],
+    () => actionKinds.find((a) => a.id === actionKind) ?? null,
     [actionKind, actionKinds],
   );
+  const unknownAction = Boolean(actionKind) && selectedActionDef === null;
 
   const isNetworkAction =
-    selectedActionDef?.target_kind === "host_port" ||
-    actionKind === "network_connect" ||
-    actionKind === "network_egress";
+    selectedActionDef !== null &&
+    (selectedActionDef.target_kind === "host_port" ||
+      actionKind === "network_connect" ||
+      actionKind === "network_egress");
 
   const hostOptions = useMemo<ComboboxOption[]>(
     () =>
@@ -282,10 +284,20 @@ export function PolicySimulatorWorkspace({
   );
 
   const handleActionChange = (nextId: string) => {
+    // AUI-4611: Re-selecting the exact same action kind must preserve the entered target and current result.
+    if (nextId === actionKind) return;
+    const prevDef = actionKinds.find((a) => a.id === actionKind) ?? null;
+    const matched = actionKinds.find((a) => a.id === nextId) ?? null;
     setActionKind(nextId);
-    const matched = actionKinds.find((a) => a.id === nextId);
     if (matched) {
-      setTarget(matched.example_target);
+      const sameTargetKind = prevDef !== null && prevDef.target_kind === matched.target_kind;
+      const isCustomTarget =
+        target.trim().length > 0 &&
+        prevDef !== null &&
+        target.trim() !== prevDef.example_target;
+      if (!sameTargetKind || !isCustomTarget) {
+        setTarget(matched.example_target);
+      }
     }
     invalidateFormState();
   };
@@ -302,6 +314,14 @@ export function PolicySimulatorWorkspace({
 
   const handleSimulate = async () => {
     if (running || runningRef.current) return;
+    if (unknownAction) {
+      setError(
+        locale === "fr"
+          ? `Le type d’action « ${actionKind} » n’est pas disponible dans le catalogue courant. Choisissez un type d’action proposé.`
+          : `Action type "${actionKind}" is not in the current catalog. Select an offered action type.`,
+      );
+      return;
+    }
     const cleanTarget = target.trim();
     if (!cleanTarget) {
       setError(
@@ -471,7 +491,7 @@ export function PolicySimulatorWorkspace({
             onValueChange={(v) => handleIsolationChange(v as "strict" | "standard")}
             placeholder="Strict"
             ariaLabel={locale === "fr" ? "Niveau de confinement" : "Isolation level"}
-            className="w-full h-10"
+            className="w-full"
             dataTestId="simulator-isolation-select"
             options={[
               { value: "strict", label: locale === "fr" ? "Strict (recommandé)" : "Strict (recommended)" },
@@ -480,6 +500,21 @@ export function PolicySimulatorWorkspace({
           />
         </div>
       </div>
+
+      {unknownAction ? (
+        <div
+          role="alert"
+          data-testid="simulator-unknown-action-warning"
+          className="flex items-start gap-2.5 rounded-xl border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] px-4 py-3 text-xs text-[var(--ovpt-warn-ink)]"
+        >
+          <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+          <span>
+            {locale === "fr"
+              ? `Le type d’action « ${actionKind} » n’est plus présent dans le catalogue courant. Sélectionnez un type d’action proposé avant de lancer la simulation.`
+              : `Action type "${actionKind}" is no longer in the current catalog. Choose an offered action type before running the simulation.`}
+          </span>
+        </div>
+      ) : null}
 
       <div className="space-y-1.5">
         <label htmlFor="simulator-target-input" className="block text-xs font-semibold text-[var(--ovpt-text-primary)]">
@@ -508,8 +543,11 @@ export function PolicySimulatorWorkspace({
             autoComplete="off"
             spellCheck={false}
             data-testid="simulator-target-input"
-            placeholder={selectedActionDef?.example_target ?? "/workspace/README.md"}
-            className="ovpt-input h-10 min-h-10 rounded-xl text-sm"
+            placeholder={
+              selectedActionDef?.example_target ??
+              (locale === "fr" ? "Choisissez d’abord un type d’action" : "Select an action type first")
+            }
+            className="ovpt-input h-11 min-h-[44px] rounded-xl text-sm"
           />
         )}
       </div>
@@ -529,6 +567,7 @@ export function PolicySimulatorWorkspace({
           <Button
             variant="primary"
             loading={running}
+            disabled={unknownAction}
             onClick={() => void handleSimulate()}
             data-testid="simulator-run-btn"
           >

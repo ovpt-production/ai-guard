@@ -38,8 +38,12 @@ const EGRESS_READS = [
   "egress_grant_revoke",
 ] as const;
 
-/** Destinations in navigation order; `persistentSessionsEnabled` comes from the served runtime capabilities. */
-export function navDestinations(context: HumanContext | null, persistentSessionsEnabled = false): NavDestinations {
+/** Destinations in navigation order; `persistentSessionsEnabled` and `enterpriseGovernanceEnabled` come from runtime capabilities. */
+export function navDestinations(
+  context: HumanContext | null,
+  persistentSessionsEnabled = false,
+  enterpriseGovernanceEnabled = true,
+): NavDestinations {
   if (!context) return { primary: [], admin: [] };
   const isAdmin = context.mode === "administration";
 
@@ -66,7 +70,10 @@ export function navDestinations(context: HumanContext | null, persistentSessions
   if (can(context, "events_read_metadata")) primary.push("journal");
 
   if (can(context, "brokers_read") || can(context, "workers_read")) admin.push("supervision");
-  admin.push("simulator", "providers", "policies");
+  admin.push("simulator");
+  if (enterpriseGovernanceEnabled) {
+    admin.push("providers", "policies");
+  }
   if (adminDestinationState(context, "memberships") === "view") admin.push("memberships");
   if (adminDestinationState(context, "usage") === "view") admin.push("usage");
   if (adminDestinationState(context, "configuration") === "view") admin.push("configuration");
@@ -82,7 +89,8 @@ export function navDestinations(context: HumanContext | null, persistentSessions
 export function defaultViewForContext(
   context: HumanContext | null,
   persistentSessionsEnabled = false,
+  enterpriseGovernanceEnabled = true,
 ): NavDestination | null {
-  const { primary, admin } = navDestinations(context, persistentSessionsEnabled);
+  const { primary, admin } = navDestinations(context, persistentSessionsEnabled, enterpriseGovernanceEnabled);
   return primary[0] ?? admin[0] ?? null;
 }

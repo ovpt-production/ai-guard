@@ -3,6 +3,8 @@ kind: Ingress
 metadata:
   name: ai-guard-dashboard
   namespace: ai-guard
+  annotations:
+    traefik.ingress.kubernetes.io/router.middlewares: ai-guard-airgap-ai-guard-hsts@kubernetescrd
 spec:
   tls:
     - hosts:

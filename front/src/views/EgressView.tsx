@@ -77,6 +77,12 @@ import {
 } from "../components/egress/EgressSimulatorCard.tsx";
 import { EgressGrantsPanel } from "../components/egress/EgressGrantsPanel.tsx";
 import { EgressAttemptsPanel } from "../components/egress/EgressAttemptsPanel.tsx";
+import {
+  formatEgressScopeLabel,
+  formatEgressTtlBadgeLabel,
+  normalizeGrantStatusForTab,
+  resolveEgressPresets,
+} from "../components/egress/egress-ui-helpers.ts";
 import { useToast } from "../ui/Toast.tsx";
 import { cn } from "../ui/cn.ts";
 
@@ -84,61 +90,7 @@ const EGRESS_COLLAPSE_THRESHOLD = 8;
 const GRANTS_PAGE_LIMIT = 100;
 const INITIAL_SESSION_SCAN_MAX_PAGES = 4;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-const EMPTY_STARTER_PRESETS: readonly {
-  id: string;
-  labelFr: string;
-  labelEn: string;
-  descFr: string;
-  descEn: string;
-  draft: EgressWizardInitialDraft;
-}[] = [
-  {
-    id: "strict",
-    labelFr: "Strict (0 hôte)",
-    labelEn: "Strict (0 hosts)",
-    descFr: "Refus total vers l’extérieur : aucune sortie réseau autorisée.",
-    descEn: "Full outbound denial: zero external destinations permitted.",
-    draft: { selector: "tenant", destinations: [], ttlHours: 24 },
-  },
-  {
-    id: "balanced",
-    labelFr: "Équilibré (3 hôtes)",
-    labelEn: "Balanced (3 hosts)",
-    descFr: "GitHub, crates.io et npm en HTTPS pour un usage courant 24 h.",
-    descEn: "GitHub, crates.io, and npm over HTTPS for standard 24h usage.",
-    draft: {
-      selector: "tenant",
-      ttlHours: 24,
-      destinations: [
-        { host: "api.github.com", port: 443, protocol: "https" },
-        { host: "crates.io", port: 443, protocol: "https" },
-        { host: "registry.npmjs.org", port: 443, protocol: "https" },
-      ],
-    },
-  },
-  {
-    id: "ai_dev",
-    labelFr: "Développement IA (8 hôtes)",
-    labelEn: "AI Development (8 hosts)",
-    descFr: "Dépôts code, registres paquets et API IA majeures en HTTPS.",
-    descEn: "Code repos, package registries, and major AI APIs over HTTPS.",
-    draft: {
-      selector: "tenant",
-      ttlHours: 24,
-      destinations: [
-        { host: "api.github.com", port: 443, protocol: "https" },
-        { host: "github.com", port: 443, protocol: "https" },
-        { host: "crates.io", port: 443, protocol: "https" },
-        { host: "registry.npmjs.org", port: 443, protocol: "https" },
-        { host: "pypi.org", port: 443, protocol: "https" },
-        { host: "files.pythonhosted.org", port: 443, protocol: "https" },
-        { host: "api.openai.com", port: 443, protocol: "https" },
-        { host: "api.anthropic.com", port: 443, protocol: "https" },
-      ],
-    },
-  },
-];
+const EMPTY_STARTER_PRESET_IDS: readonly string[] = ["strict", "balanced", "ai_dev"];
 
 type InspectDetail =
   | { kind: "policy"; item: EgressPolicyItem }
@@ -177,11 +129,40 @@ interface RevokeTarget {
   displayedEpoch: string | null;
   destinationCount: number;
   destinationsSummary: string;
+  refreshedDestinationsState?: "loaded" | "unavailable" | null;
   refreshedInspection?: {
     revision: number;
     epoch: number;
     scope: EgressPolicyExpectedScopeV1;
   } | null;
+}
+
+function summarizeDestinations(
+  destinations: readonly { host: string; port: number }[],
+  defaultDenyLabel: string,
+): string {
+  if (destinations.length === 0) return defaultDenyLabel;
+  return (
+    destinations
+      .slice(0, 4)
+      .map((d) => `${d.host}:${d.port}`)
+      .join(", ") + (destinations.length > 4 ? ` (+${destinations.length - 4})` : "")
+  );
+}
+
+function matchesSelectorPolicy(policy: EgressPolicyItem, selector: EgressPolicySelectorV1): boolean {
+  if (selector.kind === "tenant") return policy.session_id === "tenant";
+  return policy.session_id.toLowerCase() === selector.session_id.toLowerCase();
+}
+
+function matchesSelectorGrant(grant: EgressGrantItemV1, selector: EgressPolicySelectorV1): boolean {
+  if (grant.source_kind !== "policy_scope") return false;
+  if (selector.kind === "tenant") return grant.selector_kind === "tenant";
+  return (
+    grant.selector_kind === "session" &&
+    Boolean(grant.session_id) &&
+    grant.session_id!.toLowerCase() === selector.session_id.toLowerCase()
+  );
 }
 
 function revokeIntentKey(
@@ -283,7 +264,7 @@ function readEgressUrlState(defaultTab: EgressTabId, allowedTabs: readonly Egres
   const pq = params.get("pq") ?? "";
   const dq = params.get("dq") ?? "";
   const rawStatus = params.get("status");
-  const grantStatus: "all" | EgressGrantStatus =
+  const parsedGrantStatus: "all" | EgressGrantStatus =
     rawStatus === "active" ||
     rawStatus === "pending" ||
     rawStatus === "expired" ||
@@ -291,6 +272,7 @@ function readEgressUrlState(defaultTab: EgressTabId, allowedTabs: readonly Egres
     rawStatus === "revoked"
       ? rawStatus
       : "all";
+  const grantStatus = normalizeGrantStatusForTab(tab, parsedGrantStatus);
   const inspectRef = params.get("inspect") || null;
   const openNew = window.location.pathname === "/egress/new";
   return { tab, q, proto, aq, outcome, conn, pq, dq, grantStatus, inspectRef, openNew };
@@ -358,6 +340,7 @@ export function EgressView({
   refreshSignal,
   autoOpenDraft,
   onClearAutoOpenDraft,
+  onWizardClose,
 }: {
   api: HumanApiClient;
   context: HumanContext;
@@ -365,6 +348,7 @@ export function EgressView({
   refreshSignal: number;
   autoOpenDraft?: EgressWizardInitialDraft | null;
   onClearAutoOpenDraft?: () => void;
+  onWizardClose?: () => void;
 }) {
   const { t, locale } = useI18n();
   const toast = useToast();
@@ -491,10 +475,17 @@ export function EgressView({
     protoFilter,
   ]);
 
-  // AUI-1747: Push browser history entry on explicit tab changes & detail inspection so Back/Forward retraces sub-views.
+  // AUI-1747 / AUI-4387: Push browser history entry on explicit tab changes & normalize incompatible grant status.
   const selectTab = useCallback(
-    (nextTab: EgressTabId) => {
+    (nextTab: EgressTabId, nextGrantStatusOverride?: "all" | EgressGrantStatus) => {
       if (enabledTabIds.length > 0 && !enabledTabIds.includes(nextTab)) return;
+      const normalizedStatus = normalizeGrantStatusForTab(
+        nextTab,
+        nextGrantStatusOverride ?? grantsStatusFilter,
+      );
+      if (normalizedStatus !== grantsStatusFilter) {
+        setGrantsStatusFilter(normalizedStatus);
+      }
       setActiveTab(nextTab);
       writeEgressUrlState(
         {
@@ -507,7 +498,7 @@ export function EgressView({
           conn: journalConn,
           pq: pendingSearch,
           dq: deniedSearch,
-          grantStatus: grantsStatusFilter,
+          grantStatus: normalizedStatus,
           inspectRef: serializeInspectRef(inspectDetail),
         },
         "push",
@@ -596,20 +587,18 @@ export function EgressView({
     protoFilter,
   ]);
 
-  const openWizardModal = useCallback(
-    (draft: EgressWizardInitialDraft | null) => {
-      setWizardDraft(draft ?? savedWizardDraft);
-      setWizardOpen(true);
-      if (typeof window !== "undefined" && window.location.protocol !== "about:" && window.location.pathname === "/egress") {
-        try {
-          window.history.pushState(window.history.state, "", `/egress/new${window.location.search}`);
-        } catch {
-          // Ignore
-        }
+  // AUI-4425: Explicitly separate clean rule creation (`null`) from resuming a saved draft.
+  const openWizardModal = useCallback((draft: EgressWizardInitialDraft | null) => {
+    setWizardDraft(draft);
+    setWizardOpen(true);
+    if (typeof window !== "undefined" && window.location.protocol !== "about:" && window.location.pathname === "/egress") {
+      try {
+        window.history.pushState(window.history.state, "", `/egress/new${window.location.search}`);
+      } catch {
+        // Ignore
       }
-    },
-    [savedWizardDraft],
-  );
+    }
+  }, []);
 
   const closeWizardModal = useCallback(() => {
     setWizardOpen(false);
@@ -620,7 +609,8 @@ export function EgressView({
         // Ignore
       }
     }
-  }, []);
+    onWizardClose?.();
+  }, [onWizardClose]);
 
   // AUI-1747: Browser Back / Forward (`popstate`) restores tab, filters, detail drawer, and wizard visibility without replaying mutations.
   useEffect(() => {
@@ -694,8 +684,10 @@ export function EgressView({
   const abortRef = useRef<AbortController | null>(null);
   const summaryAbortRef = useRef<AbortController | null>(null);
   const sessionsAbortRef = useRef<AbortController | null>(null);
+  const sessionsLoadMoreAbortRef = useRef<AbortController | null>(null);
   const tabAbortRef = useRef<AbortController | null>(null);
   const loadMoreAbortRef = useRef<AbortController | null>(null);
+  const tabsListRef = useRef<HTMLDivElement | null>(null);
 
   const seqRef = useRef(0);
   const summarySeqRef = useRef(0);
@@ -712,6 +704,8 @@ export function EgressView({
     loadMoreAbortRef.current?.abort();
     summaryAbortRef.current?.abort();
     sessionsAbortRef.current?.abort();
+    sessionsLoadMoreAbortRef.current?.abort();
+    sessionsLoadMoreAbortRef.current = null;
     setItems([]);
     setSummary(null);
     setSummaryError(null);
@@ -729,6 +723,7 @@ export function EgressView({
     setSessionsError(null);
     setSessionsLoadedAt(null);
     sessionsLoadedAtRef.current = null;
+    setSessionsLoadingMore(false);
     setSessionsStatus(canResources ? "idle" : "unavailable");
     setRevokeTarget(null);
     setRevokeError(null);
@@ -810,8 +805,11 @@ export function EgressView({
     }
   }, [api, canSummaryRead, clearAllEgressData, t]);
 
-  // AUI-1752: Paginated session loader with auto-advance when page 1 has only non-session resources & explicit error/stale/partial status.
+  // AUI-1752 / AUI-4423: Paginated session loader with dedicated load-more controller reset on refresh.
   const loadSessions = useCallback(async () => {
+    sessionsLoadMoreAbortRef.current?.abort();
+    sessionsLoadMoreAbortRef.current = null;
+    setSessionsLoadingMore(false);
     if (!canResources) {
       setSessions([]);
       setSessionsCursor(null);
@@ -876,8 +874,9 @@ export function EgressView({
   const handleLoadMoreSessions = useCallback(async () => {
     if (!canResources || !sessionsCursor || sessionsLoadingMore) return;
     const seq = sessionsSeqRef.current;
+    sessionsLoadMoreAbortRef.current?.abort();
     const controller = new AbortController();
-    sessionsAbortRef.current = controller;
+    sessionsLoadMoreAbortRef.current = controller;
     setSessionsLoadingMore(true);
     try {
       const page = await api.resources(sessionsCursor, controller.signal, 50);
@@ -911,7 +910,8 @@ export function EgressView({
       setSessionsError(err instanceof Error ? err.message : t("unavailable"));
       setSessionsStatus("stale");
     } finally {
-      if (!controller.signal.aborted && seq === sessionsSeqRef.current) {
+      if (sessionsLoadMoreAbortRef.current === controller) {
+        sessionsLoadMoreAbortRef.current = null;
         setSessionsLoadingMore(false);
       }
     }
@@ -990,7 +990,11 @@ export function EgressView({
           setCoverageLoadedAt(cov.evaluated_at);
         } else if (tab === "grants" || tab === "revocations") {
           if (!canGrantsRead) return;
-          const effectiveStatus = statusOverride ?? grantsStatusFilterRef.current;
+          // AUI-4387: Always normalize excluded statuses (`pending`/`expired`) before querying `revocations`.
+          const effectiveStatus = normalizeGrantStatusForTab(
+            tab,
+            statusOverride ?? grantsStatusFilterRef.current,
+          );
           // AUI-1753: Apply server-side status filter BEFORE the 100-item backend cap.
           const query =
             effectiveStatus !== "all"
@@ -1034,12 +1038,19 @@ export function EgressView({
     [api, canAttemptsRead, canCoverageRead, canGrantsRead, clearAllEgressData, t],
   );
 
+  // AUI-4424: Bind tab reads to `(activeTab, effectiveTabGrantStatus)` so Back/Forward
+  // between two grant statuses on the same tab always reloads matching server data without double fetches.
+  const effectiveTabGrantStatus: "all" | EgressGrantStatus =
+    activeTab === "grants" || activeTab === "revocations"
+      ? normalizeGrantStatusForTab(activeTab, grantsStatusFilter)
+      : "all";
+
   const reloadAll = useCallback(async () => {
     await Promise.all([
       loadCore(),
-      activeTab !== "policies" ? loadTab(activeTab) : Promise.resolve(),
+      activeTab !== "policies" ? loadTab(activeTab, effectiveTabGrantStatus) : Promise.resolve(),
     ]);
-  }, [activeTab, loadCore, loadTab]);
+  }, [activeTab, effectiveTabGrantStatus, loadCore, loadTab]);
 
   useEffect(() => {
     void loadCore();
@@ -1047,16 +1058,23 @@ export function EgressView({
       abortRef.current?.abort();
       summaryAbortRef.current?.abort();
       sessionsAbortRef.current?.abort();
+      sessionsLoadMoreAbortRef.current?.abort();
     };
   }, [loadCore, refreshSignal]);
 
   useEffect(() => {
-    void loadTab(activeTab);
+    void loadTab(activeTab, effectiveTabGrantStatus);
     return () => {
       tabAbortRef.current?.abort();
       loadMoreAbortRef.current?.abort();
     };
-  }, [activeTab, loadTab, refreshSignal]);
+  }, [activeTab, effectiveTabGrantStatus, loadTab, refreshSignal]);
+
+  // AUI-3388: Keep the active tab visible inside the horizontal scroll strip on small viewports.
+  useEffect(() => {
+    const activeEl = tabsListRef.current?.querySelector<HTMLElement>('[data-state="active"]');
+    activeEl?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [activeTab]);
 
   // AUI-1754: Bind load-more pagination strictly to the active traversal sequence & abort controller.
   const handleLoadMoreAttempts = async (tab: AttemptTabKey) => {
@@ -1134,7 +1152,79 @@ export function EgressView({
     });
   };
 
-  // AUI-1744 / AUI-1745 / AUI-1746: Revision-checked revocation with target-bound operation_id & honest receipt status.
+  // AUI-4422: Re-fetch actual destinations for a newly observed revision so confirmation never pairs rev N+1 with rev N destinations.
+  const fetchRefreshedDestinations = useCallback(
+    async (
+      selector: EgressPolicySelectorV1,
+      expectedRevision: number,
+    ): Promise<{ count: number; summary: string } | null> => {
+      const targetRevStr = String(expectedRevision);
+      if (canPoliciesRead) {
+        try {
+          const fresh = await api.egressPolicies();
+          setItems(fresh.items);
+          const matched = fresh.items.find(
+            (p) => matchesSelectorPolicy(p, selector) && p.revision === targetRevStr,
+          );
+          if (matched) {
+            return {
+              count: matched.destinations.length,
+              summary: summarizeDestinations(matched.destinations, t("defaultDenyBadge")),
+            };
+          }
+        } catch {
+          // Fall through to grants check or explicit unavailable state
+        }
+      }
+      if (canGrantsRead) {
+        try {
+          const freshGrants = await api.egressGrants({ limit: GRANTS_PAGE_LIMIT });
+          const matchedGrant = freshGrants.items.find(
+            (g) => matchesSelectorGrant(g, selector) && g.revision === targetRevStr,
+          );
+          if (matchedGrant) {
+            return {
+              count: matchedGrant.destinations.length,
+              summary: summarizeDestinations(matchedGrant.destinations, t("defaultDenyBadge")),
+            };
+          }
+        } catch {
+          // Explicit unavailable state below
+        }
+      }
+      return null;
+    },
+    [api, canGrantsRead, canPoliciesRead, t],
+  );
+
+  const handleReloadRevokeDestinations = async () => {
+    if (!revokeTarget?.refreshedInspection || mutating || mutatingRef.current) return;
+    mutatingRef.current = true;
+    setMutating(true);
+    try {
+      const refreshed = await fetchRefreshedDestinations(
+        revokeTarget.selector,
+        revokeTarget.refreshedInspection.revision,
+      );
+      if (refreshed) {
+        setRevokeTarget((prev) =>
+          prev
+            ? {
+                ...prev,
+                destinationCount: refreshed.count,
+                destinationsSummary: refreshed.summary,
+                refreshedDestinationsState: "loaded",
+              }
+            : prev,
+        );
+      }
+    } finally {
+      mutatingRef.current = false;
+      setMutating(false);
+    }
+  };
+
+  // AUI-1744 / AUI-1745 / AUI-1746 / AUI-4422: Revision-checked revocation with fresh destination reload on drift.
   const handleRevoke = async () => {
     if (!revokeTarget || mutating || mutatingRef.current || !canRevokeEgress) return;
     mutatingRef.current = true;
@@ -1170,12 +1260,20 @@ export function EgressView({
         return;
       }
 
-      // AUI-1744: Refuse to silently revoke a newer/different revision than what was shown before confirmation!
+      // AUI-1744 & AUI-4422: Refuse to silently revoke a newer/different revision AND reload its effective destinations!
       const revChanged = confirmedRevNum !== null && inspection.head.revision !== confirmedRevNum;
       const epochChanged = confirmedEpochNum !== null && inspection.head.epoch !== confirmedEpochNum;
       if (revChanged || epochChanged) {
+        const refreshed = await fetchRefreshedDestinations(revokeTarget.selector, inspection.head.revision);
         setRevokeTarget({
           ...revokeTarget,
+          destinationCount: refreshed ? refreshed.count : -1,
+          destinationsSummary: refreshed
+            ? refreshed.summary
+            : locale === "fr"
+              ? `Détail des destinations indisponible pour ${formatRevision(inspection.head.revision, "fr")} (la liste locale n’a pas encore renvoyé cette révision).`
+              : `Destination details unavailable for ${formatRevision(inspection.head.revision, "en")} (local list has not yet returned this revision).`,
+          refreshedDestinationsState: refreshed ? "loaded" : "unavailable",
           refreshedInspection: {
             revision: inspection.head.revision,
             epoch: inspection.head.epoch,
@@ -1282,6 +1380,7 @@ export function EgressView({
         },
       ],
       ttlHours: 4,
+      intent: "temporary_grant",
     });
   };
 
@@ -1411,6 +1510,14 @@ export function EgressView({
 
   const revokingBadgeCount = summary?.revoking_policies ?? 0;
 
+  const emptyStarterPresets = useMemo(() => {
+    const resolved = resolveEgressPresets(capabilities);
+    const byId = new Map(resolved.map((p) => [p.id, p]));
+    return EMPTY_STARTER_PRESET_IDS.map((id) => byId.get(id)).filter(
+      (p): p is NonNullable<typeof p> => Boolean(p),
+    );
+  }, [capabilities]);
+
   const visibleTabs = useMemo(() => {
     const allTabs: { id: EgressTabId; testId: string; label: string; icon: typeof ShieldCheck; badge?: number; enabled: boolean }[] = [
       {
@@ -1439,7 +1546,8 @@ export function EgressView({
       {
         id: "grants",
         testId: "egress-tab-grants",
-        label: t("egressTabGrants"),
+        // AUI-4106 / AUI-4708: Harmonize tab name with "Autorisations temporaires" / "Temporary grants".
+        label: locale === "fr" ? "Autorisations temporaires" : "Temporary grants",
         icon: Clock,
         badge: summary && summary.active_grants > 0 ? summary.active_grants : undefined,
         enabled: canGrantsRead,
@@ -1447,7 +1555,8 @@ export function EgressView({
       {
         id: "revocations",
         testId: "egress-tab-revocations",
-        label: t("egressTabRevocations"),
+        // AUI-4712: Honest point-in-time tab name (never promise live streaming when refresh is manual).
+        label: locale === "fr" ? "Révocations" : "Revocations",
         icon: ShieldOff,
         badge: revokingBadgeCount > 0 ? revokingBadgeCount : undefined,
         enabled: canGrantsRead || canRevokeEgress,
@@ -1480,6 +1589,7 @@ export function EgressView({
       canRevokeEgress,
       canSummaryRead,
       items.length,
+      locale,
       pendingBadgeCount,
       revokingBadgeCount,
       summary,
@@ -1493,7 +1603,7 @@ export function EgressView({
     if (inspectDetail.kind === "policy") {
       const policy = inspectDetail.item;
       return {
-        title: humanGuardScopeLabel(policy.session_label, locale),
+        title: formatEgressScopeLabel(policy.session_label, locale),
         subtitle: `${humanEgressOwnerLabel(policy.owner_display_name, locale)} · ${formatRevision(policy.revision, locale)}`,
         summary: {
           who: humanEgressOwnerLabel(policy.owner_display_name, locale),
@@ -1549,7 +1659,7 @@ export function EgressView({
     if (inspectDetail.kind === "grant") {
       const grant = inspectDetail.item;
       return {
-        title: humanGuardScopeLabel(grant.session_label, locale),
+        title: formatEgressScopeLabel(grant.session_label, locale),
         subtitle: humanEgressOwnerLabel(grant.approver_display_name, locale),
         summary: {
           who: humanEgressOwnerLabel(grant.approver_display_name, locale),
@@ -1732,15 +1842,30 @@ export function EgressView({
     if (activeTab === "policies") {
       void loadCore();
     } else {
-      void loadTab(activeTab);
+      void loadTab(activeTab, effectiveTabGrantStatus);
     }
   };
 
+  // AUI-4387 & AUI-4424: Normalize per tab, push history entry, and let the `(activeTab, effectiveTabGrantStatus)` effect perform a single fetch.
   const handleGrantsStatusChange = (nextStatus: "all" | EgressGrantStatus) => {
-    setGrantsStatusFilter(nextStatus);
-    if (activeTab === "grants" || activeTab === "revocations") {
-      void loadTab(activeTab, nextStatus);
-    }
+    const normalized = normalizeGrantStatusForTab(activeTab, nextStatus);
+    setGrantsStatusFilter(normalized);
+    writeEgressUrlState(
+      {
+        tab: activeTab,
+        defaultTab,
+        q: destSearch,
+        proto: protoFilter,
+        aq: journalSearch,
+        outcome: journalOutcome,
+        conn: journalConn,
+        pq: pendingSearch,
+        dq: deniedSearch,
+        grantStatus: normalized,
+        inspectRef: serializeInspectRef(inspectDetail),
+      },
+      "push",
+    );
   };
 
   const renderTabStaleNotice = (loadedAt: string | null) =>
@@ -1866,7 +1991,11 @@ export function EgressView({
 
       {/* Compact Top Summary KPI Strip (clicking a KPI card jumps straight to its tab) */}
       {!loading && !endpointPending && !error && summary ? (
-        <EgressSummaryKpiStrip summary={summary} onJumpTab={selectTab} />
+        <EgressSummaryKpiStrip
+          summary={summary}
+          onJumpTab={(tab) => selectTab(tab)}
+          onJumpActiveGrants={() => selectTab("grants", "active")}
+        />
       ) : null}
 
       {loading ? <TableSkeleton rows={3} /> : null}
@@ -1924,9 +2053,10 @@ export function EgressView({
           className="space-y-4"
         >
           <Tabs.List
+            ref={tabsListRef}
             data-testid="egress-tabs-list"
             aria-label={t("egressTitle")}
-            className="flex flex-wrap gap-1 rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] p-1 shadow-[var(--shadow-xs)]"
+            className="flex flex-nowrap overflow-x-auto lg:flex-wrap gap-1 scroll-px-2 rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] p-1 shadow-[var(--shadow-xs)]"
           >
             {visibleTabs.map((tab) => {
               const Icon = tab.icon;
@@ -1935,7 +2065,7 @@ export function EgressView({
                   key={tab.id}
                   value={tab.id}
                   data-testid={tab.testId}
-                  className="inline-flex min-h-[28px] items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium text-[var(--ovpt-text-secondary)] whitespace-nowrap transition-colors cursor-pointer hover:text-[var(--ovpt-text-primary)] data-[state=active]:bg-[var(--primary)] data-[state=active]:text-[var(--primary-ink)]"
+                  className="inline-flex shrink-0 min-h-[36px] sm:min-h-[32px] items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--ovpt-text-secondary)] whitespace-nowrap transition-colors cursor-pointer hover:text-[var(--ovpt-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] focus-visible:ring-inset data-[state=active]:bg-[var(--primary)] data-[state=active]:text-[var(--primary-ink)]"
                 >
                   <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   <span>{tab.label}</span>
@@ -1969,7 +2099,7 @@ export function EgressView({
 
           {/* View 2 (Default): Règles & Simulateur (`egress_policies_read` + `POST /api/v1/human/egress/simulate`) */}
           {canPoliciesRead ? (
-            <Tabs.Content value="policies" className="space-y-5">
+            <Tabs.Content value="policies" className="space-y-5 scroll-mt-20 sm:scroll-mt-24">
               <EgressSimulatorCard
                 api={api}
                 sessions={sessions}
@@ -1987,9 +2117,16 @@ export function EgressView({
               {items.length === 0 ? (
                 <div className="space-y-4">
                   <EmptyState
+                    className="[&_p]:text-balance"
                     icon={<GlobeLock className="h-6 w-6 text-[var(--emerald-solid)]" />}
                     title={t("noEgressTitle")}
-                    description={t("noEgressDesc")}
+                    description={
+                      canApproveEgress
+                        ? t("noEgressDesc")
+                        : locale === "fr"
+                          ? `${t("noEgressDesc")} Ce contexte est en consultation seule : contactez un administrateur ou un opérateur d’approbation réseau de votre organisation pour demander l’ajout d’une règle.`
+                          : `${t("noEgressDesc")} This context is read-only: contact an organization administrator or network approval operator to request a new rule.`
+                    }
                     action={
                       canApproveEgress ? (
                         <Button
@@ -1998,7 +2135,7 @@ export function EgressView({
                           data-testid="egress-empty-open-wizard"
                           onClick={() => openWizardModal(null)}
                         >
-                          <Plus className="h-4 w-4" aria-hidden="true" />
+                          <Plus className="h-4 w-4 shrink-0" aria-hidden="true" />
                           <span>{t("addRule")}</span>
                         </Button>
                       ) : undefined
@@ -2006,28 +2143,47 @@ export function EgressView({
                   />
                   {canApproveEgress ? (
                     <div className="grid grid-cols-1 gap-3 md:grid-cols-3" data-testid="egress-empty-starters">
-                      {EMPTY_STARTER_PRESETS.map((starter) => (
-                        <button
-                          key={starter.id}
-                          type="button"
-                          data-testid={`egress-starter-${starter.id}`}
-                          onClick={() => openWizardModal(starter.draft)}
-                          className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-left transition-colors hover:border-[var(--primary)] cursor-pointer space-y-1.5"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink)]">
-                              <Sparkles className="h-3.5 w-3.5 text-[var(--primary)]" aria-hidden="true" />
-                              <span>{locale === "fr" ? starter.labelFr : starter.labelEn}</span>
-                            </span>
-                            <Badge tone={starter.draft.destinations.length === 0 ? "neutral" : "emerald"}>
-                              {starter.draft.destinations.length}
-                            </Badge>
-                          </div>
-                          <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">
-                            {locale === "fr" ? starter.descFr : starter.descEn}
-                          </p>
-                        </button>
-                      ))}
+                      {emptyStarterPresets.map((starter) => {
+                        const starterTtl = starter.ttl_hours > 0 ? starter.ttl_hours : 24;
+                        return (
+                          <button
+                            key={starter.id}
+                            type="button"
+                            data-testid={`egress-starter-${starter.id}`}
+                            onClick={() =>
+                              openWizardModal({
+                                selector: "tenant",
+                                destinations: starter.destinations.map((d) => ({ ...d })),
+                                ttlHours: starterTtl,
+                                intent: "policy_rule",
+                                presetId: starter.id,
+                              })
+                            }
+                            className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-left transition-colors hover:border-[var(--primary)] cursor-pointer space-y-2"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink)]">
+                                <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--primary)]" aria-hidden="true" />
+                                <span>{locale === "fr" ? starter.label_fr : starter.label_en}</span>
+                              </span>
+                              <div className="flex flex-wrap items-center gap-1">
+                                <Badge tone={starter.destinations.length === 0 ? "neutral" : "emerald"}>
+                                  {formatCount(starter.destinations.length, locale, {
+                                    fr: ["hôte", "hôtes"],
+                                    en: ["host", "hosts"],
+                                  })}
+                                </Badge>
+                                <Badge tone="indigo" data-testid={`egress-starter-${starter.id}-ttl`}>
+                                  {formatEgressTtlBadgeLabel(starterTtl, locale)}
+                                </Badge>
+                              </div>
+                            </div>
+                            <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">
+                              {locale === "fr" ? starter.description_fr : starter.description_en}
+                            </p>
+                          </button>
+                        );
+                      })}
                     </div>
                   ) : null}
                 </div>
@@ -2050,7 +2206,7 @@ export function EgressView({
                             : `Filter across ${formatCount(totalDestinations, "en", { fr: ["destination", "destinations"], en: ["destination", "destinations"] })}…`
                         }
                         aria-label={locale === "fr" ? "Filtrer les destinations réseau" : "Filter network destinations"}
-                        className="h-9 w-full rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] pl-9 pr-3 text-sm text-[var(--ovpt-text-primary)] placeholder:text-[var(--ovpt-text-muted)]"
+                        className="min-h-[44px] w-full rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] pl-9 pr-3 text-sm text-[var(--ovpt-text-primary)] placeholder:text-[var(--ovpt-text-muted)]"
                       />
                     </div>
 
@@ -2067,7 +2223,7 @@ export function EgressView({
                           aria-pressed={protoFilter === proto}
                           onClick={() => setProtoFilter(proto)}
                           className={cn(
-                            "min-h-[26px] rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
+                            "min-h-[44px] rounded-lg border px-3 py-2 text-xs font-medium transition-colors cursor-pointer",
                             protoFilter === proto
                               ? "border-transparent bg-[var(--primary)] text-[var(--primary-ink)]"
                               : "border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]",
@@ -2091,12 +2247,16 @@ export function EgressView({
                       const listId = `egress-policy-dests-${policy.policy_id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
 
                       return (
-                        <Card key={policy.policy_id} data-testid="egress-policy-card" className="p-5 space-y-4">
+                        <Card
+                          key={policy.policy_id}
+                          data-testid="egress-policy-card"
+                          className="p-5 space-y-4 scroll-mt-20 sm:scroll-mt-24"
+                        >
                           <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                             <div className="space-y-1.5 min-w-0">
                               <div className="flex flex-wrap items-center gap-2">
                                 <h2 className="text-base font-semibold text-[var(--ink)] break-words">
-                                  {humanGuardScopeLabel(policy.session_label, locale)}
+                                  {formatEgressScopeLabel(policy.session_label, locale)}
                                 </h2>
                                 <Badge
                                   tone={statusTone(policy.status)}
@@ -2266,7 +2426,7 @@ export function EgressView({
 
           {/* View 1: État & Couverture */}
           {canCoverageRead || canSummaryRead ? (
-            <Tabs.Content value="coverage">
+            <Tabs.Content value="coverage" className="scroll-mt-20 sm:scroll-mt-24">
               {tabLoading && !coverageLoadedAt && !summary ? (
                 <TableSkeleton rows={3} />
               ) : activeTabError && !coverageLoadedAt && !summary ? null : (
@@ -2285,7 +2445,7 @@ export function EgressView({
 
           {/* View 3: Demandes en attente */}
           {canAttemptsRead ? (
-            <Tabs.Content value="pending">
+            <Tabs.Content value="pending" className="scroll-mt-20 sm:scroll-mt-24">
               {tabLoading && !attemptsByTab.pending.loadedAt ? (
                 <TableSkeleton rows={3} />
               ) : activeTabError && !attemptsByTab.pending.loadedAt ? null : (
@@ -2312,9 +2472,9 @@ export function EgressView({
             </Tabs.Content>
           ) : null}
 
-          {/* View 4: Approbations temporaires bornées */}
+          {/* View 4: Autorisations temporaires */}
           {canGrantsRead ? (
-            <Tabs.Content value="grants">
+            <Tabs.Content value="grants" className="scroll-mt-20 sm:scroll-mt-24">
               {tabLoading && !grantsLoadedAt ? (
                 <TableSkeleton rows={3} />
               ) : activeTabError && !grantsLoadedAt ? null : (
@@ -2325,10 +2485,20 @@ export function EgressView({
                     grants={grants}
                     canApprove={canApproveEgress}
                     canRevoke={canRevokeEgress}
-                    statusFilter={grantsStatusFilter}
+                    statusFilter={effectiveTabGrantStatus}
                     onStatusFilterChange={handleGrantsStatusChange}
                     serverLimit={GRANTS_PAGE_LIMIT}
-                    onOpenWizard={() => openWizardModal(null)}
+                    loadedAt={grantsLoadedAt}
+                    refreshing={tabLoading}
+                    onRefresh={() => void loadTab("grants", effectiveTabGrantStatus)}
+                    onOpenWizard={() =>
+                      openWizardModal({
+                        selector: "tenant",
+                        destinations: [],
+                        ttlHours: 4,
+                        intent: "temporary_grant",
+                      })
+                    }
                     onRevokeGrant={handleRevokeGrant}
                     onInspectGrant={(item) => openInspectDetail({ kind: "grant", item })}
                   />
@@ -2337,9 +2507,9 @@ export function EgressView({
             </Tabs.Content>
           ) : null}
 
-          {/* View 5: Révocations en direct */}
+          {/* View 5: Révocations */}
           {canGrantsRead || canRevokeEgress ? (
-            <Tabs.Content value="revocations">
+            <Tabs.Content value="revocations" className="scroll-mt-20 sm:scroll-mt-24">
               {!canGrantsRead ? (
                 <Card
                   data-testid="egress-revocations-read-unavailable"
@@ -2366,10 +2536,20 @@ export function EgressView({
                     grants={grants}
                     canApprove={canApproveEgress}
                     canRevoke={canRevokeEgress}
-                    statusFilter={grantsStatusFilter}
+                    statusFilter={effectiveTabGrantStatus}
                     onStatusFilterChange={handleGrantsStatusChange}
                     serverLimit={GRANTS_PAGE_LIMIT}
-                    onOpenWizard={() => openWizardModal(null)}
+                    loadedAt={grantsLoadedAt}
+                    refreshing={tabLoading}
+                    onRefresh={() => void loadTab("revocations", effectiveTabGrantStatus)}
+                    onOpenWizard={() =>
+                      openWizardModal({
+                        selector: "tenant",
+                        destinations: [],
+                        ttlHours: 4,
+                        intent: "temporary_grant",
+                      })
+                    }
                     onRevokeGrant={handleRevokeGrant}
                     onInspectGrant={(item) => openInspectDetail({ kind: "grant", item })}
                   />
@@ -2380,7 +2560,7 @@ export function EgressView({
 
           {/* View 6: Journal des décisions & connexions corrélées */}
           {canAttemptsRead ? (
-            <Tabs.Content value="attempts">
+            <Tabs.Content value="attempts" className="scroll-mt-20 sm:scroll-mt-24">
               {tabLoading && !attemptsByTab.attempts.loadedAt ? (
                 <TableSkeleton rows={4} />
               ) : activeTabError && !attemptsByTab.attempts.loadedAt ? null : (
@@ -2411,7 +2591,7 @@ export function EgressView({
 
           {/* View 7: Tentatives refusées & blocages */}
           {canAttemptsRead ? (
-            <Tabs.Content value="denied">
+            <Tabs.Content value="denied" className="scroll-mt-20 sm:scroll-mt-24">
               {tabLoading && !attemptsByTab.denied.loadedAt ? (
                 <TableSkeleton rows={3} />
               ) : activeTabError && !attemptsByTab.denied.loadedAt ? null : (
@@ -2522,11 +2702,34 @@ export function EgressView({
               <div
                 role="alert"
                 data-testid="egress-revoke-revision-changed"
-                className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3.5 py-2.5 text-xs text-[var(--amber-ink)]"
+                className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3.5 py-2.5 text-xs text-[var(--amber-ink)] space-y-2"
               >
-                {locale === "fr"
-                  ? `La règle a changé entre l’affichage (${revokeTarget.displayedRevision ? formatRevision(revokeTarget.displayedRevision, "fr") : "version antérieure"}) et la vérification serveur (${formatRevision(revokeTarget.refreshedInspection.revision, "fr")}). Relisez la cible mise à jour puis confirmez à nouveau pour révoquer cette nouvelle révision.`
-                  : `The rule changed between display (${revokeTarget.displayedRevision ? formatRevision(revokeTarget.displayedRevision, "en") : "previous version"}) and server verification (${formatRevision(revokeTarget.refreshedInspection.revision, "en")}). Review the updated target and confirm again to revoke this new revision.`}
+                <p>
+                  {locale === "fr"
+                    ? `La règle a changé entre l’affichage (${revokeTarget.displayedRevision ? formatRevision(revokeTarget.displayedRevision, "fr") : "version antérieure"}) et la vérification serveur (${formatRevision(revokeTarget.refreshedInspection.revision, "fr")}). Relisez la cible mise à jour puis confirmez à nouveau pour révoquer cette nouvelle révision.`
+                    : `The rule changed between display (${revokeTarget.displayedRevision ? formatRevision(revokeTarget.displayedRevision, "en") : "previous version"}) and server verification (${formatRevision(revokeTarget.refreshedInspection.revision, "en")}). Review the updated target and confirm again to revoke this new revision.`}
+                </p>
+                {revokeTarget.refreshedDestinationsState === "unavailable" ? (
+                  <div
+                    data-testid="egress-revoke-destinations-unavailable"
+                    className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--amber-border)] pt-2"
+                  >
+                    <span>
+                      {locale === "fr"
+                        ? "Les destinations effectives de cette nouvelle révision n’ont pas pu être relues."
+                        : "Effective destinations for this new revision could not be reloaded."}
+                    </span>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={mutating}
+                      data-testid="egress-revoke-reload-destinations-btn"
+                      onClick={() => void handleReloadRevokeDestinations()}
+                    >
+                      {locale === "fr" ? "Recharger les destinations" : "Reload destinations"}
+                    </Button>
+                  </div>
+                ) : null}
               </div>
             ) : null}
 
@@ -2560,6 +2763,7 @@ export function EgressView({
         onClose={closeWizardModal}
         onSaveDraftOnClose={(draft) => setSavedWizardDraft(draft)}
         onDiscardDraft={() => setSavedWizardDraft(null)}
+        hasSavedDraft={Boolean(savedWizardDraft)}
         api={api}
         capabilities={capabilities}
         existingPolicies={items}

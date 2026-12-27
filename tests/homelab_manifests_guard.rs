@@ -1939,3 +1939,62 @@ fn m299_b1_to_b5_homelab_hardening_invariants() {
         );
     }
 }
+
+/// M310-06: Enforce Strict-Transport-Security (`max-age=31536000; includeSubDomains`) across
+/// every Traefik Ingress and IngressRoute in both Cloud (`ai-guard`) and Airgap (`ai-guard-airgap`).
+#[test]
+fn m310_06_homelab_traefik_manifests_enforce_hsts_cloud_and_airgap() {
+    let base_ingress = read_manifest("deploy/kubernetes/homelab/base/traefik-ingress.yaml");
+    for required in [
+        "apiVersion: traefik.io/v1alpha1",
+        "kind: Middleware",
+        "name: ai-guard-hsts",
+        "stsSeconds: 31536000",
+        "stsIncludeSubdomains: true",
+        "forceSTSHeader: true",
+        "traefik.ingress.kubernetes.io/router.middlewares: ai-guard-ai-guard-hsts@kubernetescrd",
+    ] {
+        assert!(
+            base_ingress.contains(required),
+            "M310-06: base/traefik-ingress.yaml missing `{required}`"
+        );
+    }
+
+    let ws_ingress = read_manifest(
+        "deploy/kubernetes/homelab/components/persistent-unleash-workspaces/ingress.yaml",
+    );
+    assert!(
+        ws_ingress.contains(
+            "traefik.ingress.kubernetes.io/router.middlewares: ai-guard-ai-guard-hsts@kubernetescrd"
+        ),
+        "M310-06: persistent-unleash-workspaces/ingress.yaml must attach ai-guard-ai-guard-hsts@kubernetescrd"
+    );
+
+    for airgap_patch in [
+        "deploy/kubernetes/homelab/overlays/homelab-dev-airgap/ingress-patch.yaml",
+        "deploy/kubernetes/homelab/overlays/homelab-qa-airgap/ingress-patch.yaml",
+        "deploy/kubernetes/homelab/overlays/homelab-dev-airgap/persistent-workspaces-patch.yaml",
+        "deploy/kubernetes/homelab/overlays/homelab-qa-airgap/persistent-workspaces-patch.yaml",
+    ] {
+        let raw = read_manifest(airgap_patch);
+        assert!(
+            raw.contains(
+                "traefik.ingress.kubernetes.io/router.middlewares: ai-guard-airgap-ai-guard-hsts@kubernetescrd"
+            ),
+            "M310-06: {airgap_patch} must override HSTS middleware to ai-guard-airgap-ai-guard-hsts@kubernetescrd"
+        );
+    }
+
+    for ingress_route in [
+        "deploy/kubernetes/homelab/overlays/homelab-dev-airgap/ui-proxy.yaml",
+        "deploy/kubernetes/homelab/overlays/homelab-qa-airgap/ui-proxy.yaml",
+        "deploy/kubernetes/homelab/overlays/qa-demo/demo-routing.yaml",
+        "deploy/kubernetes/homelab/overlays/homelab-qa-airgap-demo/demo-routing.yaml",
+    ] {
+        let raw = read_manifest(ingress_route);
+        assert!(
+            raw.contains("middlewares:") && raw.contains("- name: ai-guard-hsts"),
+            "M310-06: {ingress_route} must attach Traefik middleware `ai-guard-hsts`"
+        );
+    }
+}

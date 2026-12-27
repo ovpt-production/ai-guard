@@ -1,4 +1,5 @@
-import { HumanContractError, object, uuid } from "./human-model.ts";
+import { HumanContractError, object, uuid, type HumanContext } from "./human-model.ts";
+import { can } from "./access-model.ts";
 
 export type PersistentWorkspaceStateV1 =
   | "PROVISIONING"
@@ -328,6 +329,28 @@ export function parsePersistentWorkspaceUiTicketResponse(
   };
 }
 
+/**
+ * Unified PVC storage capacity formatter (AUI-3833):
+ * Always prioritizes fine-grained `storage_mib` (matching Rust `storage_quantity()` / `storage_mib_effective()`)
+ * and falls back to `storage_gib` only when `storage_mib` is absent or non-positive.
+ */
+export function formatWorkspaceStorageCapacity(
+  resources: Pick<PersistentWorkspaceResourcesV1, "storage_gib" | "storage_mib">,
+  locale: "fr" | "en" = "en",
+  topLevelStorageMib?: number,
+): string {
+  const mib =
+    typeof resources.storage_mib === "number" && Number.isFinite(resources.storage_mib) && resources.storage_mib > 0
+      ? resources.storage_mib
+      : typeof topLevelStorageMib === "number" && Number.isFinite(topLevelStorageMib) && topLevelStorageMib > 0
+        ? topLevelStorageMib
+        : undefined;
+  if (mib !== undefined) {
+    return `${mib} ${locale === "fr" ? "Mio" : "MiB"}`;
+  }
+  return `${resources.storage_gib} ${locale === "fr" ? "Gio" : "GiB"}`;
+}
+
 export function formatWorkspaceResourcesSummary(
   resources: PersistentWorkspaceResourcesV1,
   locale: "fr" | "en" = "en",
@@ -339,5 +362,103 @@ export function formatWorkspaceResourcesSummary(
   const ram = resources.memory_mib % 1024 === 0
     ? `${resources.memory_mib / 1024} ${gib}`
     : `${resources.memory_mib} ${locale === "fr" ? "Mio" : "MiB"}`;
-  return `${cpu} vCPU · ${ram} · ${resources.storage_gib} ${gib}`;
+  const storage = formatWorkspaceStorageCapacity(resources, locale);
+  return `${cpu} vCPU · ${ram} · ${storage}`;
+}
+
+/**
+ * Administration write access derived strictly from the Rust operation catalogue (`context.operations`,
+ * never searching `context.capabilities`, per `source-boundary.test.mjs`).
+ * Returns false for read-only auditors and `egress_grant_approve`-only contexts (AUI-3562 / AUI-3563).
+ */
+export function canAdminWritePersistentWorkspace(context: HumanContext | null | undefined): boolean {
+  if (!context || context.mode !== "administration") return false;
+  return can(context, "memberships_manage") || can(context, "grants_manage");
+}
+
+/**
+ * Shared availability check for `POST /api/v1/human/persistent-workspaces/{id}/sync-skills` (AUI-3562).
+ * Prefers the authoritative server-computed `serverCanSyncSkills` flag when available; otherwise derives
+ * strictly from `context.operations` (never `context.capabilities`, never `egress_grant_approve` alone).
+ */
+export function canSyncPersistentWorkspaceSkills(
+  context: HumanContext | null | undefined,
+  serverCanSyncSkills?: boolean,
+): boolean {
+  if (typeof serverCanSyncSkills === "boolean") return serverCanSyncSkills;
+  if (!context) return false;
+  if (context.mode === "administration") {
+    return canAdminWritePersistentWorkspace(context);
+  }
+  return can(context, "session_launch") || can(context, "session_message_send");
+}
+
+/**
+ * Shared availability check for `POST /api/v1/human/persistent-workspaces/{id}/start` (AUI-3563).
+ * Personal owners may wake their own workspace; read-only administration contexts (e.g. Auditor) cannot.
+ */
+export function canStartPersistentWorkspace(
+  context: HumanContext | null | undefined,
+  serverCanStart?: boolean,
+): boolean {
+  if (typeof serverCanStart === "boolean") return serverCanStart;
+  if (!context) return false;
+  if (context.mode === "administration") {
+    return canAdminWritePersistentWorkspace(context);
+  }
+  return true;
+}
+
+/** True when a workspace's validity deadline (`expires_at`, Unix seconds) has passed (AUI-3832). */
+export function isPersistentWorkspaceExpired(
+  ws: { expires_at?: number },
+  nowMs = Date.now(),
+): boolean {
+  return (
+    typeof ws.expires_at === "number" &&
+    Number.isFinite(ws.expires_at) &&
+    ws.expires_at > 0 &&
+    nowMs >= ws.expires_at * 1000
+  );
+}
+
+export type SkillsSyncReceiptKind =
+  | "scheduled_for_running_workspace"
+  | "queued_for_next_start"
+  | "request_recorded";
+
+/** Classify the honest receipt status returned by `syncPersistentWorkspaceSkills` (AUI-3225). */
+export function classifySkillsSyncStatus(status: string): SkillsSyncReceiptKind {
+  if (status === "scheduled_for_running_workspace") return "scheduled_for_running_workspace";
+  if (status === "queued_for_next_start") return "queued_for_next_start";
+  return "request_recorded";
+}
+
+export interface PersonalSessionCapabilities {
+  canLaunch: boolean;
+  canMessage: boolean;
+  canView: boolean;
+  hasAnySessionAccess: boolean;
+}
+
+/**
+ * Personal-mode session access derived strictly from the Rust operation catalogue (AUI-3214).
+ * Never derives permissions from administration mode or hardcoded role names.
+ */
+export function personalSessionCapabilities(context: HumanContext | null): PersonalSessionCapabilities {
+  if (!context || context.mode !== "personal") {
+    return { canLaunch: false, canMessage: false, canView: false, hasAnySessionAccess: false };
+  }
+  const canLaunch = can(context, "session_launch_prepare") || can(context, "session_launch");
+  const canMessage = can(context, "session_message_send");
+  const canView =
+    can(context, "resources_read") ||
+    can(context, "session_messages_read") ||
+    can(context, "session_attribution_read");
+  return {
+    canLaunch,
+    canMessage,
+    canView,
+    hasAnySessionAccess: canLaunch || canMessage || canView,
+  };
 }

@@ -10,6 +10,7 @@ metadata:
   namespace: ai-guard
   annotations:
     cert-manager.io/cluster-issuer: homelab-ca
+    traefik.ingress.kubernetes.io/router.middlewares: ai-guard-ai-guard-hsts@kubernetescrd
 spec:
   ingressClassName: traefik
   tls:

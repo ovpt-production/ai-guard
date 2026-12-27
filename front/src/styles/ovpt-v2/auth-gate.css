@@ -20,6 +20,12 @@
   text-rendering: optimizeLegibility;
 }
 
+/* AUI-3194: When embedded inside a full-height flex column (e.g. LoginView),
+ * the parent container owns 100dvh so the utility bar + gate never overflow 100svh. */
+.ovpt-auth-gate.flex-1 {
+  min-block-size: 0;
+}
+
 .ovpt-auth-gate *,
 .ovpt-auth-gate *::before,
 .ovpt-auth-gate *::after {

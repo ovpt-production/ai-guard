@@ -15,6 +15,7 @@ import {
   formatDurationSeconds,
   formatGibSeconds,
   formatPerSecond,
+  formatVcpuSeconds,
   humanRuntimeLabel,
   isOpaqueMachineId,
   stripBidiControls,
@@ -161,19 +162,7 @@ function writeUsageUrl(
   }
 }
 
-function formatVcpuSeconds(cpuMillicoreNs: string, locale: "fr" | "en"): string {
-  try {
-    const raw = BigInt(cpuMillicoreNs);
-    const vcpuSec = Number(raw) / 1e12;
-    if (!Number.isFinite(vcpuSec)) return `${formatPerSecond(cpuMillicoreNs, locale)} mCPU·s`;
-    return `${vcpuSec.toLocaleString(locale === "fr" ? "fr-FR" : "en-US", {
-      minimumFractionDigits: vcpuSec > 0 && vcpuSec < 0.01 ? 3 : 0,
-      maximumFractionDigits: 3,
-    })} vCPU·s`;
-  } catch {
-    return `${formatPerSecond(cpuMillicoreNs, locale)} mCPU·s`;
-  }
-}
+// AUI-3390: Shared vCPU·s formatter imported from human-display.ts.
 
 export function UsageView({
   api,
@@ -483,23 +472,28 @@ export function UsageView({
   const hasConfirmedViewData = showQuota || (showPage && allocations !== null);
   const reading = displayedUsage?.stale ? t("staleWarning") : keepPage ? t("loading") : undefined;
   const focusInUsage = useRef<HTMLElement | null>(null);
+  const focusLostDuringLoad = useRef(false);
   useEffect(() => {
     const target = focusInUsage.current;
     if (!target || (loading && !pageArrived)) return;
     if (!target.isConnected) {
       focusInUsage.current = null;
+      focusLostDuringLoad.current = false;
       if (target.ownerDocument.activeElement === target.ownerDocument.body) {
         (retryRef.current ?? pagesRef.current)?.focus();
       }
       return;
     }
-    if (!loading && target.ownerDocument.activeElement === target.ownerDocument.body) {
+    if (!loading && focusLostDuringLoad.current && target.ownerDocument.activeElement === target.ownerDocument.body) {
       focusInUsage.current = null;
+      focusLostDuringLoad.current = false;
       target.focus();
     }
   }, [loading, pageArrived, last, quota]);
   const nextCursor = displayedUsage ? displayedUsage.page.next_cursor ?? null : null;
   const currentPageNumber = displayedUsage ? displayedUsage.pageNumber : activeNav.cursors.length;
+  const isSingleEmptyFirstPage =
+    showPage && allocations !== null && allocations.length === 0 && activeNav.cursors.length === 1 && nextCursor === null;
 
   const readAt = (at: string, id: string) => (
     <time data-testid={id} dateTime={at}>
@@ -552,6 +546,18 @@ export function UsageView({
       data-testid="usage-view"
       onFocusCapture={(event) => {
         focusInUsage.current = event.target as HTMLElement;
+        focusLostDuringLoad.current = false;
+      }}
+      onBlurCapture={(event) => {
+        const nextFocus = event.relatedTarget as Node | null;
+        if (nextFocus && event.currentTarget.contains(nextFocus)) return;
+        // AUI-4415: Distinguish voluntary blur (outside loading) from DOM replacement during loading.
+        if (loading) {
+          focusLostDuringLoad.current = true;
+        } else {
+          focusInUsage.current = null;
+          focusLostDuringLoad.current = false;
+        }
       }}
     >
       <div className="flex flex-wrap items-end justify-between gap-4">
@@ -649,6 +655,14 @@ export function UsageView({
 
       {canUsage ? (
         <div className="space-y-4">
+          {showPage && allocations !== null && allocations.length === 0 ? (
+            <EmptyState
+              icon={<Layers className="h-6 w-6" />}
+              title={t("noAllocationsTitle")}
+              description={t("noAllocationsDesc")}
+            />
+          ) : null}
+
           <nav
             ref={pagesRef}
             tabIndex={-1}
@@ -675,7 +689,7 @@ export function UsageView({
                     navigateTo({ limit: nextLimit, cursors: [null] });
                   }
                 }}
-                className="rounded-lg border border-[var(--ovpt-control-border)] bg-[var(--ovpt-surface)] px-2.5 py-1 text-xs font-medium text-[var(--ovpt-text-primary)] disabled:cursor-not-allowed disabled:opacity-55"
+                className="min-h-[44px] h-11 rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-3 py-2 text-xs font-medium text-[var(--ovpt-text-primary)] disabled:cursor-not-allowed disabled:opacity-55"
               >
                 {USAGE_PAGE_SIZES.map((size) => (
                   <option key={size} value={size}>
@@ -685,26 +699,36 @@ export function UsageView({
               </select>
             </label>
 
-            <div className="flex flex-wrap items-center gap-2">
-              {turn("usage-page-first", t("usageFirstPage"), activeNav.cursors.length > 1 ? [null] : null)}
-              {turn(
-                "usage-page-prev",
-                t("usagePrevPage"),
-                activeNav.cursors.length > 1 ? activeNav.cursors.slice(0, -1) : null,
-              )}
+            {!isSingleEmptyFirstPage ? (
+              <div className="flex flex-wrap items-center gap-2">
+                {turn("usage-page-first", t("usageFirstPage"), activeNav.cursors.length > 1 ? [null] : null)}
+                {turn(
+                  "usage-page-prev",
+                  t("usagePrevPage"),
+                  activeNav.cursors.length > 1 ? activeNav.cursors.slice(0, -1) : null,
+                )}
+                <span
+                  aria-live="polite"
+                  data-testid="usage-page-indicator"
+                  className="px-2 font-medium tabular-nums text-[var(--ink)]"
+                >
+                  {t("usagePageLabel")} {currentPageNumber}
+                </span>
+                {turn(
+                  "usage-page-next",
+                  t("next"),
+                  nextCursor ? [...activeNav.cursors, nextCursor] : null,
+                )}
+              </div>
+            ) : (
               <span
                 aria-live="polite"
                 data-testid="usage-page-indicator"
-                className="px-2 font-medium tabular-nums text-[var(--ink)]"
+                className="px-2 font-medium tabular-nums text-[var(--ink-secondary)]"
               >
                 {t("usagePageLabel")} {currentPageNumber}
               </span>
-              {turn(
-                "usage-page-next",
-                t("next"),
-                nextCursor ? [...activeNav.cursors, nextCursor] : null,
-              )}
-            </div>
+            )}
           </nav>
 
           {showPage && displayedUsage && (keepPage || displayedUsage.stale || displayedUsage.page.evaluated_at) ? (
@@ -741,14 +765,7 @@ export function UsageView({
             />
           ) : null}
 
-          {showPage && allocations !== null ? (
-            allocations.length === 0 ? (
-              <EmptyState
-                icon={<Layers className="h-6 w-6" />}
-                title={t("noAllocationsTitle")}
-                description={t("noAllocationsDesc")}
-              />
-            ) : (
+          {showPage && allocations !== null && allocations.length > 0 ? (
               <Card className="overflow-hidden">
                 <div
                   data-testid="usage-sort-scope-note"
@@ -796,9 +813,9 @@ export function UsageView({
                             <td
                               data-label={t("cpu")}
                               className="tabular-nums text-xs"
-                              title={formatVcpuSeconds(alloc.cpu_millicore_nanoseconds, locale)}
+                              title={`${formatPerSecond(alloc.cpu_millicore_nanoseconds, locale)} mCPU·s`}
                             >
-                              {formatPerSecond(alloc.cpu_millicore_nanoseconds, locale)} mCPU·s
+                              {formatVcpuSeconds(alloc.cpu_millicore_nanoseconds, locale)}
                             </td>
                             <td
                               data-label={t("memory")}
@@ -849,7 +866,6 @@ export function UsageView({
                   </table>
                 </div>
               </Card>
-            )
           ) : null}
         </div>
       ) : null}

@@ -37,14 +37,14 @@ export function CardHeader({
   className?: string;
 }) {
   return (
-    <div className={cn("flex items-start justify-between gap-4 px-5 pt-5 pb-3", className)}>
-      <div className="min-w-0 flex items-start gap-2.5">
+    <div className={cn("flex flex-wrap items-start justify-between gap-3 sm:gap-4 px-5 pt-5 pb-3", className)}>
+      <div className="min-w-[200px] flex-1 flex items-start gap-2.5">
         {icon ? (
           <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--bg-subtle)] text-[var(--ink-secondary)]">
             {icon}
           </span>
         ) : null}
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1">
           <h2 className="text-base font-semibold tracking-tight text-[var(--ink)]">{title}</h2>
           {subtitle ? <p className="mt-0.5 text-xs text-[var(--ink-muted)]">{subtitle}</p> : null}
         </div>

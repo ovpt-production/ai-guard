@@ -54,6 +54,7 @@ import { RelativeTime } from "../ui/RelativeTime.tsx";
 import { useToast } from "../ui/Toast.tsx";
 import { cn } from "../ui/cn.ts";
 import type { EgressSessionsSourceStatus } from "./egress/EgressSimulatorCard.tsx";
+import { formatEgressTtlBadgeLabel, resolveEgressPresets } from "./egress/egress-ui-helpers.ts";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NIL_UUID = "00000000-0000-0000-0000-000000000000";
@@ -66,10 +67,12 @@ function formatTtlOptionLabel(hours: number, locale: "fr" | "en"): string {
   return locale === "fr" ? `Temporaire · ${hours} heures` : `Temporary · ${hours} hours`;
 }
 
-function formatTtlBadgeLabel(hours: number, locale: "fr" | "en"): string {
-  if (hours === 1) return locale === "fr" ? "1 heure" : "1 hour";
-  if (hours === 168) return locale === "fr" ? "7 jours" : "7 days";
-  return locale === "fr" ? `${hours} heures` : `${hours} hours`;
+function splitRejectedEntry(entry: string): { target: string; reason: string } {
+  const idx = entry.indexOf(" (");
+  if (idx > 0 && entry.endsWith(")")) {
+    return { target: entry.slice(0, idx).trim(), reason: entry.slice(idx + 2, -1).trim() };
+  }
+  return { target: entry.trim(), reason: "" };
 }
 
 function serializeDraftSnapshot(
@@ -119,96 +122,6 @@ function writeWizardStepUrlParam(step: 1 | 2 | 3 | null): void {
   }
 }
 
-const FALLBACK_PRESETS: readonly SecurityPresetV1[] = [
-  {
-    id: "strict",
-    label_fr: "Strict",
-    label_en: "Strict",
-    description_fr: "Refus total : aucune destination externe autorisée.",
-    description_en: "Deny all: zero external destinations permitted.",
-    ttl_hours: 24,
-    destinations: [],
-  },
-  {
-    id: "balanced",
-    label_fr: "Équilibré",
-    label_en: "Balanced",
-    description_fr: "Dépôts code & paquets standards (GitHub, crates.io, npm) pour 24\u00a0h.",
-    description_en: "Standard code & package registries (GitHub, crates.io, npm) for 24h.",
-    ttl_hours: 24,
-    destinations: [
-      { host: "api.github.com", port: 443, protocol: "https" },
-      { host: "crates.io", port: 443, protocol: "https" },
-      { host: "registry.npmjs.org", port: 443, protocol: "https" },
-    ],
-  },
-  {
-    id: "local_only",
-    label_fr: "Local uniquement",
-    label_en: "Local only",
-    description_fr: "Aucun accès Internet public ; uniquement l’isolation locale.",
-    description_en: "No public Internet egress; local isolation only.",
-    ttl_hours: 24,
-    destinations: [],
-  },
-];
-
-const EXTRA_CURATED_PRESETS: readonly SecurityPresetV1[] = [
-  {
-    id: "ai_dev",
-    label_fr: "Développement IA",
-    label_en: "AI Development",
-    description_fr: "Code, paquets & fournisseurs IA standards (8 hôtes HTTPS) pour 24\u00a0h.",
-    description_en: "Code, packages & standard AI providers (8 HTTPS hosts) for 24h.",
-    ttl_hours: 24,
-    destinations: [
-      { host: "api.github.com", port: 443, protocol: "https" },
-      { host: "github.com", port: 443, protocol: "https" },
-      { host: "crates.io", port: 443, protocol: "https" },
-      { host: "registry.npmjs.org", port: 443, protocol: "https" },
-      { host: "pypi.org", port: 443, protocol: "https" },
-      { host: "files.pythonhosted.org", port: 443, protocol: "https" },
-      { host: "api.openai.com", port: 443, protocol: "https" },
-      { host: "api.anthropic.com", port: 443, protocol: "https" },
-    ],
-  },
-  {
-    id: "enterprise_25",
-    label_fr: "Entreprise (25 hôtes)",
-    label_en: "Enterprise (25 hosts)",
-    description_fr: "Profil complet multi-registres, IA, docs & conteneurs (25 hôtes HTTPS).",
-    description_en: "Full multi-registry, AI, docs & container profile (25 HTTPS hosts).",
-    ttl_hours: 24,
-    destinations: [
-      { host: "api.github.com", port: 443, protocol: "https" },
-      { host: "github.com", port: 443, protocol: "https" },
-      { host: "raw.githubusercontent.com", port: 443, protocol: "https" },
-      { host: "objects.githubusercontent.com", port: 443, protocol: "https" },
-      { host: "ghcr.io", port: 443, protocol: "https" },
-      { host: "registry-1.docker.io", port: 443, protocol: "https" },
-      { host: "auth.docker.io", port: 443, protocol: "https" },
-      { host: "crates.io", port: 443, protocol: "https" },
-      { host: "static.crates.io", port: 443, protocol: "https" },
-      { host: "index.crates.io", port: 443, protocol: "https" },
-      { host: "docs.rs", port: 443, protocol: "https" },
-      { host: "registry.npmjs.org", port: 443, protocol: "https" },
-      { host: "pypi.org", port: 443, protocol: "https" },
-      { host: "files.pythonhosted.org", port: 443, protocol: "https" },
-      { host: "proxy.golang.org", port: 443, protocol: "https" },
-      { host: "sum.golang.org", port: 443, protocol: "https" },
-      { host: "repo.maven.apache.org", port: 443, protocol: "https" },
-      { host: "api.openai.com", port: 443, protocol: "https" },
-      { host: "api.anthropic.com", port: 443, protocol: "https" },
-      { host: "api.typesafe.ai", port: 443, protocol: "https" },
-      { host: "generativelanguage.googleapis.com", port: 443, protocol: "https" },
-      { host: "huggingface.co", port: 443, protocol: "https" },
-      { host: "cdn-lfs.huggingface.co", port: 443, protocol: "https" },
-      { host: "deb.debian.org", port: 443, protocol: "https" },
-      { host: "security.debian.org", port: 443, protocol: "https" },
-    ],
-  },
-];
-
 /** Parses newline/comma host lists (`host`, `host:port`, URLs) or JSON exports. */
 // Bulk destination parser lives in `../egress-input-validation.ts` (`AUD-P5-AIGUARD-023`, `AUI-1774`).
 
@@ -217,14 +130,23 @@ export interface EgressWizardInitialDraft {
   sessionId?: string;
   destinations: CatalogDestinationV1[];
   ttlHours: number;
+  intent?: "policy_rule" | "temporary_grant";
+  presetId?: string | null;
 }
 
 interface PresetUndoSnapshot {
+  kind: "preset" | "clear_all";
   presetLabel: string;
   replacedCount: number;
   destinations: CatalogDestinationV1[];
   ttlHours: number;
   selectedPresetId: string | null;
+  draftFilter: string;
+}
+
+interface BulkImportIssue {
+  target: string;
+  reason: string;
 }
 
 export function EgressPolicyWizardModal({
@@ -232,6 +154,7 @@ export function EgressPolicyWizardModal({
   onClose,
   onSaveDraftOnClose,
   onDiscardDraft,
+  hasSavedDraft = false,
   api,
   capabilities,
   existingPolicies,
@@ -251,6 +174,7 @@ export function EgressPolicyWizardModal({
   onClose: () => void;
   onSaveDraftOnClose?: (draft: EgressWizardInitialDraft) => void;
   onDiscardDraft?: () => void;
+  hasSavedDraft?: boolean;
   api: HumanApiClient;
   capabilities: HumanCapabilitiesV1 | null;
   existingPolicies: EgressPolicyItem[];
@@ -269,16 +193,11 @@ export function EgressPolicyWizardModal({
   const { t, locale } = useI18n();
   const toast = useToast();
 
-  const presets = useMemo(() => {
-    const base = capabilities?.catalog.security_presets.length
-      ? capabilities.catalog.security_presets
-      : FALLBACK_PRESETS;
-    const seen = new Set(base.map((p) => p.id));
-    return [...base, ...EXTRA_CURATED_PRESETS.filter((p) => !seen.has(p.id))];
-  }, [capabilities]);
+  const presets = useMemo(() => resolveEgressPresets(capabilities), [capabilities]);
   const knownHosts = useMemo(() => capabilities?.catalog.known_hosts ?? [], [capabilities]);
 
   const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [wizardIntent, setWizardIntent] = useState<"policy_rule" | "temporary_grant">("policy_rule");
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
   const [targetScope, setTargetScope] = useState<"tenant" | "session">("tenant");
   const [sessionId, setSessionId] = useState("");
@@ -288,6 +207,7 @@ export function EgressPolicyWizardModal({
   const [ttlHours, setTtlHours] = useState<number>(24);
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkText, setBulkText] = useState("");
+  const [bulkPendingIssues, setBulkPendingIssues] = useState<BulkImportIssue[]>([]);
   const [draftFilter, setDraftFilter] = useState("");
   const [presetUndo, setPresetUndo] = useState<PresetUndoSnapshot | null>(null);
   const [discardPromptOpen, setDiscardPromptOpen] = useState(false);
@@ -346,9 +266,13 @@ export function EgressPolicyWizardModal({
     simulatingRef.current = false;
     explainingRef.current = false;
     inspectingRef.current = false;
+    // AUI-4416: Always reset committing guards on every open/close cycle so reopening
+    // during a slow parent refresh can never inherit a locked wizard.
+    committingRef.current = false;
     setSimulating(false);
     setExplaining(false);
     setInspectingStep3(false);
+    setCommitting(false);
     setDiscardPromptOpen(false);
 
     if (!open) {
@@ -373,19 +297,22 @@ export function EgressPolicyWizardModal({
     setPortPick("443");
     setBulkOpen(false);
     setBulkText("");
+    setBulkPendingIssues([]);
     setDraftFilter("");
     setPresetUndo(null);
     if (initialDraft) {
       const nextTtl = initialDraft.ttlHours > 0 ? initialDraft.ttlHours : 24;
       const nextSid = initialDraft.sessionId ?? "";
       const nextDests = initialDraft.destinations.map((d) => ({ ...d }));
-      setSelectedPresetId(null);
+      setWizardIntent(initialDraft.intent ?? "policy_rule");
+      setSelectedPresetId(initialDraft.presetId ?? null);
       setTargetScope(initialDraft.selector);
       setSessionId(nextSid);
       setDestinations(nextDests);
       setTtlHours(nextTtl);
       initialSnapshotRef.current = serializeDraftSnapshot(initialDraft.selector, nextSid, nextTtl, nextDests);
     } else {
+      setWizardIntent("policy_rule");
       setSelectedPresetId(null);
       setTargetScope("tenant");
       setSessionId("");
@@ -417,7 +344,9 @@ export function EgressPolicyWizardModal({
       hostPick.trim().length > 0 ||
       step > 1);
 
-  const controlsLocked = simulating || committing || inspectingStep3;
+  const isBusy = simulating || committing || explaining || inspectingStep3;
+  // AUI-4417: Lock controls while any async operation OR the inline discard/exit prompt is active.
+  const controlsLocked = simulating || committing || inspectingStep3 || discardPromptOpen;
 
   const ttlOptions = useMemo(() => {
     const vals = new Set<number>(STANDARD_TTL_HOURS);
@@ -485,11 +414,13 @@ function compactSessionRef(id: string): string {
       (selectedPresetId === null || selectedPresetId !== preset.id);
     if (hasCustomDraft) {
       setPresetUndo({
+        kind: "preset",
         presetLabel: locale === "fr" ? preset.label_fr : preset.label_en,
         replacedCount: destinations.length,
         destinations: destinations.map((d) => ({ ...d })),
         ttlHours,
         selectedPresetId,
+        draftFilter,
       });
     } else {
       setPresetUndo(null);
@@ -507,6 +438,7 @@ function compactSessionRef(id: string): string {
     setDestinations(presetUndo.destinations.map((d) => ({ ...d })));
     setTtlHours(presetUndo.ttlHours);
     setSelectedPresetId(presetUndo.selectedPresetId);
+    setDraftFilter(presetUndo.draftFilter);
     setPresetUndo(null);
     clearStep1Errors();
     bumpDraftVersion();
@@ -642,7 +574,22 @@ function compactSessionRef(id: string): string {
     const overflow = fresh.slice(remainingSlots);
 
     setDestinations((prev) => [...prev, ...accepted]);
-    setBulkText("");
+    // AUI-4420: Preserve every rejected/overflow line in `bulkText` and expose full editable issue list.
+    const rejectedIssues: BulkImportIssue[] = rejected.map(splitRejectedEntry);
+    const overflowIssues: BulkImportIssue[] = overflow.map((d) => ({
+      target: `${d.host}:${d.port}`,
+      reason:
+        locale === "fr"
+          ? `Au-delà du plafond de ${MAX_DRAFT_DESTINATIONS} destinations`
+          : `Beyond the ${MAX_DRAFT_DESTINATIONS}-destination cap`,
+    }));
+    const allPendingIssues = [...rejectedIssues, ...overflowIssues];
+    setBulkPendingIssues(allPendingIssues);
+    if (allPendingIssues.length > 0) {
+      setBulkText(allPendingIssues.map((item) => item.target).join("\n"));
+    } else {
+      setBulkText("");
+    }
     setBulkOpen(false);
     bulkToggleRef.current?.querySelector<HTMLElement>("button")?.focus();
     setSelectedPresetId(null);
@@ -692,7 +639,7 @@ function compactSessionRef(id: string): string {
   const showDraftFilterBar = destinations.length > 6 || draftFilter.trim().length > 0;
 
   const runSimulation = async () => {
-    if (simulating || simulatingRef.current || committing) return;
+    if (simulating || simulatingRef.current || committing || discardPromptOpen) return;
     // AUI-1783: Clear stale Step 1 destination errors before validating/simulating.
     setModalError(null);
     setHostFieldError(null);
@@ -787,7 +734,7 @@ function compactSessionRef(id: string): string {
   };
 
   const runOptInAiExplain = async () => {
-    if (explaining || explainingRef.current || simulating || committing) return;
+    if (explaining || explainingRef.current || simulating || committing || discardPromptOpen) return;
     explainingRef.current = true;
     const epoch = openEpochRef.current;
     const capturedDraftVersion = draftVersionRef.current;
@@ -919,13 +866,23 @@ function compactSessionRef(id: string): string {
     }
   };
 
-  // Compute current active policy from parent cache for Step 1 banner & Step 3 diff
+  // Compute current active or revoking policy from parent cache for Step 1 banner & Step 3 diff
   const currentActivePolicy = useMemo(
     () =>
       existingPolicies.find((p) =>
         targetScope === "tenant"
           ? p.session_id === "tenant" && p.status === "active"
           : p.session_id === sessionId.trim() && p.status === "active",
+      ) ?? null,
+    [existingPolicies, sessionId, targetScope],
+  );
+
+  const currentRevokingPolicy = useMemo(
+    () =>
+      existingPolicies.find((p) =>
+        targetScope === "tenant"
+          ? p.session_id === "tenant" && p.status === "revoke_requested"
+          : p.session_id === sessionId.trim() && p.status === "revoke_requested",
       ) ?? null,
     [existingPolicies, sessionId, targetScope],
   );
@@ -952,6 +909,7 @@ function compactSessionRef(id: string): string {
       inspectingStep3 ||
       simulating ||
       committing ||
+      discardPromptOpen ||
       simulation === null ||
       simulatedDraftVersion !== draftVersionRef.current
     ) {
@@ -996,12 +954,19 @@ function compactSessionRef(id: string): string {
     ? step3Inspection.head.presence === "present" && step3Inspection.head.state === "active"
     : currentActivePolicy !== null;
 
-  const operationKind: "create" | "replace" | "revoke" | "noop" =
+  // AUI-4418: Distinguish `revoke_requested` (in-progress revocation) from `absent` (default-deny active).
+  const step3RevokeInProgress = step3Inspection
+    ? step3Inspection.head.presence === "present" && step3Inspection.head.state === "revoke_requested"
+    : currentActivePolicy === null && currentRevokingPolicy !== null;
+
+  const operationKind: "create" | "replace" | "revoke" | "noop" | "revoking_pending" =
     effectiveDestinations.length === 0
       ? step3HasActivePolicy
         ? "revoke"
-        : "noop"
-      : step3HasActivePolicy
+        : step3RevokeInProgress
+          ? "revoking_pending"
+          : "noop"
+      : step3HasActivePolicy || step3RevokeInProgress
         ? "replace"
         : "create";
 
@@ -1029,7 +994,7 @@ function compactSessionRef(id: string): string {
   }, [availableSessions, locale, sessionId, targetScope]);
 
   const handleCommit = async () => {
-    if (committingRef.current || committing) return;
+    if (committingRef.current || committing || discardPromptOpen) return;
     if (simulatedDraftVersion !== draftVersionRef.current) {
       setModalError(
         locale === "fr"
@@ -1066,7 +1031,7 @@ function compactSessionRef(id: string): string {
         return;
       }
 
-      // Strict / 0 destinations -> revoke existing active policy (or confirm default-deny no-op)
+      // Strict / 0 destinations -> revoke existing active policy, report pending revocation, or confirm default-deny no-op
       if (effectiveDestinations.length === 0) {
         if (inspection.head.presence === "present" && inspection.head.state === "active") {
           const receipt = await api.revokeEgressPolicy({
@@ -1091,6 +1056,13 @@ function compactSessionRef(id: string): string {
                 : "Strict preset applied: revocation confirmed and audited.",
             );
           }
+        } else if (inspection.head.presence === "present" && inspection.head.state === "revoke_requested") {
+          // AUI-4418: Never claim default-deny is already active when revocation is still in progress.
+          toast.info(
+            locale === "fr"
+              ? "Une révocation est déjà en cours d’application sur ce périmètre (effet final en attente d’observation)."
+              : "A revocation is already being enforced on this scope (final effect awaiting observation).",
+          );
         } else {
           toast.info(
             locale === "fr"
@@ -1098,9 +1070,12 @@ function compactSessionRef(id: string): string {
               : "Default-deny is already active (zero external destinations).",
           );
         }
+        // AUI-4416: Release commit tracking BEFORE closing & firing asynchronous parent refresh.
+        committingRef.current = false;
+        setCommitting(false);
         onDiscardDraft?.();
         onClose();
-        await onCommitted();
+        void Promise.resolve(onCommitted()).catch(() => {});
         return;
       }
 
@@ -1162,15 +1137,18 @@ function compactSessionRef(id: string): string {
             ? "Règle d’accès réseau créée et enregistrée dans l’audit."
             : "Network access rule created and recorded in durable audit.",
       );
+      // AUI-4416: Release commit tracking BEFORE closing & firing asynchronous parent refresh.
+      committingRef.current = false;
+      setCommitting(false);
       onDiscardDraft?.();
       onClose();
-      await onCommitted();
+      void Promise.resolve(onCommitted()).catch(() => {});
     } catch (err) {
       if (epoch !== openEpochRef.current) return;
       setModalError(locale === "fr" ? translateControlError(err) : err instanceof Error ? err.message : t("unavailable"));
     } finally {
-      committingRef.current = false;
       if (epoch === openEpochRef.current) {
+        committingRef.current = false;
         setCommitting(false);
       }
     }
@@ -1186,35 +1164,54 @@ function compactSessionRef(id: string): string {
       : currentActivePolicy,
   );
 
-  // AUI-1775: Distinguish creating vs replacing vs revoking in the modal title.
+  // AUI-1775 / AUI-3606: Distinguish creating vs replacing vs revoking AND temporary authorization vs policy rule intent.
   const modalTitle =
     isReplacingOnScope && destinations.length === 0
       ? locale === "fr"
         ? "Révoquer la règle réseau active"
         : "Revoke active network rule"
       : isReplacingOnScope
-        ? locale === "fr"
-          ? "Remplacer la règle réseau active"
-          : "Replace active network rule"
-        : t("addRule");
+        ? wizardIntent === "temporary_grant"
+          ? locale === "fr"
+            ? "Remplacer la règle active (autorisation temporaire)"
+            : "Replace active rule (temporary authorization)"
+          : locale === "fr"
+            ? "Remplacer la règle réseau active"
+            : "Replace active network rule"
+        : wizardIntent === "temporary_grant"
+          ? locale === "fr"
+            ? "Nouvelle autorisation temporaire"
+            : "New temporary authorization"
+          : t("addRule");
 
-  // AUI-1770: Explicit confirm button verb & danger styling when revoking.
+  const modalSubtitle =
+    wizardIntent === "temporary_grant"
+      ? locale === "fr"
+        ? `${t("defaultDenyBadge")} · prépare une règle de périmètre bornée dans le temps`
+        : `${t("defaultDenyBadge")} · prepares a time-bounded scope rule`
+      : t("defaultDenyBadge");
+
+  // AUI-1770 / AUI-4418: Explicit confirm button verb & danger styling when revoking.
   const confirmButtonLabel =
     operationKind === "revoke"
       ? locale === "fr"
         ? "Révoquer la règle active"
         : "Revoke active rule"
-      : operationKind === "noop"
+      : operationKind === "revoking_pending"
         ? locale === "fr"
-          ? "Confirmer (aucun changement)"
-          : "Confirm (no change)"
-        : operationKind === "replace"
+          ? "Fermer (révocation en cours)"
+          : "Close (revocation in progress)"
+        : operationKind === "noop"
           ? locale === "fr"
-            ? "Remplacer la règle active"
-            : "Replace active rule"
-          : locale === "fr"
-            ? "Créer et enregistrer"
-            : "Create & save";
+            ? "Confirmer (aucun changement)"
+            : "Confirm (no change)"
+          : operationKind === "replace"
+            ? locale === "fr"
+              ? "Remplacer la règle active"
+              : "Replace active rule"
+            : locale === "fr"
+              ? "Créer et enregistrer"
+              : "Create & save";
 
   // AUI-1780: Match explain CTA & engine hint to the actually available engine.
   const aiAssistantEnabled = capabilities?.features.ai_assistant_enabled;
@@ -1246,12 +1243,14 @@ function compactSessionRef(id: string): string {
     sessionId: targetScope === "session" && sessionId.trim() ? sessionId.trim() : undefined,
     destinations: destinations.map((d) => ({ ...d })),
     ttlHours,
+    intent: wizardIntent,
+    presetId: selectedPresetId,
   });
 
-  // AUI-1782: Native close (Escape/X/backdrop) preserves dirty draft in context-scoped memory;
+  // AUI-1782 / AUI-4417: Native close (Escape/X/backdrop) preserves dirty draft in context-scoped memory;
   // Cancel button asks explicitly whether to continue, keep draft in memory, or discard.
   const handleDialogClose = () => {
-    if (committing || simulating || explaining || inspectingStep3) return;
+    if (isBusy || committingRef.current || simulatingRef.current || explainingRef.current || inspectingRef.current) return;
     if (isDirty && onSaveDraftOnClose) {
       onSaveDraftOnClose(currentDraftForSave());
     }
@@ -1259,7 +1258,7 @@ function compactSessionRef(id: string): string {
   };
 
   const handleCancelClick = () => {
-    if (committing || simulating || explaining || inspectingStep3) return;
+    if (isBusy || committingRef.current || simulatingRef.current || explainingRef.current || inspectingRef.current) return;
     if (isDirty) {
       setDiscardPromptOpen(true);
       return;
@@ -1268,96 +1267,131 @@ function compactSessionRef(id: string): string {
   };
 
   const remainingCapacity = Math.max(0, MAX_DRAFT_DESTINATIONS - destinations.length);
+  const zeroHostPresets = useMemo(() => presets.filter((p) => p.destinations.length === 0), [presets]);
+  const step1FooterScopeLabel =
+    targetScope === "tenant"
+      ? locale === "fr"
+        ? "Organisation"
+        : "Organization"
+      : locale === "fr"
+        ? "Session"
+        : "Session";
 
   return (
     <NativeDialog
       open={open}
       onClose={handleDialogClose}
-      busy={committing || simulating || explaining || inspectingStep3}
+      busy={isBusy}
       title={modalTitle}
-      subtitle={t("defaultDenyBadge")}
+      subtitle={modalSubtitle}
       className="max-w-2xl"
       dataTestId="egress-wizard-modal"
       footer={
-        <>
-          <Button
-            variant="secondary"
-            onClick={handleCancelClick}
-            disabled={committing || simulating || explaining || inspectingStep3}
-            data-testid="egress-wizard-cancel-btn"
-          >
-            {t("cancel")}
-          </Button>
-
-          {step > 1 ? (
+        <div className="flex w-full flex-wrap items-center justify-between gap-2">
+          {/* AUI-4655: Compact visible summary of scope, duration, and destination count before Simulate on portrait */}
+          {step === 1 ? (
+            <p
+              data-testid="egress-wizard-footer-summary"
+              className="text-[11px] font-medium text-[var(--ovpt-text-secondary)] tabular-nums"
+            >
+              {step1FooterScopeLabel} · {formatEgressTtlBadgeLabel(ttlHours, locale)} ·{" "}
+              {formatCount(destinations.length, locale, {
+                fr: ["destination", "destinations"],
+                en: ["destination", "destinations"],
+              })}
+            </p>
+          ) : (
+            <span />
+          )}
+          <div className="flex flex-wrap items-center justify-end gap-2 ml-auto">
             <Button
               variant="secondary"
-              disabled={committing || simulating || inspectingStep3}
-              onClick={() => {
-                setModalError(null);
-                setRevisionDriftNotice(null);
-                setStep((s) => (s === 3 ? 2 : 1));
-              }}
-              data-testid="egress-wizard-back-btn"
+              onClick={handleCancelClick}
+              disabled={isBusy || discardPromptOpen}
+              data-testid="egress-wizard-cancel-btn"
             >
-              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{t("back")}</span>
+              {t("cancel")}
             </Button>
-          ) : null}
 
-          {step === 1 ? (
-            <Button
-              variant="primary"
-              loading={simulating}
-              onClick={() => void runSimulation()}
-              data-testid="egress-wizard-simulate-btn"
-            >
-              <TestTube2 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{t("simulateRuleBtn")}</span>
-            </Button>
-          ) : step === 2 ? (
-            <Button
-              variant="primary"
-              loading={inspectingStep3}
-              disabled={hasErrors || simulating || !simulationFresh || inspectingStep3}
-              onClick={() => void enterStep3()}
-              data-testid="egress-wizard-next-btn"
-            >
-              <span>{locale === "fr" ? "Aperçu & confirmer" : "Preview & confirm"}</span>
-              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-            </Button>
-          ) : (
-            <Button
-              variant={operationKind === "revoke" ? "danger" : operationKind === "noop" ? "secondary" : "primary"}
-              loading={committing}
-              disabled={!simulationFresh}
-              onClick={() => void handleCommit()}
-              data-testid="egress-wizard-confirm-btn"
-            >
-              {operationKind === "revoke" ? (
-                <ShieldOff className="h-3.5 w-3.5" aria-hidden="true" />
-              ) : (
-                <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-              <span>{confirmButtonLabel}</span>
-            </Button>
-          )}
-        </>
+            {step > 1 ? (
+              <Button
+                variant="secondary"
+                disabled={committing || simulating || inspectingStep3 || discardPromptOpen}
+                onClick={() => {
+                  if (discardPromptOpen || isBusy) return;
+                  setModalError(null);
+                  setRevisionDriftNotice(null);
+                  setStep((s) => (s === 3 ? 2 : 1));
+                }}
+                data-testid="egress-wizard-back-btn"
+              >
+                <ArrowLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{t("back")}</span>
+              </Button>
+            ) : null}
+
+            {step === 1 ? (
+              <Button
+                variant="primary"
+                loading={simulating}
+                disabled={discardPromptOpen || isBusy}
+                onClick={() => void runSimulation()}
+                data-testid="egress-wizard-simulate-btn"
+              >
+                <TestTube2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{t("simulateRuleBtn")}</span>
+              </Button>
+            ) : step === 2 ? (
+              <Button
+                variant="primary"
+                loading={inspectingStep3}
+                disabled={hasErrors || simulating || !simulationFresh || inspectingStep3 || discardPromptOpen}
+                onClick={() => void enterStep3()}
+                data-testid="egress-wizard-next-btn"
+              >
+                <span>{locale === "fr" ? "Aperçu & confirmer" : "Preview & confirm"}</span>
+                <ArrowRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              </Button>
+            ) : (
+              <Button
+                variant={
+                  operationKind === "revoke"
+                    ? "danger"
+                    : operationKind === "noop" || operationKind === "revoking_pending"
+                      ? "secondary"
+                      : "primary"
+                }
+                loading={committing}
+                disabled={!simulationFresh || discardPromptOpen || committing}
+                onClick={() => void handleCommit()}
+                data-testid="egress-wizard-confirm-btn"
+              >
+                {operationKind === "revoke" ? (
+                  <ShieldOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                ) : (
+                  <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                )}
+                <span>{confirmButtonLabel}</span>
+              </Button>
+            )}
+          </div>
+        </div>
       }
     >
       <div className="space-y-5">
-        {/* 3-Step Visual Stepper */}
+        {/* AUI-4656: 3-Step Visual Stepper with separated step number badge & label for uniform portrait wrapping */}
         <ol className="grid grid-cols-1 gap-2 sm:grid-cols-3" aria-label={modalTitle}>
           {[
-            { num: 1, label: locale === "fr" ? "1. Profil & destinations" : "1. Preset & hosts" },
-            { num: 2, label: locale === "fr" ? "2. Simulation" : "2. Live check" },
-            { num: 3, label: locale === "fr" ? "3. Confirmation" : "3. Confirm" },
+            { num: 1, label: locale === "fr" ? "Profil & destinations" : "Preset & hosts" },
+            { num: 2, label: locale === "fr" ? "Simulation" : "Live check" },
+            { num: 3, label: locale === "fr" ? "Confirmation" : "Confirm" },
           ].map((st) => (
             <li
               key={st.num}
               aria-current={step === st.num ? "step" : undefined}
+              data-testid={`egress-wizard-stepper-${st.num}`}
               className={cn(
-                "rounded-xl border px-3 py-2 text-center text-xs font-medium transition-colors",
+                "flex items-center justify-center gap-2 rounded-xl border px-3 py-2 text-xs font-medium transition-colors",
                 step === st.num
                   ? "border-transparent bg-[var(--primary)] text-[var(--primary-ink)] font-semibold"
                   : st.num < step
@@ -1365,7 +1399,18 @@ function compactSessionRef(id: string): string {
                     : "border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] text-[var(--ovpt-text-secondary)]",
               )}
             >
-              {st.label}
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold tabular-nums",
+                  step === st.num
+                    ? "bg-[var(--primary-ink)]/15 text-[var(--primary-ink)]"
+                    : "bg-[var(--ovpt-surface)] text-current",
+                )}
+              >
+                {st.num}
+              </span>
+              <span className="leading-tight text-left sm:text-center">{st.label}</span>
             </li>
           ))}
         </ol>
@@ -1381,12 +1426,23 @@ function compactSessionRef(id: string): string {
                 ? "Des modifications locales ne sont pas encore enregistrées."
                 : "You have unsaved local draft changes."}
             </p>
+            {hasSavedDraft ? (
+              <p className="text-[11px]">
+                {locale === "fr"
+                  ? "Conserver ce brouillon remplacera le brouillon précédent gardé en mémoire."
+                  : "Keeping this draft will replace the previously retained draft in memory."}
+              </p>
+            ) : null}
             <div className="flex flex-wrap items-center gap-2">
               <Button
                 variant="secondary"
                 size="sm"
+                disabled={isBusy}
                 data-testid="egress-wizard-discard-cancel"
-                onClick={() => setDiscardPromptOpen(false)}
+                onClick={() => {
+                  if (isBusy || committingRef.current || simulatingRef.current || explainingRef.current || inspectingRef.current) return;
+                  setDiscardPromptOpen(false);
+                }}
               >
                 {locale === "fr" ? "Continuer l’édition" : "Keep editing"}
               </Button>
@@ -1394,21 +1450,31 @@ function compactSessionRef(id: string): string {
                 <Button
                   variant="primary"
                   size="sm"
+                  disabled={isBusy}
                   data-testid="egress-wizard-save-draft-close"
                   onClick={() => {
+                    if (isBusy || committingRef.current || simulatingRef.current || explainingRef.current || inspectingRef.current) return;
                     setDiscardPromptOpen(false);
                     onSaveDraftOnClose(currentDraftForSave());
                     onClose();
                   }}
                 >
-                  {locale === "fr" ? "Fermer et conserver le brouillon" : "Close & keep draft"}
+                  {hasSavedDraft
+                    ? locale === "fr"
+                      ? "Fermer et remplacer le brouillon conservé"
+                      : "Close & replace retained draft"
+                    : locale === "fr"
+                      ? "Fermer et conserver le brouillon"
+                      : "Close & keep draft"}
                 </Button>
               ) : null}
               <Button
                 variant="danger"
                 size="sm"
+                disabled={isBusy}
                 data-testid="egress-wizard-discard-confirm-btn"
                 onClick={() => {
+                  if (isBusy || committingRef.current || simulatingRef.current || explainingRef.current || inspectingRef.current) return;
                   setDiscardPromptOpen(false);
                   onDiscardDraft?.();
                   onClose();
@@ -1434,6 +1500,20 @@ function compactSessionRef(id: string): string {
         {/* STEP 1: Presets & Combobox Host Selection */}
         {step === 1 ? (
           <div className="space-y-4" data-testid="egress-wizard-step-1">
+            {/* AUI-3606: Explicit scope & resource intent banner */}
+            <div
+              data-testid="egress-wizard-intent-banner"
+              className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3.5 py-2 text-xs text-[var(--ovpt-text-secondary)]"
+            >
+              {wizardIntent === "temporary_grant"
+                ? locale === "fr"
+                  ? `Parcours autorisation temporaire : prépare une règle de périmètre bornée dans le temps (${step1FooterScopeLabel}, durée actuelle : ${formatEgressTtlBadgeLabel(ttlHours, "fr")}).`
+                  : `Temporary authorization flow: prepares a time-bounded scope rule (${step1FooterScopeLabel}, current duration: ${formatEgressTtlBadgeLabel(ttlHours, "en")}).`
+                : locale === "fr"
+                  ? `Parcours règle réseau : prépare la politique de périmètre (${step1FooterScopeLabel}, durée actuelle : ${formatEgressTtlBadgeLabel(ttlHours, "fr")}).`
+                  : `Network rule flow: prepares the scope policy (${step1FooterScopeLabel}, current duration: ${formatEgressTtlBadgeLabel(ttlHours, "en")}).`}
+            </div>
+
             {currentActivePolicy ? (
               <div
                 data-testid="egress-wizard-existing-policy-notice"
@@ -1446,16 +1526,29 @@ function compactSessionRef(id: string): string {
                     : `An active rule already exists on this scope (${formatRevision(currentActivePolicy.revision, "en")}, ${formatCount(currentActivePolicy.destinations.length, "en", { fr: ["destination", "destinations"], en: ["destination", "destinations"] })}). Saving will replace it, or revoke it if the draft is empty.`}
                 </span>
               </div>
+            ) : currentRevokingPolicy ? (
+              <div
+                data-testid="egress-wizard-revoking-policy-notice"
+                className="flex items-start gap-2 rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3.5 py-2.5 text-xs text-[var(--amber-ink)]"
+              >
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>
+                  {locale === "fr"
+                    ? `Une révocation est déjà en cours sur ce périmètre (${formatRevision(currentRevokingPolicy.revision, "fr")}, effet final en attente d’observation).`
+                    : `A revocation is already in progress on this scope (${formatRevision(currentRevokingPolicy.revision, "en")}, final effect awaiting observation).`}
+                </span>
+              </div>
             ) : null}
 
-            {/* Quick 1-click Presets */}
+            {/* Quick 1-click Presets (AUI-4652 / AUI-4654 / AUI-4655 / AUI-4658) */}
             <div className="space-y-2">
               <span className="block text-xs font-semibold text-[var(--ink)]">
                 {locale === "fr" ? "Profils prêts à l’emploi" : "Ready-to-use presets"}
               </span>
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-2.5">
                 {presets.map((preset) => {
                   const active = selectedPresetId === preset.id;
+                  const presetTtl = preset.ttl_hours > 0 ? preset.ttl_hours : 24;
                   return (
                     <button
                       key={preset.id}
@@ -1465,27 +1558,49 @@ function compactSessionRef(id: string): string {
                       data-testid={`egress-preset-${preset.id}`}
                       aria-pressed={active}
                       className={cn(
-                        "rounded-xl border p-3 text-left transition-colors cursor-pointer space-y-1 disabled:cursor-not-allowed disabled:opacity-60",
+                        "rounded-xl border p-2.5 sm:p-3 text-left transition-colors cursor-pointer space-y-1.5 disabled:cursor-not-allowed disabled:opacity-60",
                         active
                           ? "border-[var(--ovpt-accent)] bg-[var(--ovpt-accent-subtle)]"
                           : "border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] hover:border-[var(--ovpt-border-strong)]",
                       )}
                     >
-                      <div className="flex items-center justify-between gap-1">
+                      <div className="flex flex-wrap items-center justify-between gap-1">
                         <span className="text-xs font-semibold text-[var(--ink)]">
                           {locale === "fr" ? preset.label_fr : preset.label_en}
                         </span>
-                        <Badge tone={preset.destinations.length === 0 ? "neutral" : "emerald"}>
-                          {preset.destinations.length}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <Badge
+                          tone={preset.destinations.length === 0 ? "neutral" : "emerald"}
+                          data-testid={`egress-preset-${preset.id}-hosts`}
+                        >
+                          {formatCount(preset.destinations.length, locale, {
+                            fr: ["hôte", "hôtes"],
+                            en: ["host", "hosts"],
+                          })}
+                        </Badge>
+                        <Badge tone="indigo" data-testid={`egress-preset-${preset.id}-ttl`}>
+                          {formatEgressTtlBadgeLabel(presetTtl, locale)}
                         </Badge>
                       </div>
-                      <p className="text-[11px] text-[var(--ink-secondary)] leading-snug">
+                      <p className="hidden sm:block text-[11px] text-[var(--ink-secondary)] leading-snug">
                         {locale === "fr" ? preset.description_fr : preset.description_en}
                       </p>
                     </button>
                   );
                 })}
               </div>
+
+              {zeroHostPresets.length >= 2 ? (
+                <p
+                  data-testid="egress-wizard-zero-host-presets-note"
+                  className="text-[11px] text-[var(--ink-secondary)]"
+                >
+                  {locale === "fr"
+                    ? `Les profils à 0 hôte (${zeroHostPresets.map((p) => `${p.label_fr} : ${formatEgressTtlBadgeLabel(p.ttl_hours > 0 ? p.ttl_hours : 24, "fr")}`).join(" · ")}) appliquent tous deux le refus externe total et se distinguent par leur durée par défaut.`
+                    : `Zero-host presets (${zeroHostPresets.map((p) => `${p.label_en}: ${formatEgressTtlBadgeLabel(p.ttl_hours > 0 ? p.ttl_hours : 24, "en")}`).join(" · ")}) both enforce full external deny-all and differ by default duration.`}
+                </p>
+              ) : null}
 
               {presetUndo ? (
                 <div
@@ -1495,9 +1610,13 @@ function compactSessionRef(id: string): string {
                   className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--indigo-border)] bg-[var(--indigo-bg)] px-3.5 py-2 text-xs text-[var(--indigo-ink)]"
                 >
                   <span>
-                    {locale === "fr"
-                      ? `Profil « ${presetUndo.presetLabel} » appliqué (${formatCount(presetUndo.replacedCount, "fr", { fr: ["destination précédente remplacée", "destinations précédentes remplacées"], en: ["previous destination replaced", "previous destinations replaced"] })}).`
-                      : `Preset "${presetUndo.presetLabel}" applied (${formatCount(presetUndo.replacedCount, "en", { fr: ["destination", "destinations"], en: ["previous destination replaced", "previous destinations replaced"] })}).`}
+                    {presetUndo.kind === "clear_all"
+                      ? locale === "fr"
+                        ? `Brouillon vidé (${formatCount(presetUndo.replacedCount, "fr", { fr: ["destination retirée", "destinations retirées"], en: ["destination removed", "destinations removed"] })}).`
+                        : `Draft cleared (${formatCount(presetUndo.replacedCount, "en", { fr: ["destination retirée", "destinations retirées"], en: ["destination removed", "destinations removed"] })}).`
+                      : locale === "fr"
+                        ? `Profil « ${presetUndo.presetLabel} » appliqué (${formatCount(presetUndo.replacedCount, "fr", { fr: ["destination précédente remplacée", "destinations précédentes remplacées"], en: ["previous destination replaced", "previous destinations replaced"] })}).`
+                        : `Preset "${presetUndo.presetLabel}" applied (${formatCount(presetUndo.replacedCount, "en", { fr: ["destination", "destinations"], en: ["previous destination replaced", "previous destinations replaced"] })}).`}
                   </span>
                   <Button
                     variant="secondary"
@@ -1506,8 +1625,16 @@ function compactSessionRef(id: string): string {
                     data-testid="egress-wizard-preset-undo-btn"
                     onClick={undoPresetReplacement}
                   >
-                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>{locale === "fr" ? "Annuler la modification" : "Undo change"}</span>
+                    <RotateCcw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>
+                      {presetUndo.kind === "clear_all"
+                        ? locale === "fr"
+                          ? "Annuler la suppression"
+                          : "Undo clear"
+                        : locale === "fr"
+                          ? "Annuler la modification"
+                          : "Undo change"}
+                    </span>
                   </Button>
                 </div>
               ) : null}
@@ -1609,8 +1736,8 @@ function compactSessionRef(id: string): string {
                       <>
                         <span>
                           {locale === "fr"
-                            ? `Liste partielle (${availableSessions.length} sessions chargées) · d’autres ressources existent.`
-                            : `Partial list (${availableSessions.length} sessions loaded) · more resources exist.`}
+                            ? `Liste partielle (${formatCount(availableSessions.length, "fr", { fr: ["session chargée", "sessions chargées"], en: ["session loaded", "sessions loaded"] })}) · d’autres ressources existent.`
+                            : `Partial list (${formatCount(availableSessions.length, "en", { fr: ["session chargée", "sessions chargées"], en: ["session loaded", "sessions loaded"] })}) · more resources exist.`}
                         </span>
                         {sessionsHasMore && onLoadMoreSessions ? (
                           <button
@@ -1755,13 +1882,54 @@ function compactSessionRef(id: string): string {
                 </div>
               ) : null}
 
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+              {bulkPendingIssues.length > 0 ? (
+                <div
+                  data-testid="egress-wizard-bulk-issues"
+                  className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] p-3 text-xs text-[var(--amber-ink)] space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold">
+                      {locale === "fr"
+                        ? `${formatCount(bulkPendingIssues.length, "fr", { fr: ["entrée conservée à corriger", "entrées conservées à corriger"], en: ["entry kept to fix", "entries kept to fix"] })}`
+                        : `${formatCount(bulkPendingIssues.length, "en", { fr: ["entrée conservée à corriger", "entrées conservées à corriger"], en: ["entry kept to fix", "entries kept to fix"] })}`}
+                    </span>
+                    {!bulkOpen ? (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={controlsLocked}
+                        data-testid="egress-wizard-bulk-reopen-fix"
+                        onClick={() => setBulkOpen(true)}
+                      >
+                        {locale === "fr" ? "Modifier dans l’import" : "Edit in bulk import"}
+                      </Button>
+                    ) : null}
+                  </div>
+                  <ul className="max-h-32 space-y-1 overflow-y-auto text-[11px]">
+                    {bulkPendingIssues.map((issue, idx) => (
+                      <li key={`${issue.target}-${idx}`} className="break-all">
+                        <span className="font-mono font-semibold">{issue.target}</span>
+                        {issue.reason ? ` — ${issue.reason}` : null}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+
+              {/* AUI-4653: Explicit visible labels for both host and port fields in stacked & columnar layouts */}
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-12 sm:items-start">
                 <div
                   ref={hostFieldRef}
                   className="sm:col-span-7 space-y-1"
                   aria-invalid={hostFieldError !== null || undefined}
                   aria-errormessage={hostFieldError ? "egress-wizard-host-error" : undefined}
                 >
+                  <label
+                    htmlFor="egress-wizard-host-combobox"
+                    className="block text-[11px] font-semibold text-[var(--ovpt-text-secondary)]"
+                  >
+                    {t("hostLabel")}
+                  </label>
                   <Combobox
                     id="egress-wizard-host-combobox"
                     value={hostPick}
@@ -1793,7 +1961,15 @@ function compactSessionRef(id: string): string {
                   ) : null}
                 </div>
                 <div className="sm:col-span-2 space-y-1">
+                  <label
+                    htmlFor="egress-wizard-port-input"
+                    data-testid="egress-wizard-port-label"
+                    className="block text-[11px] font-semibold text-[var(--ovpt-text-secondary)]"
+                  >
+                    {t("portLabel")}
+                  </label>
                   <input
+                    id="egress-wizard-port-input"
                     ref={portInputRef}
                     type="text"
                     inputMode="numeric"
@@ -1820,7 +1996,7 @@ function compactSessionRef(id: string): string {
                     </p>
                   ) : null}
                 </div>
-                <div className="sm:col-span-3">
+                <div className="sm:col-span-3 sm:pt-[20px]">
                   <Button
                     variant="secondary"
                     disabled={controlsLocked}
@@ -1828,7 +2004,7 @@ function compactSessionRef(id: string): string {
                     onClick={addDestination}
                     data-testid="egress-wizard-add-dest"
                   >
-                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     <span>{locale === "fr" ? "Ajouter" : "Add"}</span>
                   </Button>
                 </div>
@@ -1852,16 +2028,26 @@ function compactSessionRef(id: string): string {
                     disabled={controlsLocked}
                     data-testid="egress-wizard-clear-all"
                     onClick={() => {
+                      if (controlsLocked) return;
+                      // AUI-4421: Preserve a full undoable snapshot of ALL destinations (including filtered-out ones).
+                      setPresetUndo({
+                        kind: "clear_all",
+                        presetLabel: "",
+                        replacedCount: destinations.length,
+                        destinations: destinations.map((d) => ({ ...d })),
+                        ttlHours,
+                        selectedPresetId,
+                        draftFilter,
+                      });
                       setDestinations([]);
                       setDraftFilter("");
                       setSelectedPresetId(null);
-                      setPresetUndo(null);
                       clearStep1Errors();
                       bumpDraftVersion();
                     }}
-                    className="inline-flex min-h-[28px] items-center gap-1 text-[11px] font-medium text-[var(--ink-secondary)] hover:text-[var(--rose-ink)] cursor-pointer disabled:opacity-50"
+                    className="inline-flex min-h-[36px] items-center gap-1 text-[11px] font-medium text-[var(--ink-secondary)] hover:text-[var(--rose-ink)] cursor-pointer disabled:opacity-50"
                   >
-                    <Trash2 className="h-3 w-3" aria-hidden="true" />
+                    <Trash2 className="h-3 w-3 shrink-0" aria-hidden="true" />
                     <span>{locale === "fr" ? "Tout vider" : "Clear all"}</span>
                   </button>
                 ) : null}
@@ -2155,7 +2341,7 @@ function compactSessionRef(id: string): string {
                         {explanation.proposed_patch.remove_hosts.length > 0 ? (
                           <div className="flex flex-wrap gap-1.5">
                             {explanation.proposed_patch.remove_hosts.map((h) => (
-                              <Badge key={h} tone="rose">
+                              <Badge key={h} tone="rose" className="max-w-full whitespace-normal break-all text-left">
                                 − {h}
                               </Badge>
                             ))}
@@ -2164,7 +2350,11 @@ function compactSessionRef(id: string): string {
                         {explanation.proposed_patch.add_destinations.length > 0 ? (
                           <div className="flex flex-wrap gap-1.5">
                             {explanation.proposed_patch.add_destinations.map((d) => (
-                              <Badge key={`${d.host}:${d.port}`} tone="emerald">
+                              <Badge
+                                key={`${d.host}:${d.port}`}
+                                tone="emerald"
+                                className="max-w-full whitespace-normal break-all text-left"
+                              >
                                 + {d.host}:{d.port}
                               </Badge>
                             ))}
@@ -2240,7 +2430,7 @@ function compactSessionRef(id: string): string {
                       tone={
                         operationKind === "revoke"
                           ? "rose"
-                          : operationKind === "replace"
+                          : operationKind === "replace" || operationKind === "revoking_pending"
                             ? "amber"
                             : operationKind === "create"
                               ? "emerald"
@@ -2251,17 +2441,21 @@ function compactSessionRef(id: string): string {
                         ? locale === "fr"
                           ? "Révocation de règle active"
                           : "Revoke active rule"
-                        : operationKind === "replace"
+                        : operationKind === "revoking_pending"
                           ? locale === "fr"
-                            ? "Remplacement de règle"
-                            : "Replace rule"
-                          : operationKind === "create"
+                            ? "Révocation déjà en cours"
+                            : "Revocation already in progress"
+                          : operationKind === "replace"
                             ? locale === "fr"
-                              ? "Nouvelle règle"
-                              : "New rule"
-                            : locale === "fr"
-                              ? "Aucun changement"
-                              : "No change"}
+                              ? "Remplacement de règle"
+                              : "Replace rule"
+                            : operationKind === "create"
+                              ? locale === "fr"
+                                ? "Nouvelle règle"
+                                : "New rule"
+                              : locale === "fr"
+                                ? "Aucun changement"
+                                : "No change"}
                     </Badge>
                   </div>
                   <p
@@ -2271,8 +2465,8 @@ function compactSessionRef(id: string): string {
                     {step3Inspection
                       ? step3Inspection.head.presence === "present"
                         ? locale === "fr"
-                          ? `État inspecté côté serveur : ${formatRevision(step3Inspection.head.revision, "fr")} (époque ${step3Inspection.head.epoch})`
-                          : `Server-inspected state: ${formatRevision(step3Inspection.head.revision, "en")} (epoch ${step3Inspection.head.epoch})`
+                          ? `État inspecté côté serveur : ${formatRevision(step3Inspection.head.revision, "fr")} (époque ${step3Inspection.head.epoch}${step3Inspection.head.state === "revoke_requested" ? ", révocation en cours" : ""})`
+                          : `Server-inspected state: ${formatRevision(step3Inspection.head.revision, "en")} (epoch ${step3Inspection.head.epoch}${step3Inspection.head.state === "revoke_requested" ? ", revocation in progress" : ""})`
                         : locale === "fr"
                           ? "État inspecté côté serveur : aucune règle active sur ce périmètre"
                           : "Server-inspected state: no active rule on this scope"
@@ -2283,7 +2477,7 @@ function compactSessionRef(id: string): string {
                 {/* AUI-1770: Hide duration badge when revoking or when no change applies */}
                 {operationKind === "create" || operationKind === "replace" ? (
                   <Badge tone="indigo" data-testid="egress-wizard-step3-ttl">
-                    {formatTtlBadgeLabel(ttlHours, locale)}
+                    {formatEgressTtlBadgeLabel(ttlHours, locale)}
                   </Badge>
                 ) : null}
               </div>
@@ -2295,7 +2489,12 @@ function compactSessionRef(id: string): string {
                   </p>
                   <div className="flex flex-wrap gap-1.5">
                     {diffPreview.added.map((d) => (
-                      <Badge key={`+${d.host}:${d.port}`} tone="emerald">
+                      <Badge
+                        key={`+${d.host}:${d.port}`}
+                        tone="emerald"
+                        data-testid="egress-wizard-step3-added-pill"
+                        className="max-w-full whitespace-normal break-all text-left"
+                      >
                         + {d.host}:{d.port}
                       </Badge>
                     ))}
@@ -2310,7 +2509,12 @@ function compactSessionRef(id: string): string {
                   </p>
                   <div className="flex flex-wrap gap-1.5">
                     {diffPreview.kept.map((d) => (
-                      <Badge key={`=${d.host}:${d.port}`} tone="neutral">
+                      <Badge
+                        key={`=${d.host}:${d.port}`}
+                        tone="neutral"
+                        data-testid="egress-wizard-step3-kept-pill"
+                        className="max-w-full whitespace-normal break-all text-left"
+                      >
                         {d.host}:{d.port}
                       </Badge>
                     ))}
@@ -2325,7 +2529,12 @@ function compactSessionRef(id: string): string {
                   </p>
                   <div className="flex flex-wrap gap-1.5">
                     {diffPreview.removed.map((d) => (
-                      <Badge key={`-${d.host}:${d.port}`} tone="rose">
+                      <Badge
+                        key={`-${d.host}:${d.port}`}
+                        tone="rose"
+                        data-testid="egress-wizard-step3-removed-pill"
+                        className="max-w-full whitespace-normal break-all text-left"
+                      >
                         − {d.host}:{d.port}
                       </Badge>
                     ))}
@@ -2339,9 +2548,13 @@ function compactSessionRef(id: string): string {
                     ? locale === "fr"
                       ? "Brouillon vide sur une règle active : cette confirmation enregistre une demande de révocation dans l’audit durable afin de rétablir le refus total par défaut (sans durée)."
                       : "Empty draft on an active rule: confirming records a revocation request in durable audit to restore strict default-deny (no duration applies)."
-                    : locale === "fr"
-                      ? "Aucune règle active et aucune destination externe : le refus total par défaut est déjà actif, aucune modification ne sera enregistrée."
-                      : "No active rule and zero external destinations: strict default-deny is already active; no change will be recorded."}
+                    : operationKind === "revoking_pending"
+                      ? locale === "fr"
+                        ? "Une révocation est déjà en cours d’application sur ce périmètre (effet final en attente d’observation). Aucune nouvelle demande n’est nécessaire pour rétablir le refus total par défaut."
+                        : "A revocation is already being enforced on this scope (final effect awaiting observation). No new request is required to restore strict default-deny."
+                      : locale === "fr"
+                        ? "Aucune règle active et aucune destination externe : le refus total par défaut est déjà actif, aucune modification ne sera enregistrée."
+                        : "No active rule and zero external destinations: strict default-deny is already active; no change will be recorded."}
                 </p>
               ) : null}
             </div>

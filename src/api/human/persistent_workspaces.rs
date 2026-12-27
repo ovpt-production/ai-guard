@@ -289,6 +289,10 @@ struct HumanPersistentWorkspaceItemV1 {
 struct HumanPersistentWorkspaceListResponseV1 {
     schema_version: String,
     items: Vec<HumanPersistentWorkspaceItemV1>,
+    /// Server-authoritative authorization for `POST /persistent-workspaces/{id}/sync-skills` (AUI-3562).
+    can_sync_skills: bool,
+    /// Server-authoritative authorization for `POST /persistent-workspaces/{id}/start` (AUI-3563).
+    can_start: bool,
 }
 
 async fn list_workspaces(
@@ -310,16 +314,22 @@ async fn list_workspaces(
     }
     let (_context, caller) = resolve_caller(&state, &proof, &headers, false).await?;
     let _ = caller.can_stop;
+    let can_sync_skills = !caller.is_admin || caller.can_admin_write;
+    let can_start = !caller.is_admin || caller.can_admin_write;
     let Some(service) = state.aifm.as_ref().cloned() else {
         return Ok(Json(HumanPersistentWorkspaceListResponseV1 {
             schema_version: PERSISTENT_WORKSPACE_SCHEMA_V1.to_owned(),
             items: Vec::new(),
+            can_sync_skills,
+            can_start,
         }));
     };
     let Some(tenant_uuid) = service.resolve_human_tenant_uuid(&caller.tenant_id) else {
         return Ok(Json(HumanPersistentWorkspaceListResponseV1 {
             schema_version: PERSISTENT_WORKSPACE_SCHEMA_V1.to_owned(),
             items: Vec::new(),
+            can_sync_skills,
+            can_start,
         }));
     };
     let owner_filter = if caller.is_admin {
@@ -361,6 +371,8 @@ async fn list_workspaces(
     Ok(Json(HumanPersistentWorkspaceListResponseV1 {
         schema_version: resp.schema_version,
         items,
+        can_sync_skills,
+        can_start,
     }))
 }
 

@@ -216,6 +216,7 @@ pub(super) async fn guard_telemetry(
                         coverage: GuardTelemetryCoverageV1 {
                             verdicts: GuardTelemetrySectionCoverageV1::unavailable(),
                             egress: GuardTelemetrySectionCoverageV1::unavailable(),
+                            egress_grants: Some(GuardTelemetrySectionCoverageV1::unavailable()),
                             kill_switches: GuardTelemetrySectionCoverageV1::unavailable(),
                         },
                         read_receipt: summary.read_receipt,
