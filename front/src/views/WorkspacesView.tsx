@@ -595,16 +595,18 @@ export function WorkspacesView({
                     <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>{locale === "fr" ? "Ouvrir l’espace" : "Open space"}</span>
                   </Button>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    loading={busyIds.has(selectedWorkspace.workspace_id)}
-                    onClick={() => void handleSyncSkills(selectedWorkspace)}
-                    data-testid="workspace-sync-skills-btn"
-                  >
-                    <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>{locale === "fr" ? "Synchroniser compétences AIFM" : "Sync AIFM skills"}</span>
-                  </Button>
+                  {canPause && selectedWorkspace.state !== "KILLED" ? (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      loading={busyIds.has(selectedWorkspace.workspace_id)}
+                      onClick={() => void handleSyncSkills(selectedWorkspace)}
+                      data-testid="workspace-sync-skills-btn"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{locale === "fr" ? "Synchroniser compétences AIFM" : "Sync AIFM skills"}</span>
+                    </Button>
+                  ) : null}
                   {selectedWorkspace.state === "RUNNING" && canPause ? (
                     <Button
                       variant="secondary"
@@ -749,15 +751,17 @@ export function WorkspacesView({
                                 <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
                                 <span>{locale === "fr" ? "Ouvrir" : "Open"}</span>
                               </Button>
-                              <Button
-                                variant="secondary"
-                                size="sm"
-                                loading={busy}
-                                onClick={() => void handleSyncSkills(ws)}
-                              >
-                                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                                <span>{locale === "fr" ? "Sync AIFM" : "Sync AIFM"}</span>
-                              </Button>
+                              {canPause && ws.state !== "KILLED" ? (
+                                <Button
+                                  variant="secondary"
+                                  size="sm"
+                                  loading={busy}
+                                  onClick={() => void handleSyncSkills(ws)}
+                                >
+                                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span>{locale === "fr" ? "Sync AIFM" : "Sync AIFM"}</span>
+                                </Button>
+                              ) : null}
                               {ws.state === "RUNNING" && canPause ? (
                                 <Button
                                   variant="ghost"

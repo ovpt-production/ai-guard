@@ -176,6 +176,7 @@
           if (
             state === "PAUSED" ||
             state === "STOPPED" ||
+            state === "KILLED" ||
             state === "DESTROYED" ||
             state === "TERMINATED" ||
             state === "REVOKED" ||

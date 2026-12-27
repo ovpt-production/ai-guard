@@ -569,7 +569,19 @@ export function PoliciesAdminView({
                         {stripBidiControls(ws.owner_display_name)}
                       </td>
                       <td data-label={t("status")}>
-                        <Badge tone={ws.state === "RUNNING" ? "emerald" : "neutral"}>{ws.state}</Badge>
+                        <Badge tone={ws.state === "RUNNING" ? "emerald" : ws.state === "PAUSED" ? "amber" : ws.state === "KILLED" || ws.state === "ERROR" ? "rose" : "neutral"}>
+                          {ws.state === "RUNNING"
+                            ? locale === "fr" ? "Actif" : "Active"
+                            : ws.state === "PAUSED"
+                              ? locale === "fr" ? "En veille" : "Sleeping"
+                              : ws.state === "PROVISIONING"
+                                ? locale === "fr" ? "Démarrage…" : "Starting…"
+                                : ws.state === "STOPPED"
+                                  ? locale === "fr" ? "Arrêté" : "Stopped"
+                                  : ws.state === "KILLED"
+                                    ? locale === "fr" ? "Fermé" : "Closed"
+                                    : locale === "fr" ? "À vérifier" : "Needs attention"}
+                        </Badge>
                       </td>
                       <td data-label={locale === "fr" ? "Dernière sync" : "Last sync"} className="text-xs text-[var(--ovpt-text-secondary)]">
                         {lastSyncedMap[ws.workspace_id] ? (
