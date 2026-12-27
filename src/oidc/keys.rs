@@ -92,3 +92,7 @@ fn integer(v: Option<&Value>) -> Result<Vec<u8>, OidcError> {
     }
     Ok(bytes)
 }
+
+#[cfg(test)]
+#[path = "cldut_024_keys_tests.rs"]
+mod cldut_024_keys_tests;
