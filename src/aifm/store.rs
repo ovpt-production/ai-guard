@@ -7385,6 +7385,56 @@ impl AifmStore {
         Ok((record, revoked_sessions))
     }
 
+    /// Workspaces in state `killed` whose latest kill audit intentionally retained the PVC.
+    pub fn list_retained_killed_workspace_ids(
+        &self,
+        installation_id: Uuid,
+    ) -> Result<std::collections::HashSet<Uuid>, AifmStoreError> {
+        let conn = self
+            .db
+            .lock()
+            .map_err(|_| AifmStoreError::Unavailable("AIFM store mutex poisoned".into()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT pw.workspace_id
+                 FROM persistent_workspaces pw
+                 WHERE pw.installation_id = ?1
+                   AND pw.state = ?2
+                   AND EXISTS (
+                       SELECT 1 FROM aifm_audit_events ae
+                       WHERE ae.installation_id = pw.installation_id
+                         AND ae.kind = 'persistent_workspace.killed'
+                         AND json_extract(ae.payload_json, '$.workspace_id') = pw.workspace_id
+                         AND ae.seq = (
+                             SELECT MAX(ae2.seq) FROM aifm_audit_events ae2
+                             WHERE ae2.installation_id = pw.installation_id
+                               AND ae2.kind = 'persistent_workspace.killed'
+                               AND json_extract(ae2.payload_json, '$.workspace_id') = pw.workspace_id
+                         )
+                         AND json_extract(ae.payload_json, '$.remove_volume') = 0
+                   )",
+            )
+            .map_err(|_| {
+                AifmStoreError::Unavailable("prepare retained killed query failed".into())
+            })?;
+        let rows = stmt
+            .query_map(
+                params![
+                    installation_id.to_string(),
+                    PersistentWorkspaceStateV1::Killed.as_str()
+                ],
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(|_| AifmStoreError::Unavailable("query retained killed failed".into()))?;
+        let mut out = std::collections::HashSet::new();
+        for raw in rows.flatten() {
+            if let Ok(id) = Uuid::parse_str(&raw) {
+                out.insert(id);
+            }
+        }
+        Ok(out)
+    }
+
     pub fn persistent_workspace_tenant(
         &self,
         installation_id: Uuid,

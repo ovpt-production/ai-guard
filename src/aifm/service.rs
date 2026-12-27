@@ -3167,21 +3167,31 @@ impl AifmService {
         let Some(backend) = self.persistent_workspace_backend.get() else {
             return Ok(super::persistent_workspaces::K8sOrphanResourcesReport::default());
         };
-        let mut active_ids = std::collections::HashSet::new();
-        for tenant_id in self.served_tenants() {
-            if let Ok(items) =
-                self.store
-                    .list_persistent_workspaces(self.installation_id, tenant_id, None, None)
-            {
-                for record in items {
-                    if record.state != PersistentWorkspaceStateV1::Killed {
-                        active_ids.insert(record.workspace_id);
+        let collect_active = || {
+            let mut ids = std::collections::HashSet::new();
+            for tenant_id in self.served_tenants() {
+                if let Ok(items) = self.store.list_persistent_workspaces(
+                    self.installation_id,
+                    tenant_id,
+                    None,
+                    None,
+                ) {
+                    for record in items {
+                        if record.state != PersistentWorkspaceStateV1::Killed {
+                            ids.insert(record.workspace_id);
+                        }
                     }
                 }
             }
-        }
+            ids
+        };
+        let active_ids = collect_active();
+        let retained_ids = self
+            .store
+            .list_retained_killed_workspace_ids(self.installation_id)
+            .unwrap_or_default();
         let report = backend
-            .scan_and_reconcile_orphans(&active_ids)
+            .scan_and_reconcile_orphans_with_context(&active_ids, &retained_ids, &collect_active)
             .map_err(|_| AifmServiceError::new(AifmErrorCodeV1::ServiceUnavailable))?;
         if report.has_findings() {
             crate::observability::gateway_warn_with(

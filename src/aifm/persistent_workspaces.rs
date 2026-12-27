@@ -1007,6 +1007,43 @@ pub fn is_valid_workspace_pvc_access_mode(mode: &str) -> bool {
     matches!(mode, PVC_ACCESS_MODE_RWOP | PVC_ACCESS_MODE_RWO)
 }
 
+const WORKSPACE_MANAGED_BY_KEY: &str = "app.kubernetes.io/managed-by";
+const WORKSPACE_MANAGED_BY_VAL: &str = "ai-guard";
+const WORKSPACE_COMPONENT_KEY: &str = "ai-guard.ovpt.io/component";
+const WORKSPACE_COMPONENT_VAL: &str = "persistent-unleash-workspace";
+
+/// Single authoritative label set shared by all four workspace resources (PVC,
+/// NetworkPolicy, Secret, Pod) and by orphan reconciliation selectors.
+pub fn build_kubernetes_workspace_labels(
+    record: &PersistentWorkspaceRecordV1,
+) -> serde_json::Map<String, Value> {
+    let mut labels = serde_json::Map::from_iter([
+        (
+            WORKSPACE_MANAGED_BY_KEY.into(),
+            json!(WORKSPACE_MANAGED_BY_VAL),
+        ),
+        (
+            WORKSPACE_COMPONENT_KEY.into(),
+            json!(WORKSPACE_COMPONENT_VAL),
+        ),
+        (
+            "ai-guard.ovpt.io/tenant-id".into(),
+            json!(record.tenant_id.to_string()),
+        ),
+        (
+            "ai-guard.ovpt.io/workspace-id".into(),
+            json!(record.workspace_id.to_string()),
+        ),
+    ]);
+    if let Some(dws_id) = record.data_workspace_id {
+        labels.insert(
+            "ovpt.io/data-workspace-id".into(),
+            json!(dws_id.to_string()),
+        );
+    }
+    labels
+}
+
 /// Build the dedicated `ReadWriteOncePod` PVC manifest for a Kubernetes persistent workspace.
 pub fn build_kubernetes_workspace_pvc(
     namespace: &str,
@@ -1036,27 +1073,7 @@ pub fn build_kubernetes_workspace_pvc_with_access_mode(
     } else {
         PVC_ACCESS_MODE_RWOP
     };
-    let mut labels = serde_json::Map::from_iter([
-        ("app.kubernetes.io/managed-by".into(), json!("ai-guard")),
-        (
-            "ai-guard.ovpt.io/component".into(),
-            json!("persistent-unleash-workspace"),
-        ),
-        (
-            "ai-guard.ovpt.io/tenant-id".into(),
-            json!(record.tenant_id.to_string()),
-        ),
-        (
-            "ai-guard.ovpt.io/workspace-id".into(),
-            json!(record.workspace_id.to_string()),
-        ),
-    ]);
-    if let Some(dws_id) = record.data_workspace_id {
-        labels.insert(
-            "ovpt.io/data-workspace-id".into(),
-            json!(dws_id.to_string()),
-        );
-    }
+    let labels = build_kubernetes_workspace_labels(record);
     json!({
         "apiVersion": "v1",
         "kind": "PersistentVolumeClaim",
@@ -1106,23 +1123,7 @@ pub fn build_kubernetes_workspace_network_policy_for_peers(
     let is_airgap = namespace.ends_with("-airgap")
         || gateway_namespace.ends_with("-airgap")
         || aifm_namespace.ends_with("-airgap");
-    let mut np_labels = serde_json::Map::from_iter([
-        ("app.kubernetes.io/managed-by".into(), json!("ai-guard")),
-        (
-            "ai-guard.ovpt.io/component".into(),
-            json!("persistent-unleash-workspace"),
-        ),
-        (
-            "ai-guard.ovpt.io/workspace-id".into(),
-            json!(record.workspace_id.to_string()),
-        ),
-    ]);
-    if let Some(dws_id) = record.data_workspace_id {
-        np_labels.insert(
-            "ovpt.io/data-workspace-id".into(),
-            json!(dws_id.to_string()),
-        );
-    }
+    let np_labels = build_kubernetes_workspace_labels(record);
     let mut egress = vec![
         json!({
             "to": [
@@ -1417,27 +1418,7 @@ pub fn build_kubernetes_workspace_pod_with_ids(
         }));
     }
 
-    let mut pod_labels = serde_json::Map::from_iter([
-        ("app.kubernetes.io/managed-by".into(), json!("ai-guard")),
-        (
-            "ai-guard.ovpt.io/component".into(),
-            json!("persistent-unleash-workspace"),
-        ),
-        (
-            "ai-guard.ovpt.io/tenant-id".into(),
-            json!(record.tenant_id.to_string()),
-        ),
-        (
-            "ai-guard.ovpt.io/workspace-id".into(),
-            json!(record.workspace_id.to_string()),
-        ),
-    ]);
-    if let Some(dws_id) = record.data_workspace_id {
-        pod_labels.insert(
-            "ovpt.io/data-workspace-id".into(),
-            json!(dws_id.to_string()),
-        );
-    }
+    let pod_labels = build_kubernetes_workspace_labels(record);
 
     let cpu_request_m = record.resources.cpu_millicores.min(100);
     let memory_request_mi = record.resources.memory_mib.min(256);
@@ -1833,6 +1814,15 @@ pub trait PersistentWorkspaceBackend: Send + Sync {
         _known_active_workspace_ids: &std::collections::HashSet<Uuid>,
     ) -> Result<K8sOrphanResourcesReport, PersistentWorkspaceBackendError> {
         Ok(K8sOrphanResourcesReport::default())
+    }
+
+    fn scan_and_reconcile_orphans_with_context(
+        &self,
+        known_active_workspace_ids: &std::collections::HashSet<Uuid>,
+        _retained_volume_workspace_ids: &std::collections::HashSet<Uuid>,
+        _recheck_active: &(dyn Fn() -> std::collections::HashSet<Uuid> + Sync),
+    ) -> Result<K8sOrphanResourcesReport, PersistentWorkspaceBackendError> {
+        self.scan_and_reconcile_orphans(known_active_workspace_ids)
     }
 }
 
@@ -2641,11 +2631,7 @@ impl KubernetesPersistentWorkspaceBackend {
             "metadata": {
                 "name": &secret_name,
                 "namespace": &self.namespace,
-                "labels": {
-                    "app.kubernetes.io/managed-by": "ai-guard",
-                    "ai-guard.ovpt.io/component": "persistent-unleash-workspace",
-                    "ai-guard.ovpt.io/workspace-id": record.workspace_id.to_string(),
-                }
+                "labels": Value::Object(build_kubernetes_workspace_labels(record))
             },
             "type": "Opaque",
             "data": {
@@ -3013,18 +2999,43 @@ impl PersistentWorkspaceBackend for KubernetesPersistentWorkspaceBackend {
         &self,
         known_active_workspace_ids: &std::collections::HashSet<Uuid>,
     ) -> Result<K8sOrphanResourcesReport, PersistentWorkspaceBackendError> {
-        const SELECTOR: &str =
-            "labelSelector=ai-guard.ovpt.io%2Fcomponent%3Dpersistent-unleash-workspace";
-        let pods_url = format!("/api/v1/namespaces/{}/pods?{SELECTOR}", self.namespace);
+        let empty_retained = std::collections::HashSet::new();
+        self.scan_and_reconcile_orphans_with_context(
+            known_active_workspace_ids,
+            &empty_retained,
+            &|| known_active_workspace_ids.clone(),
+        )
+    }
+
+    fn scan_and_reconcile_orphans_with_context(
+        &self,
+        known_active_workspace_ids: &std::collections::HashSet<Uuid>,
+        retained_volume_workspace_ids: &std::collections::HashSet<Uuid>,
+        recheck_active: &(dyn Fn() -> std::collections::HashSet<Uuid> + Sync),
+    ) -> Result<K8sOrphanResourcesReport, PersistentWorkspaceBackendError> {
+        let selector = format!(
+            "labelSelector={}%3D{WORKSPACE_COMPONENT_VAL}",
+            WORKSPACE_COMPONENT_KEY.replace('/', "%2F")
+        );
+        let legacy_selector = format!(
+            "labelSelector={}%3D{WORKSPACE_MANAGED_BY_VAL}",
+            WORKSPACE_MANAGED_BY_KEY.replace('/', "%2F")
+        );
+        let pods_url = format!("/api/v1/namespaces/{}/pods?{selector}", self.namespace);
         let pvcs_url = format!(
-            "/api/v1/namespaces/{}/persistentvolumeclaims?{SELECTOR}",
+            "/api/v1/namespaces/{}/persistentvolumeclaims?{selector}",
             self.namespace
         );
-        const NETPOL_SELECTOR: &str = "labelSelector=app.kubernetes.io%2Fmanaged-by%3Dai-guard";
-        let netpols_url = format!(
-            "/apis/networking.k8s.io/v1/namespaces/{}/networkpolicies?{NETPOL_SELECTOR}",
-            self.namespace
-        );
+        let netpols_urls = [
+            format!(
+                "/apis/networking.k8s.io/v1/namespaces/{}/networkpolicies?{selector}",
+                self.namespace
+            ),
+            format!(
+                "/apis/networking.k8s.io/v1/namespaces/{}/networkpolicies?{legacy_selector}",
+                self.namespace
+            ),
+        ];
         let namespace = self.namespace.clone();
         self.run_async(async move {
             let mut report = K8sOrphanResourcesReport::default();
@@ -3033,7 +3044,8 @@ impl PersistentWorkspaceBackend for KubernetesPersistentWorkspaceBackend {
             // M299-B5 / OPUS-112: Never call `GET /secrets` (`list secrets`), which is
             // intentionally forbidden (403) by least-privilege gateway RBAC. Derive exact
             // `{base}-hmac` Secret names from observed orphan Pods, PVCs, and NetworkPolicies
-            // and inspect/delete each individually using permitted `get`/`delete` verbs.
+            // (including legacy `app.kubernetes.io/managed-by=ai-guard` NetworkPolicies) and
+            // inspect/delete each individually using permitted `get`/`delete` verbs.
             let mut candidate_secrets: BTreeMap<String, Option<Uuid>> = BTreeMap::new();
 
             let extract_ws_id = |item: &Value| -> Option<Uuid> {
@@ -3114,7 +3126,10 @@ impl PersistentWorkspaceBackend for KubernetesPersistentWorkspaceBackend {
                         continue;
                     }
                     let ws_id = extract_ws_id(item);
-                    if ws_id.is_none_or(|id| !known_active_workspace_ids.contains(&id)) {
+                    if ws_id.is_none_or(|id| {
+                        !known_active_workspace_ids.contains(&id)
+                            && !retained_volume_workspace_ids.contains(&id)
+                    }) {
                         report.orphan_pvcs.push(name.to_owned());
                         if let Some(id) = ws_id {
                             record_candidate_secret(
@@ -3127,47 +3142,57 @@ impl PersistentWorkspaceBackend for KubernetesPersistentWorkspaceBackend {
                 }
             }
 
-            if let Ok((200, body)) = self
-                .transport
-                .get_json(&netpols_url, MissionRequestPurpose::Observation)
-                .await
-                && let Some(items) = body["items"].as_array()
-            {
-                for item in items {
-                    let Some(name) = item["metadata"]["name"].as_str() else {
-                        continue;
-                    };
-                    if !(name.starts_with("aig-pw-") && name.ends_with("-netpol")) {
-                        continue;
-                    }
-                    let ws_id = extract_ws_id(item);
-                    if ws_id.is_none_or(|id| !known_active_workspace_ids.contains(&id)) {
-                        report.orphan_network_policies.push(name.to_owned());
-                        if let Some(base) = name.strip_suffix("-netpol") {
-                            record_candidate_secret(
-                                &mut candidate_secrets,
-                                format!("{base}-hmac"),
-                                ws_id,
-                            );
+            let mut seen_netpols = std::collections::HashSet::new();
+            for netpols_url in &netpols_urls {
+                if let Ok((200, body)) = self
+                    .transport
+                    .get_json(netpols_url, MissionRequestPurpose::Observation)
+                    .await
+                    && let Some(items) = body["items"].as_array()
+                {
+                    for item in items {
+                        let Some(name) = item["metadata"]["name"].as_str() else {
+                            continue;
+                        };
+                        if !(name.starts_with("aig-pw-") && name.ends_with("-netpol"))
+                            || !seen_netpols.insert(name.to_owned())
+                        {
+                            continue;
                         }
-                        if let Some(id) = ws_id {
-                            record_candidate_secret(
-                                &mut candidate_secrets,
-                                format!("{}-hmac", workspace_workload_name(id)),
-                                Some(id),
-                            );
-                        }
-                        let has_live_pod = ws_id.is_some_and(|id| live_pod_ws_ids.contains(&id));
-                        if !has_live_pod {
-                            let path = format!(
-                                "/apis/networking.k8s.io/v1/namespaces/{namespace}/networkpolicies/{name}"
-                            );
-                            if self
-                                .delete_ignore_not_found(&path, "networkpolicy", None)
-                                .await
-                                .is_ok()
-                            {
-                                report.cleaned_network_policies.push(name.to_owned());
+                        let ws_id = extract_ws_id(item);
+                        if ws_id.is_none_or(|id| !known_active_workspace_ids.contains(&id)) {
+                            let fresh_active = recheck_active();
+                            if ws_id.is_some_and(|id| fresh_active.contains(&id)) {
+                                continue;
+                            }
+                            report.orphan_network_policies.push(name.to_owned());
+                            if let Some(base) = name.strip_suffix("-netpol") {
+                                record_candidate_secret(
+                                    &mut candidate_secrets,
+                                    format!("{base}-hmac"),
+                                    ws_id,
+                                );
+                            }
+                            if let Some(id) = ws_id {
+                                record_candidate_secret(
+                                    &mut candidate_secrets,
+                                    format!("{}-hmac", workspace_workload_name(id)),
+                                    Some(id),
+                                );
+                            }
+                            let has_live_pod =
+                                ws_id.is_some_and(|id| live_pod_ws_ids.contains(&id));
+                            if !has_live_pod {
+                                let path = format!(
+                                    "/apis/networking.k8s.io/v1/namespaces/{namespace}/networkpolicies/{name}"
+                                );
+                                if self
+                                    .delete_ignore_not_found(&path, "networkpolicy", None)
+                                    .await
+                                    .is_ok()
+                                {
+                                    report.cleaned_network_policies.push(name.to_owned());
+                                }
                             }
                         }
                     }
@@ -3183,6 +3208,10 @@ impl PersistentWorkspaceBackend for KubernetesPersistentWorkspaceBackend {
                 {
                     let ws_id = extract_ws_id(&secret_doc).or(inferred_ws_id);
                     if ws_id.is_none_or(|id| !known_active_workspace_ids.contains(&id)) {
+                        let fresh_active = recheck_active();
+                        if ws_id.is_some_and(|id| fresh_active.contains(&id)) {
+                            continue;
+                        }
                         report.orphan_secrets.push(secret_name.clone());
                         let has_live_pod = ws_id.is_some_and(|id| live_pod_ws_ids.contains(&id));
                         if !has_live_pod
@@ -4689,3 +4718,7 @@ mod p1_01_orphan_reconciler_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "cldb_189_tests.rs"]
+mod cldb_189_tests;
