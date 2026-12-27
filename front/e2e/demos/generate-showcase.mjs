@@ -97,6 +97,12 @@ function escapeHtml(str) {
     .replaceAll('"', "&quot;");
 }
 
+/** WebVTT reads <id> in a caption as a tag and drops it. Timing lines stay as they are. */
+function escapeCueText(srt) {
+  const entities = { "&": "&amp;", "<": "&lt;", ">": "&gt;" };
+  return srt.replace(/^[\d:\s]*:\d\d[,.]\d{3}\s*-->.*|[&<>]/gm, (found) => entities[found] ?? found);
+}
+
 function parseChapters(raw) {
   return raw
     .split(/\r?\n/)
@@ -373,8 +379,8 @@ function buildCinemaReel(demos, opts) {
     );
     writeFileSync(join(DEMO_ROOT, `${opts.prefix}.srt`), srtFr, "utf8");
     writeFileSync(join(DEMO_ROOT, `${opts.prefix}.en.srt`), srtEn, "utf8");
-    writeFileSync(join(DEMO_ROOT, `${opts.prefix}.vtt`), srtToVtt(srtFr), "utf8");
-    writeFileSync(join(DEMO_ROOT, `${opts.prefix}.en.vtt`), srtToVtt(srtEn), "utf8");
+    writeFileSync(join(DEMO_ROOT, `${opts.prefix}.vtt`), srtToVtt(escapeCueText(srtFr)), "utf8");
+    writeFileSync(join(DEMO_ROOT, `${opts.prefix}.en.vtt`), srtToVtt(escapeCueText(srtEn)), "utf8");
 
     if (opts.writeYoutubeDesc) {
       writeFileSync(
@@ -823,8 +829,9 @@ function writeOfflineShowcaseHtml(demos, reels) {
   </div>
 </div>
 
-<script id="showcase-data" type="application/json">${payload.replaceAll("</script>", "<\\/script>")}</script>
+<script id="showcase-data" type="application/json">${payload.replaceAll("<", "\\u003c")}</script>
 <script>
+${escapeHtml}
 const DATA = JSON.parse(document.getElementById("showcase-data").textContent);
 const player = document.getElementById("player");
 const playerGrid = document.getElementById("player-grid");
@@ -855,7 +862,7 @@ function renderSpotlight() {
         '<button type="button" class="reel-pill ' + (activeSlug === r.key ? "active" : "") + '" data-slug="' + r.key + '">' +
         '<img src="./' + r.thumb + '" alt="' + r.badge + '" />' +
         '<div><div class="demo-meta" style="margin-bottom:3px"><span class="badge accent">' + r.badge + '</span><span class="badge">' + r.durationSec + ' s</span><span class="badge">' + r.chapters.length + ' ch</span></div>' +
-        '<strong style="font-size:13px;display:block">' + r.title + '</strong></div></button>'
+        '<strong style="font-size:13px;display:block">' + escapeHtml(r.title) + '</strong></div></button>'
     )
     .join("");
   spotlightEl.querySelectorAll(".reel-pill").forEach((btn) => {
@@ -946,7 +953,7 @@ function selectItem(slug) {
     .map((l) => '<a class="btn" target="_blank" href="' + l.href + '">' + l.label + "</a>")
     .join("");
   chaptersEl.innerHTML = item.chapters
-    .map((c, idx) => '<button class="chap-btn" data-idx="' + idx + '" data-sec="' + c.sec + '"><span class="chap-ts">' + c.ts + "</span><span>" + c.label + "</span></button>")
+    .map((c, idx) => '<button class="chap-btn" data-idx="' + idx + '" data-sec="' + c.sec + '"><span class="chap-ts">' + c.ts + "</span><span>" + escapeHtml(c.label) + "</span></button>")
     .join("");
   chaptersEl.querySelectorAll(".chap-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1047,8 +1054,8 @@ function renderCatalog() {
       '<article class="demo-card ' + (activeSlug === d.slug ? "selected" : "") + '" data-slug="' + d.slug + '">' +
       '<img loading="lazy" src="./' + d.slug + '/thumbnail.png" alt="' + d.slug + '" />' +
       '<div class="demo-body"><div class="demo-meta"><span class="badge ok">' + d.verdict + '</span><span class="badge">' + d.resolution + '</span><span class="badge">' + d.durationSec + ' s</span><span class="badge">' + d.probesTotal + ' sondes</span></div>' +
-      '<h3 style="font-size:14px">' + d.title + '</h3>' +
-      '<div class="muted" style="font-size:12px">' + d.promise + '</div></div></article>'
+      '<h3 style="font-size:14px">' + escapeHtml(d.title) + '</h3>' +
+      '<div class="muted" style="font-size:12px">' + escapeHtml(d.promise) + '</div></div></article>'
     );
   }
   catalogEl.innerHTML = cards.join("");
@@ -1071,6 +1078,7 @@ function renderMatrix() {
   el.innerHTML =
     "<table><thead><tr><th>ID</th><th>Fonctionnalité</th><th>B1 Nominal</th><th>B2 Cycle de vie</th><th>B3 Validation</th><th>B4 Sécurité</th><th>B5 Résilience</th><th>B6 Workspaces Hybrides</th><th>Statut</th></tr></thead><tbody>" +
     rows
+      .map((f) => JSON.parse(JSON.stringify(f), (key, value) => (typeof value === "string" ? escapeHtml(value) : value)))
       .map(
         (f) =>
           "<tr><td><code>" + f.id + "</code></td><td><strong>" + (f.feature || f.name || "") + "</strong></td><td>" +
@@ -1123,7 +1131,7 @@ function initComparator() {
           '" data-pair="' +
           p.id +
           '">' +
-          p.title +
+          escapeHtml(p.title) +
           "</button>",
       )
       .join("");

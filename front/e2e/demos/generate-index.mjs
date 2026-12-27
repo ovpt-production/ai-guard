@@ -97,6 +97,12 @@ function scanResidualWebm(dir) {
   return hits;
 }
 
+/** WebVTT reads <id> in a caption as a tag and drops it. Timing lines stay as they are. */
+function escapeCueText(srt) {
+  const entities = { "&": "&amp;", "<": "&lt;", ">": "&gt;" };
+  return srt.replace(/^[\d:\s]*:\d\d[,.]\d{3}\s*-->.*|[&<>]/gm, (found) => entities[found] ?? found);
+}
+
 function parseSummary(dirPath, slug) {
   const summaryPath = join(dirPath, "summary.md");
   const videoPath = join(dirPath, "demo.mp4");
@@ -192,11 +198,11 @@ function addCaptions(entry) {
   const srtRaw = readFileSync(srtPath, "utf8");
   const srtEnRaw = readFileSync(srtEnPath, "utf8");
   const toVtt = (srt) =>
-    "WEBVTT\n\n" + srt.replace(/^(\d{2,}:\d{2}:\d{2}),(\d{3}[ \t]+-->[ \t]+\d{2,}:\d{2}:\d{2}),(\d{3})(?=[ \t]|$)/gm, "$1.$2.$3");
+    "WEBVTT\n\n" + srt.replace(/^([ \t]*(?:\d{2,}:)?\d{2}:\d{2}),(\d{3}[ \t]*-->[ \t]*(?:\d{2,}:)?\d{2}:\d{2}),(\d{3})(?=[ \t\r]|$)/gm, "$1.$2.$3");
   const vttPath = join(dirPath, "subtitles.fr.vtt");
   const vttEnPath = join(dirPath, "subtitles.en.vtt");
-  writeFileSync(vttPath, toVtt(srtRaw), "utf8");
-  writeFileSync(vttEnPath, toVtt(srtEnRaw), "utf8");
+  writeFileSync(vttPath, toVtt(escapeCueText(srtRaw)), "utf8");
+  writeFileSync(vttEnPath, toVtt(escapeCueText(srtEnRaw)), "utf8");
 
   return {
     ...entry,
