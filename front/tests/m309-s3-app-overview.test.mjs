@@ -1220,6 +1220,15 @@ test("AUI-1649/1662/1663/1665/1666/1667/1668/1671/1673/1674/1722/2657/2658/3012/
   assert.ok(appSrc.includes("JSON.stringify([context.id, context.authorization_version])"), "AUI-1520: simulator keyed by context id & authorization version");
   assert.ok(appSrc.includes('({locale === "fr" ? "EN" : "FR"})'), "AUI-3012: mobile lang toggle shows target code, not current code");
   assert.ok(appSrc.includes("onFocus={handleMenuContentFocus}") && appSrc.includes("focus:ring-[var(--ovpt-focus)]"), "AUI-3020: dropdown menus show visible item focus");
+  assert.ok(
+    appSrc.includes("onApprovalsStateChange={({ count, malformedCount }) =>"),
+    "AUI-1560/1694: App.tsx passes onApprovalsStateChange to ApprovalsView without zeroing malformedCount",
+  );
+  assert.equal(
+    appSrc.includes("onCountChange={(count) => updateApprovalsBadge(context.id, count, 0)}"),
+    false,
+    "AUI-1560/1694: App.tsx must not overwrite malformedCount to 0 on ApprovalsView load",
+  );
 });
 
 test("AUI-1699: router readOverviewPref/writeOverviewPref handle normal, null, and throwing storage", async () => {
@@ -1241,4 +1250,182 @@ test("AUI-1699: router readOverviewPref/writeOverviewPref handle normal, null, a
   };
   writeOverviewPref("k", "30d", throwing);
   assert.equal(readOverviewPref("k", throwing), null);
+});
+
+test("AUI-1689/1690: EgressKillSwitchPanel never shows a fake 0 or chart bar when kill_switches coverage is unavailable", (t) => {
+  const partialTelemetry = parseGuardTelemetry(
+    makeRawTelemetry({
+      egress: { blocked_count: 4, allowed_count: 11, active_grants: 2, recent_blocks: [] },
+      kill_switches: { active_count: 0, total_count: 0, recent: [] },
+      coverage: {
+        verdicts: { status: "observed", truncated: false, sample_limit: 4096 },
+        egress: { status: "observed", truncated: false, sample_limit: 2000 },
+        kill_switches: { status: "unavailable", truncated: false },
+      },
+    }),
+    "24h",
+  );
+  const panel = shallowView(
+    "components/charts/EgressKillSwitchPanel",
+    "EgressKillSwitchPanel",
+    { telemetry: partialTelemetry },
+    "fr",
+  );
+  t.after(() => panel.close());
+  const nodes = panel.render();
+  const ksValue = nodes.find((n) => n["data-testid"] === "egress-panel-killswitch-value");
+  assert.equal(textOf(ksValue).trim(), "—", "unmeasured kill_switches tile must render — instead of 0");
+  assert.ok(
+    nodes.some((n) => n["data-testid"] === "egress-panel-killswitch-unavailable"),
+    "unmeasured kill_switches tile must state Non mesuré",
+  );
+  assert.ok(
+    nodes.some((n) => n["data-testid"] === "egress-panel-coverage-notice"),
+    "panel must show an explicit coverage notice when kill_switches are unmeasured",
+  );
+  const barChart = nodes.find((n) => Array.isArray(n.data) && n.layout === "vertical");
+  assert.ok(barChart, "BarChart must still render observed egress series");
+  assert.equal(barChart.data.length, 2, "unmeasured kill_switches series must be excluded from BarChart");
+  assert.ok(
+    barChart.data.every((entry) => entry.value === 11 || entry.value === 4),
+    "BarChart must contain only observed egress bars",
+  );
+});
+
+test("AUI-1520: ActionSimulatorModal unmounts PolicySimulatorWorkspace while closed", (t) => {
+  const modalClosed = shallowView(
+    "components/ActionSimulatorModal",
+    "ActionSimulatorModal",
+    {
+      open: false,
+      onClose: () => {},
+      api: {},
+      capabilities: null,
+    },
+    "fr",
+  );
+  t.after(() => modalClosed.close());
+  const closedNodes = modalClosed.render();
+  assert.equal(
+    closedNodes.some((n) => n.standalone === false && "externalRunTrigger" in n),
+    false,
+    "PolicySimulatorWorkspace must not mount while ActionSimulatorModal is closed",
+  );
+
+  const modalOpen = shallowView(
+    "components/ActionSimulatorModal",
+    "ActionSimulatorModal",
+    {
+      open: true,
+      onClose: () => {},
+      api: {},
+      capabilities: null,
+    },
+    "fr",
+  );
+  t.after(() => modalOpen.close());
+  const openNodes = modalOpen.render();
+  assert.equal(
+    openNodes.some((n) => n.standalone === false && "externalRunTrigger" in n),
+    true,
+    "PolicySimulatorWorkspace mounts when ActionSimulatorModal is open",
+  );
+});
+
+test("AUI-1604: WorkspacesView requires cancellable confirmation dialog before pausing a running workspace", async (t) => {
+  const pausedIds = [];
+  const wsItem = {
+    workspace_id: uuid,
+    label: "Espace Michel",
+    owner_display_name: "Michel Dupont",
+    state: "RUNNING",
+    generation: 1,
+    last_active_at: Math.floor(Date.parse(AT) / 1000),
+    storage_bytes_used: 12 * 1024 * 1024,
+    resources: { cpu_millis: 1000, memory_mib: 1024, storage_gib: 5 },
+  };
+  const api = {
+    listPersistentWorkspaces: async () => [wsItem],
+    pausePersistentWorkspace: async (id) => {
+      pausedIds.push(id);
+      return { ...wsItem, state: "PAUSED" };
+    },
+  };
+  const userCtx = {
+    ...context("f".repeat(64), "personal"),
+    capabilities: ["read_metadata", "stop_session"],
+    operations: catalogue({
+      resources_read: ["granted", "own_and_shared", "available"],
+    }),
+  };
+  const ui = shallowView(
+    "views/WorkspacesView",
+    "WorkspacesView",
+    {
+      api,
+      context: userCtx,
+      capabilities: null,
+      principal: { account_id: uuid, display_name: "Michel Dupont" },
+      refreshSignal: 0,
+      onOpenWorkspaceLaunch: () => {},
+      onOpenWorkspaceDetail: () => {},
+      onBackToWorkspaces: () => {},
+    },
+    "fr",
+  );
+  t.after(() => ui.close());
+  ui.render();
+  let nodes = await ui.settle();
+  const pauseBtn = nodes.find((n) => n["data-testid"] === "workspace-pause-btn");
+  assert.ok(pauseBtn, "pause button must render for running workspace");
+  pauseBtn.onClick();
+  nodes = ui.render();
+  assert.equal(pausedIds.length, 0, "clicking pause must NOT call API before confirmation");
+  const dlg = nodes.find((n) => n.dataTestId === "ws-pause-dialog");
+  assert.equal(dlg?.open, true, "cancellable pause confirmation dialog must open");
+  dlg.onClose();
+  nodes = ui.render();
+  assert.equal(pausedIds.length, 0, "cancelling pause dialog must leave workspace running");
+  nodes.find((n) => n["data-testid"] === "workspace-pause-btn").onClick();
+  nodes = ui.render();
+  await nodes.find((n) => n.dataTestId === "ws-pause-dialog").onConfirm();
+  nodes = await ui.settle();
+  assert.deepEqual(pausedIds, [uuid], "confirming dialog calls pausePersistentWorkspace once");
+});
+
+test("AUI-3008: ActivityLatencyChart uses ag-table-stack with data-labels and OverviewView compacts round-minute bucket ranges", async (t) => {
+  const chart = shallowView(
+    "components/charts/ActivityLatencyChart",
+    "ActivityLatencyChart",
+    {
+      points: [{ label: "08:00", rangeLabel: "27 déc. 2026 · 08:00 – 09:00 UTC", allow: 5, review: 1, deny: 0, p50Ms: 12, p95Ms: 24 }],
+      showLatency: true,
+    },
+    "fr",
+  );
+  t.after(() => chart.close());
+  const nodes = chart.render();
+  const table = nodes.find((n) => n["data-testid"] === "activity-buckets-table");
+  assert.ok(String(table?.className).includes("ag-table-stack"), "AUI-3008: bucket table must support mobile ag-table-stack");
+  const cellsWithLabels = nodes.filter((n) => n.tag === "td" && typeof n["data-label"] === "string" && n["data-label"].length > 0);
+  assert.ok(cellsWithLabels.length >= 5, "AUI-3008: bucket table cells must expose mobile data-label attributes");
+
+  const api = {
+    readBudgetStopped: false,
+    summary: async (win) => makeRichSummary(win, AT),
+    journalTrends: async (win) => makeTrends(win, AT, 1),
+    guardTelemetry: async () => null,
+    pendingApprovals: async () => ({ items: [], malformed_count: 0 }),
+  };
+  const ov = shallowOverview(api, "fr");
+  t.after(() => ov.close());
+  ov.render();
+  const ovNodes = await ov.settle();
+  const chartProps = ovNodes.find((n) => Array.isArray(n.points) && n.points.length > 0);
+  assert.ok(chartProps, "OverviewView must pass points to ActivityLatencyChart");
+  assert.equal(
+    chartProps.points[0].rangeLabel.includes(".000"),
+    false,
+    `AUI-3008: OverviewView compact bucket range must drop redundant .000 ms (got ${chartProps.points[0].rangeLabel})`,
+  );
 });

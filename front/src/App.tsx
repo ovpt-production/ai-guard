@@ -2018,7 +2018,6 @@ function WorkspaceApp() {
                 navigateByName(v);
               }}
               onAccessDoubt={() => void refreshIdentity()}
-              onPendingApprovalsCount={(count) => updateApprovalsBadge(context.id, count, 0)}
               onPendingApprovalsState={({ count, malformedCount }) =>
                 updateApprovalsBadge(context.id, count, malformedCount)
               }
@@ -2052,7 +2051,9 @@ function WorkspaceApp() {
               key={JSON.stringify([context.id, context.authorization_version])}
               api={api}
               refreshSignal={refreshSignal}
-              onCountChange={(count) => updateApprovalsBadge(context.id, count, 0)}
+              onApprovalsStateChange={({ count, malformedCount }) =>
+                updateApprovalsBadge(context.id, count, malformedCount)
+              }
               onOpenSimulator={() => navigateRoute("simulator")}
               onNavigate={(v) => navigateByName(v)}
             />

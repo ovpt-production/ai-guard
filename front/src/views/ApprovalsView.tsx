@@ -103,6 +103,7 @@ export function ApprovalsView({
   context,
   refreshSignal,
   onCountChange,
+  onApprovalsStateChange,
   onOpenSimulator,
   onNavigate,
 }: {
@@ -110,6 +111,7 @@ export function ApprovalsView({
   context?: HumanContext | null;
   refreshSignal: number;
   onCountChange?: (count: number) => void;
+  onApprovalsStateChange?: (state: { count: number; malformedCount: number }) => void;
   onOpenSimulator?: () => void;
   onNavigate?: (view: string) => void;
 }) {
@@ -137,6 +139,8 @@ export function ApprovalsView({
   const mountedRef = useRef(true);
   const onCountChangeRef = useRef(onCountChange);
   onCountChangeRef.current = onCountChange;
+  const onApprovalsStateChangeRef = useRef(onApprovalsStateChange);
+  onApprovalsStateChangeRef.current = onApprovalsStateChange;
   const [workspaceFilter, setWorkspaceFilter] = useState<string>(initialUrl.workspace);
   const abortRef = useRef<AbortController | null>(null);
   const reconcileAbortRef = useRef<AbortController | null>(null);
@@ -182,7 +186,12 @@ export function ApprovalsView({
           pendingInspectIdRef.current = null;
           if (found) setInspectItem(found);
         }
-        onCountChangeRef.current?.(page.items.filter((i) => i.status === "pending").length);
+        const pendingCount = page.items.filter((i) => i.status === "pending").length;
+        onCountChangeRef.current?.(pendingCount);
+        onApprovalsStateChangeRef.current?.({
+          count: pendingCount,
+          malformedCount: page.malformed_count,
+        });
       } catch (err) {
         if (controller.signal.aborted || !mountedRef.current || err instanceof HumanSuperseded) return;
         // Clear any previously displayed items/dialogs on error or 403 refusal (AGENTS.md invariant).
@@ -196,6 +205,7 @@ export function ApprovalsView({
         setReason("");
         pendingDecisionOpRef.current = null;
         onCountChangeRef.current?.(0);
+        onApprovalsStateChangeRef.current?.({ count: 0, malformedCount: 0 });
         if (err instanceof HumanApiError && err.status === 404) {
           setEndpointPending(true);
         } else {
@@ -226,7 +236,12 @@ export function ApprovalsView({
         setItems(page.items);
         setMalformedCount(page.malformed_count);
         setHasLoaded(true);
-        onCountChangeRef.current?.(page.items.filter((i) => i.status === "pending").length);
+        const pendingCount = page.items.filter((i) => i.status === "pending").length;
+        onCountChangeRef.current?.(pendingCount);
+        onApprovalsStateChangeRef.current?.({
+          count: pendingCount,
+          malformedCount: page.malformed_count,
+        });
         const matched = page.items.find((i) => i.approval_id === targetApprovalId);
         if (matched && matched.status !== "pending") {
           pendingDecisionOpRef.current = null;

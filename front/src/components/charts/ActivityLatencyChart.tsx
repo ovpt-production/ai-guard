@@ -249,7 +249,7 @@ export const ActivityLatencyChart = memo(function ActivityLatencyChart({
             tabIndex={0}
             aria-label={showLatency ? t("activityLatencyTitle") : t("activityOnlyTitle")}
           >
-            <table className="ag-table" data-testid="activity-buckets-table">
+            <table className="ag-table ag-table-stack" data-testid="activity-buckets-table">
               <caption className="sr-only">{showLatency ? t("activityLatencyTitle") : t("activityOnlyTitle")}</caption>
               <thead>
                 <tr>
@@ -277,6 +277,8 @@ export const ActivityLatencyChart = memo(function ActivityLatencyChart({
                   const reviewCount = point.review ?? 0;
                   const denyCount = point.deny ?? 0;
                   const hasBucketActivity = allowCount + denyCount + reviewCount > 0;
+                  const reviewLabel = showLatency ? t("requireApproval") : t("review");
+                  const latencyLabel = locale === "fr" ? "Latence" : "Latency";
                   const formatLatency = (ms: number | null | undefined) => {
                     if (ms != null) {
                       return `${ms.toLocaleString(numTag, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} ms`;
@@ -288,31 +290,31 @@ export const ActivityLatencyChart = memo(function ActivityLatencyChart({
                   };
                   return (
                     <tr key={index}>
-                      <th scope="row" className="px-4 py-2.5 text-xs font-medium text-[var(--ovpt-text-primary)]">
+                      <th scope="row" data-label="UTC" className="px-4 py-2.5 text-xs font-medium text-[var(--ovpt-text-primary)]">
                         {point.rangeLabel}
                       </th>
                       {point.indeterminate ? (
-                        <td colSpan={showLatency ? (hasLatency ? 5 : 4) : 4}>{t("indeterminateCoverage")}</td>
+                        <td data-label={t("status")} colSpan={showLatency ? (hasLatency ? 5 : 4) : 4}>{t("indeterminateCoverage")}</td>
                       ) : showLatency ? (
                         <>
-                          <td className="tabular-nums">{allowCount.toLocaleString(numTag)}</td>
-                          <td className="tabular-nums">{reviewCount.toLocaleString(numTag)}</td>
-                          <td className="tabular-nums">{denyCount.toLocaleString(numTag)}</td>
+                          <td data-label={t("allow")} className="tabular-nums">{allowCount.toLocaleString(numTag)}</td>
+                          <td data-label={reviewLabel} className="tabular-nums">{reviewCount.toLocaleString(numTag)}</td>
+                          <td data-label={t("deny")} className="tabular-nums">{denyCount.toLocaleString(numTag)}</td>
                           {hasLatency ? (
                             <>
-                              <td className="tabular-nums">{formatLatency(point.p50Ms)}</td>
-                              <td className="tabular-nums">{formatLatency(point.p95Ms)}</td>
+                              <td data-label="p50 (ms)" className="tabular-nums">{formatLatency(point.p50Ms)}</td>
+                              <td data-label="p95 (ms)" className="tabular-nums">{formatLatency(point.p95Ms)}</td>
                             </>
                           ) : (
-                            <td className="tabular-nums">{formatLatency(null)}</td>
+                            <td data-label={latencyLabel} className="tabular-nums">{formatLatency(null)}</td>
                           )}
                         </>
                       ) : (
                         <>
-                          <td className="tabular-nums">{allowCount.toLocaleString(numTag)}</td>
-                          <td className="tabular-nums">{reviewCount.toLocaleString(numTag)}</td>
-                          <td className="tabular-nums">{denyCount.toLocaleString(numTag)}</td>
-                          <td className="tabular-nums">{(point.unspecified ?? 0).toLocaleString(numTag)}</td>
+                          <td data-label={t("allow")} className="tabular-nums">{allowCount.toLocaleString(numTag)}</td>
+                          <td data-label={reviewLabel} className="tabular-nums">{reviewCount.toLocaleString(numTag)}</td>
+                          <td data-label={t("deny")} className="tabular-nums">{denyCount.toLocaleString(numTag)}</td>
+                          <td data-label={t("unspecified")} className="tabular-nums">{(point.unspecified ?? 0).toLocaleString(numTag)}</td>
                         </>
                       )}
                     </tr>

@@ -847,18 +847,20 @@ export function ActionSimulatorModal({
         </>
       }
     >
-      <PolicySimulatorWorkspace
-        key={openSessionId}
-        api={api}
-        capabilities={capabilities}
-        standalone={false}
-        syncUrl={false}
-        externalRunTrigger={runTrigger}
-        onRunningChange={setRunning}
-        onAfterApply={onClose}
-        onSimulated={onSimulated}
-        onOpenEgressWithHosts={onOpenEgressWithHosts}
-      />
+      {open ? (
+        <PolicySimulatorWorkspace
+          key={openSessionId}
+          api={api}
+          capabilities={capabilities}
+          standalone={false}
+          syncUrl={false}
+          externalRunTrigger={runTrigger}
+          onRunningChange={setRunning}
+          onAfterApply={onClose}
+          onSimulated={onSimulated}
+          onOpenEgressWithHosts={onOpenEgressWithHosts}
+        />
+      ) : null}
     </NativeDialog>
   );
 }

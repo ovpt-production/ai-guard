@@ -198,6 +198,8 @@ export function OverviewView({
   const hasLoadedRef = useRef(false);
   const onAccessDoubtRef = useRef(onAccessDoubt);
   onAccessDoubtRef.current = onAccessDoubt;
+  const onBudgetRecoveredRef = useRef(onBudgetRecovered);
+  onBudgetRecoveredRef.current = onBudgetRecovered;
   const onPendingApprovalsCountRef = useRef(onPendingApprovalsCount);
   onPendingApprovalsCountRef.current = onPendingApprovalsCount;
   const onPendingApprovalsStateRef = useRef(onPendingApprovalsState);
@@ -367,16 +369,16 @@ export function OverviewView({
         const malformed = probeApprovals.malformed_count ?? 0;
         setPendingCount(pending);
         setPendingMalformedCount(malformed);
-        onPendingApprovalsCount?.(pending);
-        onPendingApprovalsState?.({ count: pending, malformedCount: malformed });
+        onPendingApprovalsCountRef.current?.(pending);
+        onPendingApprovalsStateRef.current?.({ count: pending, malformedCount: malformed });
       }
-      onBudgetRecovered?.();
+      onBudgetRecoveredRef.current?.();
     } catch (err) {
       if (controller.signal.aborted) return;
       reading.current = false;
       if (!(err instanceof HumanSuperseded)) {
         if (err instanceof HumanApiError && err.status === 403) {
-          onAccessDoubt();
+          onAccessDoubtRef.current();
         } else {
           setError((err instanceof Error && err.message.trim()) || t("unavailable"));
         }
@@ -406,10 +408,6 @@ export function OverviewView({
     canSummary,
     canTrends,
     onboardingDismissed,
-    onAccessDoubt,
-    onBudgetRecovered,
-    onPendingApprovalsCount,
-    onPendingApprovalsState,
     period,
     t,
   ]);
@@ -435,6 +433,7 @@ export function OverviewView({
   const verdictsObserved = isTelemetrySectionObserved(telemetry, "verdicts");
   const egressObserved = isTelemetrySectionObserved(telemetry, "egress");
   const killSwitchesObserved = isTelemetrySectionObserved(telemetry, "kill_switches");
+  const egressOrKillSwitchesObserved = Boolean(telemetry && (egressObserved || killSwitchesObserved));
   const verdictsFromTelemetry = Boolean(telemetry && telemetry.window === period && verdictsObserved);
   const verdictsTruncated = Boolean(verdictsFromTelemetry && telemetry?.coverage?.verdicts?.truncated);
   const verdictsSampleLimit = telemetry?.coverage?.verdicts?.sample_limit ?? 4096;
@@ -464,14 +463,46 @@ export function OverviewView({
 
   // Build trend points for Recharts ComposedChart
   const activityPoints = useMemo<ActivityLatencyPoint[]>(() => {
-    const detail = new Intl.DateTimeFormat(locale === "fr" ? "fr-FR" : "en-US", {
-      timeZone: "UTC", year: "numeric", month: "short", day: "2-digit",
-      hour: "2-digit", minute: "2-digit", second: "2-digit", fractionalSecondDigits: 3,
-    });
+    const tag = locale === "fr" ? "fr-FR" : "en-US";
+    const formatBucketRange = (startIso: string, endIso: string): string => {
+      const start = new Date(startIso);
+      const end = new Date(endIso);
+      const sameUtcDay =
+        start.getUTCFullYear() === end.getUTCFullYear() &&
+        start.getUTCMonth() === end.getUTCMonth() &&
+        start.getUTCDate() === end.getUTCDate();
+      const hasSubSecond = start.getUTCMilliseconds() !== 0 || end.getUTCMilliseconds() !== 0;
+      const hasSeconds = start.getUTCSeconds() !== 0 || end.getUTCSeconds() !== 0 || hasSubSecond;
+      if (sameUtcDay && !hasSeconds) {
+        const dayFmt = new Intl.DateTimeFormat(tag, {
+          timeZone: "UTC",
+          year: "numeric",
+          month: "short",
+          day: "2-digit",
+        });
+        const hmFmt = new Intl.DateTimeFormat(tag, {
+          timeZone: "UTC",
+          hour: "2-digit",
+          minute: "2-digit",
+        });
+        return `${dayFmt.format(start)} · ${hmFmt.format(start)} – ${hmFmt.format(end)} UTC`;
+      }
+      const detail = new Intl.DateTimeFormat(tag, {
+        timeZone: "UTC",
+        year: "numeric",
+        month: "short",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        ...(hasSubSecond ? { fractionalSecondDigits: 3 } : {}),
+      });
+      return `${detail.format(start)} – ${detail.format(end)} UTC`;
+    };
     if (activityTelemetry) {
       return activityTelemetry.buckets.map((b) => ({
         label: formatBucketTick(b.start_at, activityWindow ?? period, locale),
-        rangeLabel: `${detail.format(new Date(b.start_at))} – ${detail.format(new Date(b.end_at))} UTC`,
+        rangeLabel: formatBucketRange(b.start_at, b.end_at),
         allow: b.allow,
         deny: b.deny,
         review: b.require_approval,
@@ -482,7 +513,7 @@ export function OverviewView({
     if (trends && trends.buckets.length > 0) {
       return trends.buckets.map((b) => ({
         label: formatBucketTick(b.start_at, activityWindow ?? period, locale),
-        rangeLabel: `${detail.format(new Date(b.start_at))} – ${detail.format(new Date(b.end_at))} UTC`,
+        rangeLabel: formatBucketRange(b.start_at, b.end_at),
         allow: b.counts?.allow ?? 0,
         deny: b.counts?.deny ?? 0,
         review: b.counts?.review ?? 0,
@@ -1286,7 +1317,7 @@ export function OverviewView({
       {/* Conditional Secondary Dataviz Row: Quotas Gauges + Egress/Kill-Switch + Attention */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         {quotaSec ? (
-          <Card className={cn(telemetry && egressObserved ? "lg:col-span-6" : "lg:col-span-7")}>
+          <Card className={cn(egressOrKillSwitchesObserved ? "lg:col-span-6" : "lg:col-span-7")}>
             <CardHeader
               title={t("quotasTitle")}
               subtitle={t("quotasSub")}
@@ -1299,7 +1330,7 @@ export function OverviewView({
           </Card>
         ) : null}
 
-        {telemetry && egressObserved ? (
+        {telemetry && egressOrKillSwitchesObserved ? (
           <Card className={cn(quotaSec ? "lg:col-span-6" : attentionSec ? "lg:col-span-7" : "lg:col-span-12")}>
             <CardHeader
               title={t("egressKillSwitchTitle")}
@@ -1338,7 +1369,7 @@ export function OverviewView({
         ) : null}
 
         {attentionSec ? (
-          <Card className={cn(quotaSec && telemetry && egressObserved ? "lg:col-span-12" : quotaSec || (telemetry && egressObserved) ? "lg:col-span-5" : "lg:col-span-12")}>
+          <Card className={cn(quotaSec && egressOrKillSwitchesObserved ? "lg:col-span-12" : quotaSec || egressOrKillSwitchesObserved ? "lg:col-span-5" : "lg:col-span-12")}>
             <CardHeader
               title={t("attentionTitle")}
               icon={<AlertTriangle className="h-4 w-4" />}

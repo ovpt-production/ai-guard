@@ -22,6 +22,7 @@ import { useI18n } from "../i18n/index.tsx";
 import { Card } from "../ui/Card.tsx";
 import { Badge, type BadgeTone } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
+import { ConfirmDialog } from "../ui/Dialog.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { RelativeTime } from "../ui/RelativeTime.tsx";
 import { TableSkeleton } from "../ui/Skeleton.tsx";
@@ -131,6 +132,7 @@ export function WorkspacesView({
   const [error, setError] = useState<string | null>(null);
   const [busyIds, setBusyIds] = useState<Set<string>>(() => new Set());
   const [syncedAtById, setSyncedAtById] = useState<Record<string, string>>({});
+  const [pauseTarget, setPauseTarget] = useState<WorkspaceWithStorageMib | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -209,6 +211,7 @@ export function WorkspacesView({
       void loadWorkspaces();
     } finally {
       setBusy(ws.workspace_id, false);
+      setPauseTarget((prev) => (prev?.workspace_id === ws.workspace_id ? null : prev));
     }
   };
 
@@ -245,6 +248,32 @@ export function WorkspacesView({
         .includes(term),
     );
   }, [workspaces, search]);
+
+  const pauseConfirmDialog = (
+    <ConfirmDialog
+      open={pauseTarget !== null}
+      onClose={() => setPauseTarget(null)}
+      onConfirm={() => {
+        if (pauseTarget) void handlePause(pauseTarget);
+      }}
+      loading={pauseTarget !== null && busyIds.has(pauseTarget.workspace_id)}
+      dataTestId="ws-pause-dialog"
+      title={
+        locale === "fr"
+          ? `Mettre en veille — ${stripBidiControls(pauseTarget?.label ?? "")}`
+          : `Put workspace to sleep — ${stripBidiControls(pauseTarget?.label ?? "")}`
+      }
+      body={
+        pauseTarget
+          ? locale === "fr"
+            ? `Interrompt la charge active de l’espace « ${stripBidiControls(pauseTarget.label)} » (${stripBidiControls(pauseTarget.owner_display_name)}) tout en conservant vos fichiers dans /workspace/work. Vous pourrez le réveiller à tout moment.`
+            : `Stops the active workload for workspace "${stripBidiControls(pauseTarget.label)}" (${stripBidiControls(pauseTarget.owner_display_name)}) while preserving your files in /workspace/work. You can wake it anytime.`
+          : ""
+      }
+      confirmLabel={locale === "fr" ? "Confirmer la mise en veille" : "Confirm sleep"}
+      confirmVariant="primary"
+    />
+  );
 
   // ── Standard User (Michel) Experience: Calm, single-purpose "Mon espace Unleash" (UX-25) ──
   if (!isAdmin) {
@@ -379,7 +408,7 @@ export function WorkspacesView({
                   variant="secondary"
                   size="lg"
                   loading={busyIds.has(primaryWs.workspace_id)}
-                  onClick={() => void handlePause(primaryWs)}
+                  onClick={() => setPauseTarget(primaryWs)}
                   data-testid="workspace-pause-btn"
                 >
                   <Pause className="h-4 w-4" aria-hidden="true" />
@@ -481,6 +510,7 @@ export function WorkspacesView({
             </div>
           </div>
         ) : null}
+        {pauseConfirmDialog}
       </div>
     );
   }
@@ -612,7 +642,8 @@ export function WorkspacesView({
                       variant="secondary"
                       size="sm"
                       loading={busyIds.has(selectedWorkspace.workspace_id)}
-                      onClick={() => void handlePause(selectedWorkspace)}
+                      onClick={() => setPauseTarget(selectedWorkspace)}
+                      data-testid="workspace-detail-pause-btn"
                     >
                       <Pause className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>{locale === "fr" ? "Mettre en veille" : "Pause"}</span>
@@ -767,7 +798,8 @@ export function WorkspacesView({
                                   variant="ghost"
                                   size="sm"
                                   disabled={busy}
-                                  onClick={() => void handlePause(ws)}
+                                  onClick={() => setPauseTarget(ws)}
+                                  data-testid={`workspace-row-pause-${ws.workspace_id}`}
                                 >
                                   <Pause className="h-3.5 w-3.5" aria-hidden="true" />
                                   <span>{locale === "fr" ? "Veille" : "Sleep"}</span>
@@ -785,6 +817,7 @@ export function WorkspacesView({
           )}
         </div>
       )}
+      {pauseConfirmDialog}
     </div>
   );
 }

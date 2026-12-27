@@ -600,16 +600,31 @@ test("AUI-1560 (P1): ApprovalsView never announces 0 pending during initial load
   assert.ok(!uiErr.text.includes(uiErr.t("noApprovalsDesc")), "error must never show 'toutes traitées'");
 
   // 3. Malformed-only batch (items=[], malformed_count=2)
+  const emittedStates = [];
   const apiMalformed = {
     pendingApprovals: async () => makeApprovalPage([], 2),
   };
-  const uiMal = mountView("views/ApprovalsView", "ApprovalsView", { api: apiMalformed, refreshSignal: 0 }, "fr");
+  const uiMal = mountView(
+    "views/ApprovalsView",
+    "ApprovalsView",
+    {
+      api: apiMalformed,
+      refreshSignal: 0,
+      onApprovalsStateChange: (s) => emittedStates.push(s),
+    },
+    "fr",
+  );
   uiMal.render();
   await uiMal.settle();
   const malBadge = uiMal.get("approvals-pending-badge");
   assert.equal(malBadge.tone, "amber", "malformed-only badge must warn partial coverage (amber)");
   assert.ok(!uiMal.text.includes(uiMal.t("noApprovalsDesc")), "malformed-only batch must NOT claim all requests resolved");
   assert.ok(uiMal.get("approvals-unreadable-state"), "malformed-only batch must show explicit unreadable state");
+  assert.deepEqual(
+    emittedStates.at(-1),
+    { count: 0, malformedCount: 2 },
+    "AUI-1560/1694: ApprovalsView must propagate malformedCount > 0 to parent shell badge",
+  );
 });
 
 test("AUI-1565 (P1): ApprovalsView confirmation dialog recalls action, requester, workspace, scope and deadline", async () => {
