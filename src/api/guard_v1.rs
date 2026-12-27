@@ -441,39 +441,31 @@ impl GuardV1Runtime {
         tenant_index: usize,
         tenant_id: &str,
         dir: std::path::PathBuf,
-    ) {
+    ) -> anyhow::Result<()> {
         if let Ok(mut dirs) = self.revocation_debt_spool_dirs.lock() {
             dirs.insert(tenant_id.to_owned(), dir.clone());
         }
         let spool_path = dir.join(REVOCATION_DEBT_SPOOL_FILE);
         if !spool_path.exists() {
-            return;
+            return Ok(());
         }
-        let Ok(conn) = open_revocation_debt_spool(&dir) else {
-            return;
-        };
-        let Ok(mut stmt) = conn.prepare(
+        let conn = open_revocation_debt_spool(&dir)?;
+        let mut stmt = conn.prepare(
             "SELECT request_json, request_hash, revoked_at_ms
              FROM pending_revocation_debt
              WHERE tenant_id = ?1
              ORDER BY revoked_at_ms ASC",
-        ) else {
-            return;
-        };
-        let Ok(rows) = stmt.query_map(rusqlite::params![tenant_id], |row| {
+        )?;
+        let rows = stmt.query_map(rusqlite::params![tenant_id], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, i64>(2)?,
             ))
-        }) else {
-            return;
-        };
-        for item in rows.flatten() {
-            let (req_json, request_hash, revoked_at_ms) = item;
-            let Ok(req) = serde_json::from_str::<GuardRevocationRequestV1>(&req_json) else {
-                continue;
-            };
+        })?;
+        for item in rows {
+            let (req_json, request_hash, revoked_at_ms) = item?;
+            let req = serde_json::from_str::<GuardRevocationRequestV1>(&req_json)?;
             let debt = PendingRevocationDebt {
                 tenant_index,
                 tenant_id: tenant_id.to_owned(),
@@ -497,22 +489,21 @@ impl GuardV1Runtime {
                 }
             }
         }
+        Ok(())
     }
 
-    fn persist_revocation_debt_row(&self, debt: &PendingRevocationDebt) {
+    fn persist_revocation_debt_row(&self, debt: &PendingRevocationDebt) -> anyhow::Result<()> {
         let dir = self
             .revocation_debt_spool_dirs
             .lock()
             .ok()
             .and_then(|dirs| dirs.get(&debt.tenant_id).cloned());
         let Some(dir) = dir else {
-            return;
+            return Ok(());
         };
-        let Ok(req_json) = serde_json::to_string(&debt.req) else {
-            return;
-        };
+        let req_json = serde_json::to_string(&debt.req)?;
         if let Ok(conn) = open_revocation_debt_spool(&dir) {
-            let _ = conn.execute(
+            conn.execute(
                 "INSERT OR IGNORE INTO pending_revocation_debt (
                     tenant_id, revocation_id, request_json, request_hash, revoked_at_ms
                  ) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -523,8 +514,10 @@ impl GuardV1Runtime {
                     debt.request_hash,
                     debt.revoked_at_ms,
                 ],
-            );
+            )?;
+            return Ok(());
         }
+        anyhow::bail!("revocation debt spool unavailable")
     }
 
     fn clear_persisted_revocation_debt(&self, tenant_id: &str, revocation_id: &str) {
@@ -545,7 +538,13 @@ impl GuardV1Runtime {
     }
 
     fn enqueue_revocation_debt(&self, debt: PendingRevocationDebt) {
-        self.persist_revocation_debt_row(&debt);
+        if let Err(err) = self.persist_revocation_debt_row(&debt) {
+            let msg = format!("guard_v1 spool write: {err}");
+            crate::observability::gateway_warn_with(&msg, Some(&debt.tenant_id), None);
+            if let Ok(mut sat) = self.revocation_debt_saturated.lock() {
+                sat.insert(debt.tenant_id.clone());
+            }
+        }
         if let Ok(mut guard) = self.pending_revocation_debt.lock() {
             let queue = guard.entry(debt.tenant_id.clone()).or_default();
             if queue
@@ -3700,9 +3699,15 @@ async fn flush_pending_revocation_debt(state: &GatewayState, tenant_id: &str) {
                     .ok()
                     .and_then(|dirs| dirs.get(tenant_id).cloned())
             {
-                state
-                    .guard_v1
-                    .hydrate_revocation_debt_spool(tenant_index, tenant_id, dir);
+                if let Err(err) =
+                    state
+                        .guard_v1
+                        .hydrate_revocation_debt_spool(tenant_index, tenant_id, dir)
+                {
+                    let msg = format!("guard_v1 spool read: {err}");
+                    crate::observability::gateway_warn_with(&msg, Some(tenant_id), None);
+                    return;
+                }
                 pending = state.guard_v1.take_revocation_debt_for_tenant(tenant_id);
             }
             if pending.is_empty() {
@@ -4795,6 +4800,10 @@ async fn get_audit_reference(
         tenant_cfg.hmac_key_id.as_deref(),
     )
 }
+
+#[cfg(test)]
+#[path = "cldb_171_tests.rs"]
+mod cldb_171_tests;
 
 #[cfg(test)]
 mod historical_receipt_tests {

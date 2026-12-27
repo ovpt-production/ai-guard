@@ -608,7 +608,7 @@ impl GatewayState {
                 }
                 runtime.hydrate_consumed_approvals(&tenant.tenant_id, consumed);
                 if let Some(dir) = store.sqlite_dir() {
-                    runtime.hydrate_revocation_debt_spool(tenant_index, &tenant.tenant_id, dir);
+                    runtime.hydrate_revocation_debt_spool(tenant_index, &tenant.tenant_id, dir)?;
                 }
             }
         }
