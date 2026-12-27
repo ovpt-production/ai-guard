@@ -1,11 +1,13 @@
-import { memo } from "react";
-import { ShieldAlert, ShieldOff, GlobeLock, KeyRound } from "lucide-react";
+import { memo, useId, useState } from "react";
+import { ChevronDown, ChevronUp, ShieldAlert, ShieldOff, GlobeLock, KeyRound } from "lucide-react";
 import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import type { GuardTelemetry } from "../../guard-telemetry-model.ts";
-import { humanGuardScopeLabel, stripBidiControls } from "../../human-display.ts";
+import { formatCount, humanGuardScopeLabel, stripBidiControls } from "../../human-display.ts";
 import { useI18n } from "../../i18n/index.tsx";
 import { RelativeTime } from "../../ui/RelativeTime.tsx";
 import { Badge } from "../../ui/Badge.tsx";
+
+const RECENT_PREVIEW_LIMIT = 3;
 
 export const EgressKillSwitchPanel = memo(function EgressKillSwitchPanel({
   telemetry,
@@ -13,7 +15,13 @@ export const EgressKillSwitchPanel = memo(function EgressKillSwitchPanel({
   telemetry: GuardTelemetry;
 }) {
   const { t, locale } = useI18n();
+  const [showAllRecent, setShowAllRecent] = useState(false);
+  const recentListId = useId();
   const numTag = locale === "fr" ? "fr-FR" : "en-US";
+  const recentItems = telemetry.kill_switches.recent;
+  const visibleRecent = showAllRecent ? recentItems : recentItems.slice(0, RECENT_PREVIEW_LIMIT);
+  const hiddenRecentCount = Math.max(0, recentItems.length - visibleRecent.length);
+  const totalCount = telemetry.kill_switches.total_count;
   const chartData = [
     { name: t("egressAllowed"), value: telemetry.egress.allowed_count, fill: "var(--emerald-solid)" },
     { name: t("egressBlocked"), value: telemetry.egress.blocked_count, fill: "var(--rose-solid)" },
@@ -112,33 +120,85 @@ export const EgressKillSwitchPanel = memo(function EgressKillSwitchPanel({
         </ResponsiveContainer>
       </div>
 
-      {telemetry.kill_switches.recent.length > 0 ? (
-        <ul className="divide-y divide-[var(--ovpt-border)] rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)]">
-          {telemetry.kill_switches.recent.slice(0, 3).map((rev) => {
-            const subjectLabel = humanGuardScopeLabel(rev.subject_label, locale);
-            const reasonClean = stripBidiControls(rev.reason);
-            const actorLabel = humanGuardScopeLabel(rev.actor_display_name, locale);
-            return (
-              <li key={rev.revocation_id} className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
-                <div className="min-w-0">
-                  <p className="font-medium text-[var(--ovpt-text-primary)] truncate" title={subjectLabel}>
-                    {subjectLabel}
-                  </p>
-                  <p
-                    className="text-[var(--ovpt-text-secondary)] truncate"
-                    title={`${reasonClean} · ${actorLabel}`}
-                  >
-                    <span data-audit-user-text="true">{reasonClean}</span> · {actorLabel}
-                  </p>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <Badge tone={rev.active ? "rose" : "neutral"}>{rev.active ? t("active") : t("closed")}</Badge>
-                  <RelativeTime iso={rev.revoked_at} className="text-[var(--ovpt-text-secondary)]" />
-                </div>
-              </li>
-            );
-          })}
-        </ul>
+      {recentItems.length > 0 ? (
+        <div className="space-y-2" data-testid="egress-killswitch-recent-section">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ovpt-text-secondary)]">
+            <p data-testid="egress-killswitch-recent-summary" className="tabular-nums">
+              {locale === "fr"
+                ? `Arrêts récents affichés : ${visibleRecent.length} sur ${recentItems.length}`
+                : `Recent stops shown: ${visibleRecent.length} of ${recentItems.length}`}
+              {totalCount > recentItems.length
+                ? locale === "fr"
+                  ? ` (${totalCount.toLocaleString(numTag)} au total)`
+                  : ` (${totalCount.toLocaleString(numTag)} total)`
+                : ""}
+            </p>
+            {recentItems.length > RECENT_PREVIEW_LIMIT ? (
+              <button
+                type="button"
+                aria-expanded={showAllRecent}
+                aria-controls={recentListId}
+                data-testid="egress-killswitch-toggle-recent"
+                onClick={() => setShowAllRecent((prev) => !prev)}
+                className="inline-flex min-h-[44px] sm:min-h-[28px] items-center gap-1 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2.5 py-1 text-xs font-medium text-[var(--ovpt-text-primary)] hover:bg-[var(--ovpt-surface-elevated)] cursor-pointer"
+              >
+                {showAllRecent ? (
+                  <>
+                    <ChevronUp className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>
+                      {locale === "fr"
+                        ? `Réduire aux ${RECENT_PREVIEW_LIMIT} plus récents`
+                        : `Show latest ${RECENT_PREVIEW_LIMIT} only`}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>
+                      {locale === "fr"
+                        ? `Afficher ${formatCount(hiddenRecentCount, "fr", { fr: ["autre arrêt", "autres arrêts"], en: ["more stop", "more stops"] })}`
+                        : `Show ${formatCount(hiddenRecentCount, "en", { fr: ["autre arrêt", "autres arrêts"], en: ["more stop", "more stops"] })}`}
+                    </span>
+                  </>
+                )}
+              </button>
+            ) : null}
+          </div>
+          <ul
+            id={recentListId}
+            data-testid="egress-killswitch-recent-list"
+            className="divide-y divide-[var(--ovpt-border)] rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)]"
+          >
+            {visibleRecent.map((rev) => {
+              const subjectLabel = humanGuardScopeLabel(rev.subject_label, locale);
+              const reasonClean = stripBidiControls(rev.reason);
+              const actorLabel = humanGuardScopeLabel(rev.actor_display_name, locale);
+              return (
+                <li
+                  key={rev.revocation_id}
+                  data-testid="egress-killswitch-recent-item"
+                  className="flex flex-col gap-2 px-3.5 py-2.5 text-xs sm:flex-row sm:items-start sm:justify-between sm:gap-3"
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <p className="font-medium text-[var(--ovpt-text-primary)] break-words">
+                      {subjectLabel}
+                    </p>
+                    <p className="text-[var(--ovpt-text-secondary)] break-words leading-snug">
+                      <span data-audit-user-text="true">{reasonClean}</span>
+                    </p>
+                    <p className="text-[11px] text-[var(--ovpt-text-secondary)] break-words">
+                      {locale === "fr" ? "Auteur" : "Actor"} : {actorLabel}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <Badge tone={rev.active ? "rose" : "neutral"}>{rev.active ? t("active") : t("closed")}</Badge>
+                    <RelativeTime iso={rev.revoked_at} className="text-[var(--ovpt-text-secondary)]" />
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
       ) : null}
     </div>
   );

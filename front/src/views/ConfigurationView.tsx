@@ -3,7 +3,9 @@ import { ArrowRight, CheckCircle2, ChevronDown, Cpu, HardDrive, ShieldAlert, Shi
 import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import type { HumanApiClient } from "../human-api.ts";
 import { HumanSuperseded } from "../human-api.ts";
-import type { HumanAuditIntegrity, HumanConfiguration } from "../admin-model.ts";
+import type { HumanContext } from "../human-model.ts";
+import { access } from "../access-model.ts";
+import type { ConfigurationProvenance, HumanAuditIntegrity, HumanConfiguration } from "../admin-model.ts";
 import type { HumanCapabilitiesV1 } from "../capabilities-model.ts";
 import { formatCount, humanConfigKey, humanConfigValue } from "../human-display.ts";
 import { useI18n } from "../i18n/index.tsx";
@@ -48,19 +50,65 @@ const AXIS_LABELS: Record<"fr" | "en", Record<string, string>> = {
   },
 };
 
-function readAxisFromUrl(): string {
-  if (typeof window === "undefined") return "all";
-  return new URLSearchParams(window.location.search).get("axis") || "all";
+const PROVENANCE_LABELS: Record<"fr" | "en", Record<ConfigurationProvenance, string>> = {
+  fr: {
+    configured: "Configuré",
+    default: "Par défaut",
+    derived: "Dérivé",
+    declared: "Déclaré",
+    unknown: "Inconnue",
+  },
+  en: {
+    configured: "Configured",
+    default: "Default",
+    derived: "Derived",
+    declared: "Declared",
+    unknown: "Unknown",
+  },
+};
+
+const EXTRA_CONFIG_VALUE_LABELS: Record<"fr" | "en", Record<string, string>> = {
+  fr: {
+    default_deny: "Refus par défaut",
+    tls_required: "TLS requis",
+    deterministic_only: "Déterministe uniquement",
+  },
+  en: {
+    default_deny: "Default deny",
+    tls_required: "TLS required",
+    deterministic_only: "Deterministic only",
+  },
+};
+
+function formatConfigEntryValue(value: string, locale: "fr" | "en"): string {
+  return EXTRA_CONFIG_VALUE_LABELS[locale][value] ?? humanConfigValue(value, locale);
 }
 
-function writeAxisToUrl(axis: string): void {
-  if (typeof window === "undefined") return;
+function readConfigUrlParams(): { axis: string; diag: boolean } {
+  if (typeof window === "undefined" || window.location?.protocol === "about:") {
+    return { axis: "all", diag: false };
+  }
   const params = new URLSearchParams(window.location.search);
-  if (axis && axis !== "all") params.set("axis", axis);
-  else params.delete("axis");
-  const qs = params.toString();
-  const nextUrl = `${window.location.pathname}${qs ? `?${qs}` : ""}`;
-  window.history.replaceState(window.history.state, "", nextUrl);
+  return {
+    axis: params.get("axis") || "all",
+    diag: params.get("diag") === "1",
+  };
+}
+
+function writeConfigUrlParams(axis: string, diag: boolean): void {
+  if (typeof window === "undefined" || window.location?.protocol === "about:") return;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (axis && axis !== "all") params.set("axis", axis);
+    else params.delete("axis");
+    if (diag) params.set("diag", "1");
+    else params.delete("diag");
+    const qs = params.toString();
+    const nextUrl = `${window.location.pathname}${qs ? `?${qs}` : ""}`;
+    window.history.replaceState(window.history.state, "", nextUrl);
+  } catch {
+    // Ignore in opaque-origin test harnesses
+  }
 }
 
 function navigateSpa(targetPath: string): void {
@@ -71,30 +119,82 @@ function navigateSpa(targetPath: string): void {
 
 export function ConfigurationView({
   api,
+  context,
   capabilities,
   refreshSignal,
 }: {
   api: HumanApiClient;
+  context?: HumanContext | null;
   capabilities?: HumanCapabilitiesV1 | null;
   refreshSignal: number;
 }) {
   const { t, locale } = useI18n();
   const toast = useToast();
+  const initialUrl = useMemo(readConfigUrlParams, []);
   const [config, setConfig] = useState<HumanConfiguration | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [axisFilter, setAxisFilterState] = useState<string>(readAxisFromUrl);
+  const [axisFilter, setAxisFilterState] = useState<string>(initialUrl.axis);
+  const [showAdvanced, setShowAdvancedState] = useState<boolean>(initialUrl.diag);
+
+  const axisRef = useRef(axisFilter);
+  axisRef.current = axisFilter;
+  const diagRef = useRef(showAdvanced);
+  diagRef.current = showAdvanced;
+
   const setAxisFilter = useCallback((next: string) => {
     setAxisFilterState(next);
-    writeAxisToUrl(next);
+    writeConfigUrlParams(next, diagRef.current);
   }, []);
-  const [showAdvanced, setShowAdvanced] = useState(false);
+
+  const setShowAdvanced = useCallback((next: boolean | ((prev: boolean) => boolean)) => {
+    setShowAdvancedState((prev) => {
+      const resolved = typeof next === "function" ? next(prev) : next;
+      writeConfigUrlParams(axisRef.current, resolved);
+      return resolved;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.addEventListener !== "function") return;
+    const onPopState = () => {
+      const parsed = readConfigUrlParams();
+      setAxisFilterState(parsed.axis);
+      setShowAdvancedState(parsed.diag);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => {
+      if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+        window.removeEventListener("popstate", onPopState);
+      }
+    };
+  }, []);
 
   // On-demand Audit Chain Integrity (NEVER called automatically!)
   const [integrity, setIntegrity] = useState<HumanAuditIntegrity | null>(null);
   const [verifying, setVerifying] = useState(false);
   const [integrityError, setIntegrityError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const integrityAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+
+  const effectiveContext = context ?? (typeof api.context === "object" ? api.context : null);
+  const eventsMetaOp = effectiveContext ? access(effectiveContext, "events_read_metadata") : null;
+  const canVerifyIntegrity =
+    effectiveContext === null
+      ? true
+      : effectiveContext.mode === "administration" &&
+        eventsMetaOp?.permission === "granted" &&
+        (eventsMetaOp.scope === "organization" || eventsMetaOp.scope === "tenant") &&
+        eventsMetaOp.availability === "available";
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      integrityAbortRef.current?.abort();
+    };
+  }, []);
 
   const load = useCallback(async () => {
     abortRef.current?.abort();
@@ -104,15 +204,15 @@ export function ConfigurationView({
     setError(null);
     try {
       const res = await api.configuration(controller.signal);
-      if (!controller.signal.aborted) setConfig(res);
+      if (!controller.signal.aborted && mountedRef.current) setConfig(res);
     } catch (err) {
-      if (!(err instanceof HumanSuperseded) && !controller.signal.aborted) {
+      if (!(err instanceof HumanSuperseded) && !controller.signal.aborted && mountedRef.current) {
         setConfig(null);
         setIntegrity(null);
         setError(err instanceof Error ? err.message : t("unavailable"));
       }
     } finally {
-      if (!controller.signal.aborted) setLoading(false);
+      if (!controller.signal.aborted && mountedRef.current) setLoading(false);
     }
   }, [api, t]);
 
@@ -122,15 +222,20 @@ export function ConfigurationView({
   }, [load, refreshSignal]);
 
   const handleVerifyIntegrity = async () => {
-    if (verifying) return;
+    if (verifying || !canVerifyIntegrity) return;
+    integrityAbortRef.current?.abort();
+    const controller = new AbortController();
+    integrityAbortRef.current = controller;
     setVerifying(true);
     setIntegrityError(null);
     try {
-      const report = await api.adminIntegrity();
+      const report = await api.adminIntegrity(controller.signal);
+      if (controller.signal.aborted || !mountedRef.current) return;
       setIntegrity(report);
       if (report.valid) toast.success(t("chainValid"));
       else toast.error(t("chainBroken"));
     } catch (err) {
+      if (controller.signal.aborted || !mountedRef.current || err instanceof HumanSuperseded) return;
       // CDX-GUARD-020: invalidate any previous integrity verdict when a new
       // check fails so a stale green banner never coexists with an error alert.
       setIntegrity(null);
@@ -138,15 +243,18 @@ export function ConfigurationView({
       setIntegrityError(msg);
       toast.error(msg);
     } finally {
-      setVerifying(false);
+      if (integrityAbortRef.current === controller) integrityAbortRef.current = null;
+      if (!controller.signal.aborted && mountedRef.current) setVerifying(false);
     }
   };
 
+  const capabilitiesUnknown = capabilities == null;
+
   const { primaryEntries, diagnosticEntries, axes } = useMemo(() => {
     const entries = config?.entries ?? [];
-    const k8sEnabled = capabilities?.features.kubernetes_enabled ?? false;
+    const k8sExplicitlyDisabled = capabilities != null && capabilities.features.kubernetes_enabled === false;
     const contextual = entries.filter((e) => {
-      if (!k8sEnabled && e.key === "kubernetes_held_create") return false;
+      if (k8sExplicitlyDisabled && e.key === "kubernetes_held_create") return false;
       return true;
     });
     const primary = contextual.filter((e) => !INTERNAL_DIAGNOSTIC_KEYS.has(e.key));
@@ -155,9 +263,18 @@ export function ConfigurationView({
     return { primaryEntries: primary, diagnosticEntries: diag, axes: distinctAxes };
   }, [capabilities, config]);
 
+  const axisFilterValid = axisFilter === "all" || axes.includes(axisFilter);
+  const effectiveAxisFilter = axisFilterValid ? axisFilter : "all";
+
+  useEffect(() => {
+    if (!loading && config && axisFilter !== "all" && !axisFilterValid) {
+      setAxisFilter("all");
+    }
+  }, [axisFilter, axisFilterValid, config, loading, setAxisFilter]);
+
   const visibleEntries = useMemo(
-    () => (axisFilter === "all" ? primaryEntries : primaryEntries.filter((e) => e.axis === axisFilter)),
-    [axisFilter, primaryEntries],
+    () => (effectiveAxisFilter === "all" ? primaryEntries : primaryEntries.filter((e) => e.axis === effectiveAxisFilter)),
+    [effectiveAxisFilter, primaryEntries],
   );
 
   const integrityChartData = useMemo(() => {
@@ -167,6 +284,11 @@ export function ConfigurationView({
       { name: t("archivedEvents"), value: integrity.retention.reclaimed_events, fill: "var(--indigo-solid)" },
     ];
   }, [integrity, t]);
+
+  const honestIntegritySubtitle =
+    locale === "fr"
+      ? "Vérification à la demande de la tête de chaîne d’audit vivante et du registre de rétention (sans examen des fichiers d’archives hors-ligne)."
+      : "On-demand check of the live audit chain head and retention ledger (offline archive files are not verified by this check).";
 
   return (
     <div className="space-y-6" data-testid="config-view">
@@ -272,22 +394,41 @@ export function ConfigurationView({
       {/* Hero On-Demand Audit Integrity Card */}
       <Card>
         <CardHeader
+          className="flex-wrap"
           title={t("integrityTitle")}
-          subtitle={t("integritySub")}
+          subtitle={honestIntegritySubtitle}
           icon={<ShieldCheck className="h-4 w-4" />}
           action={
-            <Button
-              variant="primary"
-              size="sm"
-              loading={verifying}
-              data-testid="config-verify-integrity-btn"
-              onClick={() => void handleVerifyIntegrity()}
-            >
-              <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-              <span>{verifying ? t("verifying") : t("verifyIntegrity")}</span>
-            </Button>
+            canVerifyIntegrity ? (
+              <Button
+                variant="primary"
+                size="sm"
+                loading={verifying}
+                data-testid="config-verify-integrity-btn"
+                onClick={() => void handleVerifyIntegrity()}
+              >
+                <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                <span>{verifying ? t("verifying") : t("verifyIntegrity")}</span>
+              </Button>
+            ) : (
+              <Badge tone="neutral">{locale === "fr" ? "Droit requis" : "Permission required"}</Badge>
+            )
           }
         />
+
+        {!canVerifyIntegrity ? (
+          <div className="px-5 pb-5">
+            <div
+              role="status"
+              data-testid="config-integrity-unavailable"
+              className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-4 py-3 text-xs text-[var(--ovpt-text-secondary)]"
+            >
+              {locale === "fr"
+                ? "Prérequis manquant : ce diagnostic exige le contexte d’administration et la capacité « Métadonnées de l’organisation ». Aucune requête n’est envoyée sans ce droit."
+                : "Missing prerequisite: this diagnostic requires an Administration context holding the “Organization metadata” capability. No request is sent without it."}
+            </div>
+          </div>
+        ) : null}
 
         {integrityError ? (
           <div className="px-5 pb-5">
@@ -326,6 +467,19 @@ export function ConfigurationView({
               </div>
             </div>
 
+            <p
+              data-testid="config-integrity-scope-note"
+              className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3.5 py-2.5 text-xs text-[var(--ovpt-text-secondary)]"
+            >
+              {integrity.retention.segments > 0
+                ? locale === "fr"
+                  ? `Portée attestée : tête de la base vivante et registre de rétention uniquement. Les fichiers d’archives hors-ligne (${formatCount(integrity.retention.segments, "fr", { fr: ["segment", "segments"], en: ["segment", "segments"] })}) ne sont pas examinés par cet appel et relèvent d’une vérification d’archives dédiée.`
+                  : `Attested scope: live store head and retention ledger only. Offline archive files (${formatCount(integrity.retention.segments, "en", { fr: ["segment", "segments"], en: ["segment", "segments"] })}) are not inspected by this endpoint and require dedicated archive verification.`
+                : locale === "fr"
+                  ? "Portée attestée : tête de la base vivante et registre de rétention uniquement (aucun segment d’archive déclaré ; l’examen des fichiers d’archives reste une opération distincte)."
+                  : "Attested scope: live store head and retention ledger only (no archive segments recorded; offline archive file verification is a separate operation)."}
+            </p>
+
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3.5">
                 <p className="text-xs text-[var(--ovpt-text-secondary)]">{t("totalEvents")}</p>
@@ -348,7 +502,8 @@ export function ConfigurationView({
                   {formatCount(integrity.retention.segments, locale, {
                     fr: ["segment", "segments"],
                     en: ["segment", "segments"],
-                  })}
+                  })}{" "}
+                  · {locale === "fr" ? "registre seul" : "ledger only"}
                 </p>
               </div>
             </div>
@@ -405,7 +560,7 @@ export function ConfigurationView({
         ) : null}
       </Card>
 
-      {/* Effective Configuration (humanized labels & values!) */}
+      {/* Effective Configuration (humanized labels, values & provenance!) */}
       {loading ? (
         <TableSkeleton rows={5} />
       ) : config ? (
@@ -415,14 +570,26 @@ export function ConfigurationView({
             icon={<Sliders className="h-4 w-4" />}
           />
           <div className="px-5 pb-5 space-y-4">
-            <div className="flex flex-wrap gap-1.5">
+            {capabilitiesUnknown ? (
+              <p
+                role="status"
+                data-testid="config-capabilities-unknown-note"
+                className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3.5 py-2 text-xs text-[var(--amber-ink)]"
+              >
+                {locale === "fr"
+                  ? "Capacités d’exécution non confirmées : tous les paramètres reçus du contrôle sont affichés sans filtrage."
+                  : "Runtime capabilities not confirmed: all settings received from the control plane are displayed without filtering."}
+              </p>
+            ) : null}
+
+            <div className="flex flex-wrap gap-1.5 min-w-0 max-w-full">
               <button
                 type="button"
                 onClick={() => setAxisFilter("all")}
-                aria-pressed={axisFilter === "all"}
+                aria-pressed={effectiveAxisFilter === "all"}
                 className={cn(
                   "min-h-8 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer transition-colors",
-                  axisFilter === "all"
+                  effectiveAxisFilter === "all"
                     ? "bg-[var(--primary)] text-[var(--primary-ink)]"
                     : "bg-[var(--ovpt-surface-elevated)] text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]",
                 )}
@@ -434,10 +601,10 @@ export function ConfigurationView({
                   key={axis}
                   type="button"
                   onClick={() => setAxisFilter(axis)}
-                  aria-pressed={axisFilter === axis}
+                  aria-pressed={effectiveAxisFilter === axis}
                   className={cn(
                     "min-h-8 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer transition-colors",
-                    axisFilter === axis
+                    effectiveAxisFilter === axis
                       ? "bg-[var(--primary)] text-[var(--primary-ink)]"
                       : "bg-[var(--ovpt-surface-elevated)] text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]",
                   )}
@@ -446,40 +613,70 @@ export function ConfigurationView({
                 </button>
               ))}
             </div>
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              {visibleEntries.map((entry) => (
-                <div
-                  key={`${entry.axis}/${entry.key}`}
-                  className="flex items-start justify-between gap-3 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-4 py-3"
-                >
-                  <div className="min-w-0">
-                    <p className="text-xs text-[var(--ink-muted)]">
-                      {AXIS_LABELS[locale][entry.axis] ?? entry.axis}
-                    </p>
-                    <p className="mt-0.5 text-sm font-medium text-[var(--ink)]">
-                      {humanConfigKey(entry.axis, entry.key, locale)}
-                    </p>
+
+            {visibleEntries.length === 0 ? (
+              <div
+                role="status"
+                data-testid="config-entries-empty"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-4 py-4 text-xs text-[var(--ovpt-text-secondary)]"
+              >
+                <span>
+                  {primaryEntries.length === 0
+                    ? locale === "fr"
+                      ? "Aucun paramètre effectif n’a été déclaré dans cette réponse."
+                      : "No effective settings were returned in this response."
+                    : locale === "fr"
+                      ? "Aucun paramètre disponible pour la catégorie sélectionnée."
+                      : "No settings available for the selected category."}
+                </span>
+                {effectiveAxisFilter !== "all" ? (
+                  <Button variant="secondary" size="sm" onClick={() => setAxisFilter("all")}>
+                    {locale === "fr" ? "Afficher toutes les catégories" : "Show all categories"}
+                  </Button>
+                ) : null}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                {visibleEntries.map((entry) => (
+                  <div
+                    key={`${entry.axis}/${entry.key}`}
+                    className="flex items-start justify-between gap-3 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-4 py-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs text-[var(--ink-muted)]">
+                        {AXIS_LABELS[locale][entry.axis] ?? entry.axis}
+                      </p>
+                      <p className="mt-0.5 text-sm font-medium text-[var(--ink)]">
+                        {humanConfigKey(entry.axis, entry.key, locale)}
+                      </p>
+                      <p
+                        data-testid={`config-provenance-${entry.axis}-${entry.key}`}
+                        className="mt-1 text-[11px] text-[var(--ink-muted)]"
+                      >
+                        {t("provenance")} : {PROVENANCE_LABELS[locale][entry.provenance]}
+                      </p>
+                    </div>
+                    <div className="text-right shrink-0 space-y-1">
+                      <Badge
+                        tone={
+                          entry.value === "unknown" || entry.value === "selected_unavailable"
+                            ? "amber"
+                            : entry.value === "disabled" ||
+                                entry.value === "absent" ||
+                                entry.value === "none" ||
+                                entry.value === "not_configured" ||
+                                entry.value === "not_applicable"
+                              ? "neutral"
+                              : "emerald"
+                        }
+                      >
+                        {formatConfigEntryValue(entry.value, locale)}
+                      </Badge>
+                    </div>
                   </div>
-                  <div className="text-right shrink-0 space-y-1">
-                    <Badge
-                      tone={
-                        entry.value === "unknown" || entry.value === "selected_unavailable"
-                          ? "amber"
-                          : entry.value === "disabled" ||
-                              entry.value === "absent" ||
-                              entry.value === "none" ||
-                              entry.value === "not_configured" ||
-                              entry.value === "not_applicable"
-                            ? "neutral"
-                            : "emerald"
-                      }
-                    >
-                      {humanConfigValue(entry.value, locale)}
-                    </Badge>
-                  </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
 
             {diagnosticEntries.length > 0 ? (
               <div className="border-t border-[var(--border)] pt-3">
@@ -501,11 +698,16 @@ export function ConfigurationView({
                         key={entry.key}
                         className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)] px-3 py-2 text-xs"
                       >
-                        <span className="text-[var(--ink-secondary)]">
-                          {humanConfigKey(entry.axis, entry.key, locale)}
-                        </span>
-                        <span className="font-medium text-[var(--ink)]">
-                          {humanConfigValue(entry.value, locale)}
+                        <div className="min-w-0">
+                          <span className="block text-[var(--ink-secondary)]">
+                            {humanConfigKey(entry.axis, entry.key, locale)}
+                          </span>
+                          <span className="block text-[10px] text-[var(--ink-muted)]">
+                            {t("provenance")} : {PROVENANCE_LABELS[locale][entry.provenance]}
+                          </span>
+                        </div>
+                        <span className="font-medium text-[var(--ink)] shrink-0">
+                          {formatConfigEntryValue(entry.value, locale)}
                         </span>
                       </div>
                     ))}

@@ -10,6 +10,7 @@ export interface NativeDialogProps {
   title: ReactNode;
   subtitle?: ReactNode;
   variant?: "modal" | "drawer" | "drawer-left";
+  busy?: boolean;
   children: ReactNode;
   footer?: ReactNode;
   className?: string;
@@ -27,6 +28,7 @@ export function NativeDialog({
   title,
   subtitle,
   variant = "modal",
+  busy = false,
   children,
   footer,
   className,
@@ -34,6 +36,8 @@ export function NativeDialog({
 }: NativeDialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const programmaticCloseRef = useRef(false);
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
   const titleId = useId();
   const { t } = useI18n();
 
@@ -60,28 +64,44 @@ export function NativeDialog({
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
+    const handleCancel = (e: Event) => {
+      if (busyRef.current) {
+        e.preventDefault();
+      }
+    };
     const handleClose = () => {
       el.returnValue = "";
       if (programmaticCloseRef.current || el.open) {
         programmaticCloseRef.current = false;
         return;
       }
+      if (busyRef.current) {
+        try {
+          if (!el.open) el.showModal();
+        } catch {
+          el.setAttribute("open", "");
+        }
+        return;
+      }
       onClose();
     };
     // UX-50: Light-dismiss ONLY when clicking directly on the dialog backdrop (`e.target === el`),
-    // never when clicking a descendant popover or select extending outside the dialog's bounding box.
+    // never when clicking a descendant popover or select extending outside the dialog's bounding box,
+    // and never while an in-flight confirmation/operation is busy.
     let pressedBackdrop = false;
     const onPointerDown = (e: PointerEvent) => {
-      pressedBackdrop = e.target === el;
+      pressedBackdrop = !busyRef.current && e.target === el;
     };
     const onPointerUp = (e: PointerEvent) => {
-      if (pressedBackdrop && e.target === el) el.close();
+      if (!busyRef.current && pressedBackdrop && e.target === el) el.close();
       pressedBackdrop = false;
     };
+    el.addEventListener("cancel", handleCancel);
     el.addEventListener("close", handleClose);
     el.addEventListener("pointerdown", onPointerDown);
     el.addEventListener("pointerup", onPointerUp);
     return () => {
+      el.removeEventListener("cancel", handleCancel);
       el.removeEventListener("close", handleClose);
       el.removeEventListener("pointerdown", onPointerDown);
       el.removeEventListener("pointerup", onPointerUp);
@@ -99,9 +119,10 @@ export function NativeDialog({
     <dialog
       ref={ref}
       aria-labelledby={titleId}
+      aria-busy={busy || undefined}
       data-testid={dataTestId}
       className={cn(variantClass, className)}
-      {...({ closedby: "any" } as Record<string, string>)}
+      {...({ closedby: busy ? "none" : "any" } as Record<string, string>)}
     >
       {open ? (
         <div className="flex flex-col min-h-0 flex-1 w-full max-h-full">
@@ -128,9 +149,18 @@ export function NativeDialog({
             </div>
             <button
               type="button"
-              onClick={() => ref.current?.close()}
+              onClick={() => {
+                if (busy) return;
+                ref.current?.close();
+              }}
               aria-label={t("close")}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)] transition-colors cursor-pointer"
+              aria-disabled={busy || undefined}
+              className={cn(
+                "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--ovpt-text-secondary)] transition-colors",
+                busy
+                  ? "opacity-50 cursor-not-allowed"
+                  : "hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)] cursor-pointer",
+              )}
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -176,6 +206,7 @@ export function ConfirmDialog({
       open={open}
       onClose={onClose}
       title={title}
+      busy={loading}
       dataTestId={dataTestId}
       footer={
         <>
@@ -202,6 +233,16 @@ export function ConfirmDialog({
     >
       <p className="text-sm text-[var(--ovpt-text-secondary)] leading-relaxed">{body}</p>
       {children ? <div className="mt-4">{children}</div> : null}
+      {loading ? (
+        <p
+          role="status"
+          aria-live="polite"
+          data-testid={dataTestId ? `${dataTestId}-busy-status` : undefined}
+          className="mt-3 rounded-lg border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3 py-2 text-xs text-[var(--ovpt-text-secondary)]"
+        >
+          {t("confirmInProgressNotice")}
+        </p>
+      ) : null}
     </NativeDialog>
   );
 }

@@ -89,15 +89,15 @@ export const ActivityLatencyChart = memo(function ActivityLatencyChart({
                       <div className="space-y-1 tabular-nums">
                         <div className="flex justify-between gap-4">
                           <span className="text-[var(--emerald-ink)]">{t("allow")}</span>
-                          <strong>{row.allow.toLocaleString(numTag)}</strong>
+                          <strong>{(row.allow ?? 0).toLocaleString(numTag)}</strong>
                         </div>
                         <div className="flex justify-between gap-4">
                           <span className="text-[var(--amber-ink)]">{showLatency ? t("requireApproval") : t("review")}</span>
-                          <strong>{row.review.toLocaleString(numTag)}</strong>
+                          <strong>{(row.review ?? 0).toLocaleString(numTag)}</strong>
                         </div>
                         <div className="flex justify-between gap-4">
                           <span className="text-[var(--rose-ink)]">{t("deny")}</span>
-                          <strong>{row.deny.toLocaleString(numTag)}</strong>
+                          <strong>{(row.deny ?? 0).toLocaleString(numTag)}</strong>
                         </div>
                         {row.unspecified ? (
                           <div className="flex justify-between gap-4">
@@ -105,7 +105,7 @@ export const ActivityLatencyChart = memo(function ActivityLatencyChart({
                             <strong>{row.unspecified.toLocaleString(numTag)}</strong>
                           </div>
                         ) : null}
-                        {showLatency && row.p50Ms == null && row.p95Ms == null && row.allow + row.deny + row.review > 0 ? (
+                        {showLatency && row.p50Ms == null && row.p95Ms == null && (row.allow ?? 0) + (row.deny ?? 0) + (row.review ?? 0) > 0 ? (
                           <p>{locale === "fr" ? "Durée non mesurée" : "Duration not measured"}</p>
                         ) : null}
                         {showLatency && (row.p50Ms != null || row.p95Ms != null) ? (
@@ -219,15 +219,24 @@ export const ActivityLatencyChart = memo(function ActivityLatencyChart({
         ) : null}
       </div>
 
-      {!showLatency && (
+      {points.length > 0 ? (
         <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] overflow-hidden">
           <button
             type="button"
             onClick={() => setShowBuckets((v) => !v)}
             aria-expanded={showBuckets}
+            data-testid="activity-buckets-toggle"
             className="flex w-full min-h-10 items-center justify-between gap-2 px-4 py-2.5 text-left text-xs font-semibold text-[var(--ovpt-text-primary)] bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-accent-subtle-ink)] transition-colors cursor-pointer"
           >
-            <span>{locale === "fr" ? "Consulter les tranches horaires" : "Show time buckets"}</span>
+            <span>
+              {showLatency
+                ? locale === "fr"
+                  ? "Consulter les tranches horaires (décisions et latences)"
+                  : "Show time buckets (decisions & latency)"
+                : locale === "fr"
+                  ? "Consulter les tranches horaires"
+                  : "Show time buckets"}
+            </span>
             <ChevronDown
               className={cn("h-4 w-4 shrink-0 text-[var(--ovpt-text-secondary)] transition-transform", showBuckets && "rotate-180")}
               aria-hidden="true"
@@ -238,42 +247,82 @@ export const ActivityLatencyChart = memo(function ActivityLatencyChart({
             className={cn("ag-table-wrap border-t border-[var(--ovpt-border)]", !showBuckets && "hidden")}
             role="region"
             tabIndex={0}
-            aria-label={t("activityOnlyTitle")}
+            aria-label={showLatency ? t("activityLatencyTitle") : t("activityOnlyTitle")}
           >
-            <table className="ag-table">
-              <caption className="sr-only">{t("activityOnlyTitle")}</caption>
+            <table className="ag-table" data-testid="activity-buckets-table">
+              <caption className="sr-only">{showLatency ? t("activityLatencyTitle") : t("activityOnlyTitle")}</caption>
               <thead>
                 <tr>
                   <th scope="col">UTC</th>
                   <th scope="col">{t("allow")}</th>
-                  <th scope="col">{t("review")}</th>
+                  <th scope="col">{showLatency ? t("requireApproval") : t("review")}</th>
                   <th scope="col">{t("deny")}</th>
-                  <th scope="col">{t("unspecified")}</th>
+                  {showLatency ? (
+                    hasLatency ? (
+                      <>
+                        <th scope="col">p50 (ms)</th>
+                        <th scope="col">p95 (ms)</th>
+                      </>
+                    ) : (
+                      <th scope="col">{locale === "fr" ? "Latence" : "Latency"}</th>
+                    )
+                  ) : (
+                    <th scope="col">{t("unspecified")}</th>
+                  )}
                 </tr>
               </thead>
               <tbody>
-                {points.map((point, index) => (
-                  <tr key={index}>
-                    <th scope="row" className="px-4 py-2.5 text-xs font-medium text-[var(--ovpt-text-primary)]">
-                      {point.rangeLabel}
-                    </th>
-                    {point.indeterminate ? (
-                      <td colSpan={4}>{t("indeterminateCoverage")}</td>
-                    ) : (
-                      <>
-                        <td className="tabular-nums">{point.allow.toLocaleString(numTag)}</td>
-                        <td className="tabular-nums">{point.review.toLocaleString(numTag)}</td>
-                        <td className="tabular-nums">{point.deny.toLocaleString(numTag)}</td>
-                        <td className="tabular-nums">{(point.unspecified ?? 0).toLocaleString(numTag)}</td>
-                      </>
-                    )}
-                  </tr>
-                ))}
+                {points.map((point, index) => {
+                  const allowCount = point.allow ?? 0;
+                  const reviewCount = point.review ?? 0;
+                  const denyCount = point.deny ?? 0;
+                  const hasBucketActivity = allowCount + denyCount + reviewCount > 0;
+                  const formatLatency = (ms: number | null | undefined) => {
+                    if (ms != null) {
+                      return `${ms.toLocaleString(numTag, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} ms`;
+                    }
+                    if (hasBucketActivity) {
+                      return locale === "fr" ? "Non mesurée" : "Not measured";
+                    }
+                    return "—";
+                  };
+                  return (
+                    <tr key={index}>
+                      <th scope="row" className="px-4 py-2.5 text-xs font-medium text-[var(--ovpt-text-primary)]">
+                        {point.rangeLabel}
+                      </th>
+                      {point.indeterminate ? (
+                        <td colSpan={showLatency ? (hasLatency ? 5 : 4) : 4}>{t("indeterminateCoverage")}</td>
+                      ) : showLatency ? (
+                        <>
+                          <td className="tabular-nums">{allowCount.toLocaleString(numTag)}</td>
+                          <td className="tabular-nums">{reviewCount.toLocaleString(numTag)}</td>
+                          <td className="tabular-nums">{denyCount.toLocaleString(numTag)}</td>
+                          {hasLatency ? (
+                            <>
+                              <td className="tabular-nums">{formatLatency(point.p50Ms)}</td>
+                              <td className="tabular-nums">{formatLatency(point.p95Ms)}</td>
+                            </>
+                          ) : (
+                            <td className="tabular-nums">{formatLatency(null)}</td>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          <td className="tabular-nums">{allowCount.toLocaleString(numTag)}</td>
+                          <td className="tabular-nums">{reviewCount.toLocaleString(numTag)}</td>
+                          <td className="tabular-nums">{denyCount.toLocaleString(numTag)}</td>
+                          <td className="tabular-nums">{(point.unspecified ?? 0).toLocaleString(numTag)}</td>
+                        </>
+                      )}
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
         </div>
-      )}
+      ) : null}
     </div>
   );
 });

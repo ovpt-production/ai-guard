@@ -27,17 +27,22 @@ import type { HumanCapabilitiesV1 } from "../capabilities-model.ts";
 import { can } from "../access-model.ts";
 import {
   egressSelectorFromSessionId,
+  type EgressPolicyExpectedScopeV1,
   type EgressPolicyItem,
   type EgressPolicySelectorV1,
 } from "../guard-telemetry-model.ts";
 import type {
   EgressAttemptItemV1,
+  EgressAttemptOutcome,
+  EgressConnectionStatus,
   EgressCoverageV1,
   EgressGrantItemV1,
+  EgressGrantStatus,
   EgressSimulateResultV1,
   EgressSummaryV1,
 } from "../egress-model.ts";
 import {
+  formatCount,
   formatRevision,
   humanEgressConnectionStatus,
   humanEgressOutcome,
@@ -66,13 +71,18 @@ import {
   EgressSummaryKpiStrip,
   type EgressTabId,
 } from "../components/egress/EgressCoveragePanel.tsx";
-import { EgressSimulatorCard } from "../components/egress/EgressSimulatorCard.tsx";
+import {
+  EgressSimulatorCard,
+  type EgressSessionsSourceStatus,
+} from "../components/egress/EgressSimulatorCard.tsx";
 import { EgressGrantsPanel } from "../components/egress/EgressGrantsPanel.tsx";
 import { EgressAttemptsPanel } from "../components/egress/EgressAttemptsPanel.tsx";
 import { useToast } from "../ui/Toast.tsx";
 import { cn } from "../ui/cn.ts";
 
 const EGRESS_COLLAPSE_THRESHOLD = 8;
+const GRANTS_PAGE_LIMIT = 100;
+const INITIAL_SESSION_SCAN_MAX_PAGES = 4;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const EMPTY_STARTER_PRESETS: readonly {
@@ -135,13 +145,63 @@ type InspectDetail =
   | { kind: "grant"; item: EgressGrantItemV1 }
   | { kind: "attempt"; item: EgressAttemptItemV1 };
 
+type AttemptTabKey = "pending" | "attempts" | "denied";
+
+interface AttemptTabBuffer {
+  items: EgressAttemptItemV1[];
+  hasMore: boolean;
+  nextCursor: string | null;
+  loadedAt: string | null;
+}
+
+const EMPTY_ATTEMPT_BUFFER: AttemptTabBuffer = {
+  items: [],
+  hasMore: false,
+  nextCursor: null,
+  loadedAt: null,
+};
+
+function initialAttemptBuffers(): Record<AttemptTabKey, AttemptTabBuffer> {
+  return {
+    pending: { ...EMPTY_ATTEMPT_BUFFER },
+    attempts: { ...EMPTY_ATTEMPT_BUFFER },
+    denied: { ...EMPTY_ATTEMPT_BUFFER },
+  };
+}
+
 interface RevokeTarget {
   selector: EgressPolicySelectorV1;
   label: string;
+  scopeKind: "tenant" | "session";
+  displayedRevision: string | null;
+  displayedEpoch: string | null;
+  destinationCount: number;
+  destinationsSummary: string;
+  refreshedInspection?: {
+    revision: number;
+    epoch: number;
+    scope: EgressPolicyExpectedScopeV1;
+  } | null;
+}
+
+function revokeIntentKey(
+  selector: EgressPolicySelectorV1,
+  revision: string | number | null,
+  epoch: string | number | null,
+): string {
+  const scope = selector.kind === "tenant" ? "tenant" : `session:${selector.session_id.toLowerCase()}`;
+  return `${scope}:rev=${revision ?? "unknown"}:epoch=${epoch ?? "unknown"}`;
 }
 
 function isAuthRefusal(err: unknown): boolean {
   return err instanceof HumanApiError && (err.status === 401 || err.status === 403);
+}
+
+function isDefinitiveClientRefusal(err: unknown): boolean {
+  return (
+    err instanceof HumanApiError &&
+    (err.status === 400 || err.status === 401 || err.status === 403 || err.status === 404 || err.status === 409 || err.status === 422)
+  );
 }
 
 function statusTone(status: string): BadgeTone {
@@ -163,42 +223,129 @@ const VALID_EGRESS_TABS: readonly EgressTabId[] = [
   "denied",
 ];
 
-function readEgressUrlState(defaultTab: EgressTabId): {
+function serializeInspectRef(detail: InspectDetail | null): string | null {
+  if (!detail) return null;
+  if (detail.kind === "policy") return `policy:${detail.item.policy_id}`;
+  if (detail.kind === "grant") return `grant:${detail.item.grant_id}`;
+  return `attempt:${detail.item.attempt_id}`;
+}
+
+interface EgressUrlState {
   tab: EgressTabId;
   q: string;
   proto: "all" | "https" | "http" | "tcp";
+  aq: string;
+  outcome: "all" | EgressAttemptOutcome;
+  conn: "all" | EgressConnectionStatus;
+  pq: string;
+  dq: string;
+  grantStatus: "all" | EgressGrantStatus;
+  inspectRef: string | null;
   openNew: boolean;
-} {
+}
+
+function readEgressUrlState(defaultTab: EgressTabId, allowedTabs: readonly EgressTabId[]): EgressUrlState {
   if (typeof window === "undefined" || window.location.protocol === "about:") {
-    return { tab: defaultTab, q: "", proto: "all", openNew: false };
+    return {
+      tab: defaultTab,
+      q: "",
+      proto: "all",
+      aq: "",
+      outcome: "all",
+      conn: "all",
+      pq: "",
+      dq: "",
+      grantStatus: "all",
+      inspectRef: null,
+      openNew: false,
+    };
   }
   const params = new URLSearchParams(window.location.search);
   const rawTab = params.get("tab") as EgressTabId | null;
-  const tab = rawTab && VALID_EGRESS_TABS.includes(rawTab) ? rawTab : defaultTab;
+  const tab =
+    rawTab && VALID_EGRESS_TABS.includes(rawTab) && (allowedTabs.length === 0 || allowedTabs.includes(rawTab))
+      ? rawTab
+      : defaultTab;
   const q = params.get("q") ?? "";
   const rawProto = params.get("proto");
   const proto = rawProto === "https" || rawProto === "http" || rawProto === "tcp" ? rawProto : "all";
+  const aq = params.get("aq") ?? "";
+  const rawOut = params.get("outcome");
+  const outcome: "all" | EgressAttemptOutcome =
+    rawOut === "allow" || rawOut === "deny" || rawOut === "review" || rawOut === "direct_drop"
+      ? rawOut
+      : "all";
+  const rawConn = params.get("conn");
+  const conn: "all" | EgressConnectionStatus =
+    rawConn === "connected" || rawConn === "closed" || rawConn === "failed" || rawConn === "not_observed"
+      ? rawConn
+      : "all";
+  const pq = params.get("pq") ?? "";
+  const dq = params.get("dq") ?? "";
+  const rawStatus = params.get("status");
+  const grantStatus: "all" | EgressGrantStatus =
+    rawStatus === "active" ||
+    rawStatus === "pending" ||
+    rawStatus === "expired" ||
+    rawStatus === "revoke_requested" ||
+    rawStatus === "revoked"
+      ? rawStatus
+      : "all";
+  const inspectRef = params.get("inspect") || null;
   const openNew = window.location.pathname === "/egress/new";
-  return { tab, q, proto, openNew };
+  return { tab, q, proto, aq, outcome, conn, pq, dq, grantStatus, inspectRef, openNew };
 }
 
 function writeEgressUrlState(
-  tab: EgressTabId,
-  defaultTab: EgressTabId,
-  q: string,
-  proto: "all" | "https" | "http" | "tcp",
+  state: {
+    tab: EgressTabId;
+    defaultTab: EgressTabId;
+    q: string;
+    proto: "all" | "https" | "http" | "tcp";
+    aq: string;
+    outcome: "all" | EgressAttemptOutcome;
+    conn: "all" | EgressConnectionStatus;
+    pq: string;
+    dq: string;
+    grantStatus: "all" | EgressGrantStatus;
+    inspectRef: string | null;
+    pathname?: string;
+  },
+  mode: "push" | "replace" = "replace",
 ): void {
   if (typeof window === "undefined" || window.location.protocol === "about:") return;
   try {
     const params = new URLSearchParams(window.location.search);
-    if (tab !== defaultTab) params.set("tab", tab);
+    if (state.tab !== state.defaultTab) params.set("tab", state.tab);
     else params.delete("tab");
-    if (q.trim()) params.set("q", q.trim());
+    if (state.q.trim()) params.set("q", state.q.trim());
     else params.delete("q");
-    if (proto !== "all") params.set("proto", proto);
+    if (state.proto !== "all") params.set("proto", state.proto);
     else params.delete("proto");
+    if (state.aq.trim()) params.set("aq", state.aq.trim());
+    else params.delete("aq");
+    if (state.outcome !== "all") params.set("outcome", state.outcome);
+    else params.delete("outcome");
+    if (state.conn !== "all") params.set("conn", state.conn);
+    else params.delete("conn");
+    if (state.pq.trim()) params.set("pq", state.pq.trim());
+    else params.delete("pq");
+    if (state.dq.trim()) params.set("dq", state.dq.trim());
+    else params.delete("dq");
+    if (state.grantStatus !== "all") params.set("status", state.grantStatus);
+    else params.delete("status");
+    if (state.inspectRef) params.set("inspect", state.inspectRef);
+    else params.delete("inspect");
     const qs = params.toString();
-    window.history.replaceState(window.history.state, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
+    const targetPath = state.pathname ?? window.location.pathname;
+    const nextUrl = `${targetPath}${qs ? `?${qs}` : ""}`;
+    const currentUrl = `${window.location.pathname}${window.location.search}`;
+    if (nextUrl === currentUrl) return;
+    if (mode === "push") {
+      window.history.pushState(window.history.state, "", nextUrl);
+    } else {
+      window.history.replaceState(window.history.state, "", nextUrl);
+    }
   } catch {
     // Ignore in opaque-origin test harnesses
   }
@@ -232,64 +379,237 @@ export function EgressView({
   const canRevokeEgress = can(context, "egress_grant_revoke");
   const canResources = can(context, "resources_read");
 
-  const defaultTab: EgressTabId = canPoliciesRead
-    ? "policies"
-    : canCoverageRead || canSummaryRead
-      ? "coverage"
-      : canAttemptsRead
-        ? "attempts"
-        : canGrantsRead
-          ? "grants"
-          : "policies";
+  // AUI-1755: Always pick the first actually rendered tab, including "revocations" when only canRevokeEgress is granted.
+  const enabledTabIds = useMemo<EgressTabId[]>(() => {
+    const ids: EgressTabId[] = [];
+    if (canPoliciesRead) ids.push("policies");
+    if (canCoverageRead || canSummaryRead) ids.push("coverage");
+    if (canAttemptsRead) ids.push("pending");
+    if (canGrantsRead) ids.push("grants");
+    if (canGrantsRead || canRevokeEgress) ids.push("revocations");
+    if (canAttemptsRead) ids.push("attempts");
+    if (canAttemptsRead) ids.push("denied");
+    return ids;
+  }, [canAttemptsRead, canCoverageRead, canGrantsRead, canPoliciesRead, canRevokeEgress, canSummaryRead]);
 
-  const initialUrl = useMemo(() => readEgressUrlState(defaultTab), [defaultTab]);
+  const defaultTab: EgressTabId = enabledTabIds[0] ?? "policies";
+
+  const initialUrl = useMemo(() => readEgressUrlState(defaultTab, enabledTabIds), [defaultTab, enabledTabIds]);
   const [activeTab, setActiveTab] = useState<EgressTabId>(initialUrl.tab);
   const [items, setItems] = useState<EgressPolicyItem[]>([]);
   const [summary, setSummary] = useState<EgressSummaryV1 | null>(null);
+  const [summaryError, setSummaryError] = useState<string | null>(null);
+  const [summaryLoadedAt, setSummaryLoadedAt] = useState<string | null>(null);
   const [coverage, setCoverage] = useState<EgressCoverageV1 | null>(null);
+  const [coverageLoadedAt, setCoverageLoadedAt] = useState<string | null>(null);
   const [grants, setGrants] = useState<EgressGrantItemV1[]>([]);
-  const [attempts, setAttempts] = useState<EgressAttemptItemV1[]>([]);
-  const [attemptsHasMore, setAttemptsHasMore] = useState(false);
-  const [attemptsNextCursor, setAttemptsNextCursor] = useState<string | null>(null);
+  const [grantsLoadedAt, setGrantsLoadedAt] = useState<string | null>(null);
+  const [grantsStatusFilter, setGrantsStatusFilter] = useState<"all" | EgressGrantStatus>(initialUrl.grantStatus);
+  const grantsStatusFilterRef = useRef<"all" | EgressGrantStatus>(grantsStatusFilter);
+  grantsStatusFilterRef.current = grantsStatusFilter;
+  const [attemptsByTab, setAttemptsByTab] = useState<Record<AttemptTabKey, AttemptTabBuffer>>(initialAttemptBuffers);
   const [simResult, setSimResult] = useState<EgressSimulateResultV1 | null>(null);
+
+  // AUI-1752: Dedicated session-resource pagination & status tracking
   const [sessions, setSessions] = useState<{ id: string; label: string }[]>([]);
+  const [sessionsCursor, setSessionsCursor] = useState<string | null>(null);
+  const [sessionsHasMore, setSessionsHasMore] = useState(false);
+  const [sessionsStatus, setSessionsStatus] = useState<EgressSessionsSourceStatus>(() =>
+    canResources ? "loading" : "unavailable",
+  );
+  const [sessionsError, setSessionsError] = useState<string | null>(null);
+  const [sessionsLoadedAt, setSessionsLoadedAt] = useState<string | null>(null);
+  const [sessionsLoadingMore, setSessionsLoadingMore] = useState(false);
+
+  // AUI-1737: Lifted filter states per attempts mode so switching tabs preserves filters without cross-bleed.
+  const [journalSearch, setJournalSearch] = useState(initialUrl.aq);
+  const [journalOutcome, setJournalOutcome] = useState<"all" | EgressAttemptOutcome>(initialUrl.outcome);
+  const [journalConn, setJournalConn] = useState<"all" | EgressConnectionStatus>(initialUrl.conn);
+  const [pendingSearch, setPendingSearch] = useState(initialUrl.pq);
+  const [deniedSearch, setDeniedSearch] = useState(initialUrl.dq);
 
   const [loading, setLoading] = useState(true);
   const [tabLoading, setTabLoading] = useState(false);
   const [loadingMoreAttempts, setLoadingMoreAttempts] = useState(false);
   const [endpointPending, setEndpointPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [tabError, setTabError] = useState<string | null>(null);
+  // AUI-1748 / AUI-1749: Tab-scoped error map so errors never follow the user to another tab.
+  const [tabErrors, setTabErrors] = useState<Partial<Record<EgressTabId, string>>>({});
 
   const [revokeTarget, setRevokeTarget] = useState<RevokeTarget | null>(null);
   const [revokeError, setRevokeError] = useState<string | null>(null);
+  const [revokeUncertain, setRevokeUncertain] = useState(false);
   const [inspectDetail, setInspectDetail] = useState<InspectDetail | null>(null);
+  const [pendingInspectRef, setPendingInspectRef] = useState<string | null>(initialUrl.inspectRef);
   const [mutating, setMutating] = useState(false);
   const mutatingRef = useRef(false);
-  const revokeOpIdRef = useRef<string | null>(null);
+  // AUI-1746: Key operation_id strictly by exact target + revision + epoch intent (never leaked across targets).
+  const revokeOpMapRef = useRef<Map<string, { operationId: string; uncertain: boolean }>>(new Map());
+  // AUD-P5-AIGUARD-021 / AUI-1736: Synchronous ref guard + rendered busy/error states per pending attempt.
   const keepDeniedInFlightRef = useRef<Set<string>>(new Set());
+  const [keepDeniedBusyIds, setKeepDeniedBusyIds] = useState<ReadonlySet<string>>(EMPTY_PENDING_SET);
+  const [keepDeniedErrors, setKeepDeniedErrors] = useState<Record<string, string>>({});
 
   const [wizardOpen, setWizardOpen] = useState(() => initialUrl.openNew && canApproveEgress);
   const [wizardDraft, setWizardDraft] = useState<EgressWizardInitialDraft | null>(null);
+  // AUI-1782: Context-scoped in-memory draft preservation on accidental close (cleared on context switch / 403 / commit).
+  const [savedWizardDraft, setSavedWizardDraft] = useState<EgressWizardInitialDraft | null>(null);
   const [destSearch, setDestSearch] = useState(initialUrl.q);
   const [protoFilter, setProtoFilter] = useState<"all" | "https" | "http" | "tcp">(initialUrl.proto);
   const [expandedPolicies, setExpandedPolicies] = useState<Record<string, boolean>>({});
 
+  // Sync non-navigation filter edits with replaceState (never spamming browser history on keystrokes)
   useEffect(() => {
-    writeEgressUrlState(activeTab, defaultTab, destSearch, protoFilter);
-  }, [activeTab, defaultTab, destSearch, protoFilter]);
+    writeEgressUrlState(
+      {
+        tab: activeTab,
+        defaultTab,
+        q: destSearch,
+        proto: protoFilter,
+        aq: journalSearch,
+        outcome: journalOutcome,
+        conn: journalConn,
+        pq: pendingSearch,
+        dq: deniedSearch,
+        grantStatus: grantsStatusFilter,
+        inspectRef: serializeInspectRef(inspectDetail) ?? pendingInspectRef,
+      },
+      "replace",
+    );
+  }, [
+    activeTab,
+    defaultTab,
+    deniedSearch,
+    destSearch,
+    grantsStatusFilter,
+    inspectDetail,
+    journalConn,
+    journalOutcome,
+    journalSearch,
+    pendingInspectRef,
+    pendingSearch,
+    protoFilter,
+  ]);
 
-  const openWizardModal = useCallback((draft: EgressWizardInitialDraft | null) => {
-    setWizardDraft(draft);
-    setWizardOpen(true);
-    if (typeof window !== "undefined" && window.location.protocol !== "about:" && window.location.pathname === "/egress") {
-      try {
-        window.history.replaceState(window.history.state, "", `/egress/new${window.location.search}`);
-      } catch {
-        // Ignore
+  // AUI-1747: Push browser history entry on explicit tab changes & detail inspection so Back/Forward retraces sub-views.
+  const selectTab = useCallback(
+    (nextTab: EgressTabId) => {
+      if (enabledTabIds.length > 0 && !enabledTabIds.includes(nextTab)) return;
+      setActiveTab(nextTab);
+      writeEgressUrlState(
+        {
+          tab: nextTab,
+          defaultTab,
+          q: destSearch,
+          proto: protoFilter,
+          aq: journalSearch,
+          outcome: journalOutcome,
+          conn: journalConn,
+          pq: pendingSearch,
+          dq: deniedSearch,
+          grantStatus: grantsStatusFilter,
+          inspectRef: serializeInspectRef(inspectDetail),
+        },
+        "push",
+      );
+    },
+    [
+      defaultTab,
+      deniedSearch,
+      destSearch,
+      enabledTabIds,
+      grantsStatusFilter,
+      inspectDetail,
+      journalConn,
+      journalOutcome,
+      journalSearch,
+      pendingSearch,
+      protoFilter,
+    ],
+  );
+
+  const openInspectDetail = useCallback(
+    (detail: InspectDetail) => {
+      const ref = serializeInspectRef(detail);
+      setInspectDetail(detail);
+      setPendingInspectRef(null);
+      writeEgressUrlState(
+        {
+          tab: activeTab,
+          defaultTab,
+          q: destSearch,
+          proto: protoFilter,
+          aq: journalSearch,
+          outcome: journalOutcome,
+          conn: journalConn,
+          pq: pendingSearch,
+          dq: deniedSearch,
+          grantStatus: grantsStatusFilter,
+          inspectRef: ref,
+        },
+        "push",
+      );
+    },
+    [
+      activeTab,
+      defaultTab,
+      deniedSearch,
+      destSearch,
+      grantsStatusFilter,
+      journalConn,
+      journalOutcome,
+      journalSearch,
+      pendingSearch,
+      protoFilter,
+    ],
+  );
+
+  const closeInspectDetail = useCallback(() => {
+    setInspectDetail(null);
+    setPendingInspectRef(null);
+    writeEgressUrlState(
+      {
+        tab: activeTab,
+        defaultTab,
+        q: destSearch,
+        proto: protoFilter,
+        aq: journalSearch,
+        outcome: journalOutcome,
+        conn: journalConn,
+        pq: pendingSearch,
+        dq: deniedSearch,
+        grantStatus: grantsStatusFilter,
+        inspectRef: null,
+      },
+      "push",
+    );
+  }, [
+    activeTab,
+    defaultTab,
+    deniedSearch,
+    destSearch,
+    grantsStatusFilter,
+    journalConn,
+    journalOutcome,
+    journalSearch,
+    pendingSearch,
+    protoFilter,
+  ]);
+
+  const openWizardModal = useCallback(
+    (draft: EgressWizardInitialDraft | null) => {
+      setWizardDraft(draft ?? savedWizardDraft);
+      setWizardOpen(true);
+      if (typeof window !== "undefined" && window.location.protocol !== "about:" && window.location.pathname === "/egress") {
+        try {
+          window.history.pushState(window.history.state, "", `/egress/new${window.location.search}`);
+        } catch {
+          // Ignore
+        }
       }
-    }
-  }, []);
+    },
+    [savedWizardDraft],
+  );
 
   const closeWizardModal = useCallback(() => {
     setWizardOpen(false);
@@ -302,40 +622,150 @@ export function EgressView({
     }
   }, []);
 
+  // AUI-1747: Browser Back / Forward (`popstate`) restores tab, filters, detail drawer, and wizard visibility without replaying mutations.
+  useEffect(() => {
+    if (typeof window === "undefined" || window.location.protocol === "about:") return;
+    const onPopState = () => {
+      const next = readEgressUrlState(defaultTab, enabledTabIds);
+      setActiveTab(next.tab);
+      setDestSearch(next.q);
+      setProtoFilter(next.proto);
+      setJournalSearch(next.aq);
+      setJournalOutcome(next.outcome);
+      setJournalConn(next.conn);
+      setPendingSearch(next.pq);
+      setDeniedSearch(next.dq);
+      setGrantsStatusFilter(next.grantStatus);
+      setWizardOpen(next.openNew && canApproveEgress);
+      if (!next.inspectRef) {
+        setInspectDetail(null);
+        setPendingInspectRef(null);
+      } else {
+        setPendingInspectRef(next.inspectRef);
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [canApproveEgress, defaultTab, enabledTabIds]);
+
+  // Keep activeTab within enabledTabIds whenever permissions change.
+  useEffect(() => {
+    if (enabledTabIds.length > 0 && !enabledTabIds.includes(activeTab)) {
+      setActiveTab(enabledTabIds[0]!);
+    }
+  }, [activeTab, enabledTabIds]);
+
+  // Resolve deep-linked `?inspect=policy:...|grant:...|attempt:...` once authorized items load.
+  useEffect(() => {
+    if (!pendingInspectRef) return;
+    const colonIdx = pendingInspectRef.indexOf(":");
+    if (colonIdx <= 0) {
+      setPendingInspectRef(null);
+      return;
+    }
+    const kind = pendingInspectRef.slice(0, colonIdx);
+    const id = pendingInspectRef.slice(colonIdx + 1);
+    if (kind === "policy") {
+      const found = items.find((p) => p.policy_id === id);
+      if (found) {
+        setInspectDetail({ kind: "policy", item: found });
+        setPendingInspectRef(null);
+      }
+    } else if (kind === "grant") {
+      const found = grants.find((g) => g.grant_id === id);
+      if (found) {
+        setInspectDetail({ kind: "grant", item: found });
+        setPendingInspectRef(null);
+      }
+    } else if (kind === "attempt") {
+      const allAttempts = [
+        ...attemptsByTab.pending.items,
+        ...attemptsByTab.attempts.items,
+        ...attemptsByTab.denied.items,
+      ];
+      const found = allAttempts.find((a) => a.attempt_id === id);
+      if (found) {
+        setInspectDetail({ kind: "attempt", item: found });
+        setPendingInspectRef(null);
+      }
+    }
+  }, [attemptsByTab, grants, items, pendingInspectRef]);
+
   const abortRef = useRef<AbortController | null>(null);
+  const summaryAbortRef = useRef<AbortController | null>(null);
+  const sessionsAbortRef = useRef<AbortController | null>(null);
   const tabAbortRef = useRef<AbortController | null>(null);
+  const loadMoreAbortRef = useRef<AbortController | null>(null);
+
   const seqRef = useRef(0);
+  const summarySeqRef = useRef(0);
+  const sessionsSeqRef = useRef(0);
   const tabSeqRef = useRef(0);
+  const summaryLoadedAtRef = useRef<string | null>(null);
+  const sessionsLoadedAtRef = useRef<string | null>(null);
+
   const contextKey = `${context.id}:${context.authorization_version}`;
   const prevContextKeyRef = useRef(contextKey);
 
   // Immediately clear all displayed data and close all dialogs/drawers on 403, context switch, or logout.
   const clearAllEgressData = useCallback(() => {
+    loadMoreAbortRef.current?.abort();
+    summaryAbortRef.current?.abort();
+    sessionsAbortRef.current?.abort();
     setItems([]);
     setSummary(null);
+    setSummaryError(null);
+    setSummaryLoadedAt(null);
+    summaryLoadedAtRef.current = null;
     setCoverage(null);
+    setCoverageLoadedAt(null);
     setGrants([]);
-    setAttempts([]);
-    setAttemptsHasMore(false);
-    setAttemptsNextCursor(null);
+    setGrantsLoadedAt(null);
+    setAttemptsByTab(initialAttemptBuffers());
     setSimResult(null);
     setSessions([]);
+    setSessionsCursor(null);
+    setSessionsHasMore(false);
+    setSessionsError(null);
+    setSessionsLoadedAt(null);
+    sessionsLoadedAtRef.current = null;
+    setSessionsStatus(canResources ? "idle" : "unavailable");
     setRevokeTarget(null);
+    setRevokeError(null);
+    setRevokeUncertain(false);
+    revokeOpMapRef.current.clear();
+    keepDeniedInFlightRef.current.clear();
+    setKeepDeniedBusyIds(EMPTY_PENDING_SET);
+    setKeepDeniedErrors({});
     setInspectDetail(null);
+    setPendingInspectRef(null);
     setWizardOpen(false);
     setWizardDraft(null);
-  }, []);
+    setSavedWizardDraft(null);
+    setTabErrors({});
+    setLoadingMoreAttempts(false);
+    setJournalSearch("");
+    setJournalOutcome("all");
+    setJournalConn("all");
+    setPendingSearch("");
+    setDeniedSearch("");
+    setGrantsStatusFilter("all");
+  }, [canResources]);
 
   useEffect(() => {
     if (prevContextKeyRef.current !== contextKey) {
       prevContextKeyRef.current = contextKey;
       abortRef.current?.abort();
+      summaryAbortRef.current?.abort();
+      sessionsAbortRef.current?.abort();
       tabAbortRef.current?.abort();
+      loadMoreAbortRef.current?.abort();
       seqRef.current += 1;
+      summarySeqRef.current += 1;
+      sessionsSeqRef.current += 1;
       tabSeqRef.current += 1;
       clearAllEgressData();
       setError(null);
-      setTabError(null);
       setEndpointPending(false);
       setActiveTab(defaultTab);
     }
@@ -349,6 +779,144 @@ export function EgressView({
     }
   }, [autoOpenDraft, canApproveEgress, onClearAutoOpenDraft]);
 
+  // AUI-1750 & AUI-1751: Single shared summary loader with monotonic publication sequence & explicit failure state.
+  const loadSummary = useCallback(async () => {
+    if (!canSummaryRead) {
+      setSummary(null);
+      setSummaryError(null);
+      setSummaryLoadedAt(null);
+      summaryLoadedAtRef.current = null;
+      return;
+    }
+    summaryAbortRef.current?.abort();
+    const controller = new AbortController();
+    summaryAbortRef.current = controller;
+    const seq = ++summarySeqRef.current;
+    try {
+      const next = await api.egressSummary(controller.signal);
+      if (controller.signal.aborted || seq !== summarySeqRef.current) return;
+      setSummary(next);
+      setSummaryError(null);
+      setSummaryLoadedAt(next.evaluated_at);
+      summaryLoadedAtRef.current = next.evaluated_at;
+    } catch (err) {
+      if (controller.signal.aborted || seq !== summarySeqRef.current || err instanceof HumanSuperseded) return;
+      if (isAuthRefusal(err)) {
+        clearAllEgressData();
+        setError(err instanceof Error ? err.message : t("unavailable"));
+        return;
+      }
+      setSummaryError(err instanceof Error ? err.message : t("unavailable"));
+    }
+  }, [api, canSummaryRead, clearAllEgressData, t]);
+
+  // AUI-1752: Paginated session loader with auto-advance when page 1 has only non-session resources & explicit error/stale/partial status.
+  const loadSessions = useCallback(async () => {
+    if (!canResources) {
+      setSessions([]);
+      setSessionsCursor(null);
+      setSessionsHasMore(false);
+      setSessionsError(null);
+      setSessionsStatus("unavailable");
+      return;
+    }
+    sessionsAbortRef.current?.abort();
+    const controller = new AbortController();
+    sessionsAbortRef.current = controller;
+    const seq = ++sessionsSeqRef.current;
+    if (!sessionsLoadedAtRef.current) {
+      setSessionsStatus("loading");
+    }
+    setSessionsError(null);
+    try {
+      const collected: { id: string; label: string }[] = [];
+      const seen = new Set<string>();
+      let cursor: string | null = null;
+      let nextCursor: string | null = null;
+      let pagesFetched = 0;
+
+      while (pagesFetched < INITIAL_SESSION_SCAN_MAX_PAGES) {
+        const page = await api.resources(cursor, controller.signal, 50);
+        if (controller.signal.aborted || seq !== sessionsSeqRef.current) return;
+        pagesFetched += 1;
+        for (const r of page.items) {
+          if (r.resource.kind !== "session") continue;
+          if (seen.has(r.resource.resource_id)) continue;
+          seen.add(r.resource.resource_id);
+          collected.push({
+            id: r.resource.resource_id,
+            label: humanResourceLabel(r, collected.length, locale),
+          });
+        }
+        nextCursor = page.next_cursor ?? null;
+        if (!nextCursor || collected.length > 0) break;
+        cursor = nextCursor;
+      }
+
+      const nowIso = new Date().toISOString();
+      setSessions(collected);
+      setSessionsCursor(nextCursor);
+      setSessionsHasMore(nextCursor !== null);
+      setSessionsLoadedAt(nowIso);
+      sessionsLoadedAtRef.current = nowIso;
+      setSessionsError(null);
+      setSessionsStatus(nextCursor !== null ? "partial" : "ready");
+    } catch (err) {
+      if (controller.signal.aborted || seq !== sessionsSeqRef.current || err instanceof HumanSuperseded) return;
+      if (isAuthRefusal(err)) {
+        clearAllEgressData();
+        setError(err instanceof Error ? err.message : t("unavailable"));
+        return;
+      }
+      setSessionsError(err instanceof Error ? err.message : t("unavailable"));
+      setSessionsStatus(sessionsLoadedAtRef.current ? "stale" : "error");
+    }
+  }, [api, canResources, clearAllEgressData, locale, t]);
+
+  const handleLoadMoreSessions = useCallback(async () => {
+    if (!canResources || !sessionsCursor || sessionsLoadingMore) return;
+    const seq = sessionsSeqRef.current;
+    const controller = new AbortController();
+    sessionsAbortRef.current = controller;
+    setSessionsLoadingMore(true);
+    try {
+      const page = await api.resources(sessionsCursor, controller.signal, 50);
+      if (controller.signal.aborted || seq !== sessionsSeqRef.current) return;
+      setSessions((prev) => {
+        const seen = new Set(prev.map((s) => s.id));
+        const next = [...prev];
+        for (const r of page.items) {
+          if (r.resource.kind !== "session") continue;
+          if (seen.has(r.resource.resource_id)) continue;
+          seen.add(r.resource.resource_id);
+          next.push({
+            id: r.resource.resource_id,
+            label: humanResourceLabel(r, next.length, locale),
+          });
+        }
+        return next;
+      });
+      const nextCursor = page.next_cursor ?? null;
+      setSessionsCursor(nextCursor);
+      setSessionsHasMore(nextCursor !== null);
+      setSessionsStatus(nextCursor !== null ? "partial" : "ready");
+      setSessionsError(null);
+    } catch (err) {
+      if (controller.signal.aborted || seq !== sessionsSeqRef.current || err instanceof HumanSuperseded) return;
+      if (isAuthRefusal(err)) {
+        clearAllEgressData();
+        setError(err instanceof Error ? err.message : t("unavailable"));
+        return;
+      }
+      setSessionsError(err instanceof Error ? err.message : t("unavailable"));
+      setSessionsStatus("stale");
+    } finally {
+      if (!controller.signal.aborted && seq === sessionsSeqRef.current) {
+        setSessionsLoadingMore(false);
+      }
+    }
+  }, [api, canResources, clearAllEgressData, locale, sessionsCursor, sessionsLoadingMore, t]);
+
   const loadCore = useCallback(async () => {
     abortRef.current?.abort();
     const controller = new AbortController();
@@ -356,11 +924,17 @@ export function EgressView({
     const seq = ++seqRef.current;
     setError(null);
     setEndpointPending(false);
+    setTabErrors((prev) => {
+      if (!prev.policies) return prev;
+      const next = { ...prev };
+      delete next.policies;
+      return next;
+    });
     try {
-      const [pageRes, sumRes, resRes] = await Promise.allSettled([
+      const [pageRes] = await Promise.allSettled([
         canPoliciesRead ? api.egressPolicies(controller.signal) : Promise.resolve(null),
-        canSummaryRead ? api.egressSummary(controller.signal) : Promise.resolve(null),
-        canResources ? api.resources(null, controller.signal, 50) : Promise.resolve(null),
+        loadSummary(),
+        loadSessions(),
       ]);
       if (controller.signal.aborted || seq !== seqRef.current) return;
 
@@ -368,22 +942,6 @@ export function EgressView({
         if (pageRes.value) setItems(pageRes.value.items);
       } else if (!(pageRes.reason instanceof HumanSuperseded)) {
         throw pageRes.reason;
-      }
-
-      if (sumRes.status === "fulfilled") {
-        setSummary(sumRes.value);
-      } else if (isAuthRefusal(sumRes.reason)) {
-        throw sumRes.reason;
-      }
-
-      if (resRes.status === "fulfilled" && resRes.value) {
-        const onlySessions = resRes.value.items
-          .filter((r) => r.resource.kind === "session")
-          .map((r, idx) => ({
-            id: r.resource.resource_id,
-            label: humanResourceLabel(r, idx, locale),
-          }));
-        setSessions(onlySessions);
       }
     } catch (err) {
       if (controller.signal.aborted || seq !== seqRef.current || err instanceof HumanSuperseded) return;
@@ -396,40 +954,67 @@ export function EgressView({
     } finally {
       if (!controller.signal.aborted && seq === seqRef.current) setLoading(false);
     }
-  }, [api, canPoliciesRead, canResources, canSummaryRead, clearAllEgressData, locale, t]);
+  }, [api, canPoliciesRead, clearAllEgressData, loadSessions, loadSummary, t]);
 
   const loadTab = useCallback(
-    async (tab: EgressTabId) => {
-      if (tab === "policies") return;
+    async (tab: EgressTabId, statusOverride?: "all" | EgressGrantStatus) => {
+      if (tab === "policies") {
+        setTabErrors((prev) => {
+          if (!prev.policies) return prev;
+          const next = { ...prev };
+          delete next.policies;
+          return next;
+        });
+        return;
+      }
       tabAbortRef.current?.abort();
+      loadMoreAbortRef.current?.abort();
       const controller = new AbortController();
       tabAbortRef.current = controller;
       const seq = ++tabSeqRef.current;
+      setLoadingMoreAttempts(false);
       setTabLoading(true);
-      setTabError(null);
+      setTabErrors((prev) => {
+        if (!prev[tab]) return prev;
+        const next = { ...prev };
+        delete next[tab];
+        return next;
+      });
       try {
         if (tab === "coverage") {
-          const [covRes, sumRes] = await Promise.allSettled([
-            canCoverageRead ? api.egressCoverage(controller.signal) : Promise.resolve(null),
-            canSummaryRead ? api.egressSummary(controller.signal) : Promise.resolve(null),
-          ]);
+          // AUI-1751: Summary is fetched once via loadSummary() in loadCore/reloadAll, never duplicated here!
+          if (!canCoverageRead) return;
+          const cov = await api.egressCoverage(controller.signal);
           if (controller.signal.aborted || seq !== tabSeqRef.current) return;
-          if (covRes.status === "fulfilled") setCoverage(covRes.value);
-          else if (!(covRes.reason instanceof HumanSuperseded)) throw covRes.reason;
-          if (sumRes.status === "fulfilled" && sumRes.value) setSummary(sumRes.value);
-          else if (sumRes.status === "rejected" && isAuthRefusal(sumRes.reason)) throw sumRes.reason;
+          setCoverage(cov);
+          setCoverageLoadedAt(cov.evaluated_at);
         } else if (tab === "grants" || tab === "revocations") {
           if (!canGrantsRead) return;
-          const res = await api.egressGrants({ limit: 100 }, controller.signal);
+          const effectiveStatus = statusOverride ?? grantsStatusFilterRef.current;
+          // AUI-1753: Apply server-side status filter BEFORE the 100-item backend cap.
+          const query =
+            effectiveStatus !== "all"
+              ? { limit: GRANTS_PAGE_LIMIT, status: effectiveStatus }
+              : { limit: GRANTS_PAGE_LIMIT };
+          const res = await api.egressGrants(query, controller.signal);
           if (controller.signal.aborted || seq !== tabSeqRef.current) return;
           setGrants(res.items);
+          setGrantsLoadedAt(res.evaluated_at);
         } else if (tab === "pending" || tab === "attempts" || tab === "denied") {
           if (!canAttemptsRead) return;
-          const res = await api.egressAttempts({ limit: 50 }, controller.signal);
+          // AUI-1733: Filter pending queue server-side with `outcome: "review"` so older reviews are never starved behind 50 non-review items.
+          const query = tab === "pending" ? { limit: 50, outcome: "review" as const } : { limit: 50 };
+          const res = await api.egressAttempts(query, controller.signal);
           if (controller.signal.aborted || seq !== tabSeqRef.current) return;
-          setAttempts(res.items);
-          setAttemptsHasMore(res.has_more);
-          setAttemptsNextCursor(res.next_cursor);
+          setAttemptsByTab((prev) => ({
+            ...prev,
+            [tab]: {
+              items: res.items,
+              hasMore: res.has_more,
+              nextCursor: res.next_cursor,
+              loadedAt: res.evaluated_at,
+            },
+          }));
         }
       } catch (err) {
         if (controller.signal.aborted || seq !== tabSeqRef.current || err instanceof HumanSuperseded) return;
@@ -438,14 +1023,15 @@ export function EgressView({
           setError(err instanceof Error ? err.message : t("unavailable"));
           return;
         }
-        setTabError(err instanceof Error ? err.message : t("unavailable"));
+        const msg = err instanceof Error ? err.message : t("unavailable");
+        setTabErrors((prev) => ({ ...prev, [tab]: msg }));
       } finally {
         if (!controller.signal.aborted && seq === tabSeqRef.current) {
           setTabLoading(false);
         }
       }
     },
-    [api, canAttemptsRead, canCoverageRead, canGrantsRead, canSummaryRead, clearAllEgressData, t],
+    [api, canAttemptsRead, canCoverageRead, canGrantsRead, clearAllEgressData, t],
   );
 
   const reloadAll = useCallback(async () => {
@@ -457,27 +1043,52 @@ export function EgressView({
 
   useEffect(() => {
     void loadCore();
-    return () => abortRef.current?.abort();
+    return () => {
+      abortRef.current?.abort();
+      summaryAbortRef.current?.abort();
+      sessionsAbortRef.current?.abort();
+    };
   }, [loadCore, refreshSignal]);
 
   useEffect(() => {
     void loadTab(activeTab);
-    return () => tabAbortRef.current?.abort();
+    return () => {
+      tabAbortRef.current?.abort();
+      loadMoreAbortRef.current?.abort();
+    };
   }, [activeTab, loadTab, refreshSignal]);
 
-  const handleLoadMoreAttempts = async () => {
-    if (!attemptsNextCursor || loadingMoreAttempts || !canAttemptsRead) return;
+  // AUI-1754: Bind load-more pagination strictly to the active traversal sequence & abort controller.
+  const handleLoadMoreAttempts = async (tab: AttemptTabKey) => {
+    const buf = attemptsByTab[tab];
+    if (!buf.nextCursor || loadingMoreAttempts || !canAttemptsRead) return;
+    const traversalSeq = tabSeqRef.current;
+    loadMoreAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadMoreAbortRef.current = controller;
     setLoadingMoreAttempts(true);
     try {
-      const page = await api.egressAttempts({ limit: 50, cursor: attemptsNextCursor });
-      setAttempts((prev) => {
-        const seen = new Set(prev.map((a) => a.attempt_id));
-        return [...prev, ...page.items.filter((a) => !seen.has(a.attempt_id))];
+      const query =
+        tab === "pending"
+          ? { limit: 50, cursor: buf.nextCursor, outcome: "review" as const }
+          : { limit: 50, cursor: buf.nextCursor };
+      const page = await api.egressAttempts(query, controller.signal);
+      if (controller.signal.aborted || traversalSeq !== tabSeqRef.current) return;
+      setAttemptsByTab((prev) => {
+        const current = prev[tab];
+        const seen = new Set(current.items.map((a) => a.attempt_id));
+        return {
+          ...prev,
+          [tab]: {
+            items: [...current.items, ...page.items.filter((a) => !seen.has(a.attempt_id))],
+            hasMore: page.has_more,
+            nextCursor: page.next_cursor,
+            loadedAt: page.evaluated_at,
+          },
+        };
       });
-      setAttemptsHasMore(page.has_more);
-      setAttemptsNextCursor(page.next_cursor);
     } catch (err) {
-      if (err instanceof HumanSuperseded) return;
+      if (controller.signal.aborted || traversalSeq !== tabSeqRef.current || err instanceof HumanSuperseded) return;
       if (isAuthRefusal(err)) {
         clearAllEgressData();
         setError(err instanceof Error ? err.message : t("unavailable"));
@@ -485,17 +1096,62 @@ export function EgressView({
         toast.error(err instanceof Error ? err.message : t("unavailable"));
       }
     } finally {
-      setLoadingMoreAttempts(false);
+      if (!controller.signal.aborted && traversalSeq === tabSeqRef.current) {
+        setLoadingMoreAttempts(false);
+      }
     }
   };
 
+  const hasUncertainRevokeFor = (selector: EgressPolicySelectorV1, revision: string | null): boolean => {
+    const scope = selector.kind === "tenant" ? "tenant" : `session:${selector.session_id.toLowerCase()}`;
+    const prefix = `${scope}:rev=${revision ?? "unknown"}:`;
+    for (const [key, entry] of revokeOpMapRef.current.entries()) {
+      if (key.startsWith(prefix) && entry.uncertain) return true;
+    }
+    return false;
+  };
+
+  const openRevokeForPolicy = (policy: EgressPolicyItem) => {
+    const selector = egressSelectorFromSessionId(policy.session_id);
+    setRevokeError(null);
+    setRevokeUncertain(hasUncertainRevokeFor(selector, policy.revision));
+    setRevokeTarget({
+      selector,
+      label: humanGuardScopeLabel(policy.session_label, locale),
+      scopeKind: policy.session_id === "tenant" ? "tenant" : "session",
+      displayedRevision: policy.revision,
+      displayedEpoch: null,
+      destinationCount: policy.destinations.length,
+      destinationsSummary:
+        policy.destinations.length > 0
+          ? policy.destinations
+              .slice(0, 4)
+              .map((d) => `${d.host}:${d.port}`)
+              .join(", ") +
+            (policy.destinations.length > 4 ? ` (+${policy.destinations.length - 4})` : "")
+          : t("defaultDenyBadge"),
+      refreshedInspection: null,
+    });
+  };
+
+  // AUI-1744 / AUI-1745 / AUI-1746: Revision-checked revocation with target-bound operation_id & honest receipt status.
   const handleRevoke = async () => {
     if (!revokeTarget || mutating || mutatingRef.current || !canRevokeEgress) return;
     mutatingRef.current = true;
     setMutating(true);
     setRevokeError(null);
-    const operationId = revokeOpIdRef.current ?? crypto.randomUUID();
-    revokeOpIdRef.current = operationId;
+
+    const confirmedRevNum =
+      revokeTarget.refreshedInspection?.revision ??
+      (revokeTarget.displayedRevision !== null && /^\d+$/.test(revokeTarget.displayedRevision)
+        ? Number(revokeTarget.displayedRevision)
+        : null);
+    const confirmedEpochNum =
+      revokeTarget.refreshedInspection?.epoch ??
+      (revokeTarget.displayedEpoch !== null && /^\d+$/.test(revokeTarget.displayedEpoch)
+        ? Number(revokeTarget.displayedEpoch)
+        : null);
+
     try {
       const inspection = await api.inspectEgressPolicy(revokeTarget.selector);
       if (inspection.head.presence !== "present") {
@@ -504,28 +1160,86 @@ export function EgressView({
             ? "Aucune règle active à révoquer sur ce périmètre."
             : "No active rule remains to revoke on this scope.",
         );
-        revokeOpIdRef.current = null;
+        revokeOpMapRef.current.delete(
+          revokeIntentKey(revokeTarget.selector, confirmedRevNum, confirmedEpochNum),
+        );
         setRevokeTarget(null);
         setRevokeError(null);
+        setRevokeUncertain(false);
         await reloadAll();
         return;
       }
-      await api.revokeEgressPolicy({
-        operation_id: operationId,
-        expected_scope: inspection.scope,
-        selector: revokeTarget.selector,
-        expected_revision: inspection.head.revision,
-        expected_epoch: inspection.head.epoch,
-      });
-      revokeOpIdRef.current = null;
-      toast.success(
-        locale === "fr"
-          ? "Demande de révocation enregistrée et auditée (application en cours)."
-          : "Revocation request recorded and audited (enforcement pending).",
+
+      // AUI-1744: Refuse to silently revoke a newer/different revision than what was shown before confirmation!
+      const revChanged = confirmedRevNum !== null && inspection.head.revision !== confirmedRevNum;
+      const epochChanged = confirmedEpochNum !== null && inspection.head.epoch !== confirmedEpochNum;
+      if (revChanged || epochChanged) {
+        setRevokeTarget({
+          ...revokeTarget,
+          refreshedInspection: {
+            revision: inspection.head.revision,
+            epoch: inspection.head.epoch,
+            scope: inspection.scope,
+          },
+        });
+        setRevokeUncertain(false);
+        setRevokeError(null);
+        return;
+      }
+
+      const exactIntentKey = revokeIntentKey(
+        revokeTarget.selector,
+        inspection.head.revision,
+        inspection.head.epoch,
       );
-      setRevokeTarget(null);
-      setRevokeError(null);
-      await reloadAll();
+      const existingOp = revokeOpMapRef.current.get(exactIntentKey);
+      const operationId = existingOp?.operationId ?? crypto.randomUUID();
+      revokeOpMapRef.current.set(exactIntentKey, { operationId, uncertain: false });
+
+      try {
+        const receipt = await api.revokeEgressPolicy({
+          operation_id: operationId,
+          expected_scope: inspection.scope,
+          selector: revokeTarget.selector,
+          expected_revision: inspection.head.revision,
+          expected_epoch: inspection.head.epoch,
+        });
+        revokeOpMapRef.current.delete(exactIntentKey);
+        if (receipt.state === "revoke_requested") {
+          toast.success(
+            locale === "fr"
+              ? "Demande de révocation enregistrée et auditée (en cours d’application — effet final en attente d’observation)."
+              : "Revocation request recorded and audited (enforcement in progress — final effect awaiting observation).",
+          );
+        } else {
+          toast.success(
+            locale === "fr"
+              ? "Révocation confirmée et auditée."
+              : "Revocation confirmed and audited.",
+          );
+        }
+        setRevokeTarget(null);
+        setRevokeError(null);
+        setRevokeUncertain(false);
+        await reloadAll();
+      } catch (revokeErr) {
+        if (isAuthRefusal(revokeErr)) {
+          clearAllEgressData();
+          setError(revokeErr instanceof Error ? revokeErr.message : t("unavailable"));
+          return;
+        }
+        if (isDefinitiveClientRefusal(revokeErr)) {
+          revokeOpMapRef.current.delete(exactIntentKey);
+          setRevokeUncertain(false);
+        } else {
+          // Uncertain delivery/outcome: retain operation_id strictly for this exact target+revision intent.
+          revokeOpMapRef.current.set(exactIntentKey, { operationId, uncertain: true });
+          setRevokeUncertain(true);
+        }
+        const msg = revokeErr instanceof Error ? revokeErr.message : t("unavailable");
+        setRevokeError(msg);
+        toast.error(msg);
+      }
     } catch (err) {
       if (isAuthRefusal(err)) {
         clearAllEgressData();
@@ -542,7 +1256,7 @@ export function EgressView({
   };
 
   const handleDuplicate = (policy: EgressPolicyItem) => {
-    setWizardDraft({
+    openWizardModal({
       selector: policy.session_id === "tenant" ? "tenant" : "session",
       sessionId: policy.session_id === "tenant" ? undefined : policy.session_id,
       destinations: policy.destinations.map((d) => ({
@@ -552,13 +1266,12 @@ export function EgressView({
       })),
       ttlHours: 24,
     });
-    setWizardOpen(true);
   };
 
   const handleApproveAttempt = (attempt: EgressAttemptItemV1) => {
     if (!canApproveEgress) return;
     const isSession = Boolean(attempt.session_id && UUID_RE.test(attempt.session_id));
-    setWizardDraft({
+    openWizardModal({
       selector: isSession ? "session" : "tenant",
       sessionId: isSession ? attempt.session_id ?? undefined : undefined,
       destinations: [
@@ -570,12 +1283,18 @@ export function EgressView({
       ],
       ttlHours: 4,
     });
-    setWizardOpen(true);
   };
 
   const handleKeepDenied = async (attempt: EgressAttemptItemV1) => {
     if (!canApproveEgress || keepDeniedInFlightRef.current.has(attempt.attempt_id)) return;
     keepDeniedInFlightRef.current.add(attempt.attempt_id);
+    setKeepDeniedBusyIds(new Set(keepDeniedInFlightRef.current));
+    setKeepDeniedErrors((prev) => {
+      if (!(attempt.attempt_id in prev)) return prev;
+      const next = { ...prev };
+      delete next[attempt.attempt_id];
+      return next;
+    });
     try {
       await api.keepEgressAttemptDenied(
         attempt.attempt_id,
@@ -589,22 +1308,50 @@ export function EgressView({
         clearAllEgressData();
         setError(err instanceof Error ? err.message : t("unavailable"));
       } else {
-        toast.error(err instanceof Error ? err.message : t("unavailable"));
+        const msg = err instanceof Error ? err.message : t("unavailable");
+        setKeepDeniedErrors((prev) => ({ ...prev, [attempt.attempt_id]: msg }));
+        toast.error(msg);
       }
     } finally {
       keepDeniedInFlightRef.current.delete(attempt.attempt_id);
+      setKeepDeniedBusyIds(new Set(keepDeniedInFlightRef.current));
     }
   };
 
+  // AUI-1743: Fail-closed distinction between policy_scope (revocable via policy revoke API) and temporary_grant (no unitary API).
   const handleRevokeGrant = (grant: EgressGrantItemV1) => {
+    if (grant.source_kind !== "policy_scope") {
+      toast.info(
+        locale === "fr"
+          ? "La révocation unitaire d’une autorisation temporaire n’est pas disponible sur cette route : révoquez la politique du périmètre ou attendez son expiration."
+          : "Unitary revocation of a temporary grant is unavailable via this endpoint: revoke the scope policy or wait for expiry.",
+      );
+      return;
+    }
     const selector: EgressPolicySelectorV1 =
       grant.selector_kind === "session" && grant.session_id && UUID_RE.test(grant.session_id)
         ? { kind: "session", session_id: grant.session_id }
         : { kind: "tenant" };
+    const key = revokeIntentKey(selector, grant.revision, grant.epoch);
+    const prior = revokeOpMapRef.current.get(key);
     setRevokeError(null);
+    setRevokeUncertain(Boolean(prior?.uncertain));
     setRevokeTarget({
       selector,
       label: humanGuardScopeLabel(grant.session_label, locale),
+      scopeKind: selector.kind,
+      displayedRevision: grant.revision,
+      displayedEpoch: grant.epoch,
+      destinationCount: grant.destinations.length,
+      destinationsSummary:
+        grant.destinations.length > 0
+          ? grant.destinations
+              .slice(0, 4)
+              .map((d) => `${d.host}:${d.port}`)
+              .join(", ") +
+            (grant.destinations.length > 4 ? ` (+${grant.destinations.length - 4})` : "")
+          : t("defaultDenyBadge"),
+      refreshedInspection: null,
     });
   };
 
@@ -630,8 +1377,8 @@ export function EgressView({
     URL.revokeObjectURL(url);
     toast.success(
       locale === "fr"
-        ? `Politique exportée (${policy.destinations.length} destinations, sans secret).`
-        : `Policy exported (${policy.destinations.length} destinations, zero secrets).`,
+        ? `Politique exportée (${formatCount(policy.destinations.length, "fr", { fr: ["destination", "destinations"], en: ["destination", "destinations"] })}, sans secret).`
+        : `Policy exported (${formatCount(policy.destinations.length, "en", { fr: ["destination", "destinations"], en: ["destination", "destinations"] })}, zero secrets).`,
     );
   };
 
@@ -641,10 +1388,26 @@ export function EgressView({
   );
   const destSearchTerm = destSearch.trim().toLowerCase();
 
+  // AUI-1761: Memoize filtered policy destinations so search does not force-expand all cards or rebuild on unrelated state.
+  const filteredPolicyMap = useMemo(() => {
+    const map = new Map<string, EgressPolicyItem["destinations"]>();
+    for (const policy of items) {
+      map.set(
+        policy.policy_id,
+        policy.destinations.filter((dest) => {
+          if (protoFilter !== "all" && dest.protocol.toLowerCase() !== protoFilter) return false;
+          if (!destSearchTerm) return true;
+          return `${dest.host}:${dest.port} ${dest.protocol}`.toLowerCase().includes(destSearchTerm);
+        }),
+      );
+    }
+    return map;
+  }, [destSearchTerm, items, protoFilter]);
+
   const pendingBadgeCount = useMemo(() => {
     if (summary) return Math.max(0, summary.pending_reviews);
-    return attempts.filter((a) => a.outcome === "review").length;
-  }, [attempts, summary]);
+    return attemptsByTab.pending.items.filter((a) => a.outcome === "review").length;
+  }, [attemptsByTab.pending.items, summary]);
 
   const revokingBadgeCount = summary?.revoking_policies ?? 0;
 
@@ -924,6 +1687,86 @@ export function EgressView({
     };
   }, [inspectDetail, locale, t]);
 
+  // AUI-1757: Honest default-deny header badge driven strictly by observed backend read state.
+  const defaultDenyBadge: { tone: BadgeTone; dot?: boolean; label: string } = useMemo(() => {
+    if (loading) {
+      return {
+        tone: "neutral",
+        label: locale === "fr" ? "Refus par défaut : vérification…" : "Default deny: checking…",
+      };
+    }
+    if (endpointPending || error || visibleTabs.length === 0) {
+      return {
+        tone: "amber",
+        label:
+          locale === "fr"
+            ? "Refus par défaut : non vérifié (source indisponible)"
+            : "Default deny: unverified (source unavailable)",
+      };
+    }
+    if (summary !== null) {
+      if (summary.default_deny_active) {
+        return { tone: "emerald", dot: true, label: t("defaultDenyBadge") };
+      }
+      return {
+        tone: "rose",
+        dot: true,
+        label: locale === "fr" ? "Refus par défaut non confirmé" : "Default deny not confirmed",
+      };
+    }
+    if (coverage?.default_policy === "deny_all") {
+      return { tone: "emerald", dot: true, label: t("defaultDenyBadge") };
+    }
+    return {
+      tone: "neutral",
+      label:
+        locale === "fr"
+          ? "Conception refus par défaut (statut non relevé)"
+          : "Default-deny design (live status unverified)",
+    };
+  }, [coverage?.default_policy, endpointPending, error, loading, locale, summary, t, visibleTabs.length]);
+
+  const activeTabError = tabErrors[activeTab] ?? null;
+
+  const handleRetryActiveTab = () => {
+    if (activeTab === "policies") {
+      void loadCore();
+    } else {
+      void loadTab(activeTab);
+    }
+  };
+
+  const handleGrantsStatusChange = (nextStatus: "all" | EgressGrantStatus) => {
+    setGrantsStatusFilter(nextStatus);
+    if (activeTab === "grants" || activeTab === "revocations") {
+      void loadTab(activeTab, nextStatus);
+    }
+  };
+
+  const renderTabStaleNotice = (loadedAt: string | null) =>
+    activeTabError && loadedAt ? (
+      <div
+        role="status"
+        data-testid="egress-tab-stale-notice"
+        className="mb-3 rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3.5 py-2 text-xs text-[var(--amber-ink)]"
+      >
+        {locale === "fr"
+          ? "Les éléments ci-dessous proviennent d’une lecture antérieure ("
+          : "Items below are from an earlier read ("}
+        <RelativeTime iso={loadedAt} />
+        {locale === "fr"
+          ? ") — la dernière actualisation a échoué."
+          : ") — the latest refresh failed."}
+      </div>
+    ) : null;
+
+  const revokeEffectiveRev =
+    revokeTarget?.refreshedInspection?.revision ?? revokeTarget?.displayedRevision ?? null;
+  const revokeDialogBody =
+    locale === "fr"
+      ? "Cette action enregistre une demande de révocation dans l’audit durable pour ce périmètre, puis engage l’application effective de la coupure (statut « En application » jusqu’à observation de la révocation)."
+      : "This records a revocation request in durable audit for this scope, then begins enforcement (status remains enforcing until revocation is observed).";
+
   return (
     <div className="space-y-6" data-testid="egress-view">
       {/* Header */}
@@ -931,8 +1774,12 @@ export function EgressView({
         <div>
           <div className="flex flex-wrap items-center gap-2.5">
             <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--ink)]">{t("egressTitle")}</h1>
-            <Badge tone="emerald" dot>
-              {t("defaultDenyBadge")}
+            <Badge
+              tone={defaultDenyBadge.tone}
+              dot={defaultDenyBadge.dot}
+              data-testid="egress-default-deny-badge"
+            >
+              {defaultDenyBadge.label}
             </Badge>
           </div>
           <p className="mt-1 text-sm text-[var(--ink-secondary)]">{t("egressSub")}</p>
@@ -951,9 +1798,75 @@ export function EgressView({
         ) : null}
       </div>
 
+      {/* AUI-1782: Saved in-memory draft recovery banner (cleared on context switch / 403 / commit) */}
+      {savedWizardDraft && canApproveEgress && !wizardOpen ? (
+        <div
+          role="status"
+          data-testid="egress-wizard-saved-draft-banner"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--indigo-border)] bg-[var(--indigo-bg)] px-4 py-2.5 text-xs text-[var(--indigo-ink)]"
+        >
+          <span>
+            {locale === "fr"
+              ? `Brouillon de règle conservé en mémoire (${formatCount(savedWizardDraft.destinations.length, "fr", { fr: ["destination", "destinations"], en: ["destination", "destinations"] })}).`
+              : `Unsaved rule draft retained in memory (${formatCount(savedWizardDraft.destinations.length, "en", { fr: ["destination", "destinations"], en: ["destination", "destinations"] })}).`}
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="primary"
+              size="sm"
+              data-testid="egress-wizard-resume-draft-btn"
+              onClick={() => openWizardModal(savedWizardDraft)}
+            >
+              {locale === "fr" ? "Reprendre le brouillon" : "Resume draft"}
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              data-testid="egress-wizard-clear-saved-draft-btn"
+              onClick={() => setSavedWizardDraft(null)}
+            >
+              {locale === "fr" ? "Effacer" : "Discard"}
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      {/* AUI-1750: Explicit summary error / stale banner + dedicated summary retry */}
+      {!loading && !endpointPending && !error && summaryError ? (
+        <div
+          role="alert"
+          data-testid={summary ? "egress-summary-stale-alert" : "egress-summary-error-alert"}
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-4 py-3 text-xs text-[var(--amber-ink)]"
+        >
+          <span>
+            {summary
+              ? locale === "fr"
+                ? `Actualisation de la synthèse réseau en échec (${summaryError}). Les compteurs affichés datent du dernier relevé réussi (`
+                : `Network summary refresh failed (${summaryError}). Counters shown are from the last successful read (`
+              : locale === "fr"
+                ? `Synthèse réseau indisponible : ${summaryError}`
+                : `Network summary unavailable: ${summaryError}`}
+            {summary && summaryLoadedAt ? (
+              <>
+                <RelativeTime iso={summaryLoadedAt} />
+                {locale === "fr" ? ")." : ")."}
+              </>
+            ) : null}
+          </span>
+          <Button
+            variant="secondary"
+            size="sm"
+            data-testid="egress-summary-retry-btn"
+            onClick={() => void loadSummary()}
+          >
+            {locale === "fr" ? "Réessayer la synthèse" : "Retry summary"}
+          </Button>
+        </div>
+      ) : null}
+
       {/* Compact Top Summary KPI Strip (clicking a KPI card jumps straight to its tab) */}
       {!loading && !endpointPending && !error && summary ? (
-        <EgressSummaryKpiStrip summary={summary} onJumpTab={setActiveTab} />
+        <EgressSummaryKpiStrip summary={summary} onJumpTab={selectTab} />
       ) : null}
 
       {loading ? <TableSkeleton rows={3} /> : null}
@@ -984,11 +1897,30 @@ export function EgressView({
         </div>
       ) : null}
 
+      {/* AUI-1756: Explicit explanation when an administrative/limited context has zero available egress operations */}
+      {!loading && !endpointPending && !error && visibleTabs.length === 0 ? (
+        <div data-testid="egress-no-operations-available">
+          <EmptyState
+            icon={<GlobeLock className="h-6 w-6 text-[var(--amber-solid)]" />}
+            title={
+              locale === "fr"
+                ? "Aucune opération réseau disponible dans ce contexte"
+                : "No network egress operations available in this context"
+            }
+            description={
+              locale === "fr"
+                ? "Ce contexte ne dispose d’aucun droit de consultation ni de gestion des politiques, de la couverture, des demandes ou des autorisations réseau. Sélectionnez un contexte doté de droits métadonnées ou d’approbation réseau."
+                : "This context has no read or management permissions for network policies, coverage, pending requests, or grants. Select a context with metadata read or network approval permissions."
+            }
+          />
+        </div>
+      ) : null}
+
       {/* 7-View Accessible Radix Tabs Navigation */}
       {!loading && !endpointPending && !error && visibleTabs.length > 0 ? (
         <Tabs.Root
           value={activeTab}
-          onValueChange={(v) => setActiveTab(v as EgressTabId)}
+          onValueChange={(v) => selectTab(v as EgressTabId)}
           className="space-y-4"
         >
           <Tabs.List
@@ -1017,14 +1949,19 @@ export function EgressView({
             })}
           </Tabs.List>
 
-          {tabError ? (
+          {activeTabError ? (
             <div
               role="alert"
               data-testid="egress-tab-error-alert"
               className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-5 py-4 text-sm text-[var(--rose-ink)]"
             >
-              <span>{tabError}</span>
-              <Button variant="secondary" size="sm" onClick={() => void loadTab(activeTab)}>
+              <span>{activeTabError}</span>
+              <Button
+                variant="secondary"
+                size="sm"
+                data-testid="egress-tab-retry-btn"
+                onClick={handleRetryActiveTab}
+              >
                 {t("retry")}
               </Button>
             </div>
@@ -1036,6 +1973,13 @@ export function EgressView({
               <EgressSimulatorCard
                 api={api}
                 sessions={sessions}
+                sessionsStatus={sessionsStatus}
+                sessionsHasMore={sessionsHasMore}
+                sessionsLoadingMore={sessionsLoadingMore}
+                sessionsError={sessionsError}
+                sessionsLoadedAt={sessionsLoadedAt}
+                onLoadMoreSessions={() => void handleLoadMoreSessions()}
+                onRetrySessions={() => void loadSessions()}
                 result={simResult}
                 onResult={setSimResult}
               />
@@ -1052,10 +1996,7 @@ export function EgressView({
                           variant="secondary"
                           size="sm"
                           data-testid="egress-empty-open-wizard"
-                          onClick={() => {
-                            setWizardDraft(null);
-                            setWizardOpen(true);
-                          }}
+                          onClick={() => openWizardModal(null)}
                         >
                           <Plus className="h-4 w-4" aria-hidden="true" />
                           <span>{t("addRule")}</span>
@@ -1070,10 +2011,7 @@ export function EgressView({
                           key={starter.id}
                           type="button"
                           data-testid={`egress-starter-${starter.id}`}
-                          onClick={() => {
-                            setWizardDraft(starter.draft);
-                            setWizardOpen(true);
-                          }}
+                          onClick={() => openWizardModal(starter.draft)}
                           className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-left transition-colors hover:border-[var(--primary)] cursor-pointer space-y-1.5"
                         >
                           <div className="flex items-center justify-between gap-2">
@@ -1085,7 +2023,7 @@ export function EgressView({
                               {starter.draft.destinations.length}
                             </Badge>
                           </div>
-                          <p className="text-xs leading-relaxed text-[var(--ink-muted)]">
+                          <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">
                             {locale === "fr" ? starter.descFr : starter.descEn}
                           </p>
                         </button>
@@ -1108,8 +2046,8 @@ export function EgressView({
                         data-testid="egress-dest-search"
                         placeholder={
                           locale === "fr"
-                            ? `Filtrer parmi ${totalDestinations} destination(s)…`
-                            : `Filter across ${totalDestinations} destination(s)…`
+                            ? `Filtrer parmi ${formatCount(totalDestinations, "fr", { fr: ["destination", "destinations"], en: ["destination", "destinations"] })}…`
+                            : `Filter across ${formatCount(totalDestinations, "en", { fr: ["destination", "destinations"], en: ["destination", "destinations"] })}…`
                         }
                         aria-label={locale === "fr" ? "Filtrer les destinations réseau" : "Filter network destinations"}
                         className="h-9 w-full rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] pl-9 pr-3 text-sm text-[var(--ovpt-text-primary)] placeholder:text-[var(--ovpt-text-muted)]"
@@ -1143,23 +2081,21 @@ export function EgressView({
 
                   <div className="grid grid-cols-1 gap-4">
                     {items.map((policy) => {
-                      const filteredDests = policy.destinations.filter((dest) => {
-                        if (protoFilter !== "all" && dest.protocol.toLowerCase() !== protoFilter) return false;
-                        if (!destSearchTerm) return true;
-                        return `${dest.host}:${dest.port} ${dest.protocol}`.toLowerCase().includes(destSearchTerm);
-                      });
-                      const isExpanded = Boolean(expandedPolicies[policy.policy_id]) || Boolean(destSearchTerm);
+                      const filteredDests = filteredPolicyMap.get(policy.policy_id) ?? [];
+                      // AUI-1761: Search never forces every card to expand all 128 destinations at once.
+                      const isExpanded = Boolean(expandedPolicies[policy.policy_id]);
                       const visibleDests = isExpanded
                         ? filteredDests
                         : filteredDests.slice(0, EGRESS_COLLAPSE_THRESHOLD);
                       const hiddenCount = Math.max(0, filteredDests.length - visibleDests.length);
+                      const listId = `egress-policy-dests-${policy.policy_id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
 
                       return (
                         <Card key={policy.policy_id} data-testid="egress-policy-card" className="p-5 space-y-4">
                           <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                            <div className="space-y-1.5">
+                            <div className="space-y-1.5 min-w-0">
                               <div className="flex flex-wrap items-center gap-2">
-                                <h2 className="text-base font-semibold text-[var(--ink)]">
+                                <h2 className="text-base font-semibold text-[var(--ink)] break-words">
                                   {humanGuardScopeLabel(policy.session_label, locale)}
                                 </h2>
                                 <Badge
@@ -1170,17 +2106,13 @@ export function EgressView({
                                   {humanEgressStatus(policy.status, locale)}
                                 </Badge>
                                 <Badge tone="neutral">
-                                  {policy.destinations.length}{" "}
-                                  {locale === "fr"
-                                    ? policy.destinations.length > 1
-                                      ? "destinations"
-                                      : "destination"
-                                    : policy.destinations.length === 1
-                                      ? "destination"
-                                      : "destinations"}
+                                  {formatCount(policy.destinations.length, locale, {
+                                    fr: ["destination", "destinations"],
+                                    en: ["destination", "destinations"],
+                                  })}
                                 </Badge>
                               </div>
-                              <p className="text-xs text-[var(--ink-muted)]">
+                              <p className="text-xs text-[var(--ink-secondary)]">
                                 {humanEgressOwnerLabel(policy.owner_display_name, locale)} ·{" "}
                                 {formatRevision(policy.revision, locale)} · <RelativeTime iso={policy.updated_at} />
                                 {policy.expires_at ? (
@@ -1197,7 +2129,7 @@ export function EgressView({
                                 variant="secondary"
                                 size="sm"
                                 data-testid="egress-inspect-btn"
-                                onClick={() => setInspectDetail({ kind: "policy", item: policy })}
+                                onClick={() => openInspectDetail({ kind: "policy", item: policy })}
                               >
                                 <Eye className="h-3.5 w-3.5" aria-hidden="true" />
                                 <span>{t("inspect")}</span>
@@ -1243,15 +2175,9 @@ export function EgressView({
                                     {canRevokeEgress && policy.can_manage && policy.status === "active" ? (
                                       <>
                                         <DropdownMenu.Separator className="my-1 h-px bg-[var(--border)]" />
-                                          <DropdownMenu.Item
+                                        <DropdownMenu.Item
                                           data-testid="egress-revoke-btn"
-                                          onSelect={() => {
-                                            setRevokeError(null);
-                                            setRevokeTarget({
-                                              selector: egressSelectorFromSessionId(policy.session_id),
-                                              label: humanGuardScopeLabel(policy.session_label, locale),
-                                            });
-                                          }}
+                                          onSelect={() => openRevokeForPolicy(policy)}
                                           className="flex cursor-pointer select-none items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[var(--rose-ink)] outline-none data-[highlighted]:bg-[var(--rose-bg)]"
                                         >
                                           <Trash2 className="h-3.5 w-3.5 text-[var(--rose-solid)]" aria-hidden="true" />
@@ -1266,14 +2192,14 @@ export function EgressView({
                           </div>
 
                           <div className="space-y-2.5">
-                            <div className="flex flex-wrap gap-2">
+                            <div id={listId} className="flex flex-wrap gap-2">
                               {policy.destinations.length === 0 ? (
                                 <Badge tone="neutral">
                                   <ShieldOff className="h-3 w-3" aria-hidden="true" />
                                   <span>{t("defaultDenyBadge")}</span>
                                 </Badge>
                               ) : filteredDests.length === 0 ? (
-                                <span className="text-xs text-[var(--ink-muted)]">
+                                <span className="text-xs text-[var(--ink-secondary)]">
                                   {locale === "fr"
                                     ? "Aucune destination ne correspond au filtre actif."
                                     : "No destination matches the active filter."}
@@ -1283,11 +2209,11 @@ export function EgressView({
                                   <span
                                     key={`${dest.host}:${dest.port}:${idx}`}
                                     data-testid="egress-dest-pill"
-                                    className="ag-cv-auto inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1 text-xs font-medium text-[var(--ink)]"
+                                    className="ag-cv-auto inline-flex max-w-full min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1 text-xs font-medium text-[var(--ink)]"
                                   >
-                                    <Globe className="h-3.5 w-3.5 text-[var(--emerald-solid)]" aria-hidden="true" />
-                                    <span>{dest.host}</span>
-                                    <span className="text-[var(--ink-muted)] tabular-nums">
+                                    <Globe className="h-3.5 w-3.5 shrink-0 text-[var(--emerald-solid)]" aria-hidden="true" />
+                                    <span className="min-w-0 break-all">{dest.host}</span>
+                                    <span className="shrink-0 text-[var(--ink-secondary)] tabular-nums">
                                       :{dest.port} ({dest.protocol.toUpperCase()})
                                     </span>
                                   </span>
@@ -1295,10 +2221,12 @@ export function EgressView({
                               )}
                             </div>
 
-                            {filteredDests.length > EGRESS_COLLAPSE_THRESHOLD && !destSearchTerm ? (
+                            {filteredDests.length > EGRESS_COLLAPSE_THRESHOLD ? (
                               <div>
                                 <button
                                   type="button"
+                                  aria-expanded={isExpanded}
+                                  aria-controls={listId}
                                   data-testid="egress-toggle-expand"
                                   onClick={() =>
                                     setExpandedPolicies((prev) => ({
@@ -1306,7 +2234,7 @@ export function EgressView({
                                       [policy.policy_id]: !prev[policy.policy_id],
                                     }))
                                   }
-                                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink)] cursor-pointer"
+                                  className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink)] cursor-pointer"
                                 >
                                   {isExpanded ? (
                                     <>
@@ -1339,15 +2267,18 @@ export function EgressView({
           {/* View 1: État & Couverture */}
           {canCoverageRead || canSummaryRead ? (
             <Tabs.Content value="coverage">
-              {tabLoading && !coverage ? (
+              {tabLoading && !coverageLoadedAt && !summary ? (
                 <TableSkeleton rows={3} />
-              ) : (
-                <EgressCoveragePanel
-                  coverage={coverage}
-                  summary={summary}
-                  canCoverage={canCoverageRead}
-                  canSummary={canSummaryRead}
-                />
+              ) : activeTabError && !coverageLoadedAt && !summary ? null : (
+                <>
+                  {renderTabStaleNotice(coverageLoadedAt)}
+                  <EgressCoveragePanel
+                    coverage={coverage}
+                    summary={summary}
+                    canCoverage={canCoverageRead}
+                    canSummary={canSummaryRead}
+                  />
+                </>
               )}
             </Tabs.Content>
           ) : null}
@@ -1355,21 +2286,28 @@ export function EgressView({
           {/* View 3: Demandes en attente */}
           {canAttemptsRead ? (
             <Tabs.Content value="pending">
-              {tabLoading && attempts.length === 0 ? (
+              {tabLoading && !attemptsByTab.pending.loadedAt ? (
                 <TableSkeleton rows={3} />
-              ) : (
-                <EgressAttemptsPanel
-                  mode="pending"
-                  attempts={attempts}
-                  hasMore={attemptsHasMore}
-                  loadingMore={loadingMoreAttempts}
-                  canApprove={canApproveEgress}
-                  dismissedPendingIds={EMPTY_PENDING_SET}
-                  onLoadMore={() => void handleLoadMoreAttempts()}
-                  onApproveAttempt={handleApproveAttempt}
-                  onKeepDenied={handleKeepDenied}
-                  onInspectAttempt={(item) => setInspectDetail({ kind: "attempt", item })}
-                />
+              ) : activeTabError && !attemptsByTab.pending.loadedAt ? null : (
+                <>
+                  {renderTabStaleNotice(attemptsByTab.pending.loadedAt)}
+                  <EgressAttemptsPanel
+                    mode="pending"
+                    attempts={attemptsByTab.pending.items}
+                    hasMore={attemptsByTab.pending.hasMore}
+                    loadingMore={loadingMoreAttempts}
+                    canApprove={canApproveEgress}
+                    dismissedPendingIds={EMPTY_PENDING_SET}
+                    busyAttemptIds={keepDeniedBusyIds}
+                    attemptErrors={keepDeniedErrors}
+                    search={pendingSearch}
+                    onSearchChange={setPendingSearch}
+                    onLoadMore={() => void handleLoadMoreAttempts("pending")}
+                    onApproveAttempt={handleApproveAttempt}
+                    onKeepDenied={handleKeepDenied}
+                    onInspectAttempt={(item) => openInspectDetail({ kind: "attempt", item })}
+                  />
+                </>
               )}
             </Tabs.Content>
           ) : null}
@@ -1377,21 +2315,24 @@ export function EgressView({
           {/* View 4: Approbations temporaires bornées */}
           {canGrantsRead ? (
             <Tabs.Content value="grants">
-              {tabLoading && grants.length === 0 ? (
+              {tabLoading && !grantsLoadedAt ? (
                 <TableSkeleton rows={3} />
-              ) : (
-                <EgressGrantsPanel
-                  mode="grants"
-                  grants={grants}
-                  canApprove={canApproveEgress}
-                  canRevoke={canRevokeEgress}
-                  onOpenWizard={() => {
-                    setWizardDraft(null);
-                    setWizardOpen(true);
-                  }}
-                  onRevokeGrant={handleRevokeGrant}
-                  onInspectGrant={(item) => setInspectDetail({ kind: "grant", item })}
-                />
+              ) : activeTabError && !grantsLoadedAt ? null : (
+                <>
+                  {renderTabStaleNotice(grantsLoadedAt)}
+                  <EgressGrantsPanel
+                    mode="grants"
+                    grants={grants}
+                    canApprove={canApproveEgress}
+                    canRevoke={canRevokeEgress}
+                    statusFilter={grantsStatusFilter}
+                    onStatusFilterChange={handleGrantsStatusChange}
+                    serverLimit={GRANTS_PAGE_LIMIT}
+                    onOpenWizard={() => openWizardModal(null)}
+                    onRevokeGrant={handleRevokeGrant}
+                    onInspectGrant={(item) => openInspectDetail({ kind: "grant", item })}
+                  />
+                </>
               )}
             </Tabs.Content>
           ) : null}
@@ -1399,21 +2340,40 @@ export function EgressView({
           {/* View 5: Révocations en direct */}
           {canGrantsRead || canRevokeEgress ? (
             <Tabs.Content value="revocations">
-              {tabLoading && grants.length === 0 ? (
+              {!canGrantsRead ? (
+                <Card
+                  data-testid="egress-revocations-read-unavailable"
+                  className="p-5 text-sm text-[var(--ink-secondary)] space-y-1.5"
+                >
+                  <p className="font-semibold text-[var(--ink)]">
+                    {locale === "fr"
+                      ? "Consultation de l’inventaire des autorisations indisponible"
+                      : "Grant inventory consultation unavailable"}
+                  </p>
+                  <p>
+                    {locale === "fr"
+                      ? "Votre contexte autorise la révocation, mais ne dispose pas du droit de lecture des autorisations pour afficher la liste des règles actives ou en cours de révocation."
+                      : "Your context permits revocation, but lacks grants read permission to list active or revoking authorizations."}
+                  </p>
+                </Card>
+              ) : tabLoading && !grantsLoadedAt ? (
                 <TableSkeleton rows={3} />
-              ) : (
-                <EgressGrantsPanel
-                  mode="revocations"
-                  grants={grants}
-                  canApprove={canApproveEgress}
-                  canRevoke={canRevokeEgress}
-                  onOpenWizard={() => {
-                    setWizardDraft(null);
-                    setWizardOpen(true);
-                  }}
-                  onRevokeGrant={handleRevokeGrant}
-                  onInspectGrant={(item) => setInspectDetail({ kind: "grant", item })}
-                />
+              ) : activeTabError && !grantsLoadedAt ? null : (
+                <>
+                  {renderTabStaleNotice(grantsLoadedAt)}
+                  <EgressGrantsPanel
+                    mode="revocations"
+                    grants={grants}
+                    canApprove={canApproveEgress}
+                    canRevoke={canRevokeEgress}
+                    statusFilter={grantsStatusFilter}
+                    onStatusFilterChange={handleGrantsStatusChange}
+                    serverLimit={GRANTS_PAGE_LIMIT}
+                    onOpenWizard={() => openWizardModal(null)}
+                    onRevokeGrant={handleRevokeGrant}
+                    onInspectGrant={(item) => openInspectDetail({ kind: "grant", item })}
+                  />
+                </>
               )}
             </Tabs.Content>
           ) : null}
@@ -1421,21 +2381,30 @@ export function EgressView({
           {/* View 6: Journal des décisions & connexions corrélées */}
           {canAttemptsRead ? (
             <Tabs.Content value="attempts">
-              {tabLoading && attempts.length === 0 ? (
+              {tabLoading && !attemptsByTab.attempts.loadedAt ? (
                 <TableSkeleton rows={4} />
-              ) : (
-                <EgressAttemptsPanel
-                  mode="journal"
-                  attempts={attempts}
-                  hasMore={attemptsHasMore}
-                  loadingMore={loadingMoreAttempts}
-                  canApprove={canApproveEgress}
-                  dismissedPendingIds={EMPTY_PENDING_SET}
-                  onLoadMore={() => void handleLoadMoreAttempts()}
-                  onApproveAttempt={handleApproveAttempt}
-                  onKeepDenied={handleKeepDenied}
-                  onInspectAttempt={(item) => setInspectDetail({ kind: "attempt", item })}
-                />
+              ) : activeTabError && !attemptsByTab.attempts.loadedAt ? null : (
+                <>
+                  {renderTabStaleNotice(attemptsByTab.attempts.loadedAt)}
+                  <EgressAttemptsPanel
+                    mode="journal"
+                    attempts={attemptsByTab.attempts.items}
+                    hasMore={attemptsByTab.attempts.hasMore}
+                    loadingMore={loadingMoreAttempts}
+                    canApprove={canApproveEgress}
+                    dismissedPendingIds={EMPTY_PENDING_SET}
+                    search={journalSearch}
+                    onSearchChange={setJournalSearch}
+                    outcomeFilter={journalOutcome}
+                    onOutcomeFilterChange={setJournalOutcome}
+                    connFilter={journalConn}
+                    onConnFilterChange={setJournalConn}
+                    onLoadMore={() => void handleLoadMoreAttempts("attempts")}
+                    onApproveAttempt={handleApproveAttempt}
+                    onKeepDenied={handleKeepDenied}
+                    onInspectAttempt={(item) => openInspectDetail({ kind: "attempt", item })}
+                  />
+                </>
               )}
             </Tabs.Content>
           ) : null}
@@ -1443,21 +2412,26 @@ export function EgressView({
           {/* View 7: Tentatives refusées & blocages */}
           {canAttemptsRead ? (
             <Tabs.Content value="denied">
-              {tabLoading && attempts.length === 0 ? (
+              {tabLoading && !attemptsByTab.denied.loadedAt ? (
                 <TableSkeleton rows={3} />
-              ) : (
-                <EgressAttemptsPanel
-                  mode="denied"
-                  attempts={attempts}
-                  hasMore={attemptsHasMore}
-                  loadingMore={loadingMoreAttempts}
-                  canApprove={canApproveEgress}
-                  dismissedPendingIds={EMPTY_PENDING_SET}
-                  onLoadMore={() => void handleLoadMoreAttempts()}
-                  onApproveAttempt={handleApproveAttempt}
-                  onKeepDenied={handleKeepDenied}
-                  onInspectAttempt={(item) => setInspectDetail({ kind: "attempt", item })}
-                />
+              ) : activeTabError && !attemptsByTab.denied.loadedAt ? null : (
+                <>
+                  {renderTabStaleNotice(attemptsByTab.denied.loadedAt)}
+                  <EgressAttemptsPanel
+                    mode="denied"
+                    attempts={attemptsByTab.denied.items}
+                    hasMore={attemptsByTab.denied.hasMore}
+                    loadingMore={loadingMoreAttempts}
+                    canApprove={canApproveEgress}
+                    dismissedPendingIds={EMPTY_PENDING_SET}
+                    search={deniedSearch}
+                    onSearchChange={setDeniedSearch}
+                    onLoadMore={() => void handleLoadMoreAttempts("denied")}
+                    onApproveAttempt={handleApproveAttempt}
+                    onKeepDenied={handleKeepDenied}
+                    onInspectAttempt={(item) => openInspectDetail({ kind: "attempt", item })}
+                  />
+                </>
               )}
             </Tabs.Content>
           ) : null}
@@ -1467,7 +2441,7 @@ export function EgressView({
       {/* Structured Inspection Drawer for Policies, Grants & Attempts */}
       <InspectionDrawer
         open={drawerProps !== null}
-        onClose={() => setInspectDetail(null)}
+        onClose={closeInspectDetail}
         title={drawerProps?.title ?? t("egressTitle")}
         subtitle={drawerProps?.subtitle}
         dataTestId="egress-inspection-drawer"
@@ -1489,23 +2463,94 @@ export function EgressView({
         open={revokeTarget !== null}
         onClose={() => {
           setRevokeError(null);
+          setRevokeUncertain(false);
           setRevokeTarget(null);
         }}
         onConfirm={() => void handleRevoke()}
         loading={mutating}
         dataTestId="egress-revoke-dialog"
         title={t("confirmRevokeTitle")}
-        body={t("confirmRevokeBody")}
-        confirmLabel={t("revokePolicy")}
+        body={revokeDialogBody}
+        confirmLabel={
+          revokeTarget?.refreshedInspection
+            ? locale === "fr"
+              ? `Confirmer la révocation (${formatRevision(revokeTarget.refreshedInspection.revision, "fr")})`
+              : `Confirm revocation (${formatRevision(revokeTarget.refreshedInspection.revision, "en")})`
+            : t("revokePolicy")
+        }
         confirmVariant="danger"
       >
-        {revokeError ? (
-          <div
-            role="alert"
-            data-testid="egress-revoke-error"
-            className="rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-3.5 py-2.5 text-xs text-[var(--rose-ink)]"
-          >
-            {revokeError}
+        {revokeTarget ? (
+          <div className="space-y-3">
+            <dl
+              data-testid="egress-revoke-target-summary"
+              className="rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] p-3 text-xs space-y-1.5"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <dt className="text-[var(--ink-secondary)]">{t("scope")}</dt>
+                <dd className="font-semibold text-[var(--ink)] text-right break-words">
+                  {revokeTarget.label} (
+                  {revokeTarget.scopeKind === "tenant"
+                    ? locale === "fr"
+                      ? "Organisation"
+                      : "Organization"
+                    : "Session"}
+                  )
+                </dd>
+              </div>
+              <div className="flex items-start justify-between gap-2">
+                <dt className="text-[var(--ink-secondary)]">{t("revisionLabel")}</dt>
+                <dd className="font-semibold text-[var(--ink)] tabular-nums">
+                  {revokeEffectiveRev !== null
+                    ? formatRevision(revokeEffectiveRev, locale)
+                    : locale === "fr"
+                      ? "Vérifiée au contrôle"
+                      : "Verified on control plane"}
+                </dd>
+              </div>
+              <div className="flex items-start justify-between gap-2">
+                <dt className="text-[var(--ink-secondary)]">
+                  {locale === "fr" ? "Destinations visées" : "Affected destinations"}
+                </dt>
+                <dd className="text-[var(--ink)] text-right break-all">
+                  {revokeTarget.destinationsSummary}
+                </dd>
+              </div>
+            </dl>
+
+            {revokeTarget.refreshedInspection ? (
+              <div
+                role="alert"
+                data-testid="egress-revoke-revision-changed"
+                className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3.5 py-2.5 text-xs text-[var(--amber-ink)]"
+              >
+                {locale === "fr"
+                  ? `La règle a changé entre l’affichage (${revokeTarget.displayedRevision ? formatRevision(revokeTarget.displayedRevision, "fr") : "version antérieure"}) et la vérification serveur (${formatRevision(revokeTarget.refreshedInspection.revision, "fr")}). Relisez la cible mise à jour puis confirmez à nouveau pour révoquer cette nouvelle révision.`
+                  : `The rule changed between display (${revokeTarget.displayedRevision ? formatRevision(revokeTarget.displayedRevision, "en") : "previous version"}) and server verification (${formatRevision(revokeTarget.refreshedInspection.revision, "en")}). Review the updated target and confirm again to revoke this new revision.`}
+              </div>
+            ) : null}
+
+            {revokeUncertain ? (
+              <div
+                role="status"
+                data-testid="egress-revoke-uncertain-notice"
+                className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3.5 py-2.5 text-xs text-[var(--amber-ink)]"
+              >
+                {locale === "fr"
+                  ? "Le résultat de la tentative précédente est incertain (la demande a peut-être été enregistrée). Une nouvelle tentative sur cette cible et révision exactes réutilisera la même référence d’opération de façon idempotente."
+                  : "The previous attempt outcome is uncertain (the request may have been recorded). Retrying this exact target and revision safely reuses the same idempotent operation reference."}
+              </div>
+            ) : null}
+
+            {revokeError ? (
+              <div
+                role="alert"
+                data-testid="egress-revoke-error"
+                className="rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-3.5 py-2.5 text-xs text-[var(--rose-ink)]"
+              >
+                {revokeError}
+              </div>
+            ) : null}
           </div>
         ) : null}
       </ConfirmDialog>
@@ -1513,12 +2558,22 @@ export function EgressView({
       <EgressPolicyWizardModal
         open={wizardOpen}
         onClose={closeWizardModal}
+        onSaveDraftOnClose={(draft) => setSavedWizardDraft(draft)}
+        onDiscardDraft={() => setSavedWizardDraft(null)}
         api={api}
         capabilities={capabilities}
         existingPolicies={items}
         availableSessions={sessions}
+        sessionsStatus={sessionsStatus}
+        sessionsHasMore={sessionsHasMore}
+        sessionsLoadingMore={sessionsLoadingMore}
+        sessionsError={sessionsError}
+        sessionsLoadedAt={sessionsLoadedAt}
+        onLoadMoreSessions={() => void handleLoadMoreSessions()}
+        onRetrySessions={() => void loadSessions()}
         initialDraft={wizardDraft}
         onCommitted={reloadAll}
+        onRefreshPolicies={loadCore}
       />
     </div>
   );

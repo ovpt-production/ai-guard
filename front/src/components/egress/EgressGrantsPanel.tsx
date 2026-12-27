@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
-import { CheckCircle2, Clock, Eye, Globe, Plus, ShieldOff, Trash2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Clock, Eye, Globe, Plus, ShieldOff, Trash2 } from "lucide-react";
 import type { EgressGrantItemV1, EgressGrantStatus } from "../../egress-model.ts";
 import {
+  formatCount,
   formatRevision,
   humanEgressOwnerLabel,
   humanEgressStatus,
@@ -24,7 +25,7 @@ function grantTone(status: EgressGrantStatus): BadgeTone {
 }
 
 function RevocationProgression({ status }: { status: EgressGrantStatus }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const stage = status === "revoked" ? 3 : status === "revoke_requested" ? 2 : 1;
 
   return (
@@ -40,9 +41,24 @@ function RevocationProgression({ status }: { status: EgressGrantStatus }) {
       ].map((item, idx) => {
         const done = stage > item.step;
         const current = stage === item.step;
+        const srState = done
+          ? locale === "fr"
+            ? " (étape terminée)"
+            : " (completed step)"
+          : current
+            ? locale === "fr"
+              ? " (étape courante)"
+              : " (current step)"
+            : locale === "fr"
+              ? " (étape à venir)"
+              : " (upcoming step)";
         return (
-          <li key={item.step} className="inline-flex items-center gap-1.5">
-            {idx > 0 ? <span className="text-[var(--ink-muted)]" aria-hidden="true">→</span> : null}
+          <li
+            key={item.step}
+            aria-current={current ? "step" : undefined}
+            className="inline-flex items-center gap-1.5"
+          >
+            {idx > 0 ? <span className="text-[var(--ink-secondary)]" aria-hidden="true">→</span> : null}
             <span
               className={cn(
                 "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-medium",
@@ -54,11 +70,12 @@ function RevocationProgression({ status }: { status: EgressGrantStatus }) {
                       ? "border-[var(--emerald-border)] bg-[var(--emerald-bg)] text-[var(--emerald-ink)]"
                       : done
                         ? "border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--ink-secondary)]"
-                        : "border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)]",
+                        : "border-[var(--border)] bg-[var(--surface)] text-[var(--ink-secondary)]",
               )}
             >
               {done ? <CheckCircle2 className="h-3 w-3" aria-hidden="true" /> : null}
               <span>{item.label}</span>
+              <span className="sr-only">{srState}</span>
             </span>
           </li>
         );
@@ -91,12 +108,17 @@ function writeGrantStatusToUrl(status: "all" | EgressGrantStatus): void {
   }
 }
 
+const GRANTS_SERVER_PAGE_LIMIT = 100;
+
 /** Views 4 & 5: Temporary bounded grants (`mode="grants"`) and Live revocations (`mode="revocations"`). */
 export function EgressGrantsPanel({
   mode,
   grants,
   canApprove,
   canRevoke,
+  statusFilter: controlledStatusFilter,
+  onStatusFilterChange,
+  serverLimit = GRANTS_SERVER_PAGE_LIMIT,
   onOpenWizard,
   onRevokeGrant,
   onInspectGrant,
@@ -105,32 +127,53 @@ export function EgressGrantsPanel({
   grants: EgressGrantItemV1[];
   canApprove: boolean;
   canRevoke: boolean;
+  statusFilter?: "all" | EgressGrantStatus;
+  onStatusFilterChange?: (next: "all" | EgressGrantStatus) => void;
+  serverLimit?: number;
   onOpenWizard: () => void;
   onRevokeGrant: (grant: EgressGrantItemV1) => void;
   onInspectGrant: (grant: EgressGrantItemV1) => void;
 }) {
   const { t, locale } = useI18n();
-  const [statusFilter, setStatusFilter] = useState<"all" | EgressGrantStatus>(() => readGrantStatusFromUrl(mode));
+  const [uncontrolledStatus, setUncontrolledStatus] = useState<"all" | EgressGrantStatus>(() =>
+    readGrantStatusFromUrl(mode),
+  );
+  const statusFilter = controlledStatusFilter ?? uncontrolledStatus;
+  const setStatusFilter = (next: "all" | EgressGrantStatus) => {
+    if (onStatusFilterChange) onStatusFilterChange(next);
+    else setUncontrolledStatus(next);
+  };
 
   useEffect(() => {
-    writeGrantStatusToUrl(statusFilter);
-  }, [statusFilter]);
+    if (!onStatusFilterChange) {
+      writeGrantStatusToUrl(uncontrolledStatus);
+    }
+  }, [onStatusFilterChange, uncontrolledStatus]);
 
-  const visibleGrants = useMemo(() => {
-    const base =
+  const baseGrants = useMemo(
+    () =>
       mode === "revocations"
         ? grants.filter(
             (g) => g.status === "active" || g.status === "revoke_requested" || g.status === "revoked",
           )
-        : grants;
-    if (statusFilter === "all") return base;
-    return base.filter((g) => g.status === statusFilter);
-  }, [grants, mode, statusFilter]);
+        : grants,
+    [grants, mode],
+  );
+
+  const visibleGrants = useMemo(() => {
+    if (statusFilter === "all") return baseGrants;
+    return baseGrants.filter((g) => g.status === statusFilter);
+  }, [baseGrants, statusFilter]);
 
   const filterChoices: readonly ("all" | EgressGrantStatus)[] =
     mode === "revocations"
       ? ["all", "active", "revoke_requested", "revoked"]
       : ["all", "active", "pending", "expired", "revoke_requested", "revoked"];
+
+  const mayBeTruncated = grants.length >= serverLimit;
+  const isFilteredEmpty = statusFilter !== "all" && visibleGrants.length === 0;
+  const hasOtherModeGrantsOnly =
+    mode === "revocations" && statusFilter === "all" && baseGrants.length === 0 && grants.length > 0;
 
   return (
     <div className="space-y-4" data-testid={mode === "grants" ? "egress-grants-panel" : "egress-revocations-panel"}>
@@ -172,118 +215,197 @@ export function EgressGrantsPanel({
         ) : null}
       </div>
 
+      {mayBeTruncated ? (
+        <div
+          role="status"
+          data-testid="egress-grants-limit-notice"
+          className="flex items-start gap-2 rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3.5 py-2.5 text-xs text-[var(--amber-ink)]"
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>
+            {locale === "fr"
+              ? `Liste plafonnée aux ${serverLimit} premières entrées retournées par le contrôle (politiques puis autorisations temporaires). Utilisez le filtre de statut ci-dessus pour interroger un état précis avant la coupure.`
+              : `List capped at the first ${serverLimit} entries returned by the control plane (policy scopes then temporary grants). Use the status filter above to query a specific status before server truncation.`}
+          </span>
+        </div>
+      ) : null}
+
       {visibleGrants.length === 0 ? (
-        <EmptyState
-          icon={mode === "grants" ? <Clock className="h-6 w-6" /> : <ShieldOff className="h-6 w-6" />}
-          title={mode === "grants" ? t("egressGrantsEmptyTitle") : t("egressRevocationsEmptyTitle")}
-          description={mode === "grants" ? t("egressGrantsEmptyDesc") : t("egressRevocationsEmptyDesc")}
-          action={
-            mode === "grants" && canApprove ? (
-              <Button variant="secondary" size="sm" onClick={onOpenWizard}>
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{t("egressNewTempGrantBtn")}</span>
+        isFilteredEmpty ? (
+          <EmptyState
+            icon={mode === "grants" ? <Clock className="h-6 w-6" /> : <ShieldOff className="h-6 w-6" />}
+            title={
+              locale === "fr"
+                ? `Aucune autorisation avec le statut « ${humanEgressStatus(statusFilter, "fr")} »`
+                : `No grants matching status "${humanEgressStatus(statusFilter, "en")}"`
+            }
+            description={
+              locale === "fr"
+                ? baseGrants.length > 0
+                  ? `${formatCount(baseGrants.length, "fr", { fr: ["entrée chargée existe", "entrées chargées existent"], en: ["loaded entry exists", "loaded entries exist"] })} sous d’autres statuts dans ce relevé (plafond ${serverLimit} entrées).`
+                  : `Aucune correspondance retournée pour le filtre « ${humanEgressStatus(statusFilter, "fr")} » sur le relevé borné (${serverLimit} entrées max).`
+                : baseGrants.length > 0
+                  ? `${formatCount(baseGrants.length, "en", { fr: ["entrée", "entrées"], en: ["loaded entry exists", "loaded entries exist"] })} under other statuses in this read (cap ${serverLimit} entries).`
+                  : `No matching entries returned for status "${humanEgressStatus(statusFilter, "en")}" within the bounded read (max ${serverLimit} entries).`
+            }
+            action={
+              <Button
+                variant="secondary"
+                size="sm"
+                data-testid="egress-grants-reset-filter-btn"
+                onClick={() => setStatusFilter("all")}
+              >
+                <span>{locale === "fr" ? "Effacer le filtre de statut" : "Clear status filter"}</span>
               </Button>
-            ) : undefined
-          }
-        />
+            }
+          />
+        ) : hasOtherModeGrantsOnly ? (
+          <EmptyState
+            icon={<ShieldOff className="h-6 w-6" />}
+            title={t("egressRevocationsEmptyTitle")}
+            description={
+              locale === "fr"
+                ? `${formatCount(grants.length, "fr", { fr: ["autre autorisation existe", "autres autorisations existent"], en: ["other grant exists", "other grants exist"] })} (expirées ou planifiées) dans l’onglet Approbations temporaires.`
+                : `${formatCount(grants.length, "en", { fr: ["autre autorisation", "autres autorisations"], en: ["other grant exists", "other grants exist"] })} (expired or scheduled) in the Temporary grants tab.`
+            }
+          />
+        ) : (
+          <EmptyState
+            icon={mode === "grants" ? <Clock className="h-6 w-6" /> : <ShieldOff className="h-6 w-6" />}
+            title={mode === "grants" ? t("egressGrantsEmptyTitle") : t("egressRevocationsEmptyTitle")}
+            description={mode === "grants" ? t("egressGrantsEmptyDesc") : t("egressRevocationsEmptyDesc")}
+            action={
+              mode === "grants" && canApprove ? (
+                <Button variant="secondary" size="sm" onClick={onOpenWizard}>
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t("egressNewTempGrantBtn")}</span>
+                </Button>
+              ) : undefined
+            }
+          />
+        )
       ) : (
         <div className="grid grid-cols-1 gap-3">
-          {visibleGrants.map((grant) => (
-            <Card
-              key={grant.grant_id}
-              data-testid={mode === "grants" ? "egress-grant-card" : "egress-revocation-card"}
-              className="p-5 space-y-3"
-            >
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                <div className="space-y-1.5 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="text-sm font-semibold text-[var(--ink)]">
-                      {humanGuardScopeLabel(grant.session_label, locale)}
-                    </h3>
-                    <Badge
-                      data-testid="egress-grant-status-badge"
-                      tone={grantTone(grant.status)}
-                      dot
-                      pulse={grant.status === "revoke_requested"}
-                    >
-                      {humanEgressStatus(grant.status, locale)}
-                    </Badge>
-                    <Badge tone="neutral">
-                      {grant.source_kind === "temporary_grant"
-                        ? locale === "fr"
-                          ? "Autorisation temporaire"
-                          : "Temporary grant"
-                        : locale === "fr"
-                          ? "Politique bornée"
-                          : "Bounded policy"}
-                    </Badge>
+          {visibleGrants.map((grant) => {
+            const canUnitaryRevoke =
+              canRevoke &&
+              grant.can_revoke &&
+              grant.status === "active" &&
+              grant.source_kind === "policy_scope";
+            const tempGrantUnitaryUnavailable =
+              canRevoke &&
+              grant.status === "active" &&
+              grant.source_kind === "temporary_grant";
+
+            return (
+              <Card
+                key={grant.grant_id}
+                data-testid={mode === "grants" ? "egress-grant-card" : "egress-revocation-card"}
+                className="p-5 space-y-3"
+              >
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                  <div className="space-y-1.5 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-sm font-semibold text-[var(--ink)] break-words">
+                        {humanGuardScopeLabel(grant.session_label, locale)}
+                      </h3>
+                      <Badge
+                        data-testid="egress-grant-status-badge"
+                        tone={grantTone(grant.status)}
+                        dot
+                        pulse={grant.status === "revoke_requested"}
+                      >
+                        {humanEgressStatus(grant.status, locale)}
+                      </Badge>
+                      <Badge tone="neutral">
+                        {grant.source_kind === "temporary_grant"
+                          ? locale === "fr"
+                            ? "Autorisation temporaire"
+                            : "Temporary grant"
+                          : locale === "fr"
+                            ? "Politique bornée"
+                            : "Bounded policy"}
+                      </Badge>
+                    </div>
+
+                    <p className="text-xs text-[var(--ink-secondary)]">
+                      {t("egressApproverLabel")}:{" "}
+                      <span className="font-medium text-[var(--ink)]">
+                        {humanEgressOwnerLabel(grant.approver_display_name, locale)}
+                      </span>
+                      {grant.revision ? <> · {formatRevision(grant.revision, locale)}</> : null} ·{" "}
+                      {t("egressIssuedLabel")}: <RelativeTime iso={grant.issued_at} />
+                      {grant.expires_at ? (
+                        <>
+                          {" "}
+                          · {t("expiresAt")}: <RelativeTime iso={grant.expires_at} />
+                        </>
+                      ) : null}
+                      {grant.revoked_at ? (
+                        <>
+                          {" "}
+                          · {t("egressRevokedAtLabel")}: <RelativeTime iso={grant.revoked_at} />
+                        </>
+                      ) : null}
+                    </p>
+
+                    {tempGrantUnitaryUnavailable ? (
+                      <p
+                        data-testid="egress-temp-grant-no-unitary-revoke"
+                        className="text-xs text-[var(--ink-secondary)]"
+                      >
+                        {locale === "fr"
+                          ? "Révocation unitaire non exposée par le contrat pour une autorisation temporaire : expiration automatique ou révocation de la politique du périmètre."
+                          : "Unitary revocation is not exposed by the API contract for temporary grants: wait for automatic expiry or revoke the scope policy."}
+                      </p>
+                    ) : null}
+
+                    {mode === "revocations" ? <RevocationProgression status={grant.status} /> : null}
                   </div>
 
-                  <p className="text-xs text-[var(--ink-muted)]">
-                    {t("egressApproverLabel")}:{" "}
-                    <span className="font-medium text-[var(--ink-secondary)]">
-                      {humanEgressOwnerLabel(grant.approver_display_name, locale)}
-                    </span>
-                    {grant.revision ? <> · {formatRevision(grant.revision, locale)}</> : null} ·{" "}
-                    {t("egressIssuedLabel")}: <RelativeTime iso={grant.issued_at} />
-                    {grant.expires_at ? (
-                      <>
-                        {" "}
-                        · {t("expiresAt")}: <RelativeTime iso={grant.expires_at} />
-                      </>
-                    ) : null}
-                    {grant.revoked_at ? (
-                      <>
-                        {" "}
-                        · {t("egressRevokedAtLabel")}: <RelativeTime iso={grant.revoked_at} />
-                      </>
-                    ) : null}
-                  </p>
-
-                  {mode === "revocations" ? <RevocationProgression status={grant.status} /> : null}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    data-testid="egress-grant-inspect-btn"
-                    onClick={() => onInspectGrant(grant)}
-                  >
-                    <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>{t("inspect")}</span>
-                  </Button>
-
-                  {canRevoke && grant.can_revoke && grant.status === "active" ? (
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <Button
-                      variant="danger"
+                      variant="ghost"
                       size="sm"
-                      data-testid="egress-live-revoke-btn"
-                      onClick={() => onRevokeGrant(grant)}
+                      data-testid="egress-grant-inspect-btn"
+                      onClick={() => onInspectGrant(grant)}
                     >
-                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{t("egressRevokeNowBtn")}</span>
+                      <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{t("inspect")}</span>
                     </Button>
-                  ) : null}
-                </div>
-              </div>
 
-              <div className="flex flex-wrap gap-1.5">
-                {grant.destinations.map((dest, idx) => (
-                  <span
-                    key={`${dest.host}:${dest.port}:${idx}`}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1 text-xs font-medium text-[var(--ink)]"
-                  >
-                    <Globe className="h-3.5 w-3.5 text-[var(--emerald-solid)]" aria-hidden="true" />
-                    <span>{dest.host}</span>
-                    <span className="text-[var(--ink-muted)] tabular-nums">
-                      :{dest.port} ({dest.protocol.toUpperCase()})
+                    {canUnitaryRevoke ? (
+                      <Button
+                        variant="danger"
+                        size="sm"
+                        data-testid="egress-live-revoke-btn"
+                        onClick={() => onRevokeGrant(grant)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{t("egressRevokeNowBtn")}</span>
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {grant.destinations.map((dest, idx) => (
+                    <span
+                      key={`${dest.host}:${dest.port}:${idx}`}
+                      data-testid="egress-grant-dest-pill"
+                      className="inline-flex max-w-full min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1 text-xs font-medium text-[var(--ink)]"
+                    >
+                      <Globe className="h-3.5 w-3.5 shrink-0 text-[var(--emerald-solid)]" aria-hidden="true" />
+                      <span className="min-w-0 break-all">{dest.host}</span>
+                      <span className="shrink-0 text-[var(--ink-secondary)] tabular-nums">
+                        :{dest.port} ({dest.protocol.toUpperCase()})
+                      </span>
                     </span>
-                  </span>
-                ))}
-              </div>
-            </Card>
-          ))}
+                  ))}
+                </div>
+              </Card>
+            );
+          })}
         </div>
       )}
     </div>

@@ -252,28 +252,28 @@ export interface ParsedBulkDestination {
   protocol: "http" | "https" | "tcp";
 }
 
-/**
- * AUD-P5-AIGUARD-023: Parses line/JSON/comma-delimited bulk egress destinations
- * without corrupting unbracketed IPv6 addresses (`::1`, `2001:db8::1`).
- */
-export function parseBulkDestinations(raw: string): ParsedBulkDestination[] {
+interface RawBulkEntry {
+  host: string;
+  explicitPort?: string;
+  defaultPort: number;
+  protoRaw?: string;
+}
+
+function resolveBulkProtocol(port: number, protoRaw?: string): ParsedBulkDestination["protocol"] {
+  if (protoRaw === "http" || protoRaw === "https" || protoRaw === "tcp") return protoRaw;
+  if (port === 80) return "http";
+  if (port === 443) return "https";
+  return "tcp";
+}
+
+function extractBulkEntries(raw: string): RawBulkEntry[] {
   const trimmed = raw.trim();
   if (!trimmed) return [];
-  const results: ParsedBulkDestination[] = [];
-  const pushClean = (hostRaw: string, portRaw?: number, protoRaw?: string) => {
+  const entries: RawBulkEntry[] = [];
+  const pushEntry = (hostRaw: string, explicitPort: string | undefined, defaultPort: number, protoRaw?: string) => {
     const host = hostRaw.trim().toLowerCase().replace(/^\[|\]$/g, "");
     if (!host) return;
-    const port =
-      portRaw && Number.isInteger(portRaw) && portRaw >= 1 && portRaw <= 65535 ? portRaw : 443;
-    const protocol: ParsedBulkDestination["protocol"] =
-      protoRaw === "http" || protoRaw === "https" || protoRaw === "tcp"
-        ? protoRaw
-        : port === 80
-          ? "http"
-          : port === 443
-            ? "https"
-            : "tcp";
-    results.push({ host, port, protocol });
+    entries.push({ host, explicitPort, defaultPort, protoRaw });
   };
 
   if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
@@ -288,16 +288,19 @@ export function parseBulkDestinations(raw: string): ParsedBulkDestination[] {
           : [];
       for (const entry of arr) {
         if (typeof entry === "string") {
-          for (const sub of parseBulkDestinations(entry)) results.push(sub);
+          for (const sub of extractBulkEntries(entry)) entries.push(sub);
         } else if (entry && typeof entry === "object") {
           const obj = entry as { host?: unknown; name?: unknown; port?: unknown; protocol?: unknown };
           const h = typeof obj.host === "string" ? obj.host : typeof obj.name === "string" ? obj.name : "";
-          const p = typeof obj.port === "number" ? obj.port : Number(obj.port ?? 443);
           const pr = typeof obj.protocol === "string" ? obj.protocol : undefined;
-          pushClean(h, p, pr);
+          const explicitPort =
+            obj.port !== undefined && obj.port !== null && String(obj.port).trim() !== ""
+              ? String(obj.port)
+              : undefined;
+          pushEntry(h, explicitPort, pr === "http" ? 80 : 443, pr);
         }
       }
-      return results;
+      return entries;
     } catch {
       // Fall through to line-by-line parsing
     }
@@ -311,20 +314,22 @@ export function parseBulkDestinations(raw: string): ParsedBulkDestination[] {
       if (closeIdx > 1) {
         const hostPart = clean.slice(1, closeIdx);
         const tail = clean.slice(closeIdx + 1);
-        if (tail.startsWith(":") && /^\d+$/.test(tail.slice(1))) {
-          pushClean(hostPart, Number(tail.slice(1)), defaultProto);
+        if (tail.startsWith(":")) {
+          pushEntry(hostPart, tail.slice(1), defaultPort, defaultProto);
           return;
         }
-        pushClean(hostPart, defaultPort, defaultProto);
-        return;
+        if (tail === "") {
+          pushEntry(hostPart, undefined, defaultPort, defaultProto);
+          return;
+        }
       }
     }
     const firstColon = clean.indexOf(":");
     const lastColon = clean.lastIndexOf(":");
-    if (firstColon > 0 && firstColon === lastColon && /^\d+$/.test(clean.slice(lastColon + 1))) {
-      pushClean(clean.slice(0, lastColon), Number(clean.slice(lastColon + 1)), defaultProto);
+    if (firstColon > 0 && firstColon === lastColon) {
+      pushEntry(clean.slice(0, lastColon), clean.slice(lastColon + 1), defaultPort, defaultProto);
     } else {
-      pushClean(clean, defaultPort, defaultProto);
+      pushEntry(clean, undefined, defaultPort, defaultProto);
     }
   };
 
@@ -345,30 +350,63 @@ export function parseBulkDestinations(raw: string): ParsedBulkDestination[] {
           continue;
         }
       }
-      parseHostPort(item, 443, "https");
+      parseHostPort(item, 443);
     }
+  }
+  return entries;
+}
+
+/**
+ * AUD-P5-AIGUARD-023 / AUI-1774: Parses line/JSON/comma-delimited bulk egress destinations
+ * without corrupting unbracketed IPv6 addresses (`::1`, `2001:db8::1`) and without silently
+ * coercing explicitly invalid ports to 443.
+ */
+export function parseBulkDestinations(raw: string): ParsedBulkDestination[] {
+  const results: ParsedBulkDestination[] = [];
+  for (const entry of extractBulkEntries(raw)) {
+    const portCheck =
+      entry.explicitPort !== undefined
+        ? validateEgressPortInput(entry.explicitPort, "en")
+        : { valid: true as const, port: entry.defaultPort };
+    if (!portCheck.valid) continue;
+    results.push({
+      host: entry.host,
+      port: portCheck.port,
+      protocol: resolveBulkProtocol(portCheck.port, entry.protoRaw),
+    });
   }
   return results;
 }
 
 /**
- * AUD-P5-AIGUARD-023: Parses and validates bulk egress destinations, rejecting
- * SSRF/private/loopback/internal-cluster/BiDi/XSS targets fail-closed.
+ * AUD-P5-AIGUARD-023 / AUI-1774: Parses and validates bulk egress destinations, rejecting
+ * SSRF/private/loopback/internal-cluster/BiDi/XSS targets and explicitly invalid ports fail-closed.
  */
 export function parseAndValidateBulkDestinations(
   raw: string,
   locale: "fr" | "en",
 ): { valid: ParsedBulkDestination[]; rejected: string[] } {
-  const parsed = parseBulkDestinations(raw);
   const valid: ParsedBulkDestination[] = [];
   const rejected: string[] = [];
-  for (const d of parsed) {
-    const check = validateEgressTargetInput(d.host, locale, { blockNonPublicTargets: true });
-    if (!check.valid) {
-      rejected.push(`${d.host} (${check.message})`);
+  for (const entry of extractBulkEntries(raw)) {
+    const hostCheck = validateEgressTargetInput(entry.host, locale, { blockNonPublicTargets: true });
+    if (!hostCheck.valid) {
+      rejected.push(`${entry.host} (${hostCheck.message})`);
       continue;
     }
-    valid.push({ ...d, host: check.normalized });
+    const portCheck =
+      entry.explicitPort !== undefined
+        ? validateEgressPortInput(entry.explicitPort, locale)
+        : { valid: true as const, port: entry.defaultPort };
+    if (!portCheck.valid) {
+      rejected.push(`${hostCheck.normalized}:${entry.explicitPort!.trim()} (${portCheck.message})`);
+      continue;
+    }
+    valid.push({
+      host: hostCheck.normalized,
+      port: portCheck.port,
+      protocol: resolveBulkProtocol(portCheck.port, entry.protoRaw),
+    });
   }
   return { valid, rejected };
 }

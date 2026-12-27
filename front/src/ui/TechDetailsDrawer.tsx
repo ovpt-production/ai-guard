@@ -100,8 +100,10 @@ export function TechDetailsButton({
     open && detached && typeof document !== "undefined" && document.body?.nodeType === 1
       ? createPortal(drawer, document.body)
       : drawer;
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const filtered = entries.filter((e) => e.value.trim().length > 0);
+  const copyLabelFor = (entryLabel: string) =>
+    locale === "fr" ? `${t("copyValue")} : ${entryLabel}` : `${t("copyValue")}: ${entryLabel}`;
 
   return (
     <>
@@ -122,7 +124,7 @@ export function TechDetailsButton({
         open={open}
         onClose={() => setOpen(false)}
         variant="drawer"
-        title={title ?? t("techDetails")}
+        title={title ?? label ?? t("techDetails")}
         subtitle={subtitle}
       >
         <div className="space-y-4">
@@ -144,7 +146,7 @@ export function TechDetailsButton({
                     </dd>
                   </div>
                   {entry.copyable !== false ? (
-                    <CopyIdButton value={entry.value} label={`${t("copyId")} : ${entry.label}`} compact />
+                    <CopyIdButton value={entry.value} label={copyLabelFor(entry.label)} compact />
                   ) : null}
                 </div>
               ))}
@@ -182,9 +184,11 @@ export function TechDetailsInline({
   label?: string;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const filtered = entries.filter((e) => e.value.trim().length > 0);
   if (filtered.length === 0 && rawJson === undefined) return null;
+  const copyLabelFor = (entryLabel: string) =>
+    locale === "fr" ? `${t("copyValue")} : ${entryLabel}` : `${t("copyValue")}: ${entryLabel}`;
 
   return (
     <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] overflow-hidden">
@@ -214,7 +218,7 @@ export function TechDetailsInline({
                 <p className="mt-0.5 text-xs font-mono text-[var(--ink)] break-all">{entry.value}</p>
               </div>
               {entry.copyable !== false ? (
-                <CopyIdButton value={entry.value} label={`${t("copyId")} : ${entry.label}`} compact />
+                <CopyIdButton value={entry.value} label={copyLabelFor(entry.label)} compact />
               ) : null}
             </div>
           ))}

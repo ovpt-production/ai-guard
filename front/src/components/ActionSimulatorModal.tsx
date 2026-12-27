@@ -103,20 +103,24 @@ function readInitialSimulatorParams(syncUrl: boolean): {
   }
   const params = new URLSearchParams(window.location.search);
   const action = params.get("action")?.trim() || "network_connect";
-  const target = params.get("target")?.trim() || "api.github.com:443";
+  const matched = FALLBACK_ACTION_KINDS.find((a) => a.id === action);
   const modeRaw = params.get("mode")?.trim();
   const isolationMode = modeRaw === "standard" ? "standard" : "strict";
-  return { actionKind: action, target, isolationMode };
+  // AUI-1523: Never serialize or restore user-entered target inputs through URL history.
+  return {
+    actionKind: action,
+    target: matched?.example_target ?? "api.github.com:443",
+    isolationMode,
+  };
 }
 
-function syncSimulatorParamsToUrl(actionKind: string, target: string, isolationMode: "strict" | "standard") {
+function syncSimulatorParamsToUrl(actionKind: string, isolationMode: "strict" | "standard") {
   if (typeof window === "undefined" || !window.history?.replaceState) return;
   try {
     const params = new URLSearchParams(window.location.search);
     if (actionKind) params.set("action", actionKind);
     else params.delete("action");
-    if (target.trim()) params.set("target", target.trim());
-    else params.delete("target");
+    params.delete("target");
     params.set("mode", isolationMode);
     const qs = params.toString();
     window.history.replaceState(
@@ -127,6 +131,13 @@ function syncSimulatorParamsToUrl(actionKind: string, target: string, isolationM
   } catch {
     // Ignore history restrictions in sandboxed environments
   }
+}
+
+interface EvaluatedFormSnapshot {
+  formVersion: number;
+  actionKind: string;
+  target: string;
+  isolationMode: "strict" | "standard";
 }
 
 export interface PolicySimulatorWorkspaceProps {
@@ -172,14 +183,61 @@ export function PolicySimulatorWorkspace({
   const [isolationMode, setIsolationMode] = useState<"strict" | "standard">(initial.isolationMode);
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<PolicySimulationResultV1 | null>(null);
+  const [evaluatedSnapshot, setEvaluatedSnapshot] = useState<EvaluatedFormSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const [explaining, setExplaining] = useState(false);
   const [explanation, setExplanation] = useState<PolicyExplanationResultV1 | null>(null);
   const [explainError, setExplainError] = useState<string | null>(null);
+  const [liveAnnouncement, setLiveAnnouncement] = useState("");
   const runningRef = useRef(false);
   const explainingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const formVersionRef = useRef(0);
+  const simSeqRef = useRef(0);
+  const explainSeqRef = useRef(0);
   const lastTriggerRef = useRef(externalRunTrigger ?? 0);
+  const resultSummaryRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      simSeqRef.current += 1;
+      explainSeqRef.current += 1;
+      runningRef.current = false;
+      explainingRef.current = false;
+    };
+  }, []);
+
+  const invalidateFormState = () => {
+    formVersionRef.current += 1;
+    simSeqRef.current += 1;
+    explainSeqRef.current += 1;
+    runningRef.current = false;
+    explainingRef.current = false;
+    setRunning(false);
+    setExplaining(false);
+    setResult(null);
+    setEvaluatedSnapshot(null);
+    setExplanation(null);
+    setError(null);
+    setExplainError(null);
+    setLiveAnnouncement("");
+  };
+
+  // AUI-1520: Reset simulation state if the underlying API client (context/session) changes.
+  const prevApiRef = useRef(api);
+  useEffect(() => {
+    if (prevApiRef.current !== api) {
+      prevApiRef.current = api;
+      invalidateFormState();
+      const reset = readInitialSimulatorParams(syncUrl);
+      setActionKind(reset.actionKind);
+      setTarget(reset.target);
+      setIsolationMode(reset.isolationMode);
+    }
+  }, [api, syncUrl]);
 
   useEffect(() => {
     onRunningChange?.(running);
@@ -187,8 +245,8 @@ export function PolicySimulatorWorkspace({
 
   useEffect(() => {
     if (!syncUrl) return;
-    syncSimulatorParamsToUrl(actionKind, target, isolationMode);
-  }, [syncUrl, actionKind, target, isolationMode]);
+    syncSimulatorParamsToUrl(actionKind, isolationMode);
+  }, [syncUrl, actionKind, isolationMode]);
 
   const actionOptions = useMemo<ComboboxOption[]>(
     () =>
@@ -229,10 +287,17 @@ export function PolicySimulatorWorkspace({
     if (matched) {
       setTarget(matched.example_target);
     }
-    setResult(null);
-    setExplanation(null);
-    setError(null);
-    setExplainError(null);
+    invalidateFormState();
+  };
+
+  const handleIsolationChange = (nextMode: "strict" | "standard") => {
+    setIsolationMode(nextMode);
+    invalidateFormState();
+  };
+
+  const handleTargetChange = (nextTarget: string) => {
+    setTarget(nextTarget);
+    invalidateFormState();
   };
 
   const handleSimulate = async () => {
@@ -246,34 +311,80 @@ export function PolicySimulatorWorkspace({
       );
       return;
     }
+    const formVersion = formVersionRef.current;
+    const snapshot: EvaluatedFormSnapshot = {
+      formVersion,
+      actionKind,
+      target: cleanTarget,
+      isolationMode,
+    };
+    const seq = ++simSeqRef.current;
+    explainSeqRef.current += 1;
+    explainingRef.current = false;
+    setExplaining(false);
     runningRef.current = true;
     setRunning(true);
+    setResult(null);
+    setEvaluatedSnapshot(null);
     setError(null);
     setExplanation(null);
     setExplainError(null);
+    setLiveAnnouncement("");
     try {
       const sim = await api.simulatePolicy({
         kind: "action",
-        action_kind: actionKind,
-        target: cleanTarget,
-        isolation_mode: isolationMode,
+        action_kind: snapshot.actionKind,
+        target: snapshot.target,
+        isolation_mode: snapshot.isolationMode,
       });
+      // AUI-1521: Discard stale or superseded simulation replies cleanly.
+      if (!mountedRef.current || simSeqRef.current !== seq || formVersionRef.current !== formVersion) {
+        return;
+      }
       setResult(sim);
+      setEvaluatedSnapshot(snapshot);
+      const verdictText =
+        sim.verdict === "allow"
+          ? locale === "fr"
+            ? "Action autorisée"
+            : "Action allowed"
+          : sim.verdict === "require_approval"
+            ? t("requireApproval")
+            : locale === "fr"
+              ? "Action bloquée"
+              : "Action denied";
+      setLiveAnnouncement(
+        locale === "fr"
+          ? `Simulation terminée : ${verdictText}.`
+          : `Simulation complete: ${verdictText}.`,
+      );
+      queueMicrotask(() => {
+        resultSummaryRef.current?.focus();
+      });
       onSimulated?.();
     } catch (err) {
+      if (!mountedRef.current || simSeqRef.current !== seq || formVersionRef.current !== formVersion) {
+        return;
+      }
       setResult(null);
+      setEvaluatedSnapshot(null);
       if (err instanceof HumanApiError && err.code === "secret_rejected") {
+        // AUI-1522: Actually clear the entered sensitive target so UI matches the zero-secret message.
+        formVersionRef.current += 1;
+        setTarget("");
         setError(
           locale === "fr"
-            ? "Secret ou jeton détecté : retiré pour votre sécurité (politique zéro-secret)."
-            : "Secret or token detected and blocked (zero-secret policy).",
+            ? "Secret ou jeton détecté : la valeur saisie a été retirée du champ pour votre sécurité (politique zéro-secret). Saisissez une cible sans secret."
+            : "Secret or token detected: the entered value was cleared from the field for your safety (zero-secret policy). Enter a target without secrets.",
         );
       } else {
         setError(locale === "fr" ? translateControlError(err) : err instanceof Error ? err.message : t("unavailable"));
       }
     } finally {
-      runningRef.current = false;
-      setRunning(false);
+      if (mountedRef.current && simSeqRef.current === seq) {
+        runningRef.current = false;
+        setRunning(false);
+      }
     }
   };
 
@@ -286,7 +397,17 @@ export function PolicySimulatorWorkspace({
   }, [externalRunTrigger]);
 
   const handleOptInExplain = async () => {
-    if (!result || explaining || explainingRef.current) return;
+    if (
+      !result ||
+      !evaluatedSnapshot ||
+      evaluatedSnapshot.formVersion !== formVersionRef.current ||
+      explaining ||
+      explainingRef.current
+    ) {
+      return;
+    }
+    const snap = evaluatedSnapshot;
+    const seq = ++explainSeqRef.current;
     explainingRef.current = true;
     setExplaining(true);
     setExplainError(null);
@@ -296,15 +417,29 @@ export function PolicySimulatorWorkspace({
         mode: "action_denial",
         error_code: result.reason_code,
         error_message: locale === "fr" ? result.summary_fr : result.summary_en,
-        action_kind: actionKind,
-        target: target.trim(),
+        action_kind: snap.actionKind,
+        target: snap.target,
       });
+      // AUI-1521: Bind explanation strictly to the immutable evaluated form version.
+      if (!mountedRef.current || explainSeqRef.current !== seq || formVersionRef.current !== snap.formVersion) {
+        return;
+      }
       setExplanation(res);
+      setLiveAnnouncement(
+        locale === "fr"
+          ? "Explication de la décision disponible."
+          : "Decision explanation is ready.",
+      );
     } catch (err) {
+      if (!mountedRef.current || explainSeqRef.current !== seq || formVersionRef.current !== snap.formVersion) {
+        return;
+      }
       setExplainError(locale === "fr" ? translateControlError(err) : err instanceof Error ? err.message : t("unavailable"));
     } finally {
-      explainingRef.current = false;
-      setExplaining(false);
+      if (mountedRef.current && explainSeqRef.current === seq) {
+        explainingRef.current = false;
+        setExplaining(false);
+      }
     }
   };
 
@@ -333,7 +468,7 @@ export function PolicySimulatorWorkspace({
           <RadixSelect
             id="simulator-isolation-select"
             value={isolationMode}
-            onValueChange={(v) => setIsolationMode(v as "strict" | "standard")}
+            onValueChange={(v) => handleIsolationChange(v as "strict" | "standard")}
             placeholder="Strict"
             ariaLabel={locale === "fr" ? "Niveau de confinement" : "Isolation level"}
             className="w-full h-10"
@@ -354,11 +489,7 @@ export function PolicySimulatorWorkspace({
           <Combobox
             id="simulator-target-input"
             value={target}
-            onChange={(val) => {
-              setTarget(val);
-              setResult(null);
-              setExplanation(null);
-            }}
+            onChange={handleTargetChange}
             options={hostOptions}
             allowCustom
             placeholder="api.github.com:443"
@@ -373,11 +504,7 @@ export function PolicySimulatorWorkspace({
             id="simulator-target-input"
             type="text"
             value={target}
-            onChange={(e) => {
-              setTarget(e.target.value);
-              setResult(null);
-              setExplanation(null);
-            }}
+            onChange={(e) => handleTargetChange(e.target.value)}
             autoComplete="off"
             spellCheck={false}
             data-testid="simulator-target-input"
@@ -385,6 +512,16 @@ export function PolicySimulatorWorkspace({
             className="ovpt-input h-10 min-h-10 rounded-xl text-sm"
           />
         )}
+      </div>
+
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        data-testid="simulator-live-status"
+        className="sr-only"
+      >
+        {liveAnnouncement}
       </div>
 
       {standalone ? (
@@ -415,8 +552,11 @@ export function PolicySimulatorWorkspace({
       {result ? (
         <div className="space-y-4" data-testid="simulator-result">
           <div
+            ref={resultSummaryRef}
+            tabIndex={-1}
+            data-testid="simulator-result-summary"
             className={cn(
-              "rounded-2xl border p-4 space-y-2",
+              "rounded-2xl border p-4 space-y-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ovpt-focus)]",
               result.verdict === "allow"
                 ? "border-[var(--ovpt-ok-border)] bg-[var(--ovpt-ok-bg)] text-[var(--ovpt-ok-ink)]"
                 : result.verdict === "require_approval"
@@ -553,6 +693,58 @@ export function PolicySimulatorWorkspace({
                     </ul>
                   ) : null}
 
+                  {explanation.server_validation.errors.length > 0 ? (
+                    <div
+                      role="alert"
+                      data-testid="simulator-validation-errors"
+                      className="rounded-lg border border-[var(--ovpt-danger-border)] bg-[var(--ovpt-danger-bg)] p-3 space-y-1 text-[var(--ovpt-danger-ink)]"
+                    >
+                      <p className="font-semibold">
+                        {locale === "fr" ? "Motifs de refus de validation" : "Validation errors"}
+                      </p>
+                      <ul className="list-disc pl-4 space-y-1">
+                        {explanation.server_validation.errors.map((ve, i) => (
+                          <li key={`${ve.code}-${ve.field}-${i}`}>
+                            {ve.field ? <span className="font-mono font-semibold">{ve.field}: </span> : null}
+                            <span>{locale === "fr" ? ve.message_fr : ve.message_en}</span>
+                            {ve.suggested_fix ? (
+                              <span className="block opacity-90">
+                                {locale === "fr" ? "Correction suggérée : " : "Suggested fix: "}
+                                {ve.suggested_fix}
+                              </span>
+                            ) : null}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+
+                  {explanation.server_validation.warnings.length > 0 ? (
+                    <div
+                      role="status"
+                      data-testid="simulator-validation-warnings"
+                      className="rounded-lg border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] p-3 space-y-1 text-[var(--ovpt-warn-ink)]"
+                    >
+                      <p className="font-semibold">
+                        {locale === "fr" ? "Avertissements de validation" : "Validation warnings"}
+                      </p>
+                      <ul className="list-disc pl-4 space-y-1">
+                        {explanation.server_validation.warnings.map((vw, i) => (
+                          <li key={`${vw.code}-${vw.field}-${i}`}>
+                            {vw.field ? <span className="font-mono font-semibold">{vw.field}: </span> : null}
+                            <span>{locale === "fr" ? vw.message_fr : vw.message_en}</span>
+                            {vw.suggested_fix ? (
+                              <span className="block opacity-90">
+                                {locale === "fr" ? "Suggestion : " : "Suggestion: "}
+                                {vw.suggested_fix}
+                              </span>
+                            ) : null}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+
                   {explanation.proposed_destinations.length > 0 &&
                   explanation.server_validation.valid &&
                   onOpenEgressWithHosts ? (
@@ -617,6 +809,18 @@ export function ActionSimulatorModal({
   const { t } = useI18n();
   const [running, setRunning] = useState(false);
   const [runTrigger, setRunTrigger] = useState(0);
+  const [openSessionId, setOpenSessionId] = useState(0);
+
+  // AUI-1520: Reset modal trigger/running state and mount a fresh workspace on every open transition.
+  useEffect(() => {
+    if (open) {
+      setOpenSessionId((n) => n + 1);
+      setRunning(false);
+      setRunTrigger(0);
+    } else {
+      setRunning(false);
+    }
+  }, [open]);
 
   return (
     <NativeDialog
@@ -644,6 +848,7 @@ export function ActionSimulatorModal({
       }
     >
       <PolicySimulatorWorkspace
+        key={openSessionId}
         api={api}
         capabilities={capabilities}
         standalone={false}

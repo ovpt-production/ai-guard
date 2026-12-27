@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { CheckCircle2, GlobeLock, Play, ShieldCheck, Sparkles, X } from "lucide-react";
 import { Card } from "../ui/Card.tsx";
 import { Button } from "../ui/Button.tsx";
@@ -6,9 +5,12 @@ import { Badge } from "../ui/Badge.tsx";
 import { useI18n } from "../i18n/index.tsx";
 import { cn } from "../ui/cn.ts";
 
+export type OnboardingEgressPolicyStatus = "configured" | "none" | "unknown";
+
 export function OnboardingGuide({
   versionsMatched,
   hasEgressRules,
+  egressPolicyStatus,
   canManageEgress,
   hasSimulatedAction = false,
   onOpenHealth,
@@ -18,7 +20,8 @@ export function OnboardingGuide({
   onDismiss,
 }: {
   versionsMatched: boolean;
-  hasEgressRules: boolean;
+  hasEgressRules?: boolean;
+  egressPolicyStatus?: OnboardingEgressPolicyStatus;
   canManageEgress: boolean;
   hasSimulatedAction?: boolean;
   onOpenHealth: () => void;
@@ -28,13 +31,15 @@ export function OnboardingGuide({
   onDismiss: () => void;
 }) {
   const { t, locale } = useI18n();
-  const [step3Completed, setStep3Completed] = useState(false);
+  const resolvedEgressStatus: OnboardingEgressPolicyStatus =
+    egressPolicyStatus ?? (hasEgressRules === undefined ? "unknown" : hasEgressRules ? "configured" : "none");
 
   const steps = [
     {
       id: "health",
       number: "01",
       done: versionsMatched,
+      badgeText: versionsMatched ? "OK" : null,
       icon: <ShieldCheck className="h-4 w-4" aria-hidden="true" />,
       title: t("serviceVersions"),
       desc:
@@ -48,13 +53,29 @@ export function OnboardingGuide({
     {
       id: "network",
       number: "02",
-      done: hasEgressRules,
+      done: resolvedEgressStatus === "configured",
+      badgeText:
+        resolvedEgressStatus === "configured"
+          ? "OK"
+          : resolvedEgressStatus === "unknown"
+            ? locale === "fr"
+              ? "Statut non vérifié"
+              : "Not verified"
+            : null,
       icon: <GlobeLock className="h-4 w-4" aria-hidden="true" />,
-      title: locale === "fr" ? "Profil réseau" : "Network preset",
+      title: locale === "fr" ? "Politique réseau" : "Network policy",
       desc:
-        locale === "fr"
-          ? "Choisissez un profil prêt à l’emploi (Strict, Équilibré ou Local)."
-          : "Pick a ready-made network preset (Strict, Balanced, or Local only).",
+        resolvedEgressStatus === "unknown"
+          ? locale === "fr"
+            ? "État des politiques réseau non vérifié depuis cette synthèse. Consultez la vue Réseau pour contrôler vos règles."
+            : "Network policy status could not be verified from this overview. Open Egress to inspect active rules."
+          : resolvedEgressStatus === "none"
+            ? locale === "fr"
+              ? "Refus par défaut actif sans règle explicite détectée. Choisissez un profil (Strict, Équilibré ou Local) si besoin."
+              : "Default-deny is active with no explicit policy rules detected. Pick a preset (Strict, Balanced, or Local only) if needed."
+            : locale === "fr"
+              ? "Au moins une politique réseau explicite est active pour cet espace."
+              : "At least one explicit network policy is active for this workspace.",
       cta: canManageEgress
         ? locale === "fr"
           ? "Configurer l’accès réseau"
@@ -68,24 +89,19 @@ export function OnboardingGuide({
     {
       id: "try",
       number: "03",
-      done: hasSimulatedAction || step3Completed,
+      done: hasSimulatedAction,
+      badgeText: hasSimulatedAction ? "OK" : null,
       icon: <Play className="h-4 w-4" aria-hidden="true" />,
       title: locale === "fr" ? "Tester ou démarrer" : "Test or launch",
       desc:
         locale === "fr"
-          ? "Simulez une action en 1 clic ou consultez les espaces Unleash."
-          : "Run a 1-click policy dry-run or open Unleash workspaces.",
-      cta: t("simulateActionCta"),
+          ? "Ouvrez le simulateur pour vérifier une action sans effet, ou consultez les espaces Unleash."
+          : "Open the simulator to test an action with no side effects, or open Unleash workspaces.",
+      cta: locale === "fr" ? "Ouvrir le simulateur" : "Open simulator",
       secondaryCta: locale === "fr" ? "Ouvrir Espaces" : "Open Workspaces",
       testId: "onboarding-step-simulate",
-      onClick: () => {
-        setStep3Completed(true);
-        onOpenSimulator();
-      },
-      onSecondaryClick: () => {
-        setStep3Completed(true);
-        onOpenSessions();
-      },
+      onClick: onOpenSimulator,
+      onSecondaryClick: onOpenSessions,
     },
   ];
 
@@ -143,6 +159,8 @@ export function OnboardingGuide({
                     <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
                     <span>OK</span>
                   </Badge>
+                ) : step.badgeText ? (
+                  <Badge tone="neutral">{step.badgeText}</Badge>
                 ) : null}
               </div>
               <p className="text-xs text-[var(--ovpt-text-secondary)] leading-relaxed">{step.desc}</p>

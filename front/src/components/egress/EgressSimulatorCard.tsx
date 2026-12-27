@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { CheckCircle2, Play, ShieldAlert, ShieldCheck, XCircle } from "lucide-react";
 import type { HumanApiClient } from "../../human-api.ts";
 import { HumanSuperseded } from "../../human-api.ts";
@@ -10,7 +10,17 @@ import { useI18n } from "../../i18n/index.tsx";
 import { Card } from "../../ui/Card.tsx";
 import { Badge } from "../../ui/Badge.tsx";
 import { Button } from "../../ui/Button.tsx";
+import { RelativeTime } from "../../ui/RelativeTime.tsx";
 import { TechDetailsButton } from "../../ui/TechDetailsDrawer.tsx";
+
+export type EgressSessionsSourceStatus =
+  | "idle"
+  | "loading"
+  | "ready"
+  | "partial"
+  | "error"
+  | "stale"
+  | "unavailable";
 
 function readSimUrlDefaults(): { host: string; port: string; protocol: "https" | "http" | "tcp" } {
   if (typeof window === "undefined" || window.location.protocol === "about:") {
@@ -45,11 +55,25 @@ function writeSimUrlParams(host: string, port: string, protocol: "https" | "http
 export function EgressSimulatorCard({
   api,
   sessions,
+  sessionsStatus = "ready",
+  sessionsHasMore = false,
+  sessionsLoadingMore = false,
+  sessionsError = null,
+  sessionsLoadedAt = null,
+  onLoadMoreSessions,
+  onRetrySessions,
   result,
   onResult,
 }: {
   api: HumanApiClient;
   sessions: { id: string; label: string }[];
+  sessionsStatus?: EgressSessionsSourceStatus;
+  sessionsHasMore?: boolean;
+  sessionsLoadingMore?: boolean;
+  sessionsError?: string | null;
+  sessionsLoadedAt?: string | null;
+  onLoadMoreSessions?: () => void;
+  onRetrySessions?: () => void;
   result: EgressSimulateResultV1 | null;
   onResult: (next: EgressSimulateResultV1 | null) => void;
 }) {
@@ -60,52 +84,164 @@ export function EgressSimulatorCard({
   const [protocol, setProtocol] = useState<"https" | "http" | "tcp">(initialSim.protocol);
   const [sessionId, setSessionId] = useState("");
   const [running, setRunning] = useState(false);
-  const [hostError, setHostError] = useState<string | null>(null);
-  const [portError, setPortError] = useState<string | null>(null);
-  const [submitError, setSubmitError] = useState<string | null>(null);
+  // Store validation flags (recomputed on locale change for AUI-2656) instead of frozen translated strings.
+  const [hostInvalid, setHostInvalid] = useState(false);
+  const [portInvalid, setPortInvalid] = useState(false);
+  const [submitErrorRaw, setSubmitErrorRaw] = useState<unknown>(null);
+  const [evaluatedSessionLabel, setEvaluatedSessionLabel] = useState<string | null>(null);
 
-  const displayedError = hostError ?? portError ?? submitError;
+  const simSeqRef = useRef(0);
+  const simAbortRef = useRef<AbortController | null>(null);
+  const lastKnownSessionLabelRef = useRef<string | null>(null);
+
+  const sessionDisappeared = Boolean(
+    sessionId &&
+      sessionsStatus !== "loading" &&
+      !sessions.some((s) => s.id === sessionId),
+  );
+
+  useEffect(() => {
+    const found = sessions.find((s) => s.id === sessionId);
+    if (found) lastKnownSessionLabelRef.current = found.label;
+  }, [sessionId, sessions]);
+
+  useEffect(() => {
+    if (!sessionDisappeared) return;
+    simSeqRef.current += 1;
+    simAbortRef.current?.abort();
+    setRunning(false);
+    onResult(null);
+  }, [onResult, sessionDisappeared]);
+
+  useEffect(() => {
+    return () => {
+      simSeqRef.current += 1;
+      simAbortRef.current?.abort();
+    };
+  }, []);
+
+  const invalidateInFlightAndResult = () => {
+    simSeqRef.current += 1;
+    simAbortRef.current?.abort();
+    if (running) setRunning(false);
+    if (result !== null) onResult(null);
+  };
+
+  const hostError = useMemo(() => {
+    if (!hostInvalid) return null;
+    const res = validateEgressTargetInput(host, locale);
+    return res.valid ? null : res.message;
+  }, [host, hostInvalid, locale]);
+
+  const portError = useMemo(() => {
+    if (!portInvalid) return null;
+    const res = validateEgressPortInput(port, locale);
+    return res.valid ? null : res.message;
+  }, [locale, port, portInvalid]);
+
+  const sessionError = useMemo(() => {
+    if (!sessionDisappeared) return null;
+    const prior = lastKnownSessionLabelRef.current;
+    return locale === "fr"
+      ? prior
+        ? `La session « ${prior} » n’est plus présente dans la liste relue. Sélectionnez une nouvelle portée avant de simuler.`
+        : "La session sélectionnée n’est plus présente dans la liste relue. Sélectionnez une nouvelle portée avant de simuler."
+      : prior
+        ? `Session "${prior}" is no longer present in the refreshed list. Choose a new scope before simulating.`
+        : "The selected session is no longer present in the refreshed list. Choose a new scope before simulating.";
+  }, [locale, sessionDisappeared]);
+
+  const submitError = useMemo(() => {
+    if (submitErrorRaw === null) return null;
+    return locale === "fr"
+      ? translateControlError(submitErrorRaw)
+      : submitErrorRaw instanceof Error
+        ? submitErrorRaw.message
+        : t("unavailable");
+  }, [locale, submitErrorRaw, t]);
+
+  const hasAnyError = hostError !== null || portError !== null || sessionError !== null || submitError !== null;
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (running) return;
+    if (sessionDisappeared) {
+      onResult(null);
+      return;
+    }
     const hostCheck = validateEgressTargetInput(host, locale);
     const portCheck = validateEgressPortInput(port, locale);
-    setHostError(hostCheck.valid ? null : hostCheck.message);
-    setPortError(portCheck.valid ? null : portCheck.message);
-    setSubmitError(null);
+    setHostInvalid(!hostCheck.valid);
+    setPortInvalid(!portCheck.valid);
+    setSubmitErrorRaw(null);
     if (!hostCheck.valid || !portCheck.valid) {
       onResult(null);
       return;
     }
 
     writeSimUrlParams(hostCheck.normalized, String(portCheck.port), protocol);
+    simAbortRef.current?.abort();
+    const controller = new AbortController();
+    simAbortRef.current = controller;
+    const seq = ++simSeqRef.current;
+    const submittedSessionId = sessionId || null;
+    const submittedLabel = submittedSessionId
+      ? (sessions.find((s) => s.id === submittedSessionId)?.label ?? null)
+      : null;
+
     setRunning(true);
     try {
-      const res = await api.egressSimulate({
-        host: hostCheck.normalized,
-        port: portCheck.port,
-        protocol,
-        session_id: sessionId || null,
-      });
+      const res = await api.egressSimulate(
+        {
+          host: hostCheck.normalized,
+          port: portCheck.port,
+          protocol,
+          session_id: submittedSessionId,
+        },
+        controller.signal,
+      );
+      if (controller.signal.aborted || seq !== simSeqRef.current) return;
+      setEvaluatedSessionLabel(submittedLabel);
       onResult(res);
     } catch (err) {
-      if (err instanceof HumanSuperseded) return;
+      if (controller.signal.aborted || seq !== simSeqRef.current || err instanceof HumanSuperseded) return;
       onResult(null);
-      setSubmitError(
-        locale === "fr"
-          ? translateControlError(err)
-          : err instanceof Error
-            ? err.message
-            : t("unavailable"),
-      );
+      setSubmitErrorRaw(err);
     } finally {
-      setRunning(false);
+      if (!controller.signal.aborted && seq === simSeqRef.current) {
+        setRunning(false);
+      }
     }
   };
 
   const verdictTone =
     result?.verdict === "allow" ? "emerald" : result?.verdict === "review" ? "amber" : "rose";
+
+  const compactRef = (id: string): string => {
+    const clean = id.trim();
+    return clean.length <= 12 ? clean : `${clean.slice(0, 4)}…${clean.slice(-4)}`;
+  };
+
+  const sessionLabelCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const s of sessions) {
+      counts.set(s.label, (counts.get(s.label) ?? 0) + 1);
+    }
+    return counts;
+  }, [sessions]);
+
+  const resultScopeDisplay = useMemo(() => {
+    if (!result) return null;
+    if (!result.session_id) {
+      return t("egressSimAllSessions");
+    }
+    const found = sessions.find((s) => s.id === result.session_id)?.label ?? evaluatedSessionLabel;
+    const shortRef = compactRef(result.session_id);
+    if (found) {
+      return locale === "fr" ? `${found} (réf. ${shortRef})` : `${found} (ref. ${shortRef})`;
+    }
+    return locale === "fr" ? `Session ciblée (réf. ${shortRef})` : `Targeted session (ref. ${shortRef})`;
+  }, [evaluatedSessionLabel, locale, result, sessions, t]);
 
   return (
     <Card className="p-5 space-y-4" data-testid="egress-live-simulator">
@@ -119,8 +255,13 @@ export function EgressSimulatorCard({
         </div>
       </div>
 
-      <form onSubmit={(e) => void handleSubmit(e)} noValidate className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12">
-        <label className="sm:col-span-2 lg:col-span-3 space-y-1">
+      <form
+        onSubmit={(e) => void handleSubmit(e)}
+        noValidate
+        className="grid grid-cols-1 gap-3 sm:grid-cols-12"
+        data-testid="egress-sim-form"
+      >
+        <label className="sm:col-span-6 space-y-1">
           <span className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
             {t("hostLabel")}
           </span>
@@ -129,18 +270,19 @@ export function EgressSimulatorCard({
             value={host}
             onChange={(e) => {
               setHost(e.target.value);
-              if (hostError) setHostError(null);
-              if (submitError) setSubmitError(null);
+              if (hostInvalid) setHostInvalid(false);
+              if (submitErrorRaw !== null) setSubmitErrorRaw(null);
+              invalidateInFlightAndResult();
             }}
             aria-invalid={hostError !== null}
-            aria-describedby={hostError ? "egress-sim-error-msg" : undefined}
+            aria-describedby={hostError ? "egress-sim-host-error" : undefined}
             data-testid="egress-sim-host-input"
             placeholder={t("egressSimHostPlaceholder")}
             className="h-9 w-full rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-3 text-xs text-[var(--ovpt-text-primary)] placeholder:text-[var(--ovpt-text-muted)]"
           />
         </label>
 
-        <label className="lg:col-span-1 space-y-1">
+        <label className="sm:col-span-2 space-y-1">
           <span className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
             {t("portLabel")}
           </span>
@@ -150,23 +292,28 @@ export function EgressSimulatorCard({
             value={port}
             onChange={(e) => {
               setPort(e.target.value);
-              if (portError) setPortError(null);
-              if (submitError) setSubmitError(null);
+              if (portInvalid) setPortInvalid(false);
+              if (submitErrorRaw !== null) setSubmitErrorRaw(null);
+              invalidateInFlightAndResult();
             }}
             aria-invalid={portError !== null}
-            aria-describedby={portError ? "egress-sim-error-msg" : undefined}
+            aria-describedby={portError ? "egress-sim-port-error" : undefined}
             data-testid="egress-sim-port-input"
             className="h-9 w-full rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2.5 text-xs text-[var(--ovpt-text-primary)] tabular-nums"
           />
         </label>
 
-        <label className="lg:col-span-2 space-y-1">
+        <label className="sm:col-span-4 space-y-1">
           <span className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
             {t("protocolLabel")}
           </span>
           <select
             value={protocol}
-            onChange={(e) => setProtocol(e.target.value as "https" | "http" | "tcp")}
+            onChange={(e) => {
+              setProtocol(e.target.value as "https" | "http" | "tcp");
+              if (submitErrorRaw !== null) setSubmitErrorRaw(null);
+              invalidateInFlightAndResult();
+            }}
             data-testid="egress-sim-protocol-select"
             className="h-9 w-full rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2.5 py-1.5 text-xs leading-tight text-[var(--ovpt-text-primary)]"
           >
@@ -176,36 +323,144 @@ export function EgressSimulatorCard({
           </select>
         </label>
 
-        <label className="sm:col-span-2 lg:col-span-3 space-y-1">
-          <span className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
-            {t("sessionIdLabel")}
-          </span>
-          <select
-            value={sessionId}
-            onChange={(e) => setSessionId(e.target.value)}
-            title={
-              sessionId
-                ? (sessions.find((s) => s.id === sessionId)?.label ?? sessionId)
-                : t("egressSimAllSessions")
-            }
-            data-testid="egress-sim-session-select"
-            className="h-9 w-full rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2.5 py-1.5 text-xs leading-tight text-[var(--ovpt-text-primary)]"
-          >
-            <option value="">{t("egressSimAllSessions")}</option>
-            {sessions.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.label}
-              </option>
-            ))}
-          </select>
-        </label>
+        <div className="sm:col-span-8 space-y-1">
+          <label className="block space-y-1">
+            <span className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
+              {t("sessionIdLabel")}
+            </span>
+            <select
+              value={sessionId}
+              onChange={(e) => {
+                setSessionId(e.target.value);
+                if (submitErrorRaw !== null) setSubmitErrorRaw(null);
+                invalidateInFlightAndResult();
+              }}
+              aria-invalid={sessionError !== null}
+              aria-describedby={sessionError ? "egress-sim-session-error" : undefined}
+              title={
+                sessionId
+                  ? (sessions.find((s) => s.id === sessionId)?.label ??
+                    lastKnownSessionLabelRef.current ??
+                    compactRef(sessionId))
+                  : t("egressSimAllSessions")
+              }
+              data-testid="egress-sim-session-select"
+              className="h-9 w-full rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2.5 py-1.5 text-xs leading-tight text-[var(--ovpt-text-primary)]"
+            >
+              <option value="">{t("egressSimAllSessions")}</option>
+              {sessionDisappeared ? (
+                <option value={sessionId} disabled>
+                  {locale === "fr"
+                    ? `${lastKnownSessionLabelRef.current ?? "Session"} (absente de la liste relue)`
+                    : `${lastKnownSessionLabelRef.current ?? "Session"} (missing from refreshed list)`}
+                </option>
+              ) : null}
+              {sessions.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {(sessionLabelCounts.get(s.label) ?? 0) > 1
+                    ? locale === "fr"
+                      ? `${s.label} · réf. ${compactRef(s.id)}`
+                      : `${s.label} · ref. ${compactRef(s.id)}`
+                    : s.label}
+                </option>
+              ))}
+            </select>
+          </label>
 
-        <div className="sm:col-span-2 lg:col-span-3 flex items-end">
+          {sessionsStatus === "partial" ||
+          sessionsStatus === "error" ||
+          sessionsStatus === "stale" ||
+          sessionsStatus === "unavailable" ? (
+            <div
+              data-testid="egress-sim-sessions-source-status"
+              className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--ovpt-text-secondary)]"
+            >
+              {sessionsStatus === "partial" ? (
+                <>
+                  <span>
+                    {locale === "fr"
+                      ? `Liste partielle (${sessions.length} chargées) · d’autres pages de ressources existent.`
+                      : `Partial list (${sessions.length} loaded) · additional resource pages exist.`}
+                  </span>
+                  {sessionsHasMore && onLoadMoreSessions ? (
+                    <button
+                      type="button"
+                      disabled={sessionsLoadingMore}
+                      onClick={onLoadMoreSessions}
+                      data-testid="egress-sim-load-more-sessions"
+                      className="font-semibold text-[var(--primary)] underline-offset-2 hover:underline cursor-pointer disabled:opacity-50"
+                    >
+                      {sessionsLoadingMore
+                        ? locale === "fr"
+                          ? "Chargement…"
+                          : "Loading…"
+                        : locale === "fr"
+                          ? "Charger plus de sessions"
+                          : "Load more sessions"}
+                    </button>
+                  ) : null}
+                </>
+              ) : sessionsStatus === "error" ? (
+                <>
+                  <span className="text-[var(--rose-ink)]">
+                    {locale === "fr"
+                      ? `Liste des sessions indisponible${sessionsError ? ` (${sessionsError})` : ""}.`
+                      : `Sessions list unavailable${sessionsError ? ` (${sessionsError})` : ""}.`}
+                  </span>
+                  {onRetrySessions ? (
+                    <button
+                      type="button"
+                      onClick={onRetrySessions}
+                      data-testid="egress-sim-retry-sessions"
+                      className="font-semibold text-[var(--primary)] underline-offset-2 hover:underline cursor-pointer"
+                    >
+                      {t("retry")}
+                    </button>
+                  ) : null}
+                </>
+              ) : sessionsStatus === "stale" ? (
+                <>
+                  <span className="text-[var(--amber-ink)]">
+                    {locale === "fr"
+                      ? "Liste des sessions périmée"
+                      : "Sessions list stale"}
+                    {sessionsLoadedAt ? (
+                      <>
+                        {" "}
+                        (<RelativeTime iso={sessionsLoadedAt} />)
+                      </>
+                    ) : null}
+                    .
+                  </span>
+                  {onRetrySessions ? (
+                    <button
+                      type="button"
+                      onClick={onRetrySessions}
+                      data-testid="egress-sim-retry-sessions"
+                      className="font-semibold text-[var(--primary)] underline-offset-2 hover:underline cursor-pointer"
+                    >
+                      {t("retry")}
+                    </button>
+                  ) : null}
+                </>
+              ) : (
+                <span>
+                  {locale === "fr"
+                    ? "Inventaire des sessions non accessible dans ce contexte (test global uniquement)."
+                    : "Session inventory unavailable in this context (global scope only)."}
+                </span>
+              )}
+            </div>
+          ) : null}
+        </div>
+
+        <div className="sm:col-span-4 flex items-end sm:self-start sm:pt-[20px]">
           <Button
             type="submit"
             variant="primary"
             size="sm"
             loading={running}
+            disabled={sessionDisappeared}
             data-testid="egress-sim-submit-btn"
             className="h-9 w-full"
           >
@@ -215,14 +470,32 @@ export function EgressSimulatorCard({
         </div>
       </form>
 
-      {displayedError ? (
+      {hasAnyError ? (
         <div
-          id="egress-sim-error-msg"
           role="alert"
           data-testid="egress-sim-error"
-          className="rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-3.5 py-2.5 text-xs text-[var(--rose-ink)]"
+          className="space-y-1 rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-3.5 py-2.5 text-xs text-[var(--rose-ink)]"
         >
-          {displayedError}
+          {hostError ? (
+            <p id="egress-sim-host-error" data-testid="egress-sim-host-error">
+              {hostError}
+            </p>
+          ) : null}
+          {portError ? (
+            <p id="egress-sim-port-error" data-testid="egress-sim-port-error">
+              {portError}
+            </p>
+          ) : null}
+          {sessionError ? (
+            <p id="egress-sim-session-error" data-testid="egress-sim-session-stale">
+              {sessionError}
+            </p>
+          ) : null}
+          {submitError ? (
+            <p id="egress-sim-submit-error" data-testid="egress-sim-submit-error">
+              {submitError}
+            </p>
+          ) : null}
         </div>
       ) : null}
 
@@ -248,6 +521,9 @@ export function EgressSimulatorCard({
                 {result.host}:{result.port}
               </span>
               <Badge tone="neutral">{result.protocol.toUpperCase()}</Badge>
+              <Badge tone="indigo" data-testid="egress-sim-evaluated-scope">
+                {resultScopeDisplay}
+              </Badge>
               {result.ssrf_blocked ? (
                 <Badge tone="rose" data-testid="egress-sim-ssrf-badge">
                   SSRF
@@ -255,9 +531,10 @@ export function EgressSimulatorCard({
               ) : null}
             </div>
             <p className="text-xs text-[var(--ink-secondary)]" data-testid="egress-sim-reason">
-              {humanEgressReason(result.reason_code, locale)}
+              {humanEgressReason(result.reason_code, locale)} ·{" "}
+              <RelativeTime iso={result.evaluated_at} />
             </p>
-            <p className="inline-flex items-center gap-1.5 text-[11px] text-[var(--ink-muted)]">
+            <p className="inline-flex items-center gap-1.5 text-[11px] text-[var(--ink-secondary)]">
               <ShieldCheck className="h-3.5 w-3.5 text-[var(--emerald-solid)] shrink-0" aria-hidden="true" />
               <span>{t("egressSimNoMutation")}</span>
             </p>
@@ -267,6 +544,10 @@ export function EgressSimulatorCard({
             <TechDetailsButton
               label={t("techDetailsShort")}
               entries={[
+                {
+                  label: locale === "fr" ? "Périmètre évalué" : "Evaluated Scope",
+                  value: result.session_id ?? (locale === "fr" ? "organisation (global)" : "organization (global)"),
+                },
                 {
                   label: locale === "fr" ? "Code motif" : "Reason Code",
                   value: result.reason_code,

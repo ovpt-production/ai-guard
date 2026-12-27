@@ -28,7 +28,8 @@ export function CommandPaletteModal({
   const listId = useId();
   const fieldRef = useRef<HTMLInputElement>(null);
   const focusedRow = useRef<HTMLLIElement | null>(null);
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const hadEmptyRef = useRef(false);
 
   useEffect(() => {
     if (open) {
@@ -79,6 +80,15 @@ export function CommandPaletteModal({
   };
 
   const activeOptionId = filtered[activeIndex] ? `palette-opt-${filtered[activeIndex].id}` : undefined;
+  const isEmpty = filtered.length === 0;
+  if (isEmpty) hadEmptyRef.current = true;
+  const statusAnnouncement = isEmpty
+    ? t("noResults")
+    : query.trim() || hadEmptyRef.current
+      ? locale === "fr"
+        ? `${filtered.length} commande${filtered.length > 1 ? "s" : ""} disponible${filtered.length > 1 ? "s" : ""}`
+        : `${filtered.length} command${filtered.length > 1 ? "s" : ""} available`
+      : "";
 
   return (
     <NativeDialog open={open} onClose={onClose} title={t("searchShortcut")} className="max-w-lg" dataTestId="command-palette-modal">
@@ -119,68 +129,80 @@ export function CommandPaletteModal({
           />
         </div>
 
-        <ul id={listId} ref={listRef} className="max-h-72 overflow-y-auto space-y-1" role="listbox" aria-label={t("searchShortcut")}>
-          {filtered.length === 0 ? (
-            <li className="py-8 text-center text-xs text-[var(--ovpt-text-secondary)]">{t("noResults")}</li>
-          ) : (
-            filtered.map((item, idx) => {
-              const isActive = idx === activeIndex;
-              return (
-                <li
-                  key={item.id}
-                  id={`palette-opt-${item.id}`}
-                  role="option"
-                  aria-selected={isActive}
-                  tabIndex={isActive ? 0 : -1}
-                  data-testid={`palette-action-${item.id}`}
-                  onClick={() => runSelected(item)}
-                  onFocus={(event) => {
-                    focusedRow.current = event.currentTarget;
+        <p
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          data-testid="palette-status"
+          className={isEmpty ? "py-8 text-center text-xs text-[var(--ovpt-text-secondary)]" : "sr-only"}
+        >
+          {statusAnnouncement}
+        </p>
+
+        <ul
+          id={listId}
+          ref={listRef}
+          className={cn("max-h-72 overflow-y-auto space-y-1 p-1.5", isEmpty && "hidden")}
+          role="listbox"
+          aria-label={t("searchShortcut")}
+        >
+          {filtered.map((item, idx) => {
+            const isActive = idx === activeIndex;
+            return (
+              <li
+                key={item.id}
+                id={`palette-opt-${item.id}`}
+                role="option"
+                aria-selected={isActive}
+                tabIndex={isActive ? 0 : -1}
+                data-testid={`palette-action-${item.id}`}
+                onClick={() => runSelected(item)}
+                onFocus={(event) => {
+                  focusedRow.current = event.currentTarget;
+                  setActiveIndex(idx);
+                }}
+                onBlur={(event) => {
+                  if (event.relatedTarget) focusedRow.current = null;
+                }}
+                onMouseMove={() => {
+                  if (idx !== activeIndex && !listRef.current?.contains(document.activeElement)) {
                     setActiveIndex(idx);
-                  }}
-                  onBlur={(event) => {
-                    if (event.relatedTarget) focusedRow.current = null;
-                  }}
-                  onMouseMove={() => {
-                    if (idx !== activeIndex && !listRef.current?.contains(document.activeElement)) {
-                      setActiveIndex(idx);
-                    }
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.nativeEvent.isComposing) return;
-                    if (event.key === "ArrowUp" || event.key === "ArrowDown") {
-                      event.preventDefault();
-                      const next = event.key === "ArrowUp" ? Math.max(0, idx - 1) : Math.min(lastIndex, idx + 1);
-                      (listRef.current?.children[next] as HTMLElement | undefined)?.focus();
-                    } else if (event.key === "Enter" || event.key === " ") {
-                      event.preventDefault();
-                      runSelected(item);
-                    }
-                  }}
+                  }
+                }}
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing) return;
+                  if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+                    event.preventDefault();
+                    const next = event.key === "ArrowUp" ? Math.max(0, idx - 1) : Math.min(lastIndex, idx + 1);
+                    (listRef.current?.children[next] as HTMLElement | undefined)?.focus();
+                  } else if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    runSelected(item);
+                  }
+                }}
+                className={cn(
+                  "flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-left text-sm transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-[var(--focus-ring)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]",
+                  isActive
+                    ? "bg-[var(--ovpt-accent-subtle)] text-[var(--ovpt-accent-subtle-ink)] font-semibold border border-[var(--ovpt-accent)]"
+                    : "text-[var(--ovpt-text-primary)] border border-transparent hover:bg-[var(--ovpt-surface-elevated)]",
+                )}
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  {item.icon ? <span className="shrink-0">{item.icon}</span> : null}
+                  <span className="truncate">{item.label}</span>
+                </span>
+                <span
                   className={cn(
-                    "flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-left text-sm transition-colors cursor-pointer outline-none",
-                    isActive
-                      ? "bg-[var(--ovpt-accent-subtle)] text-[var(--ovpt-accent-subtle-ink)] font-semibold border border-[var(--ovpt-accent)]"
-                      : "text-[var(--ovpt-text-primary)] border border-transparent hover:bg-[var(--ovpt-surface-elevated)]",
+                    "flex items-center gap-2 shrink-0 text-xs",
+                    isActive ? "text-[var(--ovpt-accent-subtle-ink)]" : "text-[var(--ovpt-text-secondary)]",
                   )}
                 >
-                  <span className="flex items-center gap-2.5 min-w-0">
-                    {item.icon ? <span className="shrink-0">{item.icon}</span> : null}
-                    <span className="truncate">{item.label}</span>
-                  </span>
-                  <span
-                    className={cn(
-                      "flex items-center gap-2 shrink-0 text-xs",
-                      isActive ? "text-[var(--ovpt-accent-subtle-ink)]" : "text-[var(--ovpt-text-secondary)]",
-                    )}
-                  >
-                    <span>{item.group}</span>
-                    {isActive ? <CornerDownLeft className="h-3.5 w-3.5" aria-hidden="true" /> : null}
-                  </span>
-                </li>
-              );
-            })
-          )}
+                  <span>{item.group}</span>
+                  {isActive ? <CornerDownLeft className="h-3.5 w-3.5" aria-hidden="true" /> : null}
+                </span>
+              </li>
+            );
+          })}
         </ul>
       </div>
     </NativeDialog>

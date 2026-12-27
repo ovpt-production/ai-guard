@@ -130,11 +130,13 @@ const MESSAGES = {
     cryptoProofTab: "Détails techniques (audit)",
     rawAuditDetails: "Détails techniques (audit)",
     copyId: "Copier l’ID",
+    copyValue: "Copier",
     copied: "Copié dans le presse-papiers",
     close: "Fermer",
     clearSearch: "Effacer la recherche",
     cancel: "Annuler",
     confirm: "Confirmer",
+    confirmInProgressNotice: "Opération en cours… Patientez jusqu’à confirmation.",
     back: "Retour",
     next: "Suivant",
 
@@ -149,7 +151,7 @@ const MESSAGES = {
     simulateRun: "Simuler maintenant",
     simulateRuleBtn: "Simuler / Tester la règle",
     aiExplainCta: "Expliquer le blocage / Proposer une correction avec l’IA",
-    aiApplyProposal: "Appliquer cette proposition",
+    aiApplyProposal: "Préparer la proposition",
     aiServerValidated: "Valide côté serveur",
     aiServerInvalid: "Non validé côté serveur",
     aiSourceAssistant: "Assistant IA",
@@ -237,7 +239,7 @@ const MESSAGES = {
     noEgressTitle: "Aucune règle d’accès réseau active",
     noEgressDesc: "Tout trafic réseau sortant reste bloqué par défaut pour vos sessions.",
     egressEndpointPending: "La gestion des règles réseau depuis l’interface attend l’activation côté passerelle.",
-    hostLabel: "Domaine autorisé",
+    hostLabel: "Domaine cible",
     portLabel: "Port",
     protocolLabel: "Protocole",
     sessionIdLabel: "Session cible",
@@ -282,7 +284,7 @@ const MESSAGES = {
     egressRevocationsEmptyDesc: "Les règles actives révocables et l’avancement des révocations apparaîtront ici.",
     egressRevokeNowBtn: "Révoquer maintenant",
     egressRevokeStepActive: "Active",
-    egressRevokeStepEnforcing: "En application",
+    egressRevokeStepEnforcing: "Révocation en cours",
     egressRevokeStepRevoked: "Révoquée",
     egressAttemptsEmptyTitle: "Aucune tentative réseau enregistrée",
     egressAttemptsEmptyDesc: "Les décisions de sortie, permis et connexions observées apparaîtront ici.",
@@ -437,7 +439,7 @@ const MESSAGES = {
     mainNavigation: "Primary navigation",
     skipToMain: "Skip to main content",
     zeroTrustBadge: "Zero-trust · Audit-before-effect",
-    noResults: "No matching actions",
+    noResults: "No results",
     copyUnavailable: "Copy unavailable",
 
     navOverviewAdmin: "Overview",
@@ -530,11 +532,13 @@ const MESSAGES = {
     cryptoProofTab: "Technical details (audit)",
     rawAuditDetails: "Technical details (audit)",
     copyId: "Copy ID",
+    copyValue: "Copy",
     copied: "Copied to clipboard",
     close: "Close",
     clearSearch: "Clear search",
     cancel: "Cancel",
     confirm: "Confirm",
+    confirmInProgressNotice: "Operation in progress… Please wait for confirmation.",
     back: "Back",
     next: "Next",
 
@@ -548,7 +552,7 @@ const MESSAGES = {
     simulateRun: "Simulate now",
     simulateRuleBtn: "Simulate / Test rule",
     aiExplainCta: "Explain block / Propose a fix with AI",
-    aiApplyProposal: "Apply this proposal",
+    aiApplyProposal: "Prepare proposal",
     aiServerValidated: "Validated server-side",
     aiServerInvalid: "Server validation failed",
     aiSourceAssistant: "AI Assistant",
@@ -633,7 +637,7 @@ const MESSAGES = {
     noEgressTitle: "No active network access rules",
     noEgressDesc: "Outbound network traffic remains strictly blocked by default for all sessions.",
     egressEndpointPending: "Dashboard network rule management awaits gateway activation.",
-    hostLabel: "Allowed host",
+    hostLabel: "Target host",
     portLabel: "Port",
     protocolLabel: "Protocol",
     sessionIdLabel: "Target session",
@@ -678,7 +682,7 @@ const MESSAGES = {
     egressRevocationsEmptyDesc: "Revocable active rules and live revocation progression will appear here.",
     egressRevokeNowBtn: "Revoke now",
     egressRevokeStepActive: "Active",
-    egressRevokeStepEnforcing: "Enforcing",
+    egressRevokeStepEnforcing: "Revoking",
     egressRevokeStepRevoked: "Revoked",
     egressAttemptsEmptyTitle: "No recorded network attempts",
     egressAttemptsEmptyDesc: "Outbound decisions, permits, and observed connections will appear here.",
@@ -825,15 +829,18 @@ function writeUrlLocale(next: Locale) {
   if (typeof window === "undefined") return;
   try {
     writeStoredLocale(next);
-    if (window.history?.replaceState && window.location?.search?.includes("lang=")) {
+    if (window.history?.replaceState && window.location?.search) {
       const params = new URLSearchParams(window.location.search);
-      params.set("lang", next);
-      const qs = params.toString();
-      window.history.replaceState(
-        window.history.state,
-        "",
-        `${window.location.pathname}${qs ? `?${qs}` : ""}`,
-      );
+      if (params.has("lang")) {
+        params.set("lang", next);
+        const qs = params.toString();
+        const hash = window.location.hash ?? "";
+        window.history.replaceState(
+          window.history.state,
+          "",
+          `${window.location.pathname}${qs ? `?${qs}` : ""}${hash}`,
+        );
+      }
     }
   } catch {
     // Ignore history restrictions in sandboxed environments
@@ -848,6 +855,25 @@ export function I18nProvider({ children, initialLocale }: { children: ReactNode;
       document.documentElement.lang = locale;
     }
   }, [locale]);
+
+  // Keep UI locale, document.documentElement.lang, and URL ?lang= synchronized on Back/Forward.
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.addEventListener !== "function") return;
+    const onPopState = () => {
+      const next = readUrlLocale(initialLocale ?? "fr");
+      setLocaleState((prev) => {
+        if (prev === next) return prev;
+        try {
+          writeStoredLocale(next);
+        } catch {
+          // Ignore storage restrictions in sandboxed environments
+        }
+        return next;
+      });
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [initialLocale]);
 
   const setLocale = useCallback((next: Locale) => {
     setLocaleState(next);
@@ -869,6 +895,10 @@ export function I18nProvider({ children, initialLocale }: { children: ReactNode;
 
   const value = useMemo(() => ({ locale, setLocale, toggleLocale, t }), [locale, setLocale, toggleLocale, t]);
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
+}
+
+export function useOptionalI18n(): I18nContextValue | null {
+  return useContext(I18nContext);
 }
 
 export function useI18n(): I18nContextValue {

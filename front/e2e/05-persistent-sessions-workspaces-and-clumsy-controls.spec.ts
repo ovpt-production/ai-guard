@@ -88,7 +88,9 @@ test.describe("Persistent Sessions, Mode 2 Unleash Workspaces & Clumsy-User Sess
       await page.keyboard.press("Escape");
       await expect(page.getByTestId("pw-inspection-drawer")).toBeHidden();
 
-      // Clumsy user: double-click Pause button -> idempotent guard, transitions cleanly to PAUSED
+      // Clumsy user: Pause requires explicit confirmation dialog (AUI-1604) + double-click confirm guard -> PAUSED
+      await page.getByTestId(`pw-pause-${wsId}`).click();
+      await expect(page.getByTestId("pw-pause-dialog")).toBeVisible();
       await Promise.all([
         page.waitForResponse(
           (res) =>
@@ -96,8 +98,9 @@ test.describe("Persistent Sessions, Mode 2 Unleash Workspaces & Clumsy-User Sess
             res.url().endsWith(`/api/v1/human/persistent-workspaces/${wsId}/pause`) &&
             res.status() === 200,
         ),
-        page.getByTestId(`pw-pause-${wsId}`).dblclick(),
+        page.getByTestId("pw-pause-dialog-confirm").dblclick(),
       ]);
+      await expect(page.getByTestId("pw-pause-dialog")).toBeHidden();
       await expect(page.getByTestId(`pw-row-${wsId}`).getByText(/En veille|Paused/i)).toBeVisible({ timeout: 15_000 });
 
       // Trigger Emergency Stop with remove_volume checked -> KILLED + persists across F5!
@@ -177,7 +180,10 @@ test.describe("Persistent Sessions, Mode 2 Unleash Workspaces & Clumsy-User Sess
       await page.getByTestId("ps-attach-btn").first().click();
       await expect(page.getByTestId("ps-detach-btn").first()).toBeVisible({ timeout: 15_000 });
 
-      await page.getByTestId("ps-stop-btn").first().dblclick();
+      await page.getByTestId("ps-stop-btn").first().click();
+      await expect(page.getByTestId("ps-stop-dialog")).toBeVisible();
+      await page.getByTestId("ps-stop-dialog-confirm").dblclick();
+      await expect(page.getByTestId("ps-stop-dialog")).toBeHidden();
       await expect(page.getByText(/Arrêtée|Stopped/i).first()).toBeVisible({ timeout: 15_000 });
 
       // Emergency Stop on Session #2

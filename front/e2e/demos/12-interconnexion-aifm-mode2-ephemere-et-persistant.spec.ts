@@ -557,7 +557,9 @@ test.describe("Demo 12 — Interconnexion AIFM Mode 2 (Sandboxes Éphémères & 
         "Conteneur confiné sans secret démarré (second start concurrent refusé 409, accès Entreprise B refusé 403).",
       );
 
-      // Pause depuis le Dashboard -> PAUSED
+      // Pause depuis le Dashboard (avec confirmation AUI-1604) -> PAUSED
+      await page.getByTestId(`pw-pause-${wsId}`).click();
+      await expect(page.getByTestId("pw-pause-dialog")).toBeVisible();
       await Promise.all([
         page.waitForResponse(
           (res) =>
@@ -565,8 +567,9 @@ test.describe("Demo 12 — Interconnexion AIFM Mode 2 (Sandboxes Éphémères & 
             res.url().endsWith(`/api/v1/human/persistent-workspaces/${wsId}/pause`) &&
             res.status() === 200,
         ),
-        page.getByTestId(`pw-pause-${wsId}`).click(),
+        page.getByTestId("pw-pause-dialog-confirm").click(),
       ]);
+      await expect(page.getByTestId("pw-pause-dialog")).toBeHidden();
       await expect(page.getByTestId(`pw-pause-${wsId}`)).toBeHidden({ timeout: 15_000 });
       await oracle.probe(
         "runtime",
