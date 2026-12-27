@@ -963,6 +963,9 @@ async fn run_export_pod(
     destination: &Path,
     timeout_seconds: u64,
 ) -> Result<crate::runtime::kubernetes::session_run::SessionExportReportV2, SessionCliErrorV2> {
+    if destination.symlink_metadata().is_ok() {
+        return Err(SessionCliErrorV2::ExportFailed);
+    }
     let export_req = KubernetesSessionPodRequestV2::render_effectful(
         intent,
         binding,
@@ -1005,8 +1008,9 @@ async fn run_export_pod(
     driver
         .wait_for_pod_terminal(&export_instance, Instant::now() + Duration::from_secs(60))
         .await?;
+    let export_exit = (report.end == SessionExportEndV2::Complete).then_some(0);
     let (observed_terminal, _) = driver
-        .record_terminal(Subject::ExportPod, &export_instance, Some(0))
+        .record_terminal(Subject::ExportPod, &export_instance, export_exit)
         .await?;
     driver
         .release_finalizer(Subject::ExportPod, &export_instance, &observed_terminal)

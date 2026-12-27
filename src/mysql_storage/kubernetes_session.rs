@@ -22,9 +22,9 @@ use crate::{
                 KubernetesSessionEffectOutcomeV2 as Outcome, KubernetesSessionEffectPolicyV2,
                 KubernetesSessionEffectReceiptV2, KubernetesSessionEffectRequestV2,
                 KubernetesSessionEffectResultV2, KubernetesSessionEffectStateV2,
-                KubernetesSessionEffectSubjectV2 as Subject, KubernetesSessionSettlementV2,
-                KubernetesSessionTerminalV2, KubernetesSessionUncertainResolutionKindV2,
-                KubernetesSessionUncertainResolutionV2,
+                KubernetesSessionEffectSubjectV2 as Subject, KubernetesSessionPodEndV2,
+                KubernetesSessionSettlementV2, KubernetesSessionTerminalV2,
+                KubernetesSessionUncertainResolutionKindV2, KubernetesSessionUncertainResolutionV2,
             },
         },
     },
@@ -135,6 +135,7 @@ impl MysqlKubernetesSessionLedger {
                     export_pod_uid: None,
                     session_terminal: false,
                     export_terminal: false,
+                    export_succeeded: false,
                     unresolved_uncertain_steps: 0,
                     settled: false,
                 };
@@ -227,6 +228,7 @@ impl MysqlKubernetesSessionLedger {
                             Subject::ExportPod => {
                                 self.used_pod_uids.insert(object_uid.clone());
                                 entry.effect_state.export_pod_uid = Some(object_uid.clone());
+                                entry.effect_state.export_terminal = false;
                             }
                         }
                     }
@@ -291,7 +293,14 @@ impl MysqlKubernetesSessionLedger {
                     .ok_or(Failure::Conflict)?;
                 match term.subject {
                     Subject::SessionPod => entry.effect_state.session_terminal = true,
-                    Subject::ExportPod => entry.effect_state.export_terminal = true,
+                    Subject::ExportPod => {
+                        entry.effect_state.export_terminal = true;
+                        if term.declared_exit_code == Some(0)
+                            && matches!(term.end, KubernetesSessionPodEndV2::Terminated { exit_code: Some(0), oom_killed, .. } if oom_killed != Some(true))
+                        {
+                            entry.effect_state.export_succeeded = true;
+                        }
+                    }
                     Subject::WorkspaceClaim => {}
                 }
                 entry

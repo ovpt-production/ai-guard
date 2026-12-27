@@ -525,6 +525,8 @@ pub struct KubernetesSessionEffectStateV2 {
     pub export_pod_uid: Option<String>,
     pub session_terminal: bool,
     pub export_terminal: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub export_succeeded: bool,
     pub unresolved_uncertain_steps: u32,
     pub settled: bool,
 }
