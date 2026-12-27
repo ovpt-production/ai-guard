@@ -51,7 +51,7 @@ An interrupted read (`EINTR`) resumes without counting the same bytes twice. A p
 
 ## 3. Commandes CLI (`agentsandbox persistent-session`)
 
-Ces commandes supposent un opérateur local de confiance (`--trusted-control-local`), un répertoire privé `STATE_DIR` (`0700`) et une image disponible localement. Pour `exec`, vérifiez `exit_code` ainsi que `stdout_truncated` et `stderr_truncated` : un flux est marqué incomplet dès qu'il dépasse 256 Kio ou subit une erreur de lecture définitive (une interruption temporaire `EINTR` est réessayée).
+Ces commandes supposent un opérateur local de confiance (`--trusted-control-local`), un répertoire privé `STATE_DIR` (`0700`) et une image disponible localement. Pour `exec`, vérifiez `exit_code` ainsi que `stdout_truncated` et `stderr_truncated` : un flux est marqué incomplet dès qu'il dépasse 256 Kio ou subit une erreur de lecture définitive (une interruption temporaire `EINTR` est réessayée). En cas de dépassement du délai `timeout_secs`, seul le client moteur local est interrompu : la commande peut continuer dans le conteneur (un arrêt de session y met fin), l'audit enregistre `exec_unconfirmed` (`reason=timed_out`) et l'API HTTP répond `504 result_unknown` sans conseil de relance (`retry_action: "none"`).
 
 ```sh
 # 1. Créer une session longue persistante (réseau coupé par défaut)

@@ -245,6 +245,9 @@ pub enum PersistentSessionError {
     },
     SessionRevoked(Uuid),
     SessionExpired(Uuid),
+    ExecTimedOut {
+        timeout_secs: u64,
+    },
     Runtime(String),
     Store(String),
 }
@@ -277,6 +280,9 @@ impl fmt::Display for PersistentSessionError {
                 write!(f, "session `{id}` has been revoked by kill-switch")
             }
             Self::SessionExpired(id) => write!(f, "session `{id}` has expired"),
+            Self::ExecTimedOut { timeout_secs } => {
+                write!(f, "exec command timed out after {timeout_secs}s")
+            }
             Self::Runtime(msg) => write!(f, "container runtime error: {msg}"),
             Self::Store(msg) => write!(f, "durable store error: {msg}"),
         }
@@ -1228,14 +1234,44 @@ impl PersistentSessionManager {
         )?;
 
         let started = std::time::Instant::now();
-        let output = self.runtime.exec_in_container(
+        let output = match self.runtime.exec_in_container(
             &rec.container_name,
             rec.hardening.user_uid,
             rec.hardening.user_gid,
             argv,
             workdir,
             timeout_secs.clamp(1, 600),
-        )?;
+        ) {
+            Ok(output) => output,
+            Err(err) => {
+                let duration_ms = started.elapsed().as_millis() as u64;
+                let reason = match &err {
+                    PersistentSessionError::ExecTimedOut { .. } => "timed_out",
+                    _ => "engine_error",
+                };
+                let safe_prog: String = argv[0].chars().take(64).collect();
+                let detail = format!(
+                    "seq={exec_seq} program={safe_prog} reason={reason} duration_ms={duration_ms}"
+                );
+                if let Err(audit_err) = self.store.append_audit(
+                    Some(session_id),
+                    &rec.tenant_id,
+                    caller_principal_id,
+                    "exec_unconfirmed",
+                    &detail,
+                    now_ms,
+                ) {
+                    crate::observability::gateway_warn_with(
+                        &format!(
+                            "persistent_session: failed to audit exec_unconfirmed: {audit_err}"
+                        ),
+                        Some(&rec.tenant_id),
+                        None,
+                    );
+                }
+                return Err(err);
+            }
+        };
         let duration_ms = started.elapsed().as_millis() as u64;
 
         self.store.record_exec_completed(
