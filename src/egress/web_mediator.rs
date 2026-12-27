@@ -602,7 +602,10 @@ where
                     if deadline_ms.is_some_and(|exp| current_ms >= exp) {
                         return HandleOutcome::TunnelExpired;
                     }
-                    if current_ms.saturating_sub(last_eval_ms) >= reeval_interval_ms {
+                    if current_ms
+                        .checked_sub(last_eval_ms)
+                        .is_none_or(|elapsed| elapsed >= reeval_interval_ms)
+                    {
                         last_eval_ms = current_ms;
                         match self
                             .evaluator
@@ -1245,3 +1248,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "cldb_183_tests.rs"]
+mod cldb_183_tests;
