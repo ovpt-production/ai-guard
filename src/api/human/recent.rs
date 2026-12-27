@@ -105,21 +105,15 @@ fn recent_sync(
                 &proof.redactor,
             )?
         } else {
-            let poll = owned.events_tenant(
+            owned.recent_mysql(
                 source,
                 &tenant.store,
                 &scope,
                 &filter,
-                0,
                 cursor.upper_event,
                 key.limit,
                 &proof.redactor,
-            )?;
-            let mut page = poll
-                .page
-                .ok_or_else(|| store_failure(anyhow::anyhow!("owned events page unavailable")))?;
-            page.items.reverse();
-            page
+            )?
         }
     } else {
         tenant
@@ -206,3 +200,7 @@ fn recent_sync(
     }
     Ok(Json(body))
 }
+
+#[cfg(test)]
+#[path = "cldb_160_tests.rs"]
+mod cldb_160_tests;

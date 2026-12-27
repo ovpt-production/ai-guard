@@ -26,6 +26,30 @@ impl OwnedHumanGateway {
             store.modern_human_events_recent(access, scope, filter, upper, limit, redactor)
         })
     }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::api) fn recent_mysql(
+        &self,
+        index: usize,
+        store: &TenantStore,
+        scope: &AuthorizedScopeV1,
+        filter: &HumanEventFilterV1,
+        upper: Option<i64>,
+        limit: usize,
+        redactor: &Redactor,
+    ) -> ApiResult<HumanStorePageV1<HumanEventItemV1>> {
+        #[cfg(feature = "mysql-storage")]
+        if let Some(mysql) = store.mysql() {
+            return self
+                .mysql_read(index, |e| {
+                    mysql.owned_human_events(e, scope, filter, 0, upper, limit, true, redactor)
+                })?
+                .page
+                .ok_or_else(unavailable);
+        }
+        let _ = (index, store, scope, filter, upper, limit, redactor);
+        Err(unavailable())
+    }
 }
 
 impl OwnedHumanGateway {

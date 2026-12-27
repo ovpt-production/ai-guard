@@ -625,6 +625,7 @@ mod mysql {
             after: i64,
             upper: Option<i64>,
             limit: usize,
+            descending: bool,
             transient: &Redactor,
         ) -> Result<crate::audit::HumanEventPollV1> {
             self.block_verifying_audit(self.store.owned_human_events(
@@ -634,6 +635,7 @@ mod mysql {
                 after,
                 upper,
                 limit,
+                descending,
                 transient,
             ))
         }

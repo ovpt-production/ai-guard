@@ -970,6 +970,7 @@ enum Mutation<'a> {
         after: i64,
         upper: Option<i64>,
         limit: usize,
+        descending: bool,
         transient: &'a Redactor,
         request_id: &'a mut String,
         out: &'a mut Option<(Vec<HumanEventItemV1>, i64, i64, bool)>,
@@ -2756,6 +2757,7 @@ impl MysqlAuditStore {
         after: i64,
         upper: Option<i64>,
         limit: usize,
+        descending: bool,
         transient: &Redactor,
     ) -> Result<HumanEventPollV1> {
         ensure!(
@@ -2780,6 +2782,7 @@ impl MysqlAuditStore {
                 after,
                 upper,
                 limit,
+                descending,
                 transient,
                 request_id: &mut request_id,
                 out: &mut out,
@@ -3693,6 +3696,7 @@ impl MysqlAuditStore {
                 after,
                 upper,
                 limit,
+                descending,
                 transient,
                 request_id,
                 out,
@@ -3789,23 +3793,25 @@ impl MysqlAuditStore {
                         position = stored.seq;
                     }
                 } else {
-                    let mut cursor = after;
-                    'scan: while cursor < upper {
+                    let (mut lo, mut hi) = (after, upper);
+                    let batch_sql = if descending {
+                        "SELECT seq,event_id,received_at,prev_hash,hash,payload FROM ai_guard_audit_event WHERE seq>? AND seq<=? ORDER BY seq DESC LIMIT ?"
+                    } else {
+                        "SELECT seq,event_id,received_at,prev_hash,hash,payload FROM ai_guard_audit_event WHERE seq>? AND seq<=? ORDER BY seq ASC LIMIT ?"
+                    };
+                    'scan: while lo < hi {
                         if Instant::now() >= scan_deadline {
-                            if !items.is_empty() || cursor > after {
-                                position = cursor;
+                            if !items.is_empty() || lo > after || hi < upper {
+                                if !descending || items.is_empty() {
+                                    position = if descending { hi + 1 } else { lo };
+                                }
                                 has_more = true;
                                 break;
                             }
                             return Err(OwnedHumanScanBudgetExceeded.into());
                         }
                         let rows: Vec<Row> = tx
-                            .exec(
-                                "SELECT seq,event_id,received_at,prev_hash,hash,payload \
-                                 FROM ai_guard_audit_event \
-                                 WHERE seq>? AND seq<=? ORDER BY seq ASC LIMIT ?",
-                                (cursor, upper, OWNED_EVENT_BATCH as u64),
-                            )
+                            .exec(batch_sql, (lo, hi, OWNED_EVENT_BATCH as u64))
                             .await
                             .map_err(driver_error)?;
                         if rows.is_empty() {
@@ -3814,7 +3820,11 @@ impl MysqlAuditStore {
                         let full_batch = rows.len() == OWNED_EVENT_BATCH;
                         for row in rows {
                             let stored = decode_event(row)?.stored;
-                            cursor = stored.seq;
+                            if descending {
+                                hi = stored.seq - 1;
+                            } else {
+                                lo = stored.seq;
+                            }
                             let Some(resource) = projection.authorized_event_resource(
                                 &current,
                                 &stored.event,
@@ -3894,7 +3904,11 @@ impl MysqlAuditStore {
                     items.len(),
                     transient,
                 )?;
-                let after_event = if has_more { position } else { upper };
+                let after_event = match (descending, has_more, items.is_empty()) {
+                    (true, false, true) => 0,
+                    (true, _, _) | (false, true, _) => position,
+                    (false, false, _) => upper,
+                };
                 *request_id = req_id;
                 *out = Some((items, after_event, upper, has_more));
                 (event, AppendKind::HumanRead(current.principal().key()?))
