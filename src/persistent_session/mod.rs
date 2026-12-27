@@ -1923,7 +1923,9 @@ impl PersistentSessionManager {
                 let src = Arc::clone(&revocation_source);
                 let remove_vol = config.remove_workspace_volume;
                 match tokio::task::spawn_blocking(move || {
-                    mgr.reconcile_against_revocation_source(src.as_ref(), remove_vol)
+                    let res = mgr.reconcile_against_revocation_source(src.as_ref(), remove_vol);
+                    mgr.reap_expired_logged(remove_vol);
+                    res
                 })
                 .await
                 {
@@ -2068,6 +2070,7 @@ impl PersistentSessionManager {
                                     "persistent_session: audit catch-up drain error: {err}"
                                 ));
                             }
+                            mgr.reap_expired_logged(remove_vol);
                             failed
                         })
                         .await
@@ -2079,6 +2082,15 @@ impl PersistentSessionManager {
         })
     }
 
+    fn reap_expired_logged(&self, remove_workspace_volume: bool) {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        if let Err(err) = self.reap_expired(now_ms, remove_workspace_volume) {
+            crate::observability::gateway_warn(&format!(
+                "persistent_session: background expired-session reap error: {err}"
+            ));
+        }
+    }
+
     /// Reap all active sessions whose absolute TTL or idle timeout has elapsed,
     /// auditing before effect and verifying container destruction before marking `Expired`.
     pub fn reap_expired(
@@ -2088,6 +2100,7 @@ impl PersistentSessionManager {
     ) -> Result<ReapSummaryV1, PersistentSessionError> {
         let active = self.store.list_all_active()?;
         let mut summary = ReapSummaryV1::default();
+        let mut first_err: Option<PersistentSessionError> = None;
         for rec in active {
             let idle_deadline = rec
                 .last_activity_at_ms
@@ -2100,27 +2113,55 @@ impl PersistentSessionManager {
                 None
             };
             if let Some(reason) = reason {
+                let mut on_err = |err: PersistentSessionError| {
+                    crate::observability::gateway_warn_with(
+                        &format!(
+                            "persistent_session: reaper failed for {}: {err}",
+                            rec.session_id
+                        ),
+                        Some(&rec.tenant_id),
+                        None,
+                    );
+                    if first_err.is_none() {
+                        first_err = Some(err);
+                    }
+                };
                 // Audit-BEFORE-effect: record `expire_requested` BEFORE container teardown.
-                self.store.append_audit(
+                if let Err(err) = self.store.append_audit(
                     Some(rec.session_id),
                     &rec.tenant_id,
                     "system:reaper",
                     "expire_requested",
                     reason,
                     now_ms,
-                )?;
-                self.remove_container_verified(&rec.container_name)?;
-                if remove_workspace_volume {
-                    self.runtime.remove_volume(&rec.workspace_volume)?;
+                ) {
+                    on_err(err);
+                    continue;
                 }
-                let committed = self.store.record_termination(
+                if let Err(err) = self.remove_container_verified(&rec.container_name) {
+                    on_err(err);
+                    continue;
+                }
+                if remove_workspace_volume
+                    && let Err(err) = self.runtime.remove_volume(&rec.workspace_volume)
+                {
+                    on_err(err);
+                    continue;
+                }
+                let committed = match self.store.record_termination(
                     &rec.tenant_id,
                     rec.session_id,
                     PersistentSessionStateV1::Expired,
                     reason,
                     "system:reaper",
                     now_ms,
-                )?;
+                ) {
+                    Ok(c) => c,
+                    Err(err) => {
+                        on_err(err);
+                        continue;
+                    }
+                };
                 if let Ok(mut cache) = self.active_cache.lock() {
                     cache.remove(&rec.session_id);
                 }
@@ -2128,6 +2169,9 @@ impl PersistentSessionManager {
                     summary.expired_sessions.push(rec.session_id);
                 }
             }
+        }
+        if let Some(err) = first_err {
+            return Err(err);
         }
         Ok(summary)
     }
@@ -2664,6 +2708,9 @@ pub(crate) fn validate_identifier(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod cldb_175_tests;
 
 pub(crate) fn short_sha256_hex(input: &[u8]) -> String {
     use hmac::{Hmac, Mac};
