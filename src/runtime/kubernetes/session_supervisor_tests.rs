@@ -1173,3 +1173,6 @@ fn root_lost_and_found_is_tolerated_only_when_expected_owner_dir_and_empty() {
         Err(RefusalV3::WorkspaceInvalid)
     );
 }
+
+#[path = "cldb_154_tests.rs"]
+mod cldb_154_tests;

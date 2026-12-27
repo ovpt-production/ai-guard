@@ -1024,39 +1024,58 @@ fn resize_pty(master: &AsyncFd<OwnedFd>, resize: ResizeV3) {
     };
 }
 
+async fn write_pty_all(master: &AsyncFd<OwnedFd>, bytes: &[u8]) -> bool {
+    let mut offset = 0;
+    while offset < bytes.len() {
+        let Ok(mut guard) = master.writable().await else {
+            return false;
+        };
+        match guard.try_io(|inner| {
+            let written = unsafe {
+                libc::write(
+                    inner.as_raw_fd(),
+                    bytes[offset..].as_ptr().cast(),
+                    bytes.len() - offset,
+                )
+            };
+            if written < 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(written as usize)
+            }
+        }) {
+            Ok(Ok(0)) => return false,
+            Ok(Ok(count)) => offset += count,
+            Ok(Err(error)) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Ok(Err(_)) => return false,
+            Err(_would_block) => continue,
+        }
+    }
+    true
+}
+
 /// Feeds an interactive PTY master from a bounded queue without blocking the
 /// supervisor event loop.
 fn pty_feeder(master: Arc<AsyncFd<OwnedFd>>) -> mpsc::Sender<Vec<u8>> {
     let (sender, mut queue) = mpsc::channel::<Vec<u8>>(CHILD_INPUT_FRAMES);
     tokio::spawn(async move {
+        let mut at_line_start = true;
         while let Some(bytes) = queue.recv().await {
-            let mut offset = 0;
-            while offset < bytes.len() {
-                let Ok(mut guard) = master.writable().await else {
-                    return;
-                };
-                match guard.try_io(|inner| {
-                    let written = unsafe {
-                        libc::write(
-                            inner.as_raw_fd(),
-                            bytes[offset..].as_ptr().cast(),
-                            bytes.len() - offset,
-                        )
-                    };
-                    if written < 0 {
-                        Err(std::io::Error::last_os_error())
-                    } else {
-                        Ok(written as usize)
-                    }
-                }) {
-                    Ok(Ok(0)) => return,
-                    Ok(Ok(count)) => offset += count,
-                    Ok(Err(error)) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Ok(Err(_)) => return,
-                    Err(_would_block) => continue,
-                }
+            if let Some(&last) = bytes.last() {
+                at_line_start = last == b'\n' || last == b'\r';
+            }
+            if !write_pty_all(&master, &bytes).await {
+                return;
             }
         }
+        // Dropping the queue leaves the PTY master open for reading child output;
+        // send POSIX VEOF (Ctrl-D), twice if mid-line so canonical mode flushes then sends EOF.
+        let eof: &[u8] = if at_line_start {
+            &[0x04]
+        } else {
+            &[0x04, 0x04]
+        };
+        let _ = write_pty_all(&master, eof).await;
     });
     sender
 }
