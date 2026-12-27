@@ -110,13 +110,17 @@ function normalizePathname(raw: string): string {
   return withSlash.length > 1 ? withSlash.replace(/\/+$/, "") || "/" : "/";
 }
 
+const FORBIDDEN_QUERY_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 function parseQueryRecord(search: string): Record<string, string> {
-  const out: Record<string, string> = {};
   const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
+  const entries: Array<[string, string]> = [];
   for (const [k, v] of params.entries()) {
-    out[k] = v;
+    if (!FORBIDDEN_QUERY_KEYS.has(k)) {
+      entries.push([k, v]);
+    }
   }
-  return out;
+  return Object.fromEntries(entries);
 }
 
 function readLegacyViewFromHashOrQuery(search: string, hash: string): AppViewId | null {
