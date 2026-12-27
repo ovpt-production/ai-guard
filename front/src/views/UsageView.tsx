@@ -162,17 +162,11 @@ function writeUsageUrl(
 }
 
 function formatVcpuSeconds(cpuMillicoreNs: string, locale: "fr" | "en"): string {
-  try {
-    const raw = BigInt(cpuMillicoreNs);
-    const vcpuSec = Number(raw) / 1e12;
-    if (!Number.isFinite(vcpuSec)) return `${formatPerSecond(cpuMillicoreNs, locale)} mCPU·s`;
-    return `${vcpuSec.toLocaleString(locale === "fr" ? "fr-FR" : "en-US", {
-      minimumFractionDigits: vcpuSec > 0 && vcpuSec < 0.01 ? 3 : 0,
-      maximumFractionDigits: 3,
-    })} vCPU·s`;
-  } catch {
-    return `${formatPerSecond(cpuMillicoreNs, locale)} mCPU·s`;
-  }
+  const raw = BigInt(cpuMillicoreNs);
+  const unit = 1_000_000_000_000n;
+  const whole = (raw / unit).toLocaleString(locale === "fr" ? "fr-FR" : "en-US");
+  const fraction = (raw % unit).toString().padStart(12, "0").replace(/0+$/, "");
+  return whole + (fraction ? (locale === "fr" ? "," : ".") + fraction : "") + " vCPU·s";
 }
 
 export function UsageView({

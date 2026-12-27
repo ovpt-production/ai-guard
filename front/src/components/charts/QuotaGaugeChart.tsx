@@ -31,7 +31,7 @@ function formatVcpuFromMillis(millis: string | number, locale: "fr" | "en"): str
   const num = Number(millis);
   if (!Number.isFinite(num)) return `${millis} vCPU`;
   const vcpu = num / 1000;
-  return `${vcpu.toLocaleString(locale === "fr" ? "fr-FR" : "en-US", { maximumFractionDigits: 2 })} vCPU`;
+  return `${vcpu.toLocaleString(locale === "fr" ? "fr-FR" : "en-US", { maximumFractionDigits: 3 })} vCPU`;
 }
 
 export const QuotaGaugeChart = memo(function QuotaGaugeChart({ quota }: { quota: SummaryQuota }) {
