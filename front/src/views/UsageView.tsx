@@ -16,6 +16,8 @@ import {
   formatGibSeconds,
   formatPerSecond,
   humanRuntimeLabel,
+  isOpaqueMachineId,
+  stripBidiControls,
 } from "../human-display.ts";
 import { useI18n } from "../i18n/index.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
@@ -45,6 +47,12 @@ interface LastUsageState {
   stale: boolean;
 }
 
+interface StoredUsageHistoryPosition {
+  contextKey: string;
+  limit: UsagePageSize;
+  cursors: (string | null)[];
+}
+
 function readTimedOut(error: unknown): boolean {
   if (error instanceof DOMException) return error.name === "TimeoutError";
   return (
@@ -55,6 +63,10 @@ function readTimedOut(error: unknown): boolean {
   );
 }
 
+function isExpiredCursorError(error: unknown): boolean {
+  return error instanceof HumanApiError && error.status === 400 && error.code === "invalid_cursor";
+}
+
 function navPositionKey(nav: UsageNavigationState): string {
   const currentCursor = nav.cursors[nav.cursors.length - 1] ?? null;
   return `${nav.limit}:${nav.cursors.length}:${currentCursor ?? ""}`;
@@ -63,11 +75,19 @@ function navPositionKey(nav: UsageNavigationState): string {
 type SortableMeasure = "duration_ns" | "cpu_millicore_nanoseconds" | "memory_byte_nanoseconds";
 type UsageSortState = { field: SortableMeasure; descending: boolean } | null;
 
+function formatWorkerRef(workerId: string | undefined): string {
+  const clean = stripBidiControls(workerId).trim();
+  if (!clean) return "—";
+  if (!isOpaqueMachineId(clean)) return clean;
+  const compact = clean.replace(/-/g, "");
+  return `Worker · ${compact.slice(0, 4)}…${compact.slice(-4)}`;
+}
+
 function readInitialUsageUrl(): { limit: UsagePageSize | null; sort: UsageSortState } {
-  if (typeof window === "undefined" || window.location.protocol === "about:") {
+  if (typeof window === "undefined" || window.location?.protocol === "about:") {
     return { limit: null, sort: null };
   }
-  const params = new URLSearchParams(window.location.search);
+  const params = new URLSearchParams(window.location.search ?? "");
   const rawLimit = Number(params.get("limit"));
   const limit = USAGE_PAGE_SIZES.includes(rawLimit as UsagePageSize) ? (rawLimit as UsagePageSize) : null;
   const rawSort = params.get("sort");
@@ -85,16 +105,57 @@ function readInitialUsageUrl(): { limit: UsagePageSize | null; sort: UsageSortSt
   return { limit, sort };
 }
 
-function writeUsageUrl(limit: UsagePageSize, sort: UsageSortState): void {
-  if (typeof window === "undefined" || window.location.protocol === "about:") return;
+function readUsageHistoryPosition(contextKey: string): UsageNavigationState | null {
+  if (typeof window === "undefined" || window.location?.protocol === "about:") return null;
   try {
-    const params = new URLSearchParams(window.location.search);
-    if (limit !== INITIAL_USAGE_NAVIGATION.limit) params.set("limit", String(limit));
-    else params.delete("limit");
-    if (sort) params.set("sort", `${sort.field}:${sort.descending ? "desc" : "asc"}`);
-    else params.delete("sort");
-    const qs = params.toString();
-    window.history.replaceState(window.history.state, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
+    const raw = (window.history?.state as { usagePosition?: StoredUsageHistoryPosition } | null)?.usagePosition;
+    if (
+      !raw ||
+      raw.contextKey !== contextKey ||
+      !USAGE_PAGE_SIZES.includes(raw.limit) ||
+      !Array.isArray(raw.cursors) ||
+      raw.cursors.length === 0 ||
+      raw.cursors[0] !== null ||
+      !raw.cursors.every((c, idx) => (idx === 0 ? c === null : typeof c === "string" && c.length > 0))
+    ) {
+      return null;
+    }
+    return { limit: raw.limit, cursors: [...raw.cursors] };
+  } catch {
+    return null;
+  }
+}
+
+function buildUsageUrl(limit: UsagePageSize, sort: UsageSortState): string {
+  const params = new URLSearchParams(window.location.search ?? "");
+  if (limit !== INITIAL_USAGE_NAVIGATION.limit) params.set("limit", String(limit));
+  else params.delete("limit");
+  if (sort) params.set("sort", `${sort.field}:${sort.descending ? "desc" : "asc"}`);
+  else params.delete("sort");
+  const qs = params.toString();
+  return `${window.location.pathname}${qs ? `?${qs}` : ""}`;
+}
+
+function writeUsageUrl(
+  limit: UsagePageSize,
+  sort: UsageSortState,
+  contextKey: string,
+  cursors: readonly (string | null)[],
+  push = false,
+): void {
+  if (typeof window === "undefined" || window.location?.protocol === "about:") return;
+  try {
+    const method = push ? window.history?.pushState : window.history?.replaceState;
+    if (typeof method !== "function") return;
+    const prevState =
+      window.history.state && typeof window.history.state === "object"
+        ? (window.history.state as Record<string, unknown>)
+        : {};
+    const nextState = {
+      ...prevState,
+      usagePosition: { contextKey, limit, cursors: [...cursors] } satisfies StoredUsageHistoryPosition,
+    };
+    method.call(window.history, nextState, "", buildUsageUrl(limit, sort));
   } catch {
     // Ignore in opaque-origin test harnesses
   }
@@ -129,15 +190,42 @@ export function UsageView({
 }) {
   const { t, locale } = useI18n();
   const canUsage = can(context, "usage_read");
-  const [localNav, setLocalNav] = useState<UsageNavigationState>(() => {
-    if (navigation) return navigation;
+  const contextKey = `${context.id}:${context.authorization_version ?? ""}`;
+
+  const resolveInitialNav = (): UsageNavigationState => {
+    const fromHistory = readUsageHistoryPosition(contextKey);
     const fromUrl = readInitialUsageUrl();
+    if (navigation) {
+      const isDefaultUnmodified =
+        navigation.cursors.length === 1 &&
+        navigation.cursors[0] === null &&
+        navigation.limit === INITIAL_USAGE_NAVIGATION.limit;
+      if (isDefaultUnmodified) {
+        if (fromHistory) return fromHistory;
+        if (fromUrl.limit && fromUrl.limit !== navigation.limit) {
+          return { limit: fromUrl.limit, cursors: [null] };
+        }
+      }
+      return navigation;
+    }
+    if (fromHistory) return fromHistory;
     return fromUrl.limit ? { limit: fromUrl.limit, cursors: [null] } : INITIAL_USAGE_NAVIGATION;
-  });
-  const activeNav = navigation ?? localNav;
+  };
+
+  const [localNav, setLocalNav] = useState<UsageNavigationState>(resolveInitialNav);
+  const initialResolvedNavRef = useRef<UsageNavigationState>(localNav);
+  const usingInitialUrlOverride =
+    navigation !== undefined &&
+    navigation.cursors.length === 1 &&
+    navigation.cursors[0] === null &&
+    navigation.limit === INITIAL_USAGE_NAVIGATION.limit &&
+    navPositionKey(initialResolvedNavRef.current) !== navPositionKey(navigation);
+  const activeNav = usingInitialUrlOverride ? localNav : (navigation ?? localNav);
 
   const navRef = useRef<UsageNavigationState>(activeNav);
   navRef.current = activeNav;
+  const navigationPropRef = useRef<UsageNavigationState | undefined>(navigation);
+  navigationPropRef.current = navigation;
   const uncontrolledRef = useRef(navigation === undefined);
   uncontrolledRef.current = navigation === undefined;
   const onNavigationChangeRef = useRef(onNavigationChange);
@@ -150,18 +238,26 @@ export function UsageView({
   const [pageArrived, setPageArrived] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [cursorExpired, setCursorExpired] = useState(false);
   const [failedTargetNav, setFailedTargetNav] = useState<UsageNavigationState | null>(null);
 
   const retryRef = useRef<HTMLButtonElement>(null);
   const pagesRef = useRef<HTMLElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const loadSeqRef = useRef(0);
-
-  const contextKey = `${context.id}:${context.authorization_version ?? ""}`;
   const prevContextKeyRef = useRef(contextKey);
 
+  const [sort, setSort] = useState<UsageSortState>(() => readInitialUsageUrl().sort);
+  const sortRef = useRef<UsageSortState>(sort);
+  sortRef.current = sort;
+
   const load = useCallback(
-    async (to: UsageNavigationState, mode: "refresh" | "navigate", force = false) => {
+    async (
+      to: UsageNavigationState,
+      mode: "refresh" | "navigate",
+      force = false,
+      pushHistory = mode === "navigate",
+    ) => {
       if (!force && abortRef.current && !abortRef.current.signal.aborted) return;
       abortRef.current?.abort();
       const controller = new AbortController();
@@ -210,6 +306,7 @@ export function UsageView({
 
       const describe = (e: unknown) => (e instanceof Error ? e.message.trim() : "");
       let firstErr: string | null = null;
+      let expired = false;
 
       if (qRes.status === "fulfilled") {
         setQuota(qRes.value ?? null);
@@ -227,11 +324,22 @@ export function UsageView({
         const result = uRes.value ?? null;
         if (result) {
           if (mode === "navigate") {
+            const changed = navPositionKey(navRef.current) !== toKey;
             navRef.current = to;
-            if (uncontrolledRef.current) setLocalNav(to);
-            onNavigationChangeRef.current?.(to);
-          } else if (uncontrolledRef.current) {
-            onNavigationChangeRef.current?.(to);
+            setLocalNav(to);
+            initialResolvedNavRef.current = to;
+            onNavigationChangeRef.current?.({ limit: to.limit, cursors: to.cursors });
+            if (pushHistory && changed) {
+              writeUsageUrl(to.limit, sortRef.current, contextKey, to.cursors, true);
+            }
+          } else {
+            const controlledProp = navigationPropRef.current;
+            if (
+              uncontrolledRef.current ||
+              (controlledProp !== undefined && navPositionKey(to) !== navPositionKey(controlledProp))
+            ) {
+              onNavigationChangeRef.current?.({ limit: to.limit, cursors: to.cursors });
+            }
           }
           setLast(snapshot(result));
         } else {
@@ -239,6 +347,7 @@ export function UsageView({
         }
         setFailedTargetNav(null);
       } else {
+        expired = isExpiredCursorError(uRes.reason);
         const delayed =
           readTimedOut(uRes.reason) &&
           (qRes.status === "fulfilled" || readTimedOut(qRes.reason));
@@ -268,10 +377,11 @@ export function UsageView({
       if (firstErr === null && retry && retry.ownerDocument?.activeElement === retry) {
         pagesRef.current?.focus();
       }
+      setCursorExpired(expired);
       setError(firstErr);
       setLoading(false);
     },
-    [api, canUsage],
+    [api, canUsage, contextKey],
   );
 
   // Immediately wipe retained data on context / authorization change, then load both sources.
@@ -281,10 +391,11 @@ export function UsageView({
       setQuota(null);
       setLast(null);
       setError(null);
+      setCursorExpired(false);
       setFailedTargetNav(null);
     }
     setFailedTargetNav(null);
-    void load(navRef.current, "refresh", true);
+    void load(navRef.current, "refresh", true, false);
     return () => {
       abortRef.current?.abort();
       abortRef.current = null;
@@ -295,22 +406,50 @@ export function UsageView({
     if (typeof document === "undefined") return;
     const timer = setInterval(() => {
       if (document.visibilityState === "visible" && !api.readBudgetStopped) {
-        void load(navRef.current, "refresh");
+        void load(navRef.current, "refresh", false, false);
       }
     }, 30_000);
     return () => clearInterval(timer);
   }, [api, contextKey, load]);
 
-  const [sort, setSort] = useState<UsageSortState>(() => readInitialUsageUrl().sort);
   useEffect(() => {
-    writeUsageUrl(activeNav.limit, sort);
-  }, [activeNav.limit, sort]);
+    writeUsageUrl(activeNav.limit, sort, contextKey, activeNav.cursors, false);
+  }, [activeNav.cursors, activeNav.limit, contextKey, sort]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.addEventListener !== "function") return;
+    const onPopState = () => {
+      const fromUrl = readInitialUsageUrl();
+      setSort(fromUrl.sort);
+      const restored = readUsageHistoryPosition(contextKey);
+      const target = restored ?? {
+        limit: fromUrl.limit ?? INITIAL_USAGE_NAVIGATION.limit,
+        cursors: [null] as (string | null)[],
+      };
+      if (navPositionKey(target) !== navPositionKey(navRef.current)) {
+        void load(target, "navigate", true, false);
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => {
+      if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+        window.removeEventListener("popstate", onPopState);
+      }
+    };
+  }, [contextKey, load]);
+
   const measureHeader = (field: SortableMeasure, label: string) => {
     const active = sort?.field === field;
+    const scopeHint =
+      locale === "fr"
+        ? `Trier cette page par ${label} (${active ? (sort.descending ? "décroissant" : "croissant") : "non trié"})`
+        : `Sort this page by ${label} (${active ? (sort.descending ? "descending" : "ascending") : "unsorted"})`;
     return (
       <th className="ag-measure-sort" aria-sort={active ? (sort.descending ? "descending" : "ascending") : undefined}>
         <button
           type="button"
+          title={scopeHint}
+          aria-label={scopeHint}
           onClick={() =>
             setSort({
               field,
@@ -335,18 +474,30 @@ export function UsageView({
       return (a < b ? -1 : a > b ? 1 : 0) * (sort.descending ? -1 : 1);
     });
   }
+  const keepQuota = loading && refreshing && !quotaArrived && quota !== null;
+  const showQuota = (!loading || quotaArrived || keepQuota) && quota !== null;
+  const quotaReading = keepQuota ? t("loading") : undefined;
+
   const keepPage = loading && refreshing && !pageArrived && displayedUsage !== null;
   const showPage = !loading || pageArrived || keepPage;
+  const hasConfirmedViewData = showQuota || (showPage && allocations !== null);
   const reading = displayedUsage?.stale ? t("staleWarning") : keepPage ? t("loading") : undefined;
   const focusInUsage = useRef<HTMLElement | null>(null);
   useEffect(() => {
     const target = focusInUsage.current;
-    if (!target || target.isConnected || (loading && !pageArrived)) return;
-    focusInUsage.current = null;
-    if (target.ownerDocument.activeElement === target.ownerDocument.body) {
-      (retryRef.current ?? pagesRef.current)?.focus();
+    if (!target || (loading && !pageArrived)) return;
+    if (!target.isConnected) {
+      focusInUsage.current = null;
+      if (target.ownerDocument.activeElement === target.ownerDocument.body) {
+        (retryRef.current ?? pagesRef.current)?.focus();
+      }
+      return;
     }
-  }, [loading, pageArrived, last]);
+    if (!loading && target.ownerDocument.activeElement === target.ownerDocument.body) {
+      focusInUsage.current = null;
+      target.focus();
+    }
+  }, [loading, pageArrived, last, quota]);
   const nextCursor = displayedUsage ? displayedUsage.page.next_cursor ?? null : null;
   const currentPageNumber = displayedUsage ? displayedUsage.pageNumber : activeNav.cursors.length;
 
@@ -366,13 +517,13 @@ export function UsageView({
 
   const navigateTo = (target: UsageNavigationState) => {
     if (loading) return;
-    void load(target, "navigate");
+    void load(target, "navigate", false, true);
   };
 
   const handleRetry = () => {
     if (loading) return;
     const target = failedTargetNav ?? navRef.current;
-    void load(target, failedTargetNav ? "navigate" : "refresh");
+    void load(target, failedTargetNav ? "navigate" : "refresh", false, Boolean(failedTargetNav));
   };
 
   const turn = (testId: string, label: string, cursors: readonly (string | null)[] | null) => {
@@ -396,16 +547,29 @@ export function UsageView({
   };
 
   return (
-    <div className="space-y-6" data-testid="usage-view">
+    <div
+      className="space-y-6"
+      data-testid="usage-view"
+      onFocusCapture={(event) => {
+        focusInUsage.current = event.target as HTMLElement;
+      }}
+    >
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--ink)]">{t("usageTitle")}</h1>
           <p className="mt-1 text-sm text-[var(--ink-secondary)]">{t("usageSub")}</p>
         </div>
-        <Badge tone="neutral">{t("notBillable")}</Badge>
+        <div className="flex items-center gap-2">
+          {loading && hasConfirmedViewData ? (
+            <Badge tone="neutral" data-testid="quota-refresh-status">
+              {t("loading")}
+            </Badge>
+          ) : null}
+          <Badge tone="neutral">{t("notBillable")}</Badge>
+        </div>
       </div>
 
-      {loading ? <TableSkeleton rows={3} /> : null}
+      {loading && !hasConfirmedViewData ? <TableSkeleton rows={3} /> : null}
 
       {error !== null ? (
         <div
@@ -421,20 +585,32 @@ export function UsageView({
               </p>
             ) : null}
           </div>
-          <Button
-            ref={retryRef}
-            variant="secondary"
-            size="sm"
-            data-testid="usage-allocations-retry"
-            loading={loading}
-            onClick={handleRetry}
-          >
-            {t("retry")}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            {!loading && cursorExpired ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                data-testid="usage-expired-cursor-reset"
+                onClick={() => navigateTo({ limit: activeNav.limit, cursors: [null] })}
+              >
+                {t("usageFirstPage")}
+              </Button>
+            ) : null}
+            <Button
+              ref={retryRef}
+              variant="secondary"
+              size="sm"
+              data-testid="usage-allocations-retry"
+              loading={loading}
+              onClick={handleRetry}
+            >
+              {t("retry")}
+            </Button>
+          </div>
         </div>
       ) : null}
 
-      {(!loading || quotaArrived) && quota ? (
+      {showQuota && quota ? (
         <Card>
           <CardHeader
             title={t("quotasTitle")}
@@ -442,6 +618,8 @@ export function UsageView({
             icon={<Gauge className="h-4 w-4" />}
             action={
               <TechDetailsButton
+                detached
+                subtitle={quotaReading}
                 label={t("techDetailsShort")}
                 entries={[
                   {
@@ -460,6 +638,7 @@ export function UsageView({
             <QuotaGaugeChart quota={quota.quota} />
             {quota.evaluated_at ? (
               <p className="mt-2 text-xs text-[var(--ink-muted)]">
+                {keepQuota ? <strong>{t("loading")} </strong> : null}
                 {locale === "fr" ? "Quota lu le " : "Quota read on "}
                 {readAt(quota.evaluated_at, "quota-read-at")}
               </p>
@@ -469,10 +648,7 @@ export function UsageView({
       ) : null}
 
       {canUsage ? (
-        <div
-          className="space-y-4"
-          onFocusCapture={(event) => { focusInUsage.current = event.target; }}
-        >
+        <div className="space-y-4">
           <nav
             ref={pagesRef}
             tabIndex={-1}
@@ -574,16 +750,25 @@ export function UsageView({
               />
             ) : (
               <Card className="overflow-hidden">
+                <div
+                  data-testid="usage-sort-scope-note"
+                  className="border-b border-[var(--border)] bg-[var(--bg-subtle)] px-4 py-2 text-xs text-[var(--ink-secondary)]"
+                >
+                  {locale === "fr"
+                    ? `Tri local sur cette page uniquement (Page ${currentPageNumber}) : Durée, CPU et Mémoire classent les lignes affichées sans modifier les autres pages.`
+                    : `Local sort on this page only (Page ${currentPageNumber}): Duration, CPU, and Memory sort displayed rows without reordering other pages.`}
+                </div>
                 <div className="ag-table-wrap" tabIndex={0} role="region" aria-label={t("usageTitle")}>
                   <table className="ag-table ag-table-stack">
                     <thead className="ag-measure-head">
                       <tr>
-                        <th>{locale === "fr" ? "Exécution" : "Worker"}</th>
+                        <th>{locale === "fr" ? "Exécution" : "Run"}</th>
                         <th>{locale === "fr" ? "Moteur" : "Runtime"}</th>
                         {measureHeader("duration_ns", t("durationColumn"))}
                         {measureHeader("cpu_millicore_nanoseconds", t("cpu"))}
                         {measureHeader("memory_byte_nanoseconds", t("memory"))}
                         <th>{t("date")}</th>
+                        <th>{locale === "fr" ? "Repère worker" : "Worker ref"}</th>
                         <th className="text-right">{t("actions")}</th>
                       </tr>
                     </thead>
@@ -593,6 +778,7 @@ export function UsageView({
                           ((displayedUsage?.pageNumber ?? 1) - 1) * (displayedUsage?.limit ?? activeNav.limit) + i + 1;
                         const memLabel = formatGibSeconds(alloc.memory_byte_nanoseconds, locale);
                         const humanMemLabel = locale === "fr" ? memLabel.replace("GiB", "Gio") : memLabel;
+                        const workerRef = formatWorkerRef(alloc.worker_id);
                         return (
                           <tr key={alloc.attempt_id}>
                             <td
@@ -627,6 +813,13 @@ export function UsageView({
                               ) : (
                                 <span>{alloc.finished_at} · {locale === "fr" ? "UTC du registre" : "Ledger UTC"}</span>
                               )}
+                            </td>
+                            <td
+                              data-label={locale === "fr" ? "Repère worker" : "Worker ref"}
+                              data-testid="usage-worker-ref"
+                              className="text-xs font-medium text-[var(--ovpt-text-secondary)] whitespace-nowrap"
+                            >
+                              {workerRef}
                             </td>
                             <td data-label={t("actions")} className="text-right">
                               <TechDetailsButton

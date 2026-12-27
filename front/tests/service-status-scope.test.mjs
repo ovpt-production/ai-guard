@@ -25,7 +25,8 @@ for (const locale of ["fr", "en"]) {
     const header = nodes.find(n => n["data-testid"] === "header-health-pill");
     assert.doesNotMatch(textOf(header.children), /Système opérationnel|System healthy/);
     const title = locale === "fr" ? "Versions des services" : "Service versions";
-    assert.equal(header["aria-label"], title + (locale === "fr" ? " · Entreprise" : " · Enterprise"));
+    const agreed = locale === "fr" ? "Versions concordantes" : "Matching versions";
+    assert.equal(header["aria-label"], title + (locale === "fr" ? " · Entreprise · " : " · Enterprise · ") + agreed);
     assert.deepEqual(versions, [false, true]);
     const guide = shallowView("components/OnboardingGuide", "OnboardingGuide", {versionsMatched: versions.at(-1)}, locale);
     t.after(() => guide.close());

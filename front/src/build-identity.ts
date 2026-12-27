@@ -169,18 +169,27 @@ const unavailableLabels = {
   },
 };
 export function identityRows(frontend: FrontendIdentity, state: ServiceIdentities, locale: "fr" | "en" = "fr") {
-  const rows: { label: string; version: string | null; build: BuildMetadata | null; message: string }[] = [
+  const rows: { label: string; component: "frontend" | ServiceComponent; version: string | null; build: BuildMetadata | null; message: string }[] = [
     {
       label: locale === "fr" ? "Interface" : "Frontend",
+      component: "frontend",
       version: frontend.version,
       build: frontend.build,
-      message: locale === "fr" ? "Bundle chargé dans ce navigateur" : "Bundle loaded in this browser",
+      message: locale === "fr" ? "Application chargée dans ce navigateur" : "Bundle loaded in this browser",
     },
   ];
   for (const component of ["dashboard", "gateway"] as const) {
     const reading = state[component];
     rows.push({
-      label: component === "dashboard" ? "Dashboard" : "Gateway",
+      label:
+        component === "dashboard"
+          ? locale === "fr"
+            ? "Tableau de bord"
+            : "Dashboard"
+          : locale === "fr"
+            ? "Passerelle"
+            : "Gateway",
+      component,
       version: reading.kind === "available" ? reading.identity.version : null,
       build: reading.kind === "available" ? reading.identity.build : null,
       message:
@@ -244,9 +253,9 @@ export class BuildIdentityAnnouncements {
   constructor(frontend: FrontendIdentity, publish: (message: string) => void) {
     this.#frontend = frontend; this.#publish = publish;
   }
-  update(state: ServiceIdentities) {
+  update(state: ServiceIdentities, locale: "fr" | "en" = "fr") {
     if (state.dashboard.kind === "loading" || state.gateway.kind === "loading") return;
-    const { message } = identitySummary(this.#frontend, state);
+    const { message } = identitySummary(this.#frontend, state, locale);
     if (message === this.#lastAnnounced) return;
     this.#publish(message);
     this.#lastAnnounced = message;
@@ -281,4 +290,33 @@ export class BuildIdentityStore {
   }
   #publish() { for (const listener of this.#listeners) listener(this.#state); }
   close() { this.#closed = true; this.#listeners.clear(); this.#abort.abort(); }
+}
+
+let sharedStore: BuildIdentityStore | null = null;
+let sharedRefs = 0;
+
+/** Shares one BuildIdentityStore across mounted diagnostic pills so services are read once and stay synchronized. */
+export function acquireSharedBuildIdentityStore(request?: typeof fetch): {
+  store: BuildIdentityStore;
+  release: () => void;
+} {
+  if (!sharedStore) {
+    sharedStore = new BuildIdentityStore(request);
+    void sharedStore.refresh();
+  }
+  sharedRefs += 1;
+  const instance = sharedStore;
+  let released = false;
+  return {
+    store: instance,
+    release: () => {
+      if (released) return;
+      released = true;
+      sharedRefs -= 1;
+      if (sharedRefs === 0 && sharedStore === instance) {
+        instance.close();
+        sharedStore = null;
+      }
+    },
+  };
 }

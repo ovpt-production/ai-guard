@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import type { EgressCoverageV1, EgressSummaryV1 } from "../../egress-model.ts";
 import {
+  formatCount,
   humanEgressEnforcementMode,
   humanEgressSensorBackend,
   humanEgressUncoveredPath,
@@ -43,65 +44,83 @@ export function EgressSummaryKpiStrip({
   const blockedTotal = summary.denied_attempts + summary.direct_drops;
 
   return (
-    <div className="grid grid-cols-2 gap-3 lg:grid-cols-4" data-testid="egress-summary-kpi-grid">
-      <KpiCard
-        label={t("egressKpiActivePolicies")}
-        value={summary.active_policies}
-        tone={summary.active_policies > 0 ? "emerald" : "neutral"}
-        icon={<ShieldCheck className="h-4 w-4" aria-hidden="true" />}
-        sublabel={
-          summary.revoking_policies > 0
-            ? locale === "fr"
-              ? `${summary.revoking_policies} en révocation`
-              : `${summary.revoking_policies} revoking`
-            : t("defaultDenyBadge")
-        }
-        onClick={() => onJumpTab("policies")}
-      />
-      <KpiCard
-        label={t("egressKpiPendingReviews")}
-        value={summary.pending_reviews}
-        tone={summary.pending_reviews > 0 ? "amber" : "neutral"}
-        icon={<AlertTriangle className="h-4 w-4" aria-hidden="true" />}
-        sublabel={
-          summary.pending_reviews > 0
-            ? locale === "fr"
-              ? "Validation opérateur requise"
-              : "Operator review required"
-            : locale === "fr"
-              ? "File vide"
-              : "Queue clear"
-        }
-        onClick={() => onJumpTab("pending")}
-      />
-      <KpiCard
-        label={t("egressKpiActiveGrants")}
-        value={summary.active_grants}
-        tone={summary.active_grants > 0 ? "emerald" : "neutral"}
-        icon={<GlobeLock className="h-4 w-4" aria-hidden="true" />}
-        sublabel={
-          summary.allowed_attempts > 0
-            ? locale === "fr"
-              ? `${summary.allowed_attempts} autorisée(s)`
-              : `${summary.allowed_attempts} allowed`
-            : locale === "fr"
-              ? "Bornées dans le temps"
-              : "Time-bounded"
-        }
-        onClick={() => onJumpTab("grants")}
-      />
-      <KpiCard
-        label={t("egressKpiDeniedAndDrops")}
-        value={blockedTotal}
-        tone={blockedTotal > 0 ? "rose" : "neutral"}
-        icon={<ShieldAlert className="h-4 w-4" aria-hidden="true" />}
-        sublabel={
-          locale === "fr"
-            ? `${summary.denied_attempts} refus · ${summary.direct_drops} direct`
-            : `${summary.denied_attempts} denied · ${summary.direct_drops} direct`
-        }
-        onClick={() => onJumpTab("denied")}
-      />
+    <div className="space-y-2">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4" data-testid="egress-summary-kpi-grid">
+        <KpiCard
+          label={t("egressKpiActivePolicies")}
+          value={summary.active_policies}
+          tone={summary.active_policies > 0 ? "emerald" : "neutral"}
+          icon={<ShieldCheck className="h-4 w-4" aria-hidden="true" />}
+          sublabel={
+            summary.revoking_policies > 0
+              ? formatCount(summary.revoking_policies, locale, {
+                  fr: ["en révocation", "en révocation"],
+                  en: ["revoking", "revoking"],
+                })
+              : t("defaultDenyBadge")
+          }
+          onClick={() => onJumpTab("policies")}
+        />
+        <KpiCard
+          label={t("egressKpiPendingReviews")}
+          value={summary.pending_reviews}
+          tone={summary.pending_reviews > 0 ? "amber" : "neutral"}
+          icon={<AlertTriangle className="h-4 w-4" aria-hidden="true" />}
+          sublabel={
+            summary.pending_reviews > 0
+              ? locale === "fr"
+                ? "Validation opérateur requise"
+                : "Operator review required"
+              : locale === "fr"
+                ? "Aucune dans le relevé récent"
+                : "None in recent window"
+          }
+          onClick={() => onJumpTab("pending")}
+        />
+        <KpiCard
+          label={t("egressKpiActiveGrants")}
+          value={summary.active_grants}
+          tone={summary.active_grants > 0 ? "emerald" : "neutral"}
+          icon={<GlobeLock className="h-4 w-4" aria-hidden="true" />}
+          sublabel={
+            summary.allowed_attempts > 0
+              ? formatCount(summary.allowed_attempts, locale, {
+                  fr: ["autorisée", "autorisées"],
+                  en: ["allowed", "allowed"],
+                })
+              : locale === "fr"
+                ? "Bornées dans le temps"
+                : "Time-bounded"
+          }
+          onClick={() => onJumpTab("grants")}
+        />
+        <KpiCard
+          label={t("egressKpiDeniedAndDrops")}
+          value={blockedTotal}
+          tone={blockedTotal > 0 ? "rose" : "neutral"}
+          icon={<ShieldAlert className="h-4 w-4" aria-hidden="true" />}
+          sublabel={`${formatCount(summary.denied_attempts, locale, {
+            fr: ["refus", "refus"],
+            en: ["denied", "denied"],
+          })} · ${formatCount(summary.direct_drops, locale, {
+            fr: ["blocage direct", "blocages directs"],
+            en: ["direct drop", "direct drops"],
+          })}`}
+          onClick={() => onJumpTab("denied")}
+        />
+      </div>
+      <p
+        data-testid="egress-summary-scope-note"
+        className="text-[11px] text-[var(--ink-secondary)]"
+      >
+        {locale === "fr"
+          ? "Synthèse bornée aux 4 096 événements récents par source (décisions et mouvements d’autorisation) · évaluation serveur "
+          : "Summary bounded to the 4,096 most recent events per source (decisions and grant movements) · server evaluation "}
+        <RelativeTime iso={summary.evaluated_at} />
+        {locale === "fr"
+          ? " · non exhaustif au-delà de cette fenêtre."
+          : " · not exhaustive beyond this window."}
+      </p>
     </div>
   );
 }
@@ -155,9 +174,10 @@ export function EgressCoveragePanel({
             <div className="flex flex-wrap items-center gap-2">
               {summary.active_kill_switches > 0 ? (
                 <Badge tone="rose" dot pulse data-testid="egress-emergency-stop-badge">
-                  {locale === "fr"
-                    ? `${summary.active_kill_switches} arrêt(s) d’urgence actif(s)`
-                    : `${summary.active_kill_switches} active emergency stop(s)`}
+                  {formatCount(summary.active_kill_switches, locale, {
+                    fr: ["arrêt d’urgence actif", "arrêts d’urgence actifs"],
+                    en: ["active emergency stop", "active emergency stops"],
+                  })}
                 </Badge>
               ) : null}
               <TechDetailsButton
@@ -224,6 +244,11 @@ export function EgressCoveragePanel({
                 <strong className="text-[var(--ink)]">{summary.direct_drops}</strong>
               </span>
             </div>
+            <p data-testid="egress-breakdown-scope-note" className="text-[11px] text-[var(--ink-secondary)]">
+              {locale === "fr"
+                ? "Répartition calculée sur au plus les 4 096 événements de décision les plus récents."
+                : "Breakdown aggregated over at most the 4,096 most recent decision events."}
+            </p>
           </div>
         </Card>
       ) : null}
@@ -235,6 +260,13 @@ export function EgressCoveragePanel({
             <div>
               <h2 className="text-base font-semibold text-[var(--ink)]">{t("egressCoverageTitle")}</h2>
               <p className="text-xs text-[var(--ink-muted)]">{t("egressCoverageSub")}</p>
+              <p
+                data-testid="egress-coverage-evaluated-at"
+                className="mt-0.5 text-xs text-[var(--ink-secondary)]"
+              >
+                {locale === "fr" ? "Matrice évaluée" : "Coverage evaluated"} ·{" "}
+                <RelativeTime iso={coverage.evaluated_at} />
+              </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <Badge tone="emerald" dot data-testid="egress-enforcement-mode-badge">
@@ -243,6 +275,16 @@ export function EgressCoveragePanel({
               <TechDetailsButton
                 label={t("techDetailsShort")}
                 entries={[
+                  {
+                    label: locale === "fr" ? "Matrice évaluée à" : "Coverage Evaluated At",
+                    value: coverage.evaluated_at,
+                  },
+                  {
+                    label: locale === "fr" ? "Dernière observation capteur" : "Last Sensor Observation",
+                    value:
+                      coverage.direct_attempt_sensor.last_observation_at ??
+                      (locale === "fr" ? "aucune" : "none"),
+                  },
                   {
                     label: locale === "fr" ? "Mode d'application" : "Enforcement Mode",
                     value: coverage.enforcement_mode,
@@ -258,6 +300,10 @@ export function EgressCoveragePanel({
                   {
                     label: locale === "fr" ? "Plateforme hôte" : "Host Platform",
                     value: coverage.direct_attempt_sensor.host_platform,
+                  },
+                  {
+                    label: locale === "fr" ? "Note capteur (source)" : "Sensor Source Note",
+                    value: coverage.direct_attempt_sensor.honesty_note,
                   },
                   {
                     label: locale === "fr" ? "Identifiant de reçu" : "Read Receipt ID",
@@ -349,18 +395,51 @@ export function EgressCoveragePanel({
                 }
               />
               <div className="px-5 pb-5 space-y-2 text-xs text-[var(--ink-secondary)]">
-                <div className="flex items-center justify-between border-t border-[var(--border)] pt-3">
-                  <span>{locale === "fr" ? "Latence max de révocation" : "Max revocation latency"}</span>
-                  <span className="font-semibold text-[var(--ink)] tabular-nums">
-                    ≤ {coverage.web_egress_mediator.revocation_latency_max_seconds} s
+                <div
+                  data-testid="egress-mediator-latency"
+                  className="flex items-center justify-between gap-2 border-t border-[var(--border)] pt-3"
+                >
+                  <span>
+                    {mediatorConfigured
+                      ? locale === "fr"
+                        ? "Plafond théorique de révocation"
+                        : "Configured revocation ceiling"
+                      : locale === "fr"
+                        ? "Latence max de révocation"
+                        : "Max revocation latency"}
+                  </span>
+                  <span className="font-semibold text-[var(--ink)] tabular-nums text-right">
+                    {mediatorConfigured
+                      ? `≤ ${coverage.web_egress_mediator.revocation_latency_max_seconds} s`
+                      : locale === "fr"
+                        ? "Non applicable (non configuré)"
+                        : "Not applicable (not configured)"}
                   </span>
                 </div>
                 <div className="flex flex-wrap gap-1.5 pt-1">
-                  <Badge tone={coverage.web_egress_mediator.enforces_pinned_ip_dial ? "emerald" : "neutral"}>
-                    {locale === "fr" ? "Connexion IP épinglée" : "Pinned-IP dial"}
+                  <Badge
+                    data-testid="egress-mediator-pinned-ip-badge"
+                    tone={coverage.web_egress_mediator.enforces_pinned_ip_dial ? "emerald" : "neutral"}
+                  >
+                    {locale === "fr"
+                      ? coverage.web_egress_mediator.enforces_pinned_ip_dial
+                        ? "Connexion IP épinglée : active"
+                        : "Connexion IP épinglée : inactive"
+                      : coverage.web_egress_mediator.enforces_pinned_ip_dial
+                        ? "Pinned-IP dial: active"
+                        : "Pinned-IP dial: inactive"}
                   </Badge>
-                  <Badge tone={coverage.web_egress_mediator.enforces_ssrf_block ? "emerald" : "neutral"}>
-                    {locale === "fr" ? "Blocage SSRF" : "SSRF block"}
+                  <Badge
+                    data-testid="egress-mediator-ssrf-badge"
+                    tone={coverage.web_egress_mediator.enforces_ssrf_block ? "emerald" : "neutral"}
+                  >
+                    {locale === "fr"
+                      ? coverage.web_egress_mediator.enforces_ssrf_block
+                        ? "Blocage SSRF : actif"
+                        : "Blocage SSRF : inactif"
+                      : coverage.web_egress_mediator.enforces_ssrf_block
+                        ? "SSRF block: active"
+                        : "SSRF block: inactive"}
                   </Badge>
                 </div>
               </div>
@@ -403,6 +482,21 @@ export function EgressCoveragePanel({
                   <span>{locale === "fr" ? "Plateforme hôte" : "Host platform"}</span>
                   <span className="font-medium text-[var(--ink)]">
                     {coverage.direct_attempt_sensor.host_platform === "linux" ? "Linux" : "macOS"}
+                  </span>
+                </div>
+                <div
+                  data-testid="egress-sensor-last-observation"
+                  className="flex items-center justify-between"
+                >
+                  <span>{locale === "fr" ? "Dernière observation" : "Last observation"}</span>
+                  <span className="font-medium text-[var(--ink)]">
+                    {coverage.direct_attempt_sensor.last_observation_at ? (
+                      <RelativeTime iso={coverage.direct_attempt_sensor.last_observation_at} />
+                    ) : locale === "fr" ? (
+                      "Aucune observation"
+                    ) : (
+                      "No observation"
+                    )}
                   </span>
                 </div>
                 <p

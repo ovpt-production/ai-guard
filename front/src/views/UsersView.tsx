@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Search, Shield, UserCheck, Users } from "lucide-react";
+import { AlertTriangle, Search, Shield, UserCheck, Users } from "lucide-react";
 import type { HumanApiClient } from "../human-api.ts";
-import { HumanSuperseded } from "../human-api.ts";
+import { HumanApiError, HumanSuperseded } from "../human-api.ts";
 import { type HumanContext, validRegistryQuery } from "../human-model.ts";
 import type { Membership } from "../admin-model.ts";
 import {
   CHOICE_REASON,
   MEMBERSHIP_PROBLEM_TEXT,
   capabilityChoices,
+  delegatedContextLost,
   delegationOffers,
+  membershipChangeKey,
+  membershipDiff,
   membershipDraft,
   membershipProblems,
   toggleCapability,
@@ -41,6 +44,14 @@ const MEMBERSHIP_PROBLEM_EN: Readonly<Record<MembershipProblem, string>> = {
   reactivation_control_only: "Reactivating this membership would reactivate a control-only capability: remove it first.",
   reactivation_not_held: "Reactivating this membership would reactivate a capability not held by this context: remove it first.",
 };
+
+function isDefinitiveMembershipError(err: unknown): boolean {
+  return (
+    err instanceof HumanApiError &&
+    !delegatedContextLost(err) &&
+    (err.status === 400 || err.status === 401 || err.status === 403 || err.status === 404 || err.status === 409)
+  );
+}
 
 function readUsersUrlParams(): { q: string; status: "all" | "active" | "inactive" } {
   if (typeof window === "undefined" || window.location.protocol === "about:") {
@@ -95,8 +106,16 @@ export function UsersView({
   const [search, setSearch] = useState(initialUrl.q);
   const [statusFilter, setStatusFilter] = useState<"all" | "active" | "inactive">(initialUrl.status);
   const [editing, setEditing] = useState<{ member: Membership; draft: MembershipDraft } | null>(null);
+  const [confirmRemoveAll, setConfirmRemoveAll] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [uncertainOp, setUncertainOp] = useState<{
+    key: string;
+    operationId: string;
+    memberId: string;
+    displayName: string;
+  } | null>(null);
+  const [contextRefreshNotice, setContextRefreshNotice] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -119,6 +138,7 @@ export function UsersView({
       if (!(err instanceof HumanSuperseded) && !controller.signal.aborted) {
         setItems([]);
         setEditing(null);
+        setConfirmRemoveAll(false);
         setError(err instanceof Error ? err.message : t("unavailable"));
       }
     } finally {
@@ -144,7 +164,20 @@ export function UsersView({
   const activeCount = items.filter((m) => m.active).length;
 
   const savingRef = useRef(false);
-  const saveOpIdRef = useRef<string | null>(null);
+  const saveOpRef = useRef<{ key: string; operationId: string } | null>(null);
+
+  const closeEditor = useCallback(
+    (reconcileIfUncertain: boolean) => {
+      if (saving || savingRef.current) return;
+      setSaveError(null);
+      setConfirmRemoveAll(false);
+      setEditing(null);
+      if (reconcileIfUncertain && uncertainOp) {
+        void load();
+      }
+    },
+    [load, saving, uncertainOp],
+  );
 
   const handleSave = async () => {
     if (!editing || saving || savingRef.current) return;
@@ -153,24 +186,52 @@ export function UsersView({
     savingRef.current = true;
     setSaving(true);
     setSaveError(null);
-    const operationId = saveOpIdRef.current ?? crypto.randomUUID();
-    saveOpIdRef.current = operationId;
+    const changeKey = membershipChangeKey(editing.member, editing.draft);
+    const operationId =
+      saveOpRef.current?.key === changeKey ? saveOpRef.current.operationId : crypto.randomUUID();
+    saveOpRef.current = { key: changeKey, operationId };
     try {
-      await api.changeMembership(editing.member.membership_id, {
+      const receipt = await api.changeMembership(editing.member.membership_id, {
         operation_id: operationId,
         expected_revision: editing.member.revision,
         capabilities: editing.draft.capabilities,
         active: editing.draft.active,
       });
-      saveOpIdRef.current = null;
+      saveOpRef.current = null;
+      setUncertainOp(null);
+      setConfirmRemoveAll(false);
       toast.success(locale === "fr" ? "Droits mis à jour et audités." : "Permissions updated and audited.");
       setEditing(null);
-      await load();
+      const contextBumped = Boolean(receipt?.authorization_revision);
       onContextChanged();
+      if (contextBumped) {
+        setContextRefreshNotice(
+          locale === "fr"
+            ? `Modification enregistrée (révision d’autorisation ${receipt.authorization_revision}). Sélectionnez un contexte actualisé pour relire les appartenances.`
+            : `Change recorded (authorization revision ${receipt.authorization_revision}). Select a refreshed context before reloading memberships.`,
+        );
+      } else {
+        await load();
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : t("unavailable");
       setSaveError(msg);
       toast.error(msg);
+      if (isDefinitiveMembershipError(err)) {
+        saveOpRef.current = null;
+        setUncertainOp(null);
+        setConfirmRemoveAll(false);
+        if (err instanceof HumanApiError && err.status === 409) {
+          void load();
+        }
+      } else {
+        setUncertainOp({
+          key: changeKey,
+          operationId,
+          memberId: editing.member.membership_id,
+          displayName: editing.member.display_name,
+        });
+      }
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -178,9 +239,23 @@ export function UsersView({
   };
 
   const trimmedSearch = search.trim();
+  const trimmedSearchLen = [...trimmedSearch].length;
   const searchQueryValid = validRegistryQuery(trimmedSearch);
   const showInvalidQueryHint = trimmedSearch.length > 0 && !searchQueryValid;
   const editingProblems = editing ? membershipProblems(context, editing.member, editing.draft) : [];
+  const editingDiff = editing ? membershipDiff(editing.member, editing.draft) : null;
+  const editingKey = editing ? membershipChangeKey(editing.member, editing.draft) : null;
+  const currentDraftMatchesUncertain = Boolean(uncertainOp && editingKey && uncertainOp.key === editingKey);
+  const isMultiPage = Boolean(nextCursor || position.cursors.length > 1);
+
+  const handlePrimarySaveClick = () => {
+    if (!editing || !editingDiff || editingProblems.length > 0 || saving) return;
+    if (editingDiff.removesAllAccess && !confirmRemoveAll) {
+      setConfirmRemoveAll(true);
+      return;
+    }
+    void handleSave();
+  };
 
   return (
     <div className="space-y-6" data-testid="users-view">
@@ -200,44 +275,70 @@ export function UsersView({
             <input
               type="search"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                const nextVal = e.target.value;
+                setSearch(nextVal);
+                if (nextVal.trim() === "" && position.query !== "") {
+                  setPosition({ query: "", cursors: [null] });
+                }
+              }}
               data-testid="users-search-input"
+              aria-invalid={showInvalidQueryHint || undefined}
+              aria-describedby={showInvalidQueryHint ? "users-search-hint users-search-constraints" : "users-search-constraints"}
               placeholder={t("filterPlaceholder")}
               aria-label={t("filterPlaceholder")}
               className="h-9 w-full rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] pl-9 pr-3 text-sm text-[var(--ovpt-text-primary)] placeholder:text-[var(--ovpt-text-muted)]"
             />
           </div>
 
-          <div role="group" aria-label={t("status")} className="inline-flex rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] p-1">
-            {(
-              [
-                ["all", `${t("allCategories")} (${items.length})`],
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              data-testid="users-page-counts-scope"
+              className="text-[11px] font-medium text-[var(--ovpt-text-secondary)]"
+            >
+              {locale === "fr"
+                ? isMultiPage
+                  ? "Sur cette page uniquement :"
+                  : "Sur cette page :"
+                : isMultiPage
+                  ? "On this page only:"
+                  : "On this page:"}
+            </span>
+            <div
+              role="group"
+              aria-label={locale === "fr" ? "Statut (sur cette page)" : "Status (on this page)"}
+              className="inline-flex rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] p-1"
+            >
+              {(
                 [
-                  "active",
-                  `${pluralize(activeCount, locale, { fr: ["Actif", "Actifs"], en: ["Active", "Active"] })} (${activeCount})`,
-                ],
-                [
-                  "inactive",
-                  `${pluralize(items.length - activeCount, locale, { fr: ["Inactif", "Inactifs"], en: ["Inactive", "Inactive"] })} (${items.length - activeCount})`,
-                ],
-              ] as const
-            ).map(([k, label]) => (
-              <button
-                key={k}
-                type="button"
-                aria-pressed={statusFilter === k}
-                data-testid={`users-filter-${k}`}
-                onClick={() => setStatusFilter(k)}
-                className={cn(
-                  "min-h-[26px] rounded-lg px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors",
-                  statusFilter === k
-                    ? "bg-[var(--primary)] text-[var(--primary-ink)]"
-                    : "text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]",
-                )}
-              >
-                {label}
-              </button>
-            ))}
+                  ["all", `${t("allCategories")} (${items.length})`],
+                  [
+                    "active",
+                    `${pluralize(activeCount, locale, { fr: ["Actif", "Actifs"], en: ["Active", "Active"] })} (${activeCount})`,
+                  ],
+                  [
+                    "inactive",
+                    `${pluralize(items.length - activeCount, locale, { fr: ["Inactif", "Inactifs"], en: ["Inactive", "Inactive"] })} (${items.length - activeCount})`,
+                  ],
+                ] as const
+              ).map(([k, label]) => (
+                <button
+                  key={k}
+                  type="button"
+                  aria-pressed={statusFilter === k}
+                  data-testid={`users-filter-${k}`}
+                  onClick={() => setStatusFilter(k)}
+                  className={cn(
+                    "min-h-[26px] rounded-lg px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors",
+                    statusFilter === k
+                      ? "bg-[var(--primary)] text-[var(--primary-ink)]"
+                      : "text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]",
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
       </div>
@@ -251,33 +352,41 @@ export function UsersView({
             <Button
               size="sm"
               disabled={loading || !searchQueryValid}
+              aria-describedby={showInvalidQueryHint ? "users-search-hint users-search-constraints" : "users-search-constraints"}
               title={
                 trimmedSearch.length === 0
                   ? locale === "fr"
-                    ? "Saisissez un filtre pour lancer une recherche serveur"
-                    : "Enter a filter term to search on the server"
+                    ? "Saisissez 1 à 64 caractères pour rechercher dans tous les résultats"
+                    : "Enter 1 to 64 characters to search across all results"
                   : showInvalidQueryHint
                     ? locale === "fr"
-                      ? "Format de recherche non valide"
-                      : "Invalid search query format"
-                    : undefined
+                      ? "1 à 64 caractères : lettres, chiffres, espaces et . _ @ -"
+                      : "1 to 64 characters: letters, digits, spaces, and . _ @ -"
+                    : locale === "fr"
+                      ? "Rechercher dans tous les résultats du contrôle"
+                      : "Search across all control plane results"
               }
               onClick={() => setPosition({ query: trimmedSearch, cursors: [null] })}
             >
               {locale === "fr" ? "Rechercher sur le contrôle" : "Search on server"}
             </Button>
             {position.query ? (
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={loading}
-                onClick={() => {
-                  setSearch("");
-                  setPosition({ query: "", cursors: [null] });
-                }}
-              >
-                {locale === "fr" ? "Effacer la recherche" : "Clear search"}
-              </Button>
+              <>
+                <Badge tone="indigo" data-testid="users-active-server-query">
+                  {locale === "fr" ? `Filtre serveur : « ${position.query} »` : `Server filter: "${position.query}"`}
+                </Badge>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={loading}
+                  onClick={() => {
+                    setSearch("");
+                    setPosition({ query: "", cursors: [null] });
+                  }}
+                >
+                  {locale === "fr" ? "Effacer la recherche" : "Clear search"}
+                </Button>
+              </>
             ) : null}
           </div>
 
@@ -306,16 +415,67 @@ export function UsersView({
           </div>
         </nav>
 
+        <p
+          id="users-search-constraints"
+          data-testid="users-search-constraints"
+          className="px-1 text-[11px] text-[var(--ovpt-text-secondary)]"
+        >
+          {locale === "fr"
+            ? "Recherche sur tous les résultats : 1 à 64 caractères (lettres, chiffres, espaces, . _ @ -)."
+            : "Search across all results: 1 to 64 characters (letters, digits, spaces, . _ @ -)."}
+        </p>
+
         {showInvalidQueryHint ? (
           <p
+            id="users-search-hint"
             role="status"
             data-testid="users-search-hint"
             className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3.5 py-2 text-xs text-[var(--amber-ink)]"
           >
-            {locale === "fr"
-              ? "Format de recherche serveur non accepté : utilisez uniquement des caractères imprimables sans caractères de contrôle (longueur bornée)."
-              : "Server search format not accepted: use printable characters without control characters within the allowed length."}
+            {trimmedSearchLen > 64
+              ? locale === "fr"
+                ? `Recherche serveur trop longue (${trimmedSearchLen}/64 caractères) : raccourcissez la saisie à 64 caractères maximum.`
+                : `Server search too long (${trimmedSearchLen}/64 characters): shorten to at most 64 characters.`
+              : locale === "fr"
+                ? "Caractère non admis pour la recherche serveur : utilisez uniquement des lettres, chiffres, espaces et les signes . _ @ - (1 à 64 caractères)."
+                : "Unsupported character for server search: use only letters, digits, spaces, and . _ @ - (1 to 64 characters)."}
           </p>
+        ) : null}
+
+        {contextRefreshNotice ? (
+          <div
+            role="status"
+            data-testid="users-context-refresh-notice"
+            className="rounded-xl border border-[var(--indigo-border)] bg-[var(--indigo-bg)] px-4 py-3 text-xs text-[var(--indigo-ink)]"
+          >
+            {contextRefreshNotice}
+          </div>
+        ) : null}
+
+        {uncertainOp && !editing ? (
+          <div
+            role="status"
+            data-testid="users-uncertain-banner"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-4 py-3 text-xs text-[var(--amber-ink)]"
+          >
+            <span>
+              {locale === "fr"
+                ? `Résultat incertain pour la modification de « ${uncertainOp.displayName} » : relisez la liste avant d’engager un autre changement.`
+                : `Uncertain outcome for changes to "${uncertainOp.displayName}": reload memberships before starting another change.`}
+            </span>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={loading}
+              onClick={() => {
+                setUncertainOp(null);
+                saveOpRef.current = null;
+                void load();
+              }}
+            >
+              {locale === "fr" ? "Relire les appartenances" : "Reload memberships"}
+            </Button>
+          </div>
         ) : null}
       </div>
 
@@ -349,6 +509,7 @@ export function UsersView({
                   onClick={() => {
                     setSearch("");
                     setStatusFilter("all");
+                    if (position.query) setPosition({ query: "", cursors: [null] });
                   }}
                 >
                   {locale === "fr" ? "Réinitialiser les filtres" : "Reset filters"}
@@ -423,24 +584,24 @@ export function UsersView({
                     <tr key={member.membership_id}>
                       {/* Human display name ONLY — ZERO raw OIDC UUID under the name! */}
                       <td data-label={t("userColumn")}>
-                        <div className="flex items-center gap-3">
+                        <div className="flex items-start sm:items-center gap-3 min-w-0 flex-1 max-w-full">
                           <span
                             aria-hidden="true"
                             className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--ovpt-surface-elevated)] border border-[var(--ovpt-border)] text-xs font-bold text-[var(--ovpt-text-primary)]"
                           >
                             {initials || <UserCheck className="h-4 w-4" />}
                           </span>
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0">
                               <span
-                                className="font-semibold text-[var(--ovpt-text-primary)] truncate"
+                                className="font-semibold text-[var(--ovpt-text-primary)] break-words whitespace-normal min-w-0 leading-snug"
                                 title={member.display_name}
                               >
                                 {member.display_name}
                               </span>
                               {member.own ? <Badge tone="indigo">{t("youBadge")}</Badge> : null}
                             </div>
-                            <p className="text-xs text-[var(--ink-muted)]">
+                            <p className="text-xs text-[var(--ink-muted)] break-words">
                               {humanPrincipalAuthBadge(member.principal, locale)}
                               {!member.account_active ? ` · ${t("inactive")}` : ""}
                             </p>
@@ -464,7 +625,7 @@ export function UsersView({
                         </Badge>
                       </td>
                       <td data-label={t("actions")}>
-                        <div className="flex items-center justify-end gap-2">
+                        <div className="flex flex-wrap items-center justify-end gap-2 min-w-0">
                           <TechDetailsButton
                             title={member.display_name}
                             label={t("techDetailsShort")}
@@ -477,6 +638,7 @@ export function UsersView({
                               data-testid="users-edit-btn"
                               onClick={() => {
                                 setSaveError(null);
+                                setConfirmRemoveAll(false);
                                 setEditing({ member, draft: membershipDraft(member) });
                               }}
                             >
@@ -497,36 +659,70 @@ export function UsersView({
       {/* Edit Delegated Membership Dialog */}
       <NativeDialog
         open={editing !== null}
-        onClose={() => {
-          setSaveError(null);
-          setEditing(null);
-        }}
+        onClose={() => closeEditor(true)}
         title={editing ? `${t("editMembership")} · ${editing.member.display_name}` : ""}
         footer={
-          <>
-            <Button
-              variant="secondary"
-              onClick={() => {
-                setSaveError(null);
-                setEditing(null);
-              }}
-              disabled={saving}
-            >
-              {t("cancel")}
-            </Button>
-            <Button
-              variant="primary"
-              loading={saving}
-              disabled={!editing || editingProblems.length > 0}
-              onClick={() => void handleSave()}
-            >
-              {t("saveChanges")}
-            </Button>
-          </>
+          confirmRemoveAll ? (
+            <>
+              <Button
+                variant="secondary"
+                data-testid="users-confirm-remove-all-back"
+                onClick={() => setConfirmRemoveAll(false)}
+                disabled={saving}
+              >
+                {locale === "fr" ? "Retour au brouillon" : "Back to draft"}
+              </Button>
+              <Button
+                variant="danger"
+                loading={saving}
+                data-testid="users-confirm-remove-all-submit"
+                disabled={!editing || editingProblems.length > 0}
+                onClick={() => void handleSave()}
+              >
+                {locale === "fr" ? "Confirmer le retrait total" : "Confirm full access removal"}
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button variant="secondary" onClick={() => closeEditor(true)} disabled={saving}>
+                {t("cancel")}
+              </Button>
+              <Button
+                variant="primary"
+                loading={saving}
+                disabled={!editing || editingProblems.length > 0}
+                aria-describedby={editingProblems.length > 0 ? "users-edit-problems" : undefined}
+                onClick={handlePrimarySaveClick}
+              >
+                {t("saveChanges")}
+              </Button>
+            </>
+          )
         }
       >
         {editing ? (
           <div className="space-y-4">
+            {uncertainOp ? (
+              <div
+                role="status"
+                data-testid="users-edit-uncertain-notice"
+                className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3.5 py-2.5 text-xs text-[var(--amber-ink)] space-y-1.5"
+              >
+                <p className="font-semibold">
+                  {locale === "fr" ? "Résultat de l’envoi précédent inconnu" : "Outcome of previous submission is unknown"}
+                </p>
+                <p>
+                  {currentDraftMatchesUncertain
+                    ? locale === "fr"
+                      ? "Réessayer exactement ce brouillon réutilise le même identifiant d’opération pour éviter une divergence."
+                      : "Retrying this exact draft reuses the same operation identifier."
+                    : locale === "fr"
+                      ? `Un envoi précédent pour « ${uncertainOp.displayName} » reste incertain. Ce brouillon différent recevra un nouvel identifiant ; relisez la liste si nécessaire.`
+                      : `A previous submission for "${uncertainOp.displayName}" remains uncertain. This different draft will receive a fresh operation identifier; reload memberships if needed.`}
+                </p>
+              </div>
+            ) : null}
+
             {saveError ? (
               <div
                 role="alert"
@@ -539,6 +735,7 @@ export function UsersView({
 
             {editingProblems.length > 0 ? (
               <div
+                id="users-edit-problems"
                 role="alert"
                 data-testid="users-edit-problems"
                 className={cn(
@@ -563,13 +760,83 @@ export function UsersView({
               </div>
             ) : null}
 
+            {editingDiff && editingProblems.length === 0 ? (
+              <div
+                data-testid="users-edit-diff-summary"
+                className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3.5 py-2.5 text-xs space-y-1.5"
+              >
+                <p className="font-semibold text-[var(--ovpt-text-primary)]">
+                  {locale === "fr" ? "Résumé des modifications prévues :" : "Planned changes summary:"}
+                </p>
+                {editingDiff.activation !== "kept" ? (
+                  <p className="text-[var(--ovpt-text-secondary)]">
+                    {editingDiff.activation === "deactivated"
+                      ? locale === "fr"
+                        ? "Statut : désactivation de l’appartenance"
+                        : "Status: membership will be deactivated"
+                      : locale === "fr"
+                        ? "Statut : réactivation de l’appartenance"
+                        : "Status: membership will be reactivated"}
+                  </p>
+                ) : null}
+                {editingDiff.added.length > 0 ? (
+                  <p className="text-[var(--emerald-ink)]">
+                    {locale === "fr" ? "Ajoutées : " : "Added: "}
+                    {editingDiff.added.map((c) => humanCapabilityLabel(c, locale)).join(", ")}
+                  </p>
+                ) : null}
+                {editingDiff.removed.length > 0 ? (
+                  <p className="text-[var(--rose-ink)]">
+                    {locale === "fr" ? "Retirées : " : "Removed: "}
+                    {editingDiff.removed.map((c) => humanCapabilityLabel(c, locale)).join(", ")}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+
+            {editingDiff?.removesAllAccess ? (
+              <div
+                role="alert"
+                data-testid="users-edit-removes-all-warning"
+                className="flex items-start gap-2.5 rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-3.5 py-2.5 text-xs text-[var(--rose-ink)]"
+              >
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>
+                  {locale === "fr"
+                    ? `Retrait complet des accès : après ce changement, « ${editing.member.display_name} » ne conservera aucun accès actif dans cette organisation.`
+                    : `Complete access removal: after this change, "${editing.member.display_name}" will retain no active access in this organization.`}
+                </span>
+              </div>
+            ) : null}
+
+            {confirmRemoveAll && editingDiff ? (
+              <div
+                data-testid="users-confirm-remove-all-panel"
+                className="rounded-xl border border-[var(--rose-border)] bg-[var(--ovpt-surface)] p-4 text-xs space-y-2"
+              >
+                <p className="text-sm font-semibold text-[var(--rose-ink)]">
+                  {locale === "fr"
+                    ? `Confirmer le retrait total des accès de « ${editing.member.display_name} » ?`
+                    : `Confirm removing all access for "${editing.member.display_name}"?`}
+                </p>
+                <p className="text-[var(--ovpt-text-secondary)]">
+                  {locale === "fr"
+                    ? "Cette action révoque immédiatement tous les accès associés à cette appartenance dans l’organisation après enregistrement à l’audit. Vous pouvez revenir au brouillon sans rien modifier."
+                    : "This immediately removes all organization access tied to this membership once audited. You can return to the draft without writing any change."}
+                </p>
+              </div>
+            ) : null}
+
             <div className="flex items-center justify-between rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-4 py-3">
               <span className="text-sm font-medium text-[var(--ovpt-text-primary)]">{t("active")}</span>
               <ToggleSwitch
                 checked={editing.draft.active}
-                onCheckedChange={(checked) =>
-                  setEditing((prev) => (prev ? { ...prev, draft: { ...prev.draft, active: checked } } : null))
-                }
+                disabled={saving || confirmRemoveAll}
+                onCheckedChange={(checked) => {
+                  if (saving || confirmRemoveAll) return;
+                  setConfirmRemoveAll(false);
+                  setEditing((prev) => (prev ? { ...prev, draft: { ...prev.draft, active: checked } } : null));
+                }}
                 aria-label={t("active")}
               />
             </div>
@@ -577,20 +844,35 @@ export function UsersView({
             <div className="max-h-[48vh] overflow-y-auto space-y-2 pr-1">
               {(() => {
                 const selectedSet = new Set(editing.draft.capabilities);
+                const reactivating = !editing.member.active && editing.draft.active;
                 return capabilityChoices(context, editing.member).map((choice) => {
                   const checked = selectedSet.has(choice.capability);
-                  const disabled = !checked && !choice.addable;
-                  const reasonText =
-                    disabled && choice.reason
+                  const canRestoreCurrent = choice.current && !reactivating;
+                  const ruleDisabled = !checked && !choice.addable && !canRestoreCurrent;
+                  const disabled = saving || confirmRemoveAll || ruleDisabled;
+                  const blocksReactivation = reactivating && checked && !choice.addable && choice.reason !== null;
+                  const removedRestorable = !checked && !choice.addable && canRestoreCurrent;
+                  const reasonText = blocksReactivation && choice.reason
+                    ? `${locale === "fr" ? CHOICE_REASON[choice.reason] : CHOICE_REASON_EN[choice.reason]} ${
+                        locale === "fr" ? "Retirez-la pour réactiver." : "Remove it to reactivate."
+                      }`
+                    : removedRestorable
                       ? locale === "fr"
-                        ? CHOICE_REASON[choice.reason]
-                        : CHOICE_REASON_EN[choice.reason]
-                      : null;
+                        ? "Retirée du brouillon — cochez à nouveau pour la conserver."
+                        : "Removed from draft — re-check to keep it."
+                      : ruleDisabled && choice.reason
+                        ? locale === "fr"
+                          ? CHOICE_REASON[choice.reason]
+                          : CHOICE_REASON_EN[choice.reason]
+                        : null;
                   return (
                     <label
                       key={choice.capability}
                       className={cn(
-                        "flex items-start justify-between gap-3 rounded-xl border border-[var(--ovpt-border)] px-3.5 py-2.5 text-sm",
+                        "flex items-start justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-sm",
+                        blocksReactivation
+                          ? "border-[var(--rose-border)] bg-[var(--rose-bg)]"
+                          : "border-[var(--ovpt-border)]",
                         disabled
                           ? "bg-[var(--ovpt-surface-elevated)] cursor-not-allowed"
                           : "bg-[var(--ovpt-surface)] cursor-pointer hover:bg-[var(--surface-hover)]",
@@ -606,7 +888,12 @@ export function UsersView({
                           {humanCapabilityLabel(choice.capability, locale)}
                         </span>
                         {reasonText ? (
-                          <span className="mt-0.5 block text-xs text-[var(--ovpt-text-secondary)]">
+                          <span
+                            className={cn(
+                              "mt-0.5 block text-xs",
+                              blocksReactivation ? "text-[var(--rose-ink)] font-medium" : "text-[var(--ovpt-text-secondary)]",
+                            )}
+                          >
                             {reasonText}
                           </span>
                         ) : null}
@@ -615,7 +902,9 @@ export function UsersView({
                         type="checkbox"
                         checked={checked}
                         disabled={disabled}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          if (saving || confirmRemoveAll || ruleDisabled) return;
+                          setConfirmRemoveAll(false);
                           setEditing((prev) =>
                             prev
                               ? {
@@ -623,8 +912,8 @@ export function UsersView({
                                   draft: toggleCapability(prev.draft, choice.capability, e.target.checked),
                                 }
                               : null,
-                          )
-                        }
+                          );
+                        }}
                         className="mt-0.5 h-[24px] w-[24px] min-h-[24px] min-w-[24px] shrink-0 accent-[var(--primary)] cursor-pointer disabled:cursor-not-allowed"
                       />
                     </label>

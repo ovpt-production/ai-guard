@@ -50,18 +50,26 @@ import {
 import { can } from "../access-model.ts";
 import {
   SESSION_PREPARE_TTL_MS,
+  TARGET_PROBLEM_TEXT,
+  preparationExpired,
   sessionLaunchOffers,
+  targetReferenceProblems,
+  type ConversationLaunchMode,
   type SessionLaunchReceipt,
   type SessionLaunchTarget,
   type SessionPrepareReceipt,
 } from "../session-launch-model.ts";
 import {
+  MESSAGE_STATUS_TEXT,
+  MESSAGE_UNKNOWN_WARNING,
   SESSION_MESSAGE_CONTENT_BYTES,
   isNonNilCanonicalUuid,
   messageContentProblem,
+  messageDestination,
   sessionMessageAvailable,
   type SessionConversationViewV1,
   type SessionMessageReceipt,
+  type SessionMessageStatus,
 } from "../session-message-model.ts";
 import { dataWorkspaceKillSwitchAvailable, sessionStopAvailable, workspaceStopAvailable } from "../delegation-model.ts";
 import { MESSAGE_OUTCOME_UNKNOWN, SessionMessageJourney } from "../session-message-flow.ts";
@@ -147,25 +155,169 @@ function formatSessionVcpu(cpuMillis: number, locale: "fr" | "en"): string {
   return `${vcpu.toLocaleString(locale === "fr" ? "fr-FR" : "en-US", { maximumFractionDigits: 2 })} vCPU`;
 }
 
-function readSessionsUrlParams(): { ws: string; q: string } {
+function pluralCount(count: number, locale: "fr" | "en", fr: [string, string], en: [string, string]): string {
+  const [singular, plural] = locale === "fr" ? fr : en;
+  const usePlural = locale === "fr" ? count > 1 : count !== 1;
+  return `${count} ${usePlural ? plural : singular}`;
+}
+
+function unrefTimer(timer: ReturnType<typeof setTimeout>): void {
+  if (typeof timer === "object" && timer !== null && "unref" in timer) {
+    (timer as { unref?: () => void }).unref?.();
+  }
+}
+
+function shortUniqueWorkspaceTag(id: string, groupIds: readonly string[]): string {
+  const compact = id.replaceAll("-", "");
+  for (const len of [6, 8, 12]) {
+    const prefix = compact.slice(0, len);
+    if (groupIds.filter((other) => other.replaceAll("-", "").slice(0, len) === prefix).length === 1) {
+      return `#${prefix}`;
+    }
+  }
+  const ends = `${compact.slice(0, 4)}…${compact.slice(-4)}`;
+  if (
+    groupIds.filter((other) => {
+      const c = other.replaceAll("-", "");
+      return `${c.slice(0, 4)}…${c.slice(-4)}` === ends;
+    }).length === 1
+  ) {
+    return `#${ends}`;
+  }
+  return `#${id}`;
+}
+
+function disambiguateWorkspaceOptions(options: DataWorkspaceOption[]): DataWorkspaceOption[] {
+  const byLabel = new Map<string, string[]>();
+  for (const opt of options) {
+    const list = byLabel.get(opt.label) ?? [];
+    list.push(opt.id);
+    byLabel.set(opt.label, list);
+  }
+  return options.map((opt) => {
+    const siblings = byLabel.get(opt.label) ?? [];
+    return siblings.length > 1
+      ? { ...opt, label: `${opt.label} · ${shortUniqueWorkspaceTag(opt.id, siblings)}` }
+      : opt;
+  });
+}
+
+function humanConversationProtocol(
+  protocol: ConversationLaunchMode["protocol"],
+  locale: "fr" | "en",
+): string {
+  if (protocol === "codex_app_server_v2") return "Codex";
+  if (protocol === "claude_stream_json") return "Claude";
+  return locale === "fr" ? "Client déterministe" : "Deterministic peer";
+}
+
+function humanTargetProblem(problem: "target" | "revision", locale: "fr" | "en"): string {
+  if (locale === "fr") return TARGET_PROBLEM_TEXT[problem];
+  return problem === "target"
+    ? "Target must be the opaque UUID published by the control plane for this project."
+    : "Expected revision must be a positive integer published by the control plane.";
+}
+
+function humanCloseReason(
+  reason: SessionConversationViewV1["closed_reason"],
+  locale: "fr" | "en",
+): string | null {
+  switch (reason) {
+    case "stop":
+      return locale === "fr" ? "Arrêt demandé (STOP)" : "Stop requested (STOP)";
+    case "rights_revoked":
+      return locale === "fr" ? "Droits retirés" : "Rights revoked";
+    case "expired":
+      return locale === "fr" ? "Échéance atteinte" : "Deadline reached";
+    case "channel_lost":
+      return locale === "fr" ? "Canal perdu" : "Channel lost";
+    case "attempt_ended":
+      return locale === "fr" ? "Tentative terminée" : "Attempt ended";
+    case "broker_rotated":
+      return locale === "fr" ? "Changement de broker" : "Broker changed";
+    default:
+      return null;
+  }
+}
+
+function messageReceiptTone(status: SessionMessageStatus): BadgeTone {
+  if (status === "acknowledged") return "emerald";
+  if (status === "transmitted") return "indigo";
+  if (status === "unknown") return "amber";
+  return "neutral";
+}
+
+function humanMessageReceiptText(status: SessionMessageStatus, locale: "fr" | "en"): string {
+  if (locale === "fr") return MESSAGE_STATUS_TEXT[status];
+  switch (status) {
+    case "queued":
+      return "Queued · durable receipt recorded.";
+    case "transmitted":
+      return "Transmitted to channel · awaiting acknowledgement.";
+    case "acknowledged":
+      return "Acknowledged by client · correlated response.";
+    case "unknown":
+      return "Delivery uncertain (unknown) · no automatic resend.";
+  }
+}
+
+function isDefinitiveStopError(err: unknown): boolean {
+  return (
+    err instanceof HumanApiError &&
+    (err.status === 400 ||
+      err.status === 401 ||
+      err.status === 403 ||
+      err.status === 404 ||
+      err.status === 409 ||
+      err.status === 410)
+  );
+}
+
+
+interface SessionsUrlState {
+  ws: string;
+  q: string;
+  session: string | null;
+  ps: string | null;
+  wsInspect: string | null;
+  psInspect: string | null;
+}
+
+function readSessionsUrlParams(): SessionsUrlState {
   if (typeof window === "undefined" || window.location.protocol === "about:") {
-    return { ws: "all", q: "" };
+    return { ws: "all", q: "", session: null, ps: null, wsInspect: null, psInspect: null };
   }
   const params = new URLSearchParams(window.location.search);
+  const rawSession = params.get("session");
+  const rawPs = params.get("ps");
+  const rawWsInspect = params.get("ws_inspect");
+  const rawPsInspect = params.get("ps_inspect");
   return {
     ws: params.get("ws") || "all",
     q: params.get("q") ?? "",
+    session: rawSession && isNonNilCanonicalUuid(rawSession) ? rawSession : null,
+    ps: rawPs && isNonNilCanonicalUuid(rawPs) ? rawPs : null,
+    wsInspect: rawWsInspect && isNonNilCanonicalUuid(rawWsInspect) ? rawWsInspect : null,
+    psInspect: rawPsInspect && isNonNilCanonicalUuid(rawPsInspect) ? rawPsInspect : null,
   };
 }
 
-function writeSessionsUrlParams(ws: string, q: string): void {
+function writeSessionsUrlParams(state: SessionsUrlState): void {
   if (typeof window === "undefined" || window.location.protocol === "about:") return;
   try {
     const params = new URLSearchParams(window.location.search);
-    if (ws && ws !== "all") params.set("ws", ws);
+    if (state.ws && state.ws !== "all") params.set("ws", state.ws);
     else params.delete("ws");
-    if (q.trim()) params.set("q", q.trim());
+    if (state.q.trim()) params.set("q", state.q.trim());
     else params.delete("q");
+    if (state.session) params.set("session", state.session);
+    else params.delete("session");
+    if (state.ps) params.set("ps", state.ps);
+    else params.delete("ps");
+    if (state.wsInspect) params.set("ws_inspect", state.wsInspect);
+    else params.delete("ws_inspect");
+    if (state.psInspect) params.set("ps_inspect", state.psInspect);
+    else params.delete("ps_inspect");
     const qs = params.toString();
     window.history.replaceState(window.history.state, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
   } catch {
@@ -206,25 +358,44 @@ export function SessionsView({
 }) {
   const { t, locale } = useI18n();
   const toast = useToast();
+  const notifyInfo = useCallback(
+    (msg: string) => {
+      if (typeof toast.info === "function") toast.info(msg);
+      else toast.success(msg);
+    },
+    [toast],
+  );
   const initialUrl = useMemo(readSessionsUrlParams, []);
+  const pendingUrlSessionRef = useRef<string | null>(initialUrl.session);
+  const pendingUrlPsRef = useRef<string | null>(initialUrl.ps);
+  const pendingUrlWsInspectRef = useRef<string | null>(initialUrl.wsInspect);
+  const pendingUrlPsInspectRef = useRef<string | null>(initialUrl.psInspect);
   const offers = sessionLaunchOffers(context);
   const canMessage = sessionMessageAvailable(context);
   const canWorkers = can(context, "workers_read");
+  const canJournal = Boolean(onNavigate && can(context, "events_read_metadata"));
+  const canApprove = can(context, "launch_approve");
   const canStop = workspaceStopAvailable(context);
   const canDataWorkspaceKillSwitch = dataWorkspaceKillSwitchAvailable(context);
   const persistentEnabled = capabilities?.features.persistent_sessions_enabled ?? false;
+  const workspacesFeatureEnabled = capabilities?.features.aifm_mode2_enabled !== false;
   const ephemeralBusyRef = useRef<Set<string>>(new Set());
   const wsBusyRef = useRef<Set<string>>(new Set());
   const dwsKillBusyRef = useRef(false);
   const psBusyRef = useRef(false);
   const stoppingRef = useRef(false);
-  const stopOpIdRef = useRef<string | null>(null);
+  // AUI-1596: Scope STOP operation IDs strictly per (context, session) so a failed/uncertain STOP on A never leaks to B.
+  const stopPendingByTargetRef = useRef<Map<string, { operationId: string; uncertain: boolean }>>(new Map());
+  const [uncertainStopIds, setUncertainStopIds] = useState<Set<string>>(() => new Set());
 
-  // Persistent Long Sessions state (FIAB-046 keyset pagination)
+  // Persistent Long Sessions state (FIAB-046 keyset pagination + AUI-1585 independent active/history windows)
   const [persistentSessions, setPersistentSessions] = useState<PersistentSessionRecordV1[]>([]);
   const [psActiveItems, setPsActiveItems] = useState<PersistentSessionRecordV1[]>([]);
+  const psActiveItemsRef = useRef<PersistentSessionRecordV1[]>([]);
   const [psHistoryItems, setPsHistoryItems] = useState<PersistentSessionRecordV1[]>([]);
   const [psActiveNext, setPsActiveNext] = useState<string | null>(null);
+  const psActiveNextRef = useRef<string | null>(null);
+  const psActivePagesRef = useRef(1);
   const [psHistoryNext, setPsHistoryNext] = useState<string | null>(null);
   const psHistoryStack = useRef<(string | null)[]>([null]);
   const [psHistoryPageIndex, setPsHistoryPageIndex] = useState(1);
@@ -241,21 +412,30 @@ export function SessionsView({
   const [psLoading, setPsLoading] = useState(persistentEnabled);
   const [psReadFailed, setPsReadFailed] = useState(false);
   const [psWizardOpen, setPsWizardOpen] = useState(false);
-  const [psSelectedId, setPsSelectedId] = useState<string | null>(null);
+  const [psSelectedId, setPsSelectedId] = useState<string | null>(initialUrl.ps);
   const [psDrafts, setPsDrafts] = useState<Map<string, { text: string }>>(() => new Map());
   const psDraft = psSelectedId ? psDrafts.get(psSelectedId) : undefined;
   const psCmdDraft = psDraft?.text ?? "";
   const [psCmdError, setPsCmdError] = useState<{ sessionId: string; message: string } | null>(null);
-  const [psBusyId, setPsBusyId] = useState<string | null>(null);
+  // AUI-1610: Track both target session ID and action kind so Checkpoint/Detach never spin the Run button.
+  const [psBusyAction, setPsBusyAction] = useState<{
+    sessionId: string;
+    kind: "attach" | "detach" | "checkpoint" | "stop" | "exec" | "revoke";
+  } | null>(null);
+  const psBusyId = psBusyAction?.sessionId ?? null;
   const [psLastExec, setPsLastExec] = useState<PersistentSessionExecResultV1 | null>(null);
   const [psLastCheckpoint, setPsLastCheckpoint] = useState<PersistentSessionCheckpointReceiptV1 | null>(null);
   const [psInspectRecord, setPsInspectRecord] = useState<PersistentSessionRecordV1 | null>(null);
+  const [psStopTarget, setPsStopTarget] = useState<PersistentSessionRecordV1 | null>(null);
   const [psRevokeTarget, setPsRevokeTarget] = useState<PersistentSessionRecordV1 | null>(null);
   const [psRevokeReason, setPsRevokeReason] = useState("");
+  const [psRevokeRemoveVolume, setPsRevokeRemoveVolume] = useState(false);
   const [psSearch, setPsSearch] = useState(initialUrl.q);
 
   // Mode 2 Persistent Unleash Workspaces state (Mandat 41)
   const [unleashWorkspaces, setUnleashWorkspaces] = useState<PersistentWorkspaceRecordV1[]>([]);
+  const [wsLoading, setWsLoading] = useState(workspacesFeatureEnabled);
+  const [wsLoadedOnce, setWsLoadedOnce] = useState(false);
   const [wsReadFailed, setWsReadFailed] = useState(false);
   const [wsBusyIds, setWsBusyIds] = useState<Set<string>>(() => new Set());
   function setWorkspaceBusy(id: string, busy: boolean) {
@@ -266,15 +446,12 @@ export function SessionsView({
       return next;
     });
   }
+  const [wsPauseTarget, setWsPauseTarget] = useState<PersistentWorkspaceRecordV1 | null>(null);
   const [wsKillTarget, setWsKillTarget] = useState<PersistentWorkspaceRecordV1 | null>(null);
   const [wsKillReason, setWsKillReason] = useState("");
   const [wsKillRemoveVolume, setWsKillRemoveVolume] = useState(false);
   const [wsInspectTarget, setWsInspectTarget] = useState<PersistentWorkspaceRecordV1 | null>(null);
   const [wsDataWorkspaceFilter, setWsDataWorkspaceFilter] = useState<string>(initialUrl.ws);
-
-  useEffect(() => {
-    writeSessionsUrlParams(wsDataWorkspaceFilter, psSearch);
-  }, [wsDataWorkspaceFilter, psSearch]);
   const [dwsKillTarget, setDwsKillTarget] = useState<DataWorkspaceOption | null>(null);
   const [dwsKillReason, setDwsKillReason] = useState("");
   const [dwsKillRemoveVolumes, setDwsKillRemoveVolumes] = useState(false);
@@ -282,6 +459,7 @@ export function SessionsView({
 
   // Mode 2 Ephemeral Sandboxes & Isolation Proofs state
   const [ephemeralSandboxes, setEphemeralSandboxes] = useState<EphemeralSandboxListResponseV1 | null>(null);
+  const [ephLoading, setEphLoading] = useState(false);
   const [ephReadFailed, setEphReadFailed] = useState(false);
   const [ephBusyIds, setEphBusyIds] = useState<Set<string>>(() => new Set());
   function setEphemeralBusy(id: string, busy: boolean) {
@@ -307,16 +485,23 @@ export function SessionsView({
   const [adminPersonalDeckOpen, setAdminPersonalDeckOpen] = useState(false);
   const [manualTargetId, setManualTargetId] = useState("");
   const [manualRevision, setManualRevision] = useState("");
+  // AUI-1614: Dedicated preparation resume state (GET /preparations/{operation_id}, never creates)
+  const [resumeOpId, setResumeOpId] = useState("");
+  const [resumingPrep, setResumingPrep] = useState(false);
+  const [resumePrepError, setResumePrepError] = useState<string | null>(null);
   const [prepareReceipt, setPrepareReceipt] = useState<SessionPrepareReceipt | null>(null);
   const [launchReceipt, setLaunchReceipt] = useState<SessionLaunchReceipt | null>(null);
   const [launchBusy, setLaunchBusy] = useState(false);
   const [launchJourney] = useState(() => new SessionLaunchJourney());
   const deadline = useRef<{ id: string; expiresAt: string } | null>(null);
   const [launchError, setLaunchError] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   // Active sessions, workers & Conversation state
   const [sessions, setSessions] = useState<HumanResource[]>([]);
   const [workers, setWorkers] = useState<HumanWorker[]>([]);
+  const [workersHasMore, setWorkersHasMore] = useState(false);
+  const [workersShowAllLoaded, setWorkersShowAllLoaded] = useState(false);
   const [sessionsLoading, setSessionsLoading] = useState(true);
   const [sessionsLoadError, setSessionsLoadError] = useState<string | null>(null);
   const resourceHistory = useRef<(string | null)[]>([null]);
@@ -324,17 +509,16 @@ export function SessionsView({
   const [resourcePage, setResourcePage] = useState<{ next: string | null; index: number } | null>(null);
   const [resourceError, setResourceError] = useState<string | null>(null);
   const [resourcePending, setResourcePending] = useState(false);
-  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
+  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(initialUrl.session);
+  // AUI-1593: Preserve newly launched session B until it appears in the resource catalog (never silently retarget A).
+  const pendingLaunchedSessionIdRef = useRef<string | null>(null);
+  const [pendingLaunchedSessionId, setPendingLaunchedSessionId] = useState<string | null>(null);
   const [loadedConversation, setConversation] = useState<SessionConversationViewV1 | null>(null);
   const conversation = loadedConversation?.session_id === selectedSessionId ? loadedConversation : null;
-  const reason = conversation?.status === "closed" ? conversation.closed_reason : null;
   const closeNotice =
-    reason === "expired" ? (locale === "fr" ? "Échéance atteinte" : "Deadline reached")
-    : reason === "channel_lost" ? (locale === "fr" ? "Canal perdu" : "Channel lost")
-    : reason === "attempt_ended" ? (locale === "fr" ? "Tentative terminée" : "Attempt ended")
-    : reason === "broker_rotated" ? (locale === "fr" ? "Changement de broker" : "Broker changed")
-    : null;
+    conversation?.status === "closed" ? humanCloseReason(conversation.closed_reason, locale) : null;
   const [conversationRevision, refreshConversation] = useState(0);
+  const [convObservedAt, setConvObservedAt] = useState<string | null>(null);
   const [convLoading, setConvLoading] = useState(false);
   const [convError, setConvError] = useState<string | null>(null);
   const [instructionDrafts, setInstructionDrafts] = useState<Map<string, { text: string }>>(() => new Map());
@@ -358,10 +542,69 @@ export function SessionsView({
   const [sendingMsg, setSendingMsg] = useState(false);
   const pendingMessages = useRef(new Map<string, SessionMessageJourney>());
   const [lastReceipt, setLastReceipt] = useState<SessionMessageReceipt | null>(null);
+  const [rereadingReceipt, setRereadingReceipt] = useState(false);
+  const [receiptReadError, setReceiptReadError] = useState<string | null>(null);
 
   // STOP confirmation dialog
   const [stopTarget, setStopTarget] = useState<{ sessionId: string; label: string } | null>(null);
   const [stopping, setStopping] = useState(false);
+
+  // AUI-1583: Persist durable non-draft selections & inspection refs in URL and sync on Back/Forward.
+  useEffect(() => {
+    writeSessionsUrlParams({
+      ws: wsDataWorkspaceFilter,
+      q: psSearch,
+      session: selectedSessionId ?? pendingUrlSessionRef.current,
+      ps: psSelectedId ?? pendingUrlPsRef.current,
+      wsInspect: wsInspectTarget?.workspace_id ?? pendingUrlWsInspectRef.current,
+      psInspect: psInspectRecord?.session_id ?? pendingUrlPsInspectRef.current,
+    });
+  }, [wsDataWorkspaceFilter, psSearch, selectedSessionId, psSelectedId, wsInspectTarget, psInspectRecord]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || window.location.protocol === "about:") return;
+    const onPopState = () => {
+      const next = readSessionsUrlParams();
+      setWsDataWorkspaceFilter(next.ws);
+      setPsSearch(next.q);
+      if (next.session) {
+        pendingUrlSessionRef.current = next.session;
+        setSelectedSessionId(next.session);
+      }
+      if (next.ps) {
+        pendingUrlPsRef.current = next.ps;
+        setPsSelectedId(next.ps);
+      }
+      if (next.wsInspect) {
+        const found = unleashWorkspaces.find((w) => w.workspace_id === next.wsInspect) ?? null;
+        if (found) {
+          pendingUrlWsInspectRef.current = null;
+          setWsInspectTarget(found);
+        } else {
+          pendingUrlWsInspectRef.current = next.wsInspect;
+          setWsInspectTarget(null);
+        }
+      } else {
+        pendingUrlWsInspectRef.current = null;
+        setWsInspectTarget(null);
+      }
+      if (next.psInspect) {
+        const found = persistentSessions.find((s) => s.session_id === next.psInspect) ?? null;
+        if (found) {
+          pendingUrlPsInspectRef.current = null;
+          setPsInspectRecord(found);
+        } else {
+          pendingUrlPsInspectRef.current = next.psInspect;
+          setPsInspectRecord(null);
+        }
+      } else {
+        pendingUrlPsInspectRef.current = null;
+        setPsInspectRecord(null);
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [persistentSessions, unleashWorkspaces]);
 
   const abortRef = useRef<AbortController | null>(null);
   // UX-13: Stale-while-revalidate flag so background refreshes after exec/checkpoint
@@ -373,12 +616,24 @@ export function SessionsView({
     targetDepth.current = 1;
     resourceHistory.current = [null];
     psHistoryStack.current = [null];
+    psActivePagesRef.current = 1;
+    psActiveItemsRef.current = [];
+    psActiveNextRef.current = null;
     psPendingRetry.current = null;
+    psPageBusy.current = false;
     psPageGen.current += 1;
+    stopPendingByTargetRef.current.clear();
+    pendingLaunchedSessionIdRef.current = null;
+    setUncertainStopIds(new Set());
+    setPendingLaunchedSessionId(null);
+    setPsPagePending(false);
     setPsHistoryPageIndex(1);
     setPsActiveNext(null);
     setPsHistoryNext(null);
     setPsPageError(null);
+    setLastReceipt(null);
+    setReceiptReadError(null);
+    setWsLoadedOnce(false);
   }, [context.id]);
 
   useEffect(() => {
@@ -454,8 +709,24 @@ export function SessionsView({
     resourceHistory.current = history;
     setResourcePage({ next: page.next_cursor ?? null, index: history.length });
     setSessions(rows);
-    setSelectedSessionId(prev => prev && rows.some(row => row.resource.resource_id === prev)
-      ? prev : rows[0]?.resource.resource_id ?? null);
+    setSelectedSessionId(prev => {
+      // AUI-1593: Never silently redirect away from a newly launched session B before it appears in the page.
+      if (prev && pendingLaunchedSessionIdRef.current === prev) {
+        if (rows.some(row => row.resource.resource_id === prev)) {
+          pendingLaunchedSessionIdRef.current = null;
+          setPendingLaunchedSessionId(null);
+        }
+        return prev;
+      }
+      if (pendingUrlSessionRef.current) {
+        const target = pendingUrlSessionRef.current;
+        pendingUrlSessionRef.current = null;
+        if (rows.some(row => row.resource.resource_id === target)) return target;
+      }
+      return prev && rows.some(row => row.resource.resource_id === prev)
+        ? prev
+        : rows[0]?.resource.resource_id ?? null;
+    });
   }, []);
 
   const navigateSessions = async (direction: "prev" | "next") => {
@@ -526,13 +797,28 @@ export function SessionsView({
       });
       const refreshRecord = (record: PersistentSessionRecordV1 | null) =>
         record ? rows.find((row) => row.session_id === record.session_id) ?? null : null;
-      setPsInspectRecord(refreshRecord);
+      if (pendingUrlPsInspectRef.current) {
+        const wanted = pendingUrlPsInspectRef.current;
+        pendingUrlPsInspectRef.current = null;
+        setPsInspectRecord(rows.find((row) => row.session_id === wanted) ?? null);
+      } else {
+        setPsInspectRecord(refreshRecord);
+      }
+      setPsStopTarget((current) => {
+        const refreshed = refreshRecord(current);
+        return refreshed && persistentSessionActive(refreshed) ? refreshed : null;
+      });
       setPsRevokeTarget((current) => {
         const refreshed = refreshRecord(current);
         return refreshed && persistentSessionActive(refreshed) ? refreshed : null;
       });
       if (rows.length < 2 && !options.paginated) setPsSearch("");
       setPsSelectedId((prev) => {
+        if (pendingUrlPsRef.current) {
+          const wanted = pendingUrlPsRef.current;
+          pendingUrlPsRef.current = null;
+          if (rows.some((s) => s.session_id === wanted)) return wanted;
+        }
         if (prev && rows.some((s) => s.session_id === prev)) return prev;
         if (prev && options.preserveMissingSelection) return prev;
         return rows[0]?.session_id ?? null;
@@ -588,19 +874,37 @@ export function SessionsView({
       if (signal.aborted || gen !== psPageGen.current) return;
       psPendingRetry.current = null;
       if (direction === "active_more") {
-        const appendedActive = mergePersistentPageRows(psActiveItems, page.active.items);
+        const appendedActive = mergePersistentPageRows(psActiveItemsRef.current, page.active.items);
+        psActivePagesRef.current += 1;
+        psActiveItemsRef.current = appendedActive;
+        psActiveNextRef.current = page.active.next_cursor;
         setPsActiveItems(appendedActive);
         setPsActiveNext(page.active.next_cursor);
         const merged = mergePersistentPageRows(appendedActive, psHistoryItems);
         applyPersistentSessionRows(merged, { paginated: true, preserveMissingSelection: true });
       } else {
+        // AUI-1585: Preserve already-loaded extra active pages (#51+) when browsing history pages,
+        // pruning only sessions explicitly observed terminal in the returned history page.
+        const confirmedTerminalIds = new Set(
+          page.history.items.filter((s) => !persistentSessionActive(s)).map((s) => s.session_id),
+        );
+        const nextActive =
+          psActivePagesRef.current > 1
+            ? mergePersistentPageRows(
+                page.active.items,
+                psActiveItemsRef.current.filter((s) => !confirmedTerminalIds.has(s.session_id)),
+              )
+            : page.active.items;
+        const nextActiveCursor = psActivePagesRef.current > 1 ? psActiveNextRef.current : page.active.next_cursor;
         psHistoryStack.current = nextStack;
+        psActiveItemsRef.current = nextActive;
+        psActiveNextRef.current = nextActiveCursor;
         setPsHistoryPageIndex(nextStack.length);
-        setPsActiveItems(page.active.items);
+        setPsActiveItems(nextActive);
         setPsHistoryItems(page.history.items);
-        setPsActiveNext(page.active.next_cursor);
+        setPsActiveNext(nextActiveCursor);
         setPsHistoryNext(page.history.next_cursor);
-        const merged = mergePersistentPageRows(page.active.items, page.history.items);
+        const merged = mergePersistentPageRows(nextActive, page.history.items);
         applyPersistentSessionRows(merged, { paginated: true, preserveMissingSelection: true });
       }
     } catch (reason) {
@@ -658,19 +962,35 @@ export function SessionsView({
       if (signal.aborted || gen !== psPageGen.current) return;
       psPendingRetry.current = null;
       if (pending.direction === "active_more") {
-        const appendedActive = mergePersistentPageRows(psActiveItems, page.active.items);
+        const appendedActive = mergePersistentPageRows(psActiveItemsRef.current, page.active.items);
+        psActivePagesRef.current += 1;
+        psActiveItemsRef.current = appendedActive;
+        psActiveNextRef.current = page.active.next_cursor;
         setPsActiveItems(appendedActive);
         setPsActiveNext(page.active.next_cursor);
         const merged = mergePersistentPageRows(appendedActive, psHistoryItems);
         applyPersistentSessionRows(merged, { paginated: true, preserveMissingSelection: true });
       } else {
+        const confirmedTerminalIds = new Set(
+          page.history.items.filter((s) => !persistentSessionActive(s)).map((s) => s.session_id),
+        );
+        const nextActive =
+          psActivePagesRef.current > 1
+            ? mergePersistentPageRows(
+                page.active.items,
+                psActiveItemsRef.current.filter((s) => !confirmedTerminalIds.has(s.session_id)),
+              )
+            : page.active.items;
+        const nextActiveCursor = psActivePagesRef.current > 1 ? psActiveNextRef.current : page.active.next_cursor;
         psHistoryStack.current = pending.historyStack;
+        psActiveItemsRef.current = nextActive;
+        psActiveNextRef.current = nextActiveCursor;
         setPsHistoryPageIndex(pending.historyStack.length);
-        setPsActiveItems(page.active.items);
+        setPsActiveItems(nextActive);
         setPsHistoryItems(page.history.items);
-        setPsActiveNext(page.active.next_cursor);
+        setPsActiveNext(nextActiveCursor);
         setPsHistoryNext(page.history.next_cursor);
-        const merged = mergePersistentPageRows(page.active.items, page.history.items);
+        const merged = mergePersistentPageRows(nextActive, page.history.items);
         applyPersistentSessionRows(merged, { paginated: true, preserveMissingSelection: true });
       }
     } catch (reason) {
@@ -702,11 +1022,24 @@ export function SessionsView({
       setPsLoading(true);
       setPsReadFailed(false);
       setPsPageError(null);
+      // AUI-1586: Reset generation, busy ref, retry state, and visible pending flag together when replacing a read.
       psPageBusy.current = false;
+      psPendingRetry.current = null;
+      setPsPagePending(false);
       psPageGen.current += 1;
     }
 
     const workspacesEnabled = capabilities?.features.aifm_mode2_enabled !== false;
+    if (workspacesEnabled && typeof api.listPersistentWorkspaces === "function") {
+      setWsLoading(true);
+    }
+    if (
+      workspacesEnabled &&
+      context.mode === "administration" &&
+      typeof api.listEphemeralSandboxes === "function"
+    ) {
+      setEphLoading(true);
+    }
     setSessionsLoadError(null);
     resourceBusy.current = true;
     setResourcePending(true);
@@ -714,16 +1047,37 @@ export function SessionsView({
     targetBusy.current = true;
     setTargetError(null);
     const usePaginatedPs = persistentEnabled && typeof api.persistentSessionPages === "function";
+    const readPersistentWindow = async (): Promise<PersistentSessionPageResponseV2> => {
+      const first = await api.persistentSessionPages(
+        {
+          activeLimit: 50,
+          historyCursor: psHistoryStack.current.at(-1) ?? null,
+          historyLimit: 50,
+        },
+        controller.signal,
+      );
+      let activeRows = first.active.items;
+      let activeNext = first.active.next_cursor;
+      let pagesRead = 1;
+      while (activeNext && pagesRead < psActivePagesRef.current) {
+        controller.signal.throwIfAborted();
+        const extra = await api.persistentSessionPages(
+          { activeCursor: activeNext, activeLimit: 50, historyLimit: 0 },
+          controller.signal,
+        );
+        activeRows = mergePersistentPageRows(activeRows, extra.active.items);
+        activeNext = extra.active.next_cursor;
+        pagesRead += 1;
+      }
+      psActivePagesRef.current = pagesRead;
+      return {
+        ...first,
+        active: { items: activeRows, has_more: activeNext !== null, next_cursor: activeNext },
+      };
+    };
     const persistentRead = Promise.allSettled([
       usePaginatedPs
-        ? api.persistentSessionPages(
-            {
-              activeLimit: 50,
-              historyCursor: psHistoryStack.current.at(-1) ?? null,
-              historyLimit: 50,
-            },
-            controller.signal,
-          )
+        ? readPersistentWindow()
         : persistentEnabled
           ? api.persistentSessions(controller.signal)
           : Promise.resolve(null),
@@ -734,6 +1088,8 @@ export function SessionsView({
         if (usePaginatedPs) {
           const page = psRes.value as PersistentSessionPageResponseV2;
           setPsPaginatedMode(true);
+          psActiveItemsRef.current = page.active.items;
+          psActiveNextRef.current = page.active.next_cursor;
           setPsActiveItems(page.active.items);
           setPsHistoryItems(page.history.items);
           setPsActiveNext(page.active.next_cursor);
@@ -742,12 +1098,15 @@ export function SessionsView({
           const merged = mergePersistentPageRows(page.active.items, page.history.items);
           applyPersistentSessionRows(merged, {
             paginated: true,
-            preserveMissingSelection: psHistoryStack.current.length > 1,
+            preserveMissingSelection: psHistoryStack.current.length > 1 || psActivePagesRef.current > 1,
           });
         } else {
           const rows = psRes.value as PersistentSessionRecordV1[];
           setPsPaginatedMode(false);
-          setPsActiveItems(rows.filter(persistentSessionActive));
+          const activeRows = rows.filter(persistentSessionActive);
+          psActiveItemsRef.current = activeRows;
+          psActiveNextRef.current = null;
+          setPsActiveItems(activeRows);
           setPsHistoryItems(rows.filter((s) => !persistentSessionActive(s)));
           setPsActiveNext(null);
           setPsHistoryNext(null);
@@ -760,9 +1119,11 @@ export function SessionsView({
         if (!(psRes.reason instanceof HumanApiError && psRes.reason.status >= 500)) {
           setPsSelectedId(null);
           psHistoryStack.current = [null];
+          psActivePagesRef.current = 1;
           setPsHistoryPageIndex(1);
         }
         setPsInspectRecord(null);
+        setPsStopTarget(null);
         setPsRevokeTarget(null);
         setPsLastExec(null);
         setPsLastCheckpoint(null);
@@ -770,20 +1131,74 @@ export function SessionsView({
       setPsLoading(false);
     });
 
-    const [targetsRes, resourcesRes, workersRes, wsRes, ephRes] = await Promise.allSettled([
-      offers.prepare && context.mode === "personal"
-        ? readTargetWindow(controller.signal)
-        : Promise.resolve(null),
-      api.resources(resourceHistory.current.at(-1) ?? null, controller.signal, 50),
-      canWorkers ? api.workers(null, controller.signal, 50) : Promise.resolve(null),
+    // AUI-1587: Publish Unleash workspaces & ephemeral sandboxes independently so slow multi-page
+    // target/resource reads never delay workspace availability, errors, or actions.
+    const workspacesRead = Promise.allSettled([
       workspacesEnabled && typeof api.listPersistentWorkspaces === "function"
         ? api.listPersistentWorkspaces(controller.signal)
         : Promise.resolve([]),
+    ]).then(([wsRes]) => {
+      if (controller.signal.aborted) return;
+      if (wsRes.status === "fulfilled" && wsRes.value) {
+        const wsRows = wsRes.value;
+        setUnleashWorkspaces(wsRows);
+        setWsReadFailed(false);
+        setWsLoadedOnce(true);
+        if (pendingUrlWsInspectRef.current) {
+          const wanted = pendingUrlWsInspectRef.current;
+          pendingUrlWsInspectRef.current = null;
+          setWsInspectTarget(wsRows.find((row) => row.workspace_id === wanted) ?? null);
+        } else {
+          setWsInspectTarget((current) =>
+            current ? wsRows.find((row) => row.workspace_id === current.workspace_id) ?? null : null,
+          );
+        }
+        setWsPauseTarget((current) => {
+          if (!current) return null;
+          const refreshed = wsRows.find((row) => row.workspace_id === current.workspace_id);
+          return refreshed && refreshed.state === "RUNNING" ? refreshed : null;
+        });
+        setWsKillTarget((current) => {
+          if (!current) return null;
+          const refreshed = wsRows.find((row) => row.workspace_id === current.workspace_id);
+          return refreshed && refreshed.state !== "KILLED" ? refreshed : null;
+        });
+      } else if (wsRes.status === "rejected" && !(wsRes.reason instanceof HumanSuperseded)) {
+        setWsReadFailed(true);
+        setWsPauseTarget(null);
+        setWsKillTarget(null);
+        setWsInspectTarget(null);
+        if (!(wsRes.reason instanceof HumanApiError && wsRes.reason.status >= 500)) {
+          setUnleashWorkspaces([]);
+        }
+      }
+      setWsLoading(false);
+    });
+
+    const ephemeralRead = Promise.allSettled([
       workspacesEnabled &&
       context.mode === "administration" &&
       typeof api.listEphemeralSandboxes === "function"
         ? api.listEphemeralSandboxes(controller.signal)
         : Promise.resolve(null),
+    ]).then(([ephRes]) => {
+      if (controller.signal.aborted) return;
+      if (ephRes.status === "fulfilled") {
+        setEphemeralSandboxes(ephRes.value);
+        setEphReadFailed(false);
+      } else if (ephRes.status === "rejected" && !(ephRes.reason instanceof HumanSuperseded)) {
+        setEphReadFailed(true);
+        setEphemeralSandboxes(null);
+      }
+      setEphLoading(false);
+    });
+
+    const [targetsRes, resourcesRes, workersRes] = await Promise.allSettled([
+      offers.prepare && context.mode === "personal"
+        ? readTargetWindow(controller.signal)
+        : Promise.resolve(null),
+      api.resources(resourceHistory.current.at(-1) ?? null, controller.signal, 50),
+      canWorkers ? api.workers(null, controller.signal, 50) : Promise.resolve(null),
     ]);
 
     if (controller.signal.aborted) return;
@@ -816,42 +1231,17 @@ export function SessionsView({
     }
     if (workersRes.status === "fulfilled" && workersRes.value) {
       setWorkers(workersRes.value.items);
+      setWorkersHasMore(Boolean(workersRes.value.has_more || workersRes.value.next_cursor));
     } else if (workersRes.status === "rejected" && !(workersRes.reason instanceof HumanSuperseded)) {
       setWorkers([]);
+      setWorkersHasMore(false);
       firstSessionErr ??= workersRes.reason instanceof Error ? workersRes.reason.message : t("unavailable");
     }
     setSessionsLoadError(firstSessionErr);
-    if (wsRes.status === "fulfilled" && wsRes.value) {
-      const wsRows = wsRes.value;
-      setUnleashWorkspaces(wsRows);
-      setWsReadFailed(false);
-      setWsInspectTarget((current) =>
-        current ? wsRows.find((row) => row.workspace_id === current.workspace_id) ?? null : null,
-      );
-      setWsKillTarget((current) => {
-        if (!current) return null;
-        const refreshed = wsRows.find((row) => row.workspace_id === current.workspace_id);
-        return refreshed && refreshed.state !== "KILLED" ? refreshed : null;
-      });
-    } else if (wsRes.status === "rejected" && !(wsRes.reason instanceof HumanSuperseded)) {
-      setWsReadFailed(true);
-      setWsKillTarget(null);
-      setWsInspectTarget(null);
-      if (!(wsRes.reason instanceof HumanApiError && wsRes.reason.status >= 500)) {
-        setUnleashWorkspaces([]);
-      }
-    }
-    if (ephRes.status === "fulfilled") {
-      setEphemeralSandboxes(ephRes.value);
-      setEphReadFailed(false);
-    } else if (ephRes.status === "rejected" && !(ephRes.reason instanceof HumanSuperseded)) {
-      setEphReadFailed(true);
-      setEphemeralSandboxes(null);
-    }
     hasLoadedOnceRef.current = true;
     setTargetsLoading(false);
     setSessionsLoading(false);
-    await persistentRead;
+    await Promise.all([persistentRead, workspacesRead, ephemeralRead]);
   }, [api, applyPersistentSessionRows, canWorkers, capabilities?.features.aifm_mode2_enabled, context.mode, mergePersistentPageRows, offers.prepare, persistentEnabled, readTargetWindow, showSessionPage, t]);
 
   useEffect(() => {
@@ -859,7 +1249,34 @@ export function SessionsView({
     return () => abortRef.current?.abort();
   }, [loadTargetsAndSessions, refreshSignal]);
 
-  const handleEphemeralSandboxKill = async (sandbox: EphemeralSandboxViewV1, reason: string): Promise<boolean> => {
+  // AUI-1785 & AUI-1601: Disambiguate homonymous business workspace options & reconcile stale filter.
+  const wsOptions = useMemo(
+    () => disambiguateWorkspaceOptions(collectDataWorkspaceOptions(unleashWorkspaces, locale)),
+    [locale, unleashWorkspaces],
+  );
+  const wsLabelById = useMemo(
+    () => new Map(wsOptions.map((opt) => [opt.id, opt.label])),
+    [wsOptions],
+  );
+  useEffect(() => {
+    if (!wsLoadedOnce || wsLoading || wsReadFailed || unleashWorkspaces.length === 0) return;
+    if (wsDataWorkspaceFilter !== "all" && !wsOptions.some((opt) => opt.id === wsDataWorkspaceFilter)) {
+      setWsDataWorkspaceFilter("all");
+    }
+  }, [unleashWorkspaces.length, wsDataWorkspaceFilter, wsLoadedOnce, wsLoading, wsOptions, wsReadFailed]);
+
+  const handleEphemeralSandboxKill = async (
+    sandbox: EphemeralSandboxViewV1,
+    reason: string,
+  ): Promise<boolean | string> => {
+    if (!canDataWorkspaceKillSwitch) {
+      const denied =
+        locale === "fr"
+          ? "Droit d’arrêt de session indisponible dans ce contexte."
+          : "Session stop permission is not available in this context.";
+      toast.error(denied);
+      return denied;
+    }
     if (ephemeralBusyRef.current.has(sandbox.operation_id)) return false;
     ephemeralBusyRef.current.add(sandbox.operation_id);
     setEphemeralBusy(sandbox.operation_id, true);
@@ -868,19 +1285,19 @@ export function SessionsView({
       if (receipt.display_status === "DESTROYED") {
         toast.success(locale === "fr" ? "Destruction de la sandbox confirmée" : "Sandbox destruction confirmed");
       } else {
-        toast.info(locale === "fr" ? "Arrêt demandé, destruction à confirmer" : "Stop requested, awaiting cleanup");
+        notifyInfo(locale === "fr" ? "Arrêt demandé, destruction à confirmer" : "Stop requested, awaiting cleanup");
       }
       await loadTargetsAndSessions();
       return true;
     } catch (err) {
-      toast.error(
-        err instanceof Error
+      const msg =
+        err instanceof Error && err.message.trim()
           ? err.message
           : locale === "fr"
             ? "Impossible d’arrêter la sandbox éphémère."
-            : "Could not stop ephemeral sandbox.",
-      );
-      return false;
+            : "Could not stop ephemeral sandbox.";
+      toast.error(msg);
+      return msg;
     } finally {
       ephemeralBusyRef.current.delete(sandbox.operation_id);
       setEphemeralBusy(sandbox.operation_id, false);
@@ -907,6 +1324,7 @@ export function SessionsView({
             : "Workspace stop is not confirmed.",
         );
       }
+      setWsPauseTarget(null);
       toast.success(
         locale === "fr"
           ? `Espace « ${ws.label} » mis en veille (volume préservé).`
@@ -942,10 +1360,16 @@ export function SessionsView({
             ? " Volume conservé par la politique de stockage (purge non attestée)."
             : " Volume retained by storage policy (erasure not attested)."
           : "";
+      const revokedSessionsLabel = pluralCount(
+        resp.ui_sessions_revoked,
+        locale,
+        ["session d’interface révoquée", "sessions d’interface révoquées"],
+        ["UI session revoked", "UI sessions revoked"],
+      );
       toast.success(
         (locale === "fr"
-          ? `Arrêt d’urgence activé sur « ${target.label} » (${resp.ui_sessions_revoked} session(s) UI révoquée(s)).`
-          : `Emergency stop activated on "${target.label}" (${resp.ui_sessions_revoked} UI session(s) revoked).`) +
+          ? `Arrêt d’urgence activé sur « ${target.label} » (${revokedSessionsLabel}).`
+          : `Emergency stop activated on "${target.label}" (${revokedSessionsLabel}).`) +
           volumeRetainedNote,
       );
       setWsKillTarget(null);
@@ -964,21 +1388,66 @@ export function SessionsView({
   };
 
   const handleDataWorkspaceKillConfirm = async () => {
-    if (!dwsKillTarget || dwsKillBusy || dwsKillBusyRef.current || context.mode !== "administration" || !canStop) return;
+    if (!dwsKillTarget || dwsKillBusy || dwsKillBusyRef.current) return;
+    // AUI-1599: Never swallow a missing stop right silently; explain why the confirmation cannot proceed.
+    if (!canDataWorkspaceKillSwitch) {
+      toast.error(
+        locale === "fr"
+          ? "Le droit d’arrêt collectif n’est plus disponible dans ce contexte."
+          : "Collective emergency stop permission is no longer available in this context.",
+      );
+      setDwsKillTarget(null);
+      return;
+    }
     const target = dwsKillTarget;
+    const requestedVolumeRemoval = dwsKillRemoveVolumes;
     dwsKillBusyRef.current = true;
     setDwsKillBusy(true);
     try {
       const resp = await api.killDataWorkspace(
         target.id,
         dwsKillReason || "dashboard_data_workspace_kill_switch",
-        dwsKillRemoveVolumes,
+        requestedVolumeRemoval,
       );
-      toast.success(
-        locale === "fr"
-          ? `Arrêt d’urgence activé sur « ${target.label} » (${resp.killed_persistent_workspace_ids.length} espace(s), ${resp.revoked_mission_ids.length} exécution(s), ${resp.ui_sessions_revoked} session(s) UI révoquée(s)).`
-          : `Emergency stop activated on "${target.label}" (${resp.killed_persistent_workspace_ids.length} workspace(s), ${resp.revoked_mission_ids.length} run(s), ${resp.ui_sessions_revoked} UI session(s) revoked).`,
+      const wsSummary = pluralCount(
+        resp.killed_persistent_workspace_ids.length,
+        locale,
+        ["espace traité", "espaces traités"],
+        ["workspace processed", "workspaces processed"],
       );
+      const runsSummary = pluralCount(
+        resp.revoked_mission_ids.length,
+        locale,
+        ["exécution révoquée", "exécutions révoquées"],
+        ["run revoked", "runs revoked"],
+      );
+      const uiSummary = pluralCount(
+        resp.ui_sessions_revoked,
+        locale,
+        ["session d’interface révoquée", "sessions d’interface révoquées"],
+        ["UI session revoked", "UI sessions revoked"],
+      );
+      const volumeNote = requestedVolumeRemoval
+        ? locale === "fr"
+          ? " Retrait des volumes demandé (suppression physique soumise à la politique de stockage)."
+          : " Volume removal requested (physical erasure remains subject to storage policy)."
+        : "";
+      // AUI-1589: Distinguish confirmed cleanup from cleanup still pending verification.
+      if (resp.cleanup_confirmed) {
+        toast.success(
+          (locale === "fr"
+            ? `Arrêt d’urgence exécuté sur « ${target.label} » (${wsSummary}, ${runsSummary}, ${uiSummary}) · nettoyage confirmé.`
+            : `Emergency stop executed on "${target.label}" (${wsSummary}, ${runsSummary}, ${uiSummary}) · cleanup confirmed.`) +
+            volumeNote,
+        );
+      } else {
+        notifyInfo(
+          (locale === "fr"
+            ? `Arrêt d’urgence demandé sur « ${target.label} » (${wsSummary}, ${runsSummary}, ${uiSummary}) · nettoyage en attente de confirmation (vérification requise).`
+            : `Emergency stop requested on "${target.label}" (${wsSummary}, ${runsSummary}, ${uiSummary}) · cleanup pending confirmation (verification required).`) +
+            volumeNote,
+        );
+      }
       setDwsKillTarget(null);
       setDwsKillReason("");
       setDwsKillRemoveVolumes(false);
@@ -1010,6 +1479,7 @@ export function SessionsView({
     }
     setConvError(null);
     setConversation(null);
+    setConvObservedAt(null);
     if (!canMessage || !selectedSessionId || !isNonNilCanonicalUuid(selectedSessionId)) {
       setConvLoading(false);
       return;
@@ -1018,7 +1488,13 @@ export function SessionsView({
     const { signal } = controller;
     setConvLoading(true);
     void api.sessionConversation(selectedSessionId, signal).then(
-      view => { if (!signal.aborted) setConversation(view); },
+      view => {
+        if (!signal.aborted) {
+          setConversation(view);
+          setConvObservedAt(new Date().toISOString());
+          setNowMs(Date.now());
+        }
+      },
       err => {
         if (!signal.aborted && !(err instanceof HumanSuperseded))
           setConvError((err instanceof Error && err.message.trim()) || t("unavailable"));
@@ -1026,6 +1502,64 @@ export function SessionsView({
     ).finally(() => { if (!signal.aborted) setConvLoading(false); });
     return () => controller.abort();
   }, [api, canMessage, selectedSessionId, conversationRevision, refreshSignal, t]);
+
+  // AUI-1615 & AUI-1620: Update local clock exactly at prepareReceipt or conversation expiration deadline.
+  useEffect(() => {
+    const now = Date.now();
+    const deadlines: number[] = [];
+    if (prepareReceipt && !launchReceipt) {
+      const tExp = Date.parse(prepareReceipt.expires_at);
+      if (Number.isFinite(tExp) && tExp > now) deadlines.push(tExp);
+    }
+    if (conversation?.status === "active" && conversation.expires_at) {
+      const cExp = Date.parse(conversation.expires_at);
+      if (Number.isFinite(cExp) && cExp > now) deadlines.push(cExp);
+    }
+    if (deadlines.length === 0) return;
+    const nextAt = Math.min(...deadlines);
+    const delay = Math.min(2_147_483_647, Math.max(10, nextAt - now + 15));
+    const timer = setTimeout(() => setNowMs(Date.now()), delay);
+    unrefTimer(timer);
+    return () => clearTimeout(timer);
+  }, [conversation?.expires_at, conversation?.status, launchReceipt, prepareReceipt]);
+
+  // AUI-1590: Bounded, budget-respecting follow-up refresh while a message delivery is in flight.
+  const convFollowUpCountRef = useRef(0);
+  useEffect(() => {
+    convFollowUpCountRef.current = 0;
+  }, [selectedSessionId, conversation?.input_epoch]);
+  const activeEpochMessages = useMemo(
+    () =>
+      conversation?.messages?.filter((message) => message.input_epoch === conversation.input_epoch) ?? [],
+    [conversation],
+  );
+  const lastMessage = activeEpochMessages.at(-1);
+  const latestSteps = lastMessage?.steps ?? [];
+  const latestState = latestSteps.at(-1)?.state;
+  const hasInFlightDelivery =
+    conversation?.status === "active" &&
+    (latestState === "queued" ||
+      latestState === "emission_authorized" ||
+      latestState === "transmitted" ||
+      (lastReceipt !== null &&
+        lastReceipt.session_id === selectedSessionId &&
+        lastReceipt.input_epoch === conversation.input_epoch &&
+        (lastReceipt.status === "queued" || lastReceipt.status === "transmitted")));
+
+  useEffect(() => {
+    if (!canMessage || !hasInFlightDelivery || convLoading || api.readBudgetStopped) return;
+    if (convFollowUpCountRef.current >= 4) return;
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+    const delayMs = 4000 * (convFollowUpCountRef.current + 1);
+    const timer = setTimeout(() => {
+      if (api.readBudgetStopped) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      convFollowUpCountRef.current += 1;
+      refreshConversation((n) => n + 1);
+    }, delayMs);
+    unrefTimer(timer);
+    return () => clearTimeout(timer);
+  }, [api, canMessage, convLoading, hasInFlightDelivery]);
 
   useEffect(() => {
     if (convLoading) return;
@@ -1052,28 +1586,29 @@ export function SessionsView({
   ) => {
     if (psBusyId || psBusyRef.current) return;
     psBusyRef.current = true;
-    setPsBusyId(record.session_id);
+    setPsBusyAction({ sessionId: record.session_id, kind: action });
     try {
       if (action === "attach") {
         await api.attachPersistentSession(record.session_id);
         toast.success(locale === "fr" ? "Session rattachée." : "Session attached.");
       } else if (action === "detach") {
         await api.detachPersistentSession(record.session_id);
-        toast.info(locale === "fr" ? "Session détachée (active en arrière-plan)." : "Session detached.");
+        notifyInfo(locale === "fr" ? "Session détachée (active en arrière-plan)." : "Session detached.");
       } else if (action === "checkpoint") {
         const receipt = await api.checkpointPersistentSession(record.session_id);
         setPsLastCheckpoint(receipt);
         toast.success(locale === "fr" ? "Point de sauvegarde vérifié enregistré." : "Verified checkpoint saved.");
       } else if (action === "stop") {
         await api.stopPersistentSession(record.session_id, false);
-        toast.success(locale === "fr" ? "Session arrêtée proprement." : "Session stopped cleanly.");
+        setPsStopTarget(null);
+        toast.success(locale === "fr" ? "Session arrêtée proprement (volume conservé)." : "Session stopped cleanly (volume preserved).");
       }
       await loadTargetsAndSessions();
     } catch (err) {
       await refreshAfterPersistentError(err);
     } finally {
       psBusyRef.current = false;
-      setPsBusyId(null);
+      setPsBusyAction(null);
     }
   };
 
@@ -1096,7 +1631,7 @@ export function SessionsView({
       return;
     }
     psBusyRef.current = true;
-    setPsBusyId(record.session_id);
+    setPsBusyAction({ sessionId: record.session_id, kind: "exec" });
     try {
       const res = await api.execPersistentSession(record.session_id, argv);
       setPsLastExec(res);
@@ -1112,44 +1647,55 @@ export function SessionsView({
           : `Command finished (exit ${res.exit_code} · ${res.duration_ms} ms)`;
       if (res.exit_code !== 0) toast.error(message);
       else if (res.stdout_truncated || res.stderr_truncated) {
-        toast.info(message + (locale === "fr" ? " · Sortie incomplète" : " · Incomplete output"));
+        notifyInfo(message + (locale === "fr" ? " · Sortie incomplète" : " · Incomplete output"));
       } else toast.success(message);
       await loadTargetsAndSessions();
     } catch (err) {
       await refreshAfterPersistentError(err);
     } finally {
       psBusyRef.current = false;
-      setPsBusyId(null);
+      setPsBusyAction(null);
     }
   };
 
   const handlePsRevokeConfirm = async () => {
     if (!psRevokeTarget || psBusyId || psBusyRef.current) return;
+    const requestedVolumeRemoval = psRevokeRemoveVolume;
     psBusyRef.current = true;
-    setPsBusyId(psRevokeTarget.session_id);
+    setPsBusyAction({ sessionId: psRevokeTarget.session_id, kind: "revoke" });
     try {
+      // AUI-1591: Pass explicit operator choice for remove_workspace_volume (default false) instead of hardcoded true.
       const outcome = await api.revokePersistentSession(
         psRevokeTarget.session_id,
         psRevokeReason.trim() || (locale === "fr" ? "Arrêt d’urgence opérateur" : "Operator emergency stop"),
-        true,
+        requestedVolumeRemoval,
       );
+      const volumeNote = requestedVolumeRemoval
+        ? locale === "fr"
+          ? " · retrait du volume demandé."
+          : " · volume removal requested."
+        : locale === "fr"
+          ? " · volume conservé."
+          : " · volume preserved.";
       if (outcome.audit === "unavailable") {
-        toast.info(
-          locale === "fr"
-            ? "Arrêt d’urgence exécuté immédiatement · audit de clôture temporairement indisponible (rattrapage en attente)."
-            : "Emergency stop executed immediately · closure audit temporarily unavailable (queued for catch-up).",
+        notifyInfo(
+          (locale === "fr"
+            ? "Arrêt d’urgence exécuté immédiatement · audit de clôture temporairement indisponible (rattrapage en attente)"
+            : "Emergency stop executed immediately · closure audit temporarily unavailable (queued for catch-up)") +
+            volumeNote,
         );
       } else {
-        toast.success(t("stopSent"));
+        toast.success(`${t("stopSent")}${volumeNote}`);
       }
       setPsRevokeTarget(null);
       setPsRevokeReason("");
+      setPsRevokeRemoveVolume(false);
       await loadTargetsAndSessions();
     } catch (err) {
       await refreshAfterPersistentError(err);
     } finally {
       psBusyRef.current = false;
-      setPsBusyId(null);
+      setPsBusyAction(null);
     }
   };
 
@@ -1161,15 +1707,39 @@ export function SessionsView({
 
   // A manual reference is one pair. Never complete it from a different catalog selection.
   const manual = showAdvanced && Boolean(manualTargetId.trim() || manualRevision.trim());
+  const manualProblems = useMemo(
+    () => (manual ? targetReferenceProblems(manualTargetId, manualRevision) : []),
+    [manual, manualRevision, manualTargetId],
+  );
+  const manualTargetError =
+    manual && manualTargetId.trim().length > 0 && manualProblems.includes("target")
+      ? humanTargetProblem("target", locale)
+      : null;
+  const manualRevisionError =
+    manual && manualRevision.trim().length > 0 && manualProblems.includes("revision")
+      ? humanTargetProblem("revision", locale)
+      : null;
   const targetId = manual ? manualTargetId.trim() : selectedTargetId;
   const revStr = manual ? manualRevision.trim() : selectedTarget?.revision ?? "";
   const preparedTarget = prepareReceipt && targets.find(target =>
     target.launch_target_id === prepareReceipt.launch_target_id &&
     target.revision === String(prepareReceipt.target_revision),
   );
+  const isPrepExpired =
+    prepareReceipt !== null &&
+    Number.isFinite(Date.parse(prepareReceipt.expires_at)) &&
+    preparationExpired(prepareReceipt, nowMs);
 
   const handlePrepare = async () => {
     if (!targetId || !revStr || launchBusy || launchJourney.sending) return;
+    // AUI-1592: Validate target & revision before BigInt conversion so invalid input never throws a raw SyntaxError.
+    const problems = targetReferenceProblems(targetId, revStr);
+    if (problems.length > 0) {
+      const msg = humanTargetProblem(problems[0]!, locale);
+      setLaunchError(msg);
+      toast.error(msg);
+      return;
+    }
     setLaunchBusy(true);
     setLaunchError(null);
     try {
@@ -1191,6 +1761,7 @@ export function SessionsView({
       });
       if (phase !== "prepared") throw new Error(launchFailureText());
       setPrepareReceipt(launchJourney.preparation);
+      setNowMs(Date.now());
       toast.success(locale === "fr" ? "Préparation validée par le contrôle." : "Session preparation validated.");
     } catch (err) {
       const msg = err instanceof Error ? err.message : t("unavailable");
@@ -1201,8 +1772,71 @@ export function SessionsView({
     }
   };
 
+  // AUI-1614: Re-read an existing preparation receipt by operation ID without creating a new preparation.
+  const handleResumePreparation = async () => {
+    const opId = resumeOpId.trim();
+    if (!opId || resumingPrep || launchBusy || launchJourney.sending || typeof api.sessionPreparation !== "function") {
+      return;
+    }
+    if (!isNonNilCanonicalUuid(opId)) {
+      setResumePrepError(
+        locale === "fr"
+          ? "Indiquez une référence d’opération de préparation valide (UUID canonique)."
+          : "Enter a valid preparation operation reference (canonical UUID).",
+      );
+      return;
+    }
+    setResumingPrep(true);
+    setResumePrepError(null);
+    setLaunchError(null);
+    try {
+      const receipt = await api.sessionPreparation(opId);
+      launchJourney.resumePreparation(receipt);
+      setPrepareReceipt(receipt);
+      setLaunchReceipt(null);
+      setNowMs(Date.now());
+      if (Number.isFinite(Date.parse(receipt.expires_at)) && preparationExpired(receipt, Date.now())) {
+        notifyInfo(
+          locale === "fr"
+            ? "Préparation retrouvée, mais son échéance est dépassée."
+            : "Preparation found, but its deadline has passed.",
+        );
+      } else {
+        toast.success(
+          locale === "fr"
+            ? "Préparation retrouvée et prête à être confirmée."
+            : "Preparation retrieved and ready for confirmation.",
+        );
+      }
+    } catch (err) {
+      const isNotFound = err instanceof HumanApiError && err.status === 404;
+      const msg = isNotFound
+        ? locale === "fr"
+          ? "Aucune préparation trouvée pour cette référence d’opération dans ce périmètre."
+          : "No preparation found for this operation reference in this scope."
+        : (err instanceof Error && err.message.trim()) || t("unavailable");
+      setResumePrepError(msg);
+    } finally {
+      setResumingPrep(false);
+    }
+  };
+
   const handleLaunch = async () => {
     if (!prepareReceipt || launchBusy || launchJourney.sending) return;
+    // AUI-1615: Refuse first confirmation of an expired preparation, while still allowing reconciliation of an unknown launch outcome.
+    const expiredNow =
+      Number.isFinite(Date.parse(prepareReceipt.expires_at)) &&
+      preparationExpired(prepareReceipt, Date.now());
+    if (expiredNow && !launchJourney.launchUnknown) {
+      setNowMs(Date.now());
+      const msg =
+        locale === "fr"
+          ? "Cette préparation a expiré. Préparez à nouveau la cible avant de lancer."
+          : "This preparation has expired. Prepare the target again before launching.";
+      setLaunchError(msg);
+      toast.error(msg);
+      return;
+    }
     setLaunchBusy(true);
     setLaunchError(null);
     try {
@@ -1218,8 +1852,16 @@ export function SessionsView({
       if (phase !== "launched" || !receipt) throw new Error(launchFailureText());
       setLaunchReceipt(receipt);
       resourceHistory.current = [null];
+      // AUI-1593: Retain newly launched session B as selected until it appears in the refreshed page.
+      pendingLaunchedSessionIdRef.current = receipt.session_id;
+      setPendingLaunchedSessionId(receipt.session_id);
       setSelectedSessionId(receipt.session_id);
-      toast.success(locale === "fr" ? "Session lancée et auditée." : "Session launched and audited.");
+      // AUI-1594: Launch receipt attests acceptance & audit, not observed runtime start.
+      toast.success(
+        locale === "fr"
+          ? "Lancement accepté et audité par le contrôle (démarrage observé séparément)."
+          : "Launch accepted and audited by control (runtime start observed separately).",
+      );
       await loadTargetsAndSessions();
     } catch (err) {
       const msg = err instanceof Error ? err.message : t("unavailable");
@@ -1230,8 +1872,30 @@ export function SessionsView({
     }
   };
 
+  // AUI-1620: Evaluate active conversation deadline against local clock (preserving minimal mocks without expires_at).
+  const convExpired = Boolean(
+    conversation?.status === "active" &&
+      conversation.expires_at &&
+      Number.isFinite(Date.parse(conversation.expires_at)) &&
+      messageDestination(conversation, nowMs) === null,
+  );
+
   const handleSendMessage = async () => {
     if (!conversation || conversation.status !== "active" || sendingMsg || !draftKey) return;
+    // AUI-1620: Check binding expiry before sending, keeping draft intact.
+    if (
+      conversation.expires_at &&
+      Number.isFinite(Date.parse(conversation.expires_at)) &&
+      messageDestination(conversation, Date.now()) === null
+    ) {
+      setNowMs(Date.now());
+      toast.error(
+        locale === "fr"
+          ? "L’échéance de ce canal est dépassée. Relisez le canal avant tout envoi (votre brouillon est conservé)."
+          : "This channel deadline has elapsed. Re-read the channel before sending (your draft is preserved).",
+      );
+      return;
+    }
     const problem = messageContentProblem(draft);
     if (problem) {
       toast.error(humanContentProblem(problem, locale));
@@ -1244,6 +1908,7 @@ export function SessionsView({
     if (messageJourney.sending) return;
     pendingMessages.current.set(intent, messageJourney);
     setSendingMsg(true);
+    setReceiptReadError(null);
     try {
       const phase = await messageJourney.send(intent, operation_id => api.sessionMessageSend({
         version: 1,
@@ -1261,14 +1926,40 @@ export function SessionsView({
         toast.error(messageJourney.error?.message ?? t("unavailable"));
         return;
       }
-      setLastReceipt(messageJourney.receipt);
+      const receipt = messageJourney.receipt;
+      setLastReceipt(receipt);
       setInstructionDrafts((current) => {
         if (current.get(sentKey) !== sentEntry) return current;
         const next = new Map(current);
         next.delete(sentKey);
         return next;
       });
-      toast.success(locale === "fr" ? "Consigne enregistrée dans l’audit." : "Instruction recorded in audit.");
+      // AUI-1595: Surface truthful receipt status (never mask receipt.status === "unknown" as normal success).
+      if (receipt?.status === "unknown") {
+        toast.error(
+          locale === "fr"
+            ? "Consigne reçue avec livraison incertaine (unknown) · relisez le statut du reçu sans renvoyer."
+            : "Instruction receipt reports uncertain delivery (unknown) · re-read receipt status without resending.",
+        );
+      } else if (receipt?.status === "acknowledged") {
+        toast.success(
+          locale === "fr"
+            ? "Consigne acquittée par le client (livraison distincte de l’exécution)."
+            : "Instruction acknowledged by client (delivery distinct from execution).",
+        );
+      } else if (receipt?.status === "transmitted") {
+        toast.success(
+          locale === "fr"
+            ? "Consigne transmise au canal · en attente d’accusé."
+            : "Instruction transmitted to channel · awaiting acknowledgement.",
+        );
+      } else {
+        toast.success(
+          locale === "fr"
+            ? "Consigne enregistrée en file dans l’audit."
+            : "Instruction queued in audit.",
+        );
+      }
       if (visibleDraftKey.current === sentKey) refreshConversation(n => n + 1);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("unavailable"));
@@ -1278,20 +1969,59 @@ export function SessionsView({
     }
   };
 
+  // AUI-1595: Re-read correlated message receipt status via GET /messages/{operation_id} without ever resending.
+  const handleRereadMessageReceipt = async () => {
+    if (!lastReceipt || rereadingReceipt || typeof api.sessionMessageReceipt !== "function") return;
+    setRereadingReceipt(true);
+    setReceiptReadError(null);
+    try {
+      const updated = await api.sessionMessageReceipt(lastReceipt.operation_id);
+      setLastReceipt(updated);
+      refreshConversation((n) => n + 1);
+    } catch (err) {
+      const msg = (err instanceof Error && err.message.trim()) || t("unavailable");
+      setReceiptReadError(msg);
+    } finally {
+      setRereadingReceipt(false);
+    }
+  };
+
   const handleConfirmStop = async () => {
     if (!stopTarget || stopping || stoppingRef.current) return;
+    const target = stopTarget;
+    const stopKey = `${context.id}:${target.sessionId}`;
     stoppingRef.current = true;
     setStopping(true);
-    const operationId = stopOpIdRef.current ?? crypto.randomUUID();
-    stopOpIdRef.current = operationId;
+    // AUI-1596: Reuse operation_id strictly for the same (context, session) target; allocate fresh ID for any other target.
+    const existing = stopPendingByTargetRef.current.get(stopKey);
+    const operationId = existing?.operationId ?? crypto.randomUUID();
+    stopPendingByTargetRef.current.set(stopKey, { operationId, uncertain: existing?.uncertain ?? false });
     try {
-      await api.sessionStop(stopTarget.sessionId, operationId);
-      stopOpIdRef.current = null;
+      await api.sessionStop(target.sessionId, operationId);
+      stopPendingByTargetRef.current.delete(stopKey);
+      setUncertainStopIds((prev) => {
+        if (!prev.has(target.sessionId)) return prev;
+        const next = new Set(prev);
+        next.delete(target.sessionId);
+        return next;
+      });
       toast.success(t("stopSent"));
       setStopTarget(null);
       await loadTargetsAndSessions();
-      if (selectedSessionId === stopTarget.sessionId) refreshConversation(n => n + 1);
+      if (selectedSessionId === target.sessionId) refreshConversation(n => n + 1);
     } catch (err) {
+      if (isDefinitiveStopError(err)) {
+        stopPendingByTargetRef.current.delete(stopKey);
+        setUncertainStopIds((prev) => {
+          if (!prev.has(target.sessionId)) return prev;
+          const next = new Set(prev);
+          next.delete(target.sessionId);
+          return next;
+        });
+      } else {
+        stopPendingByTargetRef.current.set(stopKey, { operationId, uncertain: true });
+        setUncertainStopIds((prev) => new Set(prev).add(target.sessionId));
+      }
       toast.error(err instanceof Error ? err.message : t("unavailable"));
     } finally {
       stoppingRef.current = false;
@@ -1299,17 +2029,30 @@ export function SessionsView({
     }
   };
 
+  const openSessionJournal = useCallback(
+    (sessionId: string) => {
+      if (!onNavigate) return;
+      onNavigate(`/audit?rk=session&rid=${encodeURIComponent(sessionId)}`);
+    },
+    [onNavigate],
+  );
+
   const activeStep = launchReceipt ? 2 : prepareReceipt ? 1 : 0;
-  const lastMessage = conversation?.messages
-    ?.filter((message) => message.input_epoch === conversation.input_epoch)
-    .at(-1);
-  const latestSteps = lastMessage?.steps ?? [];
-  const latestState = latestSteps.at(-1)?.state;
   const draftBytes = useMemo(() => new TextEncoder().encode(draft).length, [draft]);
+  const draftProblem = useMemo(() => (draft.length > 0 ? messageContentProblem(draft) : null), [draft]);
+  const excessDraftBytes = Math.max(0, draftBytes - SESSION_MESSAGE_CONTENT_BYTES);
   const selectedSessionResource = useMemo(
     () => sessions.find((s) => s.resource.resource_id === selectedSessionId) ?? null,
     [selectedSessionId, sessions],
   );
+  const selectedSessionLabel = useMemo(() => {
+    if (!selectedSessionId) return null;
+    const idx = sessions.findIndex((s) => s.resource.resource_id === selectedSessionId);
+    if (selectedSessionResource) return humanResourceLabel(selectedSessionResource, Math.max(0, idx), locale);
+    return locale === "fr"
+      ? `Session #${selectedSessionId.slice(0, 8)}`
+      : `Session #${selectedSessionId.slice(0, 8)}`;
+  }, [locale, selectedSessionId, selectedSessionResource, sessions]);
   const canStopSelected =
     selectedSessionResource !== null && sessionStopAvailable(context, selectedSessionResource, principal);
 
@@ -1331,12 +2074,33 @@ export function SessionsView({
       });
   }, [locale, persistentSessions, psSearch]);
 
+  const selectedPersistentEntry = useMemo(
+    () => filteredPersistentSessions.find(({ ps }) => ps.session_id === psSelectedId) ?? null,
+    [filteredPersistentSessions, psSelectedId],
+  );
+  const correlatedLastReceipt =
+    lastReceipt &&
+    lastReceipt.session_id === selectedSessionId &&
+    (!conversation || lastReceipt.input_epoch === conversation.input_epoch)
+      ? lastReceipt
+      : null;
+
   return (
     <div className="space-y-6" data-testid="sessions-view">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--ink)]">{t("sessionsTitle")}</h1>
-          <p className="mt-1 text-sm text-[var(--ink-secondary)]">{t("sessionsSub")}</p>
+          <p className="mt-1 text-sm text-[var(--ink-secondary)]">
+            {canMessage || offers.prepare
+              ? t("sessionsSub")
+              : canStop
+                ? locale === "fr"
+                  ? "Supervisez les espaces et environnements actifs, inspectez leurs preuves ou déclenchez un arrêt d’urgence."
+                  : "Supervise active workspaces and environments, inspect proofs, or trigger an emergency stop."
+                : locale === "fr"
+                  ? "Consultez les espaces, sessions et workers visibles dans ce contexte en lecture."
+                  : "Inspect workspaces, sessions, and workers visible in this read-only context."}
+          </p>
         </div>
 
         {persistentEnabled && offers.prepare ? (
@@ -1370,23 +2134,38 @@ export function SessionsView({
         </div>
       ) : null}
 
-      {/* Mode 2 Ephemeral Sandboxes & Isolation Proofs */}
+      {/* Mode 2 Ephemeral Sandboxes & Isolation Proofs (AUI-1599 / AUI-1724 / AUI-1726) */}
       <EphemeralSandboxesPanel
         key={ephReadFailed ? "failed" : "ready"}
         data={ephemeralSandboxes}
-        loading={sessionsLoading}
+        loading={ephLoading}
         readFailed={ephReadFailed}
-        canStop={context.mode === "administration"}
+        canStop={canDataWorkspaceKillSwitch}
+        canApprove={canApprove}
         busyIds={ephBusyIds}
         locale={locale}
         onRefresh={() => void loadTargetsAndSessions()}
         onKill={handleEphemeralSandboxKill}
-        onKillDataWorkspace={(opt) => {
-          setDwsKillTarget(opt);
-          setDwsKillReason("");
-          setDwsKillRemoveVolumes(false);
-        }}
-        onNavigateApprovals={onNavigate ? () => onNavigate("approvals") : undefined}
+        onKillDataWorkspace={
+          canDataWorkspaceKillSwitch
+            ? (opt) => {
+                setDwsKillTarget(opt);
+                setDwsKillReason("");
+                setDwsKillRemoveVolumes(false);
+              }
+            : undefined
+        }
+        onNavigateApprovals={
+          onNavigate
+            ? (target) => {
+                const params = new URLSearchParams();
+                if (target?.dataWorkspaceId) params.set("workspace", target.dataWorkspaceId);
+                if (target?.approvalRequestId) params.set("inspect", target.approvalRequestId);
+                const qs = params.toString();
+                onNavigate(qs ? `/approvals?${qs}` : "approvals");
+              }
+            : undefined
+        }
       />
 
       {/* Mode 2 Persistent Unleash Workspaces — prioritized immediately below Ephemeral Sandboxes above the fold */}
@@ -1406,20 +2185,71 @@ export function SessionsView({
           <Button
             size="sm"
             variant="secondary"
-            loading={sessionsLoading}
+            loading={wsLoading}
             onClick={() => void loadTargetsAndSessions()}
           >
             {locale === "fr" ? "Réessayer" : "Retry"}
           </Button>
         </div>
       ) : null}
-      {unleashWorkspaces.length > 0 ? (() => {
-        const wsOptions = collectDataWorkspaceOptions(unleashWorkspaces, locale);
+      {!workspacesFeatureEnabled ? (
+        <Card data-testid="persistent-unleash-workspaces-disabled">
+          <CardHeader
+            title={locale === "fr" ? "Espaces Unleash (Persistants)" : "Persistent Unleash Workspaces"}
+            subtitle={
+              locale === "fr"
+                ? "Fonctionnalité désactivée sur cette instance du contrôle."
+                : "Feature disabled on this control instance."
+            }
+            action={<Badge tone="neutral">{locale === "fr" ? "Désactivé" : "Disabled"}</Badge>}
+          />
+        </Card>
+      ) : unleashWorkspaces.length === 0 && !wsReadFailed && typeof api.listPersistentWorkspaces === "function" ? (
+        <Card data-testid="persistent-unleash-workspaces-empty">
+          <CardHeader
+            title={locale === "fr" ? "Espaces Unleash (Persistants)" : "Persistent Unleash Workspaces"}
+            subtitle={
+              locale === "fr"
+                ? "Espaces interactifs confinés sans secret, supervisés en direct par AI-Guard."
+                : "Zero-secret confined interactive workspaces supervised live by AI-Guard."
+            }
+            action={
+              <Button
+                variant="ghost"
+                size="sm"
+                loading={wsLoading}
+                onClick={() => void loadTargetsAndSessions()}
+                aria-label={t("refresh")}
+              >
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+            }
+          />
+          <div className="px-5 pb-5">
+            {wsLoading ? (
+              <p role="status" className="text-xs text-[var(--ovpt-text-secondary)]">
+                {locale === "fr" ? "Chargement des espaces Unleash…" : "Loading Unleash workspaces…"}
+              </p>
+            ) : (
+              <p className="text-xs text-[var(--ovpt-text-secondary)] leading-relaxed">
+                {context.mode === "administration"
+                  ? locale === "fr"
+                    ? "Aucun espace Unleash n’est actuellement provisionné pour cette organisation. Les espaces persistants attribués aux utilisateurs apparaîtront ici dès leur création."
+                    : "No Unleash workspace is currently provisioned for this organization. Persistent workspaces assigned to users will appear here once created."
+                  : locale === "fr"
+                    ? "Aucun espace Unleash ne vous est attribué dans ce contexte. Contactez votre administrateur pour obtenir un atelier Unleash."
+                    : "No Unleash workspace is assigned to you in this context. Contact your administrator to request an Unleash workspace."}
+              </p>
+            )}
+          </div>
+        </Card>
+      ) : unleashWorkspaces.length > 0 ? (() => {
         const selectedWsOption = wsOptions.find((opt) => opt.id === wsDataWorkspaceFilter) ?? null;
         const visibleWorkspaces =
           wsDataWorkspaceFilter === "all"
             ? unleashWorkspaces
             : unleashWorkspaces.filter((ws) => ws.data_workspace_id === wsDataWorkspaceFilter);
+        const runningWsCount = visibleWorkspaces.filter((ws) => ws.state === "RUNNING").length;
         return (
         <Card data-testid="persistent-unleash-workspaces-card">
           <CardHeader
@@ -1435,12 +2265,12 @@ export function SessionsView({
             }
             action={
               <Badge tone="indigo">
-                {visibleWorkspaces.filter((ws) => ws.state === "RUNNING").length} /{" "}
-                {visibleWorkspaces.length} {locale === "fr" ? "actif(s)" : "running"}
+                {runningWsCount} / {visibleWorkspaces.length}{" "}
+                {locale === "fr" ? (runningWsCount > 1 ? "actifs" : "actif") : "running"}
               </Badge>
             }
           />
-          {wsOptions.length > 0 ? (
+          {wsOptions.length > 0 || wsDataWorkspaceFilter !== "all" ? (
             <div
               className="mx-5 mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3 py-2"
               data-testid="pw-data-workspace-filter-bar"
@@ -1455,7 +2285,7 @@ export function SessionsView({
                   data-testid="pw-ws-filter-all"
                   onClick={() => setWsDataWorkspaceFilter("all")}
                   className={cn(
-                    "min-h-7 rounded-full border px-3 py-1 text-xs font-medium cursor-pointer transition-colors tabular-nums",
+                    "min-h-8 rounded-full border px-3 py-1 text-xs font-medium cursor-pointer transition-colors tabular-nums",
                     wsDataWorkspaceFilter === "all"
                       ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-ink)]"
                       : "border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]",
@@ -1471,7 +2301,7 @@ export function SessionsView({
                     data-testid={`pw-ws-filter-${opt.slug ?? opt.id}`}
                     onClick={() => setWsDataWorkspaceFilter(opt.id)}
                     className={cn(
-                      "min-h-7 rounded-full border px-3 py-1 text-xs font-medium cursor-pointer transition-colors tabular-nums",
+                      "min-h-8 rounded-full border px-3 py-1 text-xs font-medium cursor-pointer transition-colors tabular-nums",
                       wsDataWorkspaceFilter === opt.id
                         ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-ink)]"
                         : "border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]",
@@ -1502,6 +2332,26 @@ export function SessionsView({
               ) : null}
             </div>
           ) : null}
+          {visibleWorkspaces.length === 0 && wsDataWorkspaceFilter !== "all" ? (
+            <div
+              data-testid="pw-ws-filter-empty"
+              className="mx-5 mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-[var(--ovpt-border-strong)] bg-[var(--ovpt-surface-elevated)] px-4 py-4 text-xs text-[var(--ovpt-text-secondary)]"
+            >
+              <span>
+                {locale === "fr"
+                  ? "Aucun espace Unleash ne correspond à l’espace métier filtré."
+                  : "No Unleash workspace matches the selected business workspace filter."}
+              </span>
+              <Button
+                size="sm"
+                variant="secondary"
+                data-testid="pw-ws-filter-reset-btn"
+                onClick={() => setWsDataWorkspaceFilter("all")}
+              >
+                {locale === "fr" ? "Afficher tous les espaces" : "Show all workspaces"}
+              </Button>
+            </div>
+          ) : (
           <div
             className="ag-table-wrap"
             tabIndex={0}
@@ -1522,16 +2372,13 @@ export function SessionsView({
               <tbody>
                 {visibleWorkspaces.map((ws) => {
                   const busy = wsReadFailed || wsBusyIds.has(ws.workspace_id);
-                  const canOpen =
-                    Boolean(ws.ui_origin) &&
-                    (ws.state === "RUNNING" || ws.state === "PAUSED" || ws.state === "STOPPED");
+                  const openableState = ws.state === "RUNNING" || ws.state === "PAUSED" || ws.state === "STOPPED";
+                  const canOpen = Boolean(ws.ui_origin) && openableState;
                   const canPause = canStop && ws.state === "RUNNING";
                   const canKill = canStop && ws.state !== "KILLED";
-                  const dataWsLabel = formatDataWorkspaceLabel(
-                    ws.data_workspace_slug,
-                    ws.data_workspace_id,
-                    locale,
-                  );
+                  const dataWsLabel =
+                    (ws.data_workspace_id ? wsLabelById.get(ws.data_workspace_id) : undefined) ??
+                    formatDataWorkspaceLabel(ws.data_workspace_slug, ws.data_workspace_id, locale);
                   return (
                     <tr key={ws.workspace_id} data-testid={`pw-row-${ws.workspace_id}`}>
                       <td data-label={locale === "fr" ? "Espace" : "Workspace"}>
@@ -1565,7 +2412,7 @@ export function SessionsView({
                         {ws.runtime_kind === "kubernetes" ? "Kubernetes" : "Docker"}
                       </td>
                       <td data-label="Actions">
-                        <div className="flex flex-wrap justify-end gap-2">
+                        <div className="flex flex-wrap justify-end items-center gap-2">
                           {canOpen ? (
                             <Button
                               variant="primary"
@@ -1581,10 +2428,28 @@ export function SessionsView({
                                     ? "Ouvrir"
                                     : "Open"
                                   : locale === "fr"
-                                    ? "Ouvrir mon espace Unleash"
-                                    : "Open my Unleash workspace"}
+                                    ? "Réveiller et ouvrir"
+                                    : "Wake and open"}
                               </span>
                             </Button>
+                          ) : openableState ? (
+                            <span
+                              data-testid={`pw-open-unavailable-${ws.workspace_id}`}
+                              className="inline-flex items-center rounded-lg border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--ovpt-text-secondary)]"
+                              title={
+                                locale === "fr"
+                                  ? "Origine d’accès interactif non configurée pour cet espace. Contactez un opérateur."
+                                  : "Interactive UI origin is not configured for this workspace. Contact an operator."
+                              }
+                            >
+                              {ws.state === "PAUSED" || ws.state === "STOPPED"
+                                ? locale === "fr"
+                                  ? "Reprise indisponible (accès non configuré)"
+                                  : "Resume unavailable (access unconfigured)"
+                                : locale === "fr"
+                                  ? "Ouverture indisponible (origine absente)"
+                                  : "Open unavailable (missing origin)"}
+                            </span>
                           ) : null}
                           <Button
                             variant="ghost"
@@ -1601,7 +2466,7 @@ export function SessionsView({
                               size="sm"
                               disabled={busy}
                               data-testid={`pw-pause-${ws.workspace_id}`}
-                              onClick={() => void handleWorkspacePause(ws)}
+                              onClick={() => setWsPauseTarget(ws)}
                             >
                               <Pause className="h-3.5 w-3.5" aria-hidden="true" />
                               {locale === "fr" ? "Mettre en veille" : "Pause"}
@@ -1631,6 +2496,7 @@ export function SessionsView({
               </tbody>
             </table>
           </div>
+          )}
         </Card>
         );
       })() : null}
@@ -1642,8 +2508,8 @@ export function SessionsView({
             title={t("persistentSessionsTitle")}
             subtitle={
               locale === "fr"
-                ? "Sandboxes confinés sans secret, avec point de sauvegarde et arrêt d’urgence instantané."
-                : "Zero-secret confined sandboxes with verified checkpoints and instant emergency stop."
+                ? "Environnements confinés sans secret, avec point de sauvegarde et arrêt d’urgence instantané."
+                : "Zero-secret confined environments with verified checkpoints and instant emergency stop."
             }
             icon={<Terminal className="h-4 w-4" />}
             action={
@@ -1701,9 +2567,13 @@ export function SessionsView({
                   icon={<Terminal className="h-6 w-6" />}
                   title={locale === "fr" ? "Aucune session isolée active" : "No active isolated sessions"}
                   description={
-                    locale === "fr"
-                      ? "Lancez une session isolée confinée avec l’assistant guidé en 3 étapes."
-                      : "Launch a confined isolated session using the 3-step guided wizard."
+                    offers.prepare
+                      ? locale === "fr"
+                        ? "Lancez une session isolée confinée avec l’assistant guidé en 3 étapes."
+                        : "Launch a confined isolated session using the 3-step guided wizard."
+                      : locale === "fr"
+                        ? "Aucune session isolée n’est visible dans ce contexte en lecture. La création requiert un droit de préparation sur un espace autorisé."
+                        : "No isolated session is visible in this read-only context. Creating a session requires preparation permission in an authorized workspace."
                   }
                   action={
                     offers.prepare ? (
@@ -1711,38 +2581,72 @@ export function SessionsView({
                         <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>{t("newPersistentSession")}</span>
                       </Button>
+                    ) : onSwitchContexts ? (
+                      <Button variant="secondary" size="sm" onClick={onSwitchContexts}>
+                        <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{locale === "fr" ? "Choisir un espace" : "Choose a workspace"}</span>
+                      </Button>
                     ) : undefined
                   }
                 />
               )
             ) : (
               <div className="space-y-3">
-                {persistentSessions.length >= 2 ? (
+                {persistentSessions.length >= 2 || psSearch.trim().length > 0 ? (
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="relative w-full sm:w-72">
-                      <Search
-                        className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[var(--ink-muted)]"
-                        aria-hidden="true"
-                      />
-                      <input
-                        type="search"
-                        value={psSearch}
-                        onChange={(e) => setPsSearch(e.target.value)}
-                        data-testid="ps-search-input"
-                        placeholder={
-                          locale === "fr"
-                            ? "Filtrer par image, statut ou numéro…"
-                            : "Filter by image, state, or number…"
-                        }
-                        aria-label={locale === "fr" ? "Filtrer les sessions isolées" : "Filter isolated sessions"}
-                        className="h-8 w-full rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] pl-8 pr-3 text-xs text-[var(--ink)] placeholder:text-[var(--ink-muted)]"
-                      />
+                    <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                      <div className="relative w-full sm:w-72">
+                        <Search
+                          className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[var(--ink-muted)]"
+                          aria-hidden="true"
+                        />
+                        <input
+                          type="search"
+                          value={psSearch}
+                          onChange={(e) => setPsSearch(e.target.value)}
+                          data-testid="ps-search-input"
+                          placeholder={
+                            locale === "fr"
+                              ? "Filtrer par image, statut ou numéro…"
+                              : "Filter by image, state, or number…"
+                          }
+                          aria-label={locale === "fr" ? "Filtrer les sessions isolées" : "Filter isolated sessions"}
+                          className="h-8 w-full rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] pl-8 pr-3 text-xs text-[var(--ink)] placeholder:text-[var(--ink-muted)]"
+                        />
+                      </div>
+                      {psSearch.length > 0 ? (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          data-testid="ps-search-clear-btn"
+                          onClick={() => setPsSearch("")}
+                        >
+                          {locale === "fr" ? "Effacer" : "Clear"}
+                        </Button>
+                      ) : null}
                     </div>
-                    <span className="text-xs text-[var(--ink-muted)] tabular-nums">
-                      {filteredPersistentSessions.length} / {persistentSessions.length}{" "}
-                      {locale === "fr" ? "sessions" : "sessions"}
+                    <span className="text-xs text-[var(--ovpt-text-secondary)] tabular-nums">
+                      {filteredPersistentSessions.length} /{" "}
+                      {pluralCount(
+                        persistentSessions.length,
+                        locale,
+                        ["session", "sessions"],
+                        ["session", "sessions"],
+                      )}
                     </span>
                   </div>
+                ) : null}
+
+                {psBusyAction ? (
+                  <p
+                    role="status"
+                    data-testid="ps-busy-status"
+                    className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3 py-2 text-xs text-[var(--ovpt-text-secondary)]"
+                  >
+                    {locale === "fr"
+                      ? "Une opération est en cours sur la session isolée sélectionnée ; les autres actions patientent jusqu’à confirmation."
+                      : "An operation is in progress on the selected isolated session; other actions wait until confirmation."}
+                  </p>
                 ) : null}
 
                 {psPageError ? (
@@ -1771,7 +2675,7 @@ export function SessionsView({
                   >
                     <span data-testid="ps-page-scope" className="tabular-nums">
                       {locale === "fr"
-                        ? `Page d’historique ${psHistoryPageIndex} · ${psActiveItems.length} active(s), ${psHistoryItems.length} archivée(s)`
+                        ? `Page d’historique ${psHistoryPageIndex} · ${pluralCount(psActiveItems.length, "fr", ["active", "actives"], ["active", "active"])}, ${pluralCount(psHistoryItems.length, "fr", ["archivée", "archivées"], ["archived", "archived"])}`
                         : `History page ${psHistoryPageIndex} · ${psActiveItems.length} active, ${psHistoryItems.length} archived`}
                     </span>
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -1808,10 +2712,32 @@ export function SessionsView({
                   </div>
                 ) : null}
 
+                {filteredPersistentSessions.length === 0 ? (
+                  <div
+                    data-testid="ps-search-empty"
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-[var(--ovpt-border-strong)] bg-[var(--ovpt-surface-elevated)] px-4 py-4 text-xs text-[var(--ovpt-text-secondary)]"
+                  >
+                    <span>
+                      {locale === "fr"
+                        ? `Aucune session isolée ne correspond à « ${psSearch.trim()} ».`
+                        : `No isolated session matches "${psSearch.trim()}".`}
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      data-testid="ps-search-empty-clear-btn"
+                      onClick={() => setPsSearch("")}
+                    >
+                      {locale === "fr" ? "Effacer le filtre" : "Clear filter"}
+                    </Button>
+                  </div>
+                ) : null}
+
                 {filteredPersistentSessions.map(({ ps, idx }) => {
                   const busy = psBusyId !== null;
                   const active = persistentSessionActive(ps);
                   const selected = ps.session_id === psSelectedId;
+                  const cmdPanelId = `ps-command-panel-${ps.session_id}`;
                   return (
                     <div
                       key={ps.session_id}
@@ -1828,6 +2754,8 @@ export function SessionsView({
                           <div className="flex flex-wrap items-center gap-2">
                             <button
                               type="button"
+                              aria-pressed={selected}
+                              aria-controls={selected && ps.state === "running" && canMessage ? cmdPanelId : undefined}
                               onClick={() => setPsSelectedId(ps.session_id)}
                               className="text-sm font-semibold text-[var(--ovpt-text-primary)] hover:underline cursor-pointer"
                             >
@@ -1836,21 +2764,27 @@ export function SessionsView({
                             <Badge tone={persistentStateTone(ps.state)} dot>
                               {humanPersistentSessionState(ps.state, locale)}
                             </Badge>
-                            <Badge tone="neutral">{ps.image_ref}</Badge>
+                            <Badge
+                              tone="neutral"
+                              title={ps.image_ref}
+                              className="max-w-full whitespace-normal break-all text-left"
+                            >
+                              {ps.image_ref}
+                            </Badge>
                           </div>
                           <p
                             className="text-xs text-[var(--ovpt-text-secondary)] tabular-nums"
                             title={formatSessionVcpu(ps.hardening.cpus_millicores, locale)}
                           >
                             {ps.hardening.cpus_millicores} mCPU · {ps.hardening.memory_mb}{" "}
-                            {locale === "fr" ? "Mio" : "MiB"} RAM · {ps.exec_count}{" "}
-                            {locale === "fr" ? (ps.exec_count > 1 ? "commandes" : "commande") : "exec"} ·{" "}
-                            {ps.checkpoint_count}{" "}
-                            {locale === "fr"
-                              ? ps.checkpoint_count > 1
-                                ? "sauvegardes"
-                                : "sauvegarde"
-                              : "checkpoints"}
+                            {locale === "fr" ? "Mio" : "MiB"} RAM ·{" "}
+                            {pluralCount(ps.exec_count, locale, ["commande", "commandes"], ["exec", "exec"])} ·{" "}
+                            {pluralCount(
+                              ps.checkpoint_count,
+                              locale,
+                              ["sauvegarde", "sauvegardes"],
+                              ["checkpoint", "checkpoints"],
+                            )}
                           </p>
                         </div>
 
@@ -1868,6 +2802,7 @@ export function SessionsView({
                             <Button
                               variant="secondary"
                               size="sm"
+                              loading={psBusyAction?.sessionId === ps.session_id && psBusyAction.kind === "detach"}
                               disabled={busy}
                               data-testid="ps-detach-btn"
                               onClick={() => void handlePsAction(ps, "detach")}
@@ -1879,6 +2814,7 @@ export function SessionsView({
                             <Button
                               variant="secondary"
                               size="sm"
+                              loading={psBusyAction?.sessionId === ps.session_id && psBusyAction.kind === "attach"}
                               disabled={busy}
                               data-testid="ps-attach-btn"
                               onClick={() => void handlePsAction(ps, "attach")}
@@ -1893,6 +2829,7 @@ export function SessionsView({
                                 <Button
                                   variant="secondary"
                                   size="sm"
+                                  loading={psBusyAction?.sessionId === ps.session_id && psBusyAction.kind === "checkpoint"}
                                   disabled={busy}
                                   data-testid="ps-checkpoint-btn"
                                   onClick={() => void handlePsAction(ps, "checkpoint")}
@@ -1906,9 +2843,10 @@ export function SessionsView({
                                   <Button
                                     variant="secondary"
                                     size="sm"
+                                    loading={psBusyAction?.sessionId === ps.session_id && psBusyAction.kind === "stop"}
                                     disabled={busy}
                                     data-testid="ps-stop-btn"
-                                    onClick={() => void handlePsAction(ps, "stop")}
+                                    onClick={() => setPsStopTarget(ps)}
                                   >
                                     <Square className="h-3.5 w-3.5" aria-hidden="true" />
                                     <span>{locale === "fr" ? "Arrêter" : "Stop"}</span>
@@ -1916,10 +2854,12 @@ export function SessionsView({
                                   <Button
                                     variant="danger"
                                     size="sm"
+                                    loading={psBusyAction?.sessionId === ps.session_id && psBusyAction.kind === "revoke"}
                                     disabled={busy}
                                     data-testid="ps-emergency-stop-btn"
                                     onClick={() => {
                                       setPsRevokeReason("");
+                                      setPsRevokeRemoveVolume(false);
                                       setPsRevokeTarget(ps);
                                     }}
                                   >
@@ -1935,7 +2875,7 @@ export function SessionsView({
 
                       {/* Structured argv command bar when selected & running */}
                       {selected && ps.state === "running" && canMessage ? (
-                        <div className="border-t border-[var(--border)] pt-3 space-y-1.5">
+                        <div id={cmdPanelId} className="border-t border-[var(--border)] pt-3 space-y-1.5">
                         <div className="flex flex-col gap-2 sm:flex-row">
                           <input
                             type="text"
@@ -1959,7 +2899,7 @@ export function SessionsView({
                           <Button
                             variant="primary"
                             size="sm"
-                            loading={psBusyId === ps.session_id}
+                            loading={psBusyAction?.sessionId === ps.session_id && psBusyAction.kind === "exec"}
                             disabled={busy || !psCmdDraft.trim()}
                             data-testid="ps-exec-submit"
                             onClick={() => void handlePsExec(ps)}
@@ -1983,11 +2923,16 @@ export function SessionsView({
                   );
                 })}
 
-                {psLastExec && selectedPersistent && psLastExec.session_id === selectedPersistent.session_id ? (
-                  <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] p-3.5 space-y-1.5 text-xs">
-                    <div className="flex items-center justify-between">
+                {psLastExec && selectedPersistentEntry && psLastExec.session_id === selectedPersistentEntry.ps.session_id ? (
+                  <div
+                    data-testid="ps-last-exec-panel"
+                    className="rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] p-3.5 space-y-1.5 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-semibold text-[var(--ink)]">
-                        {locale === "fr" ? "Dernier résultat" : "Last output"} · #{psLastExec.exec_seq}
+                        {locale === "fr"
+                          ? `Dernier résultat · Session isolée #${selectedPersistentEntry.idx + 1} (${selectedPersistentEntry.ps.image_ref}) · #${psLastExec.exec_seq}`
+                          : `Last output · Isolated Session #${selectedPersistentEntry.idx + 1} (${selectedPersistentEntry.ps.image_ref}) · #${psLastExec.exec_seq}`}
                       </span>
                       <Badge tone={psLastExec.exit_code === 0 ? "emerald" : "rose"}>
                         exit {psLastExec.exit_code} · {psLastExec.duration_ms} ms
@@ -2020,11 +2965,16 @@ export function SessionsView({
                   </div>
                 ) : null}
 
-                {psLastCheckpoint && selectedPersistent && psLastCheckpoint.session_id === selectedPersistent.session_id ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--emerald-border)] bg-[var(--emerald-bg)] px-3.5 py-2.5 text-xs text-[var(--emerald-ink)]">
+                {psLastCheckpoint && selectedPersistentEntry && psLastCheckpoint.session_id === selectedPersistentEntry.ps.session_id ? (
+                  <div
+                    data-testid="ps-last-checkpoint-panel"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--emerald-border)] bg-[var(--emerald-bg)] px-3.5 py-2.5 text-xs text-[var(--emerald-ink)]"
+                  >
                     <span className="font-medium">
-                      {locale === "fr" ? "Dernière sauvegarde vérifiée" : "Latest verified checkpoint"} ·{" "}
-                      {psLastCheckpoint.size_bytes.toLocaleString(locale === "fr" ? "fr-FR" : "en-US")}{" "}
+                      {locale === "fr"
+                        ? `Dernière sauvegarde vérifiée · Session isolée #${selectedPersistentEntry.idx + 1}`
+                        : `Latest verified checkpoint · Isolated Session #${selectedPersistentEntry.idx + 1}`}{" "}
+                      · {psLastCheckpoint.size_bytes.toLocaleString(locale === "fr" ? "fr-FR" : "en-US")}{" "}
                       {locale === "fr" ? "octets" : "bytes"}
                     </span>
                     <RelativeTime iso={new Date(psLastCheckpoint.created_at_ms).toISOString()} />
@@ -2094,6 +3044,8 @@ export function SessionsView({
                   value={manual ? "" : selectedTargetId}
                   onChange={(val) => {
                     setSelectedTargetId(val);
+                    const nextTarget = targets.find((tg) => tg.launch_target_id === val);
+                    if (!nextTarget?.conversation) setUseConversation(false);
                     setPrepareReceipt(null);
                     setLaunchReceipt(null);
                     setLaunchError(null);
@@ -2142,11 +3094,16 @@ export function SessionsView({
               {!manual && selectedTarget?.conversation ? (
                 <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3.5 py-2.5">
                   <div>
-                    <label htmlFor="conv-v2-switch" className="text-xs font-medium text-[var(--ink)] cursor-pointer">
+                    <label htmlFor="conv-v2-switch" className="text-xs font-medium text-[var(--ovpt-text-primary)] cursor-pointer">
                       {t("enableConversation")}
                     </label>
-                    <p className="text-[11px] text-[var(--ink-muted)]">
-                      {selectedTarget.conversation.profile}
+                    <p
+                      data-testid="session-target-conv-summary"
+                      className="text-[11px] text-[var(--ovpt-text-secondary)]"
+                    >
+                      {humanConversationProtocol(selectedTarget.conversation.protocol, locale)} ·{" "}
+                      {locale === "fr" ? "rév. client" : "client rev."}{" "}
+                      {selectedTarget.conversation.client_revision}
                     </p>
                   </div>
                   <ToggleSwitch
@@ -2156,42 +3113,146 @@ export function SessionsView({
                     disabled={launchBusy || prepareReceipt !== null}
                   />
                 </div>
+              ) : !manual && selectedTarget?.conversation_unavailable ? (
+                <div
+                  role="status"
+                  data-testid="session-target-conv-unavailable"
+                  className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3.5 py-2.5 text-xs text-[var(--amber-ink)]"
+                >
+                  {locale === "fr"
+                    ? "Canal de consignes en direct indisponible sur cette cible avant préparation."
+                    : "Live instruction channel is currently unavailable for this target before preparation."}
+                </div>
               ) : null}
 
-              {/* Advanced Manual Entry collapsed by default */}
-              <div className="border-t border-[var(--border)] pt-3">
+              {/* Advanced Manual Entry & Preparation Resume collapsed by default (AUI-3016 >= 44px target) */}
+              <div className="border-t border-[var(--border)] pt-2">
                 <button
                   type="button"
                   onClick={() => setShowAdvanced((v) => !v)}
                   disabled={launchBusy || prepareReceipt !== null}
                   aria-expanded={showAdvanced}
                   data-testid="session-advanced-toggle"
-                  className="flex w-full items-center justify-between text-xs font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer"
+                  className="flex min-h-[44px] w-full items-center justify-between rounded-lg px-2 py-2.5 -mx-2 text-xs font-medium text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)] cursor-pointer"
                 >
                   <span>{t("advancedManualTarget")}</span>
                   <ChevronDown className={cn("h-4 w-4 transition-transform", showAdvanced && "rotate-180")} aria-hidden="true" />
                 </button>
                 {showAdvanced ? (
-                  <div className="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    <input
-                      type="text"
-                      disabled={launchBusy || prepareReceipt !== null}
-                      value={manualTargetId}
-                      onChange={(e) => setManualTargetId(e.target.value)}
-                      placeholder={t("targetUuidPlaceholder")}
-                      aria-label={t("targetUuidPlaceholder")}
-                      className="sm:col-span-2 h-9 rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-3 text-xs font-mono text-[var(--ink)]"
-                    />
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      disabled={launchBusy || prepareReceipt !== null}
-                      value={manualRevision}
-                      onChange={(e) => setManualRevision(e.target.value)}
-                      placeholder={t("revisionPlaceholder")}
-                      aria-label={t("revisionLabel")}
-                      className="h-9 rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-3 text-xs font-mono text-[var(--ink)]"
-                    />
+                  <div className="mt-2 space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <div className="sm:col-span-2 space-y-1">
+                        <input
+                          type="text"
+                          disabled={launchBusy || prepareReceipt !== null}
+                          value={manualTargetId}
+                          onChange={(e) => setManualTargetId(e.target.value)}
+                          placeholder={t("targetUuidPlaceholder")}
+                          aria-label={t("targetUuidPlaceholder")}
+                          aria-invalid={manualTargetError !== null || undefined}
+                          aria-describedby={manualTargetError ? "manual-target-error" : undefined}
+                          className="h-9 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-3 text-xs font-mono text-[var(--ink)]"
+                        />
+                        {manualTargetError ? (
+                          <p
+                            id="manual-target-error"
+                            role="alert"
+                            data-testid="manual-target-error"
+                            className="text-[11px] text-[var(--rose-ink)]"
+                          >
+                            {manualTargetError}
+                          </p>
+                        ) : null}
+                      </div>
+                      <div className="space-y-1">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          disabled={launchBusy || prepareReceipt !== null}
+                          value={manualRevision}
+                          onChange={(e) => setManualRevision(e.target.value)}
+                          placeholder={t("revisionPlaceholder")}
+                          aria-label={t("revisionLabel")}
+                          aria-invalid={manualRevisionError !== null || undefined}
+                          aria-describedby={manualRevisionError ? "manual-revision-error" : undefined}
+                          className="h-9 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-3 text-xs font-mono text-[var(--ink)]"
+                        />
+                        {manualRevisionError ? (
+                          <p
+                            id="manual-revision-error"
+                            role="alert"
+                            data-testid="manual-revision-error"
+                            className="text-[11px] text-[var(--rose-ink)]"
+                          >
+                            {manualRevisionError}
+                          </p>
+                        ) : null}
+                      </div>
+                    </div>
+
+                    {/* AUI-1614: Re-read an existing preparation by operation ID via GET /preparations/{id} */}
+                    {typeof api.sessionPreparation === "function" ? (
+                      <div
+                        data-testid="session-resume-prep-section"
+                        className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3 space-y-2"
+                      >
+                        <label
+                          htmlFor="session-resume-op-input"
+                          className="block text-[11px] font-semibold text-[var(--ovpt-text-primary)]"
+                        >
+                          {locale === "fr"
+                            ? "Reprendre une préparation existante par référence d’opération"
+                            : "Resume an existing preparation by operation reference"}
+                        </label>
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <input
+                            id="session-resume-op-input"
+                            type="text"
+                            disabled={resumingPrep || launchBusy || prepareReceipt !== null}
+                            value={resumeOpId}
+                            onChange={(e) => {
+                              setResumeOpId(e.target.value);
+                              setResumePrepError(null);
+                            }}
+                            data-testid="session-resume-op-input"
+                            placeholder={
+                              locale === "fr"
+                                ? "UUID d’opération de préparation…"
+                                : "Preparation operation UUID…"
+                            }
+                            aria-invalid={resumePrepError !== null || undefined}
+                            aria-describedby={resumePrepError ? "session-resume-prep-error" : undefined}
+                            className="h-9 flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-3 text-xs font-mono text-[var(--ink)]"
+                          />
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            loading={resumingPrep}
+                            disabled={
+                              !offers.prepare ||
+                              !resumeOpId.trim() ||
+                              resumingPrep ||
+                              launchBusy ||
+                              prepareReceipt !== null
+                            }
+                            data-testid="session-resume-prep-btn"
+                            onClick={() => void handleResumePreparation()}
+                          >
+                            {locale === "fr" ? "Retrouver la préparation" : "Look up preparation"}
+                          </Button>
+                        </div>
+                        {resumePrepError ? (
+                          <p
+                            id="session-resume-prep-error"
+                            role="alert"
+                            data-testid="session-resume-prep-error"
+                            className="text-[11px] text-[var(--rose-ink)]"
+                          >
+                            {resumePrepError}
+                          </p>
+                        ) : null}
+                      </div>
+                    ) : null}
                   </div>
                 ) : null}
               </div>
@@ -2204,17 +3265,47 @@ export function SessionsView({
             ) : null}
 
             {prepareReceipt && !launchReceipt ? (
-              <div className="rounded-xl border border-[var(--emerald-border)] bg-[var(--emerald-bg)] p-4 space-y-2.5 text-xs">
-                <div className="flex items-center justify-between">
-                  <Badge tone="emerald" dot>
-                    {locale === "fr" ? "Préparation prête" : "Preparation ready"}
-                  </Badge>
+              <div
+                className={cn(
+                  "rounded-xl border p-4 space-y-2.5 text-xs",
+                  isPrepExpired && !launchJourney.launchUnknown
+                    ? "border-[var(--amber-border)] bg-[var(--amber-bg)]"
+                    : "border-[var(--emerald-border)] bg-[var(--emerald-bg)]",
+                )}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  {isPrepExpired && !launchJourney.launchUnknown ? (
+                    <Badge tone="amber" dot data-testid="session-prepare-expired-badge">
+                      {locale === "fr" ? "Préparation expirée" : "Preparation expired"}
+                    </Badge>
+                  ) : launchJourney.launchUnknown ? (
+                    <Badge tone="amber" dot data-testid="session-launch-reconcile-badge">
+                      {locale === "fr" ? "Résultat de lancement inconnu" : "Launch outcome unknown"}
+                    </Badge>
+                  ) : (
+                    <Badge tone="emerald" dot>
+                      {locale === "fr" ? "Préparation prête" : "Preparation ready"}
+                    </Badge>
+                  )}
                   <RelativeTime iso={prepareReceipt.expires_at} className="text-[var(--ovpt-text-secondary)]" />
                 </div>
                 <p className="text-[var(--ovpt-text-secondary)]">
                   {preparedTarget?.display_name ?? (locale === "fr" ? "Cible vérifiée" : "Verified target")} ·{" "}
                   {formatRevision(prepareReceipt.target_revision, locale)}
                 </p>
+                {isPrepExpired && !launchJourney.launchUnknown ? (
+                  <p role="alert" data-testid="session-prepare-expired-notice" className="text-[var(--amber-ink)] font-medium">
+                    {locale === "fr"
+                      ? "Cette préparation a dépassé son échéance et ne peut plus être confirmée. Relancez une nouvelle préparation."
+                      : "This preparation has passed its deadline and can no longer be confirmed. Start a new preparation."}
+                  </p>
+                ) : launchJourney.launchUnknown ? (
+                  <p role="status" className="text-[var(--amber-ink)] font-medium">
+                    {locale === "fr"
+                      ? "La première confirmation reste sans réponse : réessayer réconcilie la même opération sans doublon."
+                      : "The initial confirmation received no reply: retrying reconciles the same operation without duplicating it."}
+                  </p>
+                ) : null}
                 <TechDetailsInline
                   entries={[
                     {
@@ -2237,6 +3328,14 @@ export function SessionsView({
                       label: locale === "fr" ? "Identifiant de cible" : "Target ID",
                       value: prepareReceipt.launch_target_id,
                     },
+                    ...(prepareReceipt.conversation
+                      ? [
+                          {
+                            label: locale === "fr" ? "Profil conversation" : "Conversation profile",
+                            value: `${prepareReceipt.conversation.profile} (${prepareReceipt.conversation.protocol} · ${prepareReceipt.conversation.client_revision})`,
+                          },
+                        ]
+                      : []),
                   ]}
                 />
               </div>
@@ -2248,6 +3347,11 @@ export function SessionsView({
                   <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
                   <span>{locale === "fr" ? "Lancement accepté par le contrôle" : "Launch accepted by control"}</span>
                 </div>
+                <p className="text-[var(--ovpt-text-secondary)]">
+                  {locale === "fr"
+                    ? "L’autorisation et le reçu durable sont enregistrés ; le démarrage effectif du worker est observé séparément."
+                    : "Authorization and durable receipt are recorded; actual worker start is observed separately."}
+                </p>
                 <TechDetailsInline
                   entries={[
                     {
@@ -2274,7 +3378,7 @@ export function SessionsView({
                   variant="primary"
                   loading={launchBusy}
                   data-testid="session-prepare-btn"
-                  disabled={!offers.prepare || !targetId || !revStr}
+                  disabled={!offers.prepare || !targetId || !revStr || (manual && manualProblems.length > 0)}
                   onClick={() => void handlePrepare()}
                 >
                   <Play className="h-4 w-4" aria-hidden="true" />
@@ -2285,11 +3389,17 @@ export function SessionsView({
                   variant="primary"
                   loading={launchBusy}
                   data-testid="session-launch-btn"
-                  disabled={!offers.launch}
+                  disabled={!offers.launch || (isPrepExpired && !launchJourney.launchUnknown)}
                   onClick={() => void handleLaunch()}
                 >
                   <Play className="h-4 w-4" aria-hidden="true" />
-                  <span>{t("confirmLaunch")}</span>
+                  <span>
+                    {launchJourney.launchUnknown
+                      ? locale === "fr"
+                        ? "Réconcilier le lancement"
+                        : "Reconcile launch"
+                      : t("confirmLaunch")}
+                  </span>
                 </Button>
               ) : null}
 
@@ -2299,12 +3409,19 @@ export function SessionsView({
                   disabled={launchBusy || launchJourney.launchUnknown}
                   onClick={() => {
                     launchJourney.reset();
+                    pendingLaunchedSessionIdRef.current = null;
+                    setPendingLaunchedSessionId(null);
                     setPrepareReceipt(null);
                     setLaunchReceipt(null);
                     setLaunchError(null);
+                    setResumePrepError(null);
                   }}
                 >
-                  {t("reset")}
+                  {isPrepExpired && !launchReceipt && !launchJourney.launchUnknown
+                    ? locale === "fr"
+                      ? "Préparer à nouveau"
+                      : "Prepare again"
+                    : t("reset")}
                 </Button>
               ) : null}
             </div>
@@ -2395,7 +3512,7 @@ export function SessionsView({
                       >
                         <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>
-                          {locale === "fr" ? "Basculer vers l’espace Personnel" : "Switch to Personal workspace"}
+                          {locale === "fr" ? "Choisir un espace" : "Choose a workspace"}
                         </span>
                       </Button>
                     ) : null}
@@ -2452,7 +3569,35 @@ export function SessionsView({
               </div>
             ) : (
               <div className="space-y-4">
-                <div className="flex flex-wrap gap-2">
+                {pendingLaunchedSessionId &&
+                selectedSessionId === pendingLaunchedSessionId &&
+                !selectedSessionResource ? (
+                  <div
+                    role="status"
+                    data-testid="session-pending-launch-notice"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--indigo-border)] bg-[var(--indigo-bg)] px-3.5 py-2.5 text-xs text-[var(--indigo-ink)]"
+                  >
+                    <span>
+                      {locale === "fr"
+                        ? `Nouvelle session #${pendingLaunchedSessionId.slice(0, 8)} acceptée et sélectionnée · en attente de visibilité dans la liste des ressources.`
+                        : `New session #${pendingLaunchedSessionId.slice(0, 8)} accepted and selected · awaiting visibility in the resource list.`}
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      loading={sessionsLoading}
+                      onClick={() => void loadTargetsAndSessions()}
+                    >
+                      {t("refresh")}
+                    </Button>
+                  </div>
+                ) : null}
+
+                <div
+                  className="flex flex-wrap gap-2"
+                  role="group"
+                  aria-label={locale === "fr" ? "Sessions autorisées" : "Authorized sessions"}
+                >
                   {sessions.map((s, idx) => {
                     const id = s.resource.resource_id;
                     const active = id === selectedSessionId;
@@ -2465,7 +3610,13 @@ export function SessionsView({
                       <button
                         key={id}
                         type="button"
-                        onClick={() => setSelectedSessionId(id)}
+                        aria-pressed={active}
+                        aria-controls="session-conversation-panel"
+                        onClick={() => {
+                          pendingLaunchedSessionIdRef.current = null;
+                          setPendingLaunchedSessionId(null);
+                          setSelectedSessionId(id);
+                        }}
                         className={cn(
                           "inline-flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-medium transition-colors cursor-pointer",
                           active
@@ -2481,90 +3632,326 @@ export function SessionsView({
                   })}
                 </div>
 
-                {/* Delivery Stepper */}
-                <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-4 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <Badge tone={conversation?.status === "active" ? "emerald" : "neutral"} dot>
-                        {conversation
-                          ? humanConversationStatus(conversation.status, locale)
-                          : convLoading
-                            ? t("loading")
-                            : t("unavailable")}
-                      </Badge>
-                      {closeNotice ? (
-                        <span className="text-xs">{closeNotice}</span>
-                      ) : null}
-                      {conversation?.provider ? (
-                        <span className="text-xs text-[var(--ink-secondary)]">{conversation.provider}</span>
-                      ) : null}
-                    </div>
-                    {conversation?.expires_at ? (
-                      <span className="text-xs text-[var(--ink-muted)]">
-                        {t("expiresAt")}: <RelativeTime iso={conversation.expires_at} />
-                      </span>
-                    ) : null}
+                {selectedSessionId && uncertainStopIds.has(selectedSessionId) ? (
+                  <div
+                    role="alert"
+                    data-testid="session-stop-uncertain-notice"
+                    className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3.5 py-2.5 text-xs text-[var(--amber-ink)]"
+                  >
+                    {locale === "fr"
+                      ? `Arrêt d’urgence incertain sur ${selectedSessionLabel ?? "cette session"} : réessayer sur cette même cible réutilise la même référence d’opération.`
+                      : `Uncertain emergency stop on ${selectedSessionLabel ?? "this session"}: retrying on this same target reuses the same operation reference.`}
                   </div>
+                ) : null}
 
-                  {conversation?.messages_truncated ? (
-                    <p role="status" className="text-xs text-[var(--ink-muted)]">
-                      {locale === "fr"
-                        ? "Historique partiel · seules les dernières consignes sont fournies."
-                        : "Partial history · only the latest instructions are included."}
-                    </p>
-                  ) : conversation?.conversation && !conversation.messages?.length ? (
-                    <p className="text-xs text-[var(--ink-muted)]">
-                      {locale === "fr" ? "Aucune consigne enregistrée." : "No recorded instructions."}
-                    </p>
-                  ) : null}
+                {/* Delivery Stepper / Channel State (AUI-1618, AUI-1619, AUI-1590, AUI-1595, AUI-1597) */}
+                <div
+                  id="session-conversation-panel"
+                  className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-4 space-y-3"
+                >
+                  {!canMessage ? (
+                    <div data-testid="session-conv-not-offered" className="space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <Badge tone="neutral">
+                          {locale === "fr" ? "Non offert dans ce contexte" : "Not available in this context"}
+                        </Badge>
+                        {onSwitchContexts ? (
+                          <Button size="sm" variant="secondary" onClick={onSwitchContexts}>
+                            <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>{locale === "fr" ? "Choisir un espace" : "Choose a workspace"}</span>
+                          </Button>
+                        ) : null}
+                      </div>
+                      <p className="text-xs text-[var(--ovpt-text-secondary)] leading-relaxed">
+                        {locale === "fr"
+                          ? "L’envoi et le suivi du canal de consignes requièrent un contexte personnel disposant de la capacité d’envoi de consigne."
+                          : "Sending and following live instructions require a personal context holding the instruction-send capability."}
+                      </p>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge
+                            tone={
+                              convError
+                                ? "rose"
+                                : convExpired
+                                  ? "amber"
+                                  : conversation?.status === "active"
+                                    ? "emerald"
+                                    : "neutral"
+                            }
+                            dot
+                          >
+                            {convError
+                              ? locale === "fr"
+                                ? "Erreur de lecture"
+                                : "Read error"
+                              : convExpired
+                                ? locale === "fr"
+                                  ? "Échéance dépassée"
+                                  : "Deadline elapsed"
+                                : conversation
+                                  ? humanConversationStatus(conversation.status, locale)
+                                  : convLoading
+                                    ? t("loading")
+                                    : t("unavailable")}
+                          </Badge>
+                          {closeNotice ? (
+                            <span data-testid="session-conv-close-notice" className="text-xs font-medium text-[var(--ovpt-text-primary)]">
+                              {closeNotice}
+                            </span>
+                          ) : null}
+                          {conversation?.provider ? (
+                            <span className="text-xs text-[var(--ovpt-text-secondary)]">{conversation.provider}</span>
+                          ) : null}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {conversation?.expires_at ? (
+                            <span className="text-xs text-[var(--ovpt-text-secondary)]">
+                              {t("expiresAt")}: <RelativeTime iso={conversation.expires_at} />
+                            </span>
+                          ) : null}
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            loading={convLoading}
+                            data-testid="session-conv-refresh-btn"
+                            onClick={() => {
+                              convFollowUpCountRef.current = 0;
+                              refreshConversation((n) => n + 1);
+                            }}
+                          >
+                            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>{locale === "fr" ? "Actualiser le canal" : "Refresh channel"}</span>
+                          </Button>
+                        </div>
+                      </div>
 
-                  {latestState ? (
-                    <p role="status" className="text-sm font-medium">
-                      {locale === "fr" ? "Dernière étape de la consigne · " : "Latest instruction state · "}
-                      {humanDeliveryStep(latestState, locale)}
-                    </p>
-                  ) : null}
-                  <ol className="grid grid-cols-1 gap-1.5 pt-1 sm:grid-cols-5">
-                    {CONVERSATION_STAGES.map((stage, i) => {
-                      const reached = latestSteps.some((st) => st.state === stage);
-                      return (
-                        <li
-                          key={stage}
+                      {convObservedAt ? (
+                        <p
+                          data-testid="session-conv-observed-at"
+                          className="text-[11px] text-[var(--ovpt-text-secondary)]"
+                        >
+                          {locale === "fr" ? "Dernière observation : " : "Last observed: "}
+                          <RelativeTime iso={convObservedAt} />
+                        </p>
+                      ) : null}
+
+                      {conversation?.messages_truncated ? (
+                        <p role="status" className="text-xs text-[var(--ovpt-text-secondary)]">
+                          {locale === "fr"
+                            ? "Historique partiel · seules les dernières consignes sont fournies."
+                            : "Partial history · only the latest instructions are included."}
+                        </p>
+                      ) : conversation?.conversation && !conversation.messages?.length ? (
+                        <p className="text-xs text-[var(--ovpt-text-secondary)]">
+                          {locale === "fr" ? "Aucune consigne enregistrée." : "No recorded instructions."}
+                        </p>
+                      ) : null}
+
+                      {latestState ? (
+                        <p role="status" className="text-sm font-medium">
+                          {locale === "fr" ? "Dernière étape de la consigne · " : "Latest instruction state · "}
+                          {humanDeliveryStep(latestState, locale)}
+                        </p>
+                      ) : null}
+                      {!convError ? (
+                        <ol className="grid grid-cols-1 gap-1.5 pt-1 sm:grid-cols-5">
+                          {CONVERSATION_STAGES.map((stage, i) => {
+                            const reached = latestSteps.some((st) => st.state === stage);
+                            return (
+                              <li
+                                key={stage}
+                                className={cn(
+                                  "min-w-0 rounded-lg border px-2 py-2 text-center text-[11px] font-medium",
+                                  reached
+                                    ? "border-[var(--emerald-border)] bg-[var(--emerald-bg)] text-[var(--emerald-ink)]"
+                                    : "border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] text-[var(--ovpt-text-secondary)]",
+                                )}
+                              >
+                                <span className="block text-[10px] font-semibold">{i + 1}</span>
+                                <span className="block whitespace-normal break-words leading-snug">
+                                  {humanDeliveryStep(stage, locale)}
+                                </span>
+                              </li>
+                            );
+                          })}
+                        </ol>
+                      ) : null}
+
+                      {/* AUI-1595: Correlated message receipt tracking & re-read without resending */}
+                      {correlatedLastReceipt ? (
+                        <div
+                          data-testid="session-message-receipt-status"
                           className={cn(
-                            "rounded-lg border px-2 py-2 text-center text-[11px] font-medium",
-                            reached
-                              ? "border-[var(--emerald-border)] bg-[var(--emerald-bg)] text-[var(--emerald-ink)]"
-                              : "border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)]",
+                            "rounded-xl border p-3 space-y-2 text-xs",
+                            correlatedLastReceipt.status === "unknown"
+                              ? "border-[var(--amber-border)] bg-[var(--amber-bg)] text-[var(--amber-ink)]"
+                              : "border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] text-[var(--ovpt-text-primary)]",
                           )}
                         >
-                          <span className="block text-[10px] font-semibold">{i + 1}</span>
-                          <span
-                            className="block truncate"
-                            title={humanDeliveryStep(stage, locale)}
-                          >
-                            {humanDeliveryStep(stage, locale)}
-                          </span>
-                        </li>
-                      );
-                    })}
-                  </ol>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Badge tone={messageReceiptTone(correlatedLastReceipt.status)} dot>
+                                {correlatedLastReceipt.status}
+                              </Badge>
+                              <span className="font-medium">
+                                {humanMessageReceiptText(correlatedLastReceipt.status, locale)}
+                              </span>
+                            </div>
+                            {typeof api.sessionMessageReceipt === "function" ? (
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                loading={rereadingReceipt}
+                                data-testid="session-message-reread-btn"
+                                onClick={() => void handleRereadMessageReceipt()}
+                              >
+                                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>
+                                  {locale === "fr"
+                                    ? "Relire le statut (sans renvoi)"
+                                    : "Re-read status (no resend)"}
+                                </span>
+                              </Button>
+                            ) : null}
+                          </div>
+                          {correlatedLastReceipt.status === "unknown" ? (
+                            <p role="alert" data-testid="session-message-unknown-warning" className="leading-relaxed">
+                              {locale === "fr"
+                                ? MESSAGE_UNKNOWN_WARNING
+                                : "Possible emission without reconcilable acknowledgement: the instruction is never resent automatically. Write a new instruction on an active channel if needed."}
+                            </p>
+                          ) : null}
+                          {correlatedLastReceipt.ack ? (
+                            <p className="text-[11px] text-[var(--ovpt-text-secondary)] font-mono">
+                              {locale === "fr" ? "Accusé corrélé" : "Correlated ack"}: rpc #{correlatedLastReceipt.ack.rpc_id} ·{" "}
+                              {correlatedLastReceipt.ack.turn_id}
+                            </p>
+                          ) : null}
+                          {receiptReadError ? (
+                            <p role="alert" className="text-[11px] text-[var(--rose-ink)]">
+                              {receiptReadError}
+                            </p>
+                          ) : null}
+                        </div>
+                      ) : null}
+
+                      {/* AUI-1597: Accessible history of all received messages across active & previous epochs */}
+                      {conversation?.messages && conversation.messages.length > 0 ? (
+                        <div data-testid="session-message-history" className="border-t border-[var(--ovpt-border)] pt-3 space-y-2">
+                          <p className="text-[11px] font-semibold text-[var(--ovpt-text-secondary)]">
+                            {locale === "fr"
+                              ? `Chronologie des consignes reçues (${conversation.messages.length})`
+                              : `Received instruction history (${conversation.messages.length})`}
+                          </p>
+                          <div className="space-y-1.5">
+                            {[...conversation.messages].reverse().map((msg) => {
+                              const isActiveEpoch = msg.input_epoch === conversation.input_epoch;
+                              const msgClose = msg.closed_reason ? humanCloseReason(msg.closed_reason, locale) : null;
+                              const lastStep = msg.steps.at(-1)?.state;
+                              return (
+                                <div
+                                  key={msg.operation_id}
+                                  data-testid="session-message-history-item"
+                                  data-epoch-scope={isActiveEpoch ? "active" : "previous"}
+                                  className="rounded-lg border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] px-3 py-2 text-xs space-y-1"
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <Badge tone={isActiveEpoch ? "indigo" : "neutral"}>
+                                        {isActiveEpoch
+                                          ? locale === "fr"
+                                            ? `Époque active #${msg.input_epoch}`
+                                            : `Active epoch #${msg.input_epoch}`
+                                          : locale === "fr"
+                                            ? `Époque précédente #${msg.input_epoch}`
+                                            : `Previous epoch #${msg.input_epoch}`}
+                                      </Badge>
+                                      <span className="font-mono text-[11px] text-[var(--ovpt-text-secondary)]">
+                                        #{msg.operation_id.slice(0, 8)}
+                                      </span>
+                                    </div>
+                                    {lastStep ? (
+                                      <span className="font-medium text-[var(--ovpt-text-primary)]">
+                                        {humanDeliveryStep(lastStep, locale)}
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                  <p className="text-[11px] text-[var(--ovpt-text-secondary)]">
+                                    {msg.steps.map((st) => humanDeliveryStep(st.state, locale)).join(" → ")}
+                                    {msgClose ? ` · ${msgClose}` : ""}
+                                  </p>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ) : null}
+                    </>
+                  )}
                 </div>
 
                 {convError ? (
                   <div
                     role="alert"
                     data-testid="session-conv-error"
-                    className="rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-3.5 py-2.5 text-xs text-[var(--rose-ink)]"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-3.5 py-2.5 text-xs text-[var(--rose-ink)]"
                   >
-                    {convError}
+                    <span>{convError}</span>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      loading={convLoading}
+                      onClick={() => refreshConversation((n) => n + 1)}
+                    >
+                      {locale === "fr" ? "Réessayer" : "Retry"}
+                    </Button>
+                  </div>
+                ) : null}
+
+                {canMessage && conversation?.status === "active" && convExpired ? (
+                  <div
+                    role="alert"
+                    data-testid="session-conv-expired-notice"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3.5 py-2.5 text-xs text-[var(--amber-ink)]"
+                  >
+                    <span>
+                      {locale === "fr"
+                        ? "L’échéance de ce canal est dépassée. Relisez le canal avant d’envoyer une consigne (votre brouillon reste conservé)."
+                        : "This channel deadline has passed. Re-read the channel before sending an instruction (your draft is preserved)."}
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      loading={convLoading}
+                      data-testid="session-conv-expired-reread-btn"
+                      onClick={() => refreshConversation((n) => n + 1)}
+                    >
+                      {locale === "fr" ? "Relire le canal" : "Re-read channel"}
+                    </Button>
                   </div>
                 ) : null}
 
                 {canMessage && conversation?.status === "active" ? (
                   <div className="space-y-2.5">
+                    {selectedSessionLabel ? (
+                      <p
+                        data-testid="session-instruction-destination"
+                        className="text-xs font-medium text-[var(--ovpt-text-secondary)]"
+                      >
+                        {locale === "fr" ? "Destination : " : "Destination: "}
+                        <span className="font-semibold text-[var(--ovpt-text-primary)]">
+                          {selectedSessionLabel}
+                        </span>
+                      </p>
+                    ) : null}
                     <textarea
                       rows={3}
                       value={draft}
+                      disabled={convExpired}
                       onChange={(e) => {
                         const key = `${conversation.session_id}:${conversation.input_epoch}`;
                         const value = e.target.value;
@@ -2579,15 +3966,37 @@ export function SessionsView({
                       data-testid="session-instruction-input"
                       placeholder={t("instructionPlaceholder")}
                       aria-label={t("instructionPlaceholder")}
-                      className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg)] p-3 text-sm text-[var(--ink)] placeholder:text-[var(--ink-muted)] resize-y"
+                      aria-invalid={draftProblem !== null || undefined}
+                      aria-describedby={
+                        draftProblem !== null
+                          ? "session-instruction-counter session-instruction-error"
+                          : "session-instruction-counter"
+                      }
+                      className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg)] p-3 text-sm text-[var(--ink)] placeholder:text-[var(--ink-muted)] resize-y disabled:opacity-60"
                     />
+                    {draftProblem !== null ? (
+                      <p
+                        id="session-instruction-error"
+                        role="alert"
+                        data-testid="session-instruction-error"
+                        className="text-xs font-medium text-[var(--rose-ink)]"
+                      >
+                        {humanContentProblem(draftProblem, locale)}
+                        {draftProblem === "too_long"
+                          ? locale === "fr"
+                            ? ` Retirez au moins ${excessDraftBytes.toLocaleString("fr-FR")} ${excessDraftBytes > 1 ? "octets" : "octet"} UTF-8.`
+                            : ` Remove at least ${excessDraftBytes.toLocaleString("en-US")} UTF-8 ${excessDraftBytes === 1 ? "byte" : "bytes"}.`
+                          : ""}
+                      </p>
+                    ) : null}
                     <div className="flex items-center justify-between gap-3">
                       <span
+                        id="session-instruction-counter"
                         className={cn(
                           "text-xs tabular-nums",
                           draftBytes > SESSION_MESSAGE_CONTENT_BYTES
                             ? "text-[var(--rose-ink)] font-semibold"
-                            : "text-[var(--ink-muted)]",
+                            : "text-[var(--ovpt-text-secondary)]",
                         )}
                       >
                         {draftBytes.toLocaleString(locale === "fr" ? "fr-FR" : "en-US")} /{" "}
@@ -2598,7 +4007,7 @@ export function SessionsView({
                         variant="primary"
                         loading={sendingMsg}
                         data-testid="session-send-instruction-btn"
-                        disabled={!draft.trim() || draftBytes > SESSION_MESSAGE_CONTENT_BYTES}
+                        disabled={convExpired || !draft.trim() || draftProblem !== null}
                         onClick={() => void handleSendMessage()}
                       >
                         <Send className="h-3.5 w-3.5" aria-hidden="true" />
@@ -2609,26 +4018,45 @@ export function SessionsView({
                 ) : null}
 
                 {selectedSessionId ? (
-                  <TechDetailsInline
-                    entries={[
-                      {
-                        label: locale === "fr" ? "Identifiant de session" : "Session ID",
-                        value: selectedSessionId,
-                      },
-                      ...(lastReceipt?.session_id === selectedSessionId && lastReceipt.input_epoch === conversation?.input_epoch
-                        ? [
-                            {
-                              label: locale === "fr" ? "Identifiant du dernier message" : "Last Message ID",
-                              value: lastReceipt.message_id,
-                            },
-                            {
-                              label: locale === "fr" ? "Empreinte d'audit" : "Audit Hash",
-                              value: lastReceipt.audit_hash,
-                            },
-                          ]
-                        : []),
-                    ]}
-                  />
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <TechDetailsInline
+                        entries={[
+                          {
+                            label: locale === "fr" ? "Identifiant de session" : "Session ID",
+                            value: selectedSessionId,
+                          },
+                          ...(correlatedLastReceipt
+                            ? [
+                                {
+                                  label: locale === "fr" ? "Identifiant du dernier message" : "Last Message ID",
+                                  value: correlatedLastReceipt.message_id,
+                                },
+                                {
+                                  label: locale === "fr" ? "Identifiant d’opération" : "Operation ID",
+                                  value: correlatedLastReceipt.operation_id,
+                                },
+                                {
+                                  label: locale === "fr" ? "Empreinte d'audit" : "Audit Hash",
+                                  value: correlatedLastReceipt.audit_hash,
+                                },
+                              ]
+                            : []),
+                        ]}
+                      />
+                    </div>
+                    {canJournal ? (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        data-testid="session-channel-journal-btn"
+                        onClick={() => openSessionJournal(selectedSessionId)}
+                      >
+                        <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{locale === "fr" ? "Journal de la session" : "Session journal"}</span>
+                      </Button>
+                    ) : null}
+                  </div>
                 ) : null}
               </div>
             )}
@@ -2678,8 +4106,16 @@ export function SessionsView({
         );
       })()}
 
-      {/* Unified Active Workers Summary (when authorized) */}
-      {canWorkers && workers.length > 0 ? (
+      {/* Unified Active Workers Summary (when authorized; AUI-1622 & AUI-1623) */}
+      {canWorkers && workers.length > 0 ? (() => {
+        const visibleWorkers = workersShowAllLoaded ? workers : workers.slice(0, 10);
+        const scopeLabel =
+          workers.length > visibleWorkers.length || workersHasMore
+            ? locale === "fr"
+              ? `${visibleWorkers.length} affichés sur ${workers.length} chargés${workersHasMore ? " · suite disponible" : ""}`
+              : `Showing ${visibleWorkers.length} of ${workers.length} loaded${workersHasMore ? " · more available" : ""}`
+            : String(workers.length);
+        return (
         <Card data-testid="sessions-workers-summary">
           <CardHeader
             title={t("workers")}
@@ -2689,7 +4125,39 @@ export function SessionsView({
                 : "Workers observed in your execution workspace."
             }
             icon={<Cpu className="h-4 w-4" />}
-            action={<Badge tone="neutral">{workers.length}</Badge>}
+            action={
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge tone="neutral" data-testid="sessions-workers-scope">
+                  {scopeLabel}
+                </Badge>
+                {workers.length > 10 ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    data-testid="sessions-workers-expand-btn"
+                    onClick={() => setWorkersShowAllLoaded((v) => !v)}
+                  >
+                    {workersShowAllLoaded
+                      ? locale === "fr"
+                        ? "Réduire à 10"
+                        : "Show 10"
+                      : locale === "fr"
+                        ? `Afficher les ${workers.length} chargés`
+                        : `Show all ${workers.length} loaded`}
+                  </Button>
+                ) : null}
+                {onNavigate && context.mode === "administration" ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    data-testid="sessions-workers-open-supervision-btn"
+                    onClick={() => onNavigate("supervision")}
+                  >
+                    <span>{locale === "fr" ? "Registre complet" : "Full registry"}</span>
+                  </Button>
+                ) : null}
+              </div>
+            }
           />
           <div className="ag-table-wrap" tabIndex={0} role="region" aria-label={t("workers")}>
             <table className="ag-table ag-table-stack">
@@ -2700,13 +4168,16 @@ export function SessionsView({
                   <th>{locale === "fr" ? "Moteur" : "Runtime"}</th>
                   <th>CPU / RAM</th>
                   <th>{t("date")}</th>
+                  {canJournal ? <th className="text-right">{locale === "fr" ? "Journal" : "Journal"}</th> : null}
                 </tr>
               </thead>
               <tbody>
-                {workers.slice(0, 10).map((w, idx) => (
+                {visibleWorkers.map((w, idx) => {
+                  const workerName = humanWorkerLabel(w, idx, locale);
+                  return (
                   <tr key={w.worker_id}>
                     <td data-label={locale === "fr" ? "Instance" : "Worker"} className="font-medium text-[var(--ovpt-text-primary)]">
-                      {humanWorkerLabel(w, idx, locale)}
+                      {workerName}
                     </td>
                     <td data-label={t("status")}>
                       <Badge tone={workerTone(w.state)} dot>
@@ -2733,13 +4204,30 @@ export function SessionsView({
                         className="text-xs text-[var(--ovpt-text-secondary)]"
                       />
                     </td>
+                    {canJournal ? (
+                      <td data-label={locale === "fr" ? "Journal" : "Journal"} className="text-right">
+                        {w.session_id ? (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            data-testid={`worker-journal-btn-${w.worker_id}`}
+                            onClick={() => openSessionJournal(w.session_id)}
+                          >
+                            <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>{locale === "fr" ? "Journal" : "Journal"}</span>
+                          </Button>
+                        ) : null}
+                      </td>
+                    ) : null}
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
         </Card>
-      ) : null}
+        );
+      })() : null}
 
       {/* Structured Inspection Drawer for Persistent Sessions */}
       <InspectionDrawer
@@ -2817,33 +4305,220 @@ export function SessionsView({
         confirmVariant="danger"
       />
 
+      {/* AUI-1609: Cancellable confirmation dialog for normal stop of an isolated session */}
+      {(() => {
+        const stopIdx = psStopTarget
+          ? persistentSessions.findIndex((s) => s.session_id === psStopTarget.session_id)
+          : -1;
+        const stopNum = stopIdx >= 0 ? `#${stopIdx + 1}` : "";
+        return (
+          <ConfirmDialog
+            open={psStopTarget !== null}
+            onClose={() => setPsStopTarget(null)}
+            onConfirm={() => {
+              if (psStopTarget) void handlePsAction(psStopTarget, "stop");
+            }}
+            loading={psBusyAction?.kind === "stop"}
+            dataTestId="ps-stop-dialog"
+            title={
+              psStopTarget
+                ? locale === "fr"
+                  ? `Arrêter la session isolée ${stopNum} (${psStopTarget.image_ref}) ?`
+                  : `Stop isolated session ${stopNum} (${psStopTarget.image_ref})?`
+                : locale === "fr"
+                  ? "Arrêter cette session isolée ?"
+                  : "Stop this isolated session?"
+            }
+            body={
+              locale === "fr"
+                ? "Met fin proprement au conteneur actif tout en conservant le volume de travail. Cette action est distincte d’un arrêt d’urgence (révocation)."
+                : "Cleanly stops the active container while preserving the workspace volume. This is distinct from an emergency revocation."
+            }
+            confirmLabel={locale === "fr" ? "Confirmer l’arrêt" : "Confirm stop"}
+            confirmVariant="primary"
+          >
+            {psStopTarget ? (
+              <dl
+                data-testid="ps-stop-target-summary"
+                className="grid grid-cols-1 sm:grid-cols-2 gap-2 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3 text-xs"
+              >
+                <div>
+                  <dt className="text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
+                    {locale === "fr" ? "Image" : "Image"}
+                  </dt>
+                  <dd className="font-semibold text-[var(--ovpt-text-primary)] break-all">
+                    {psStopTarget.image_ref}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
+                    {locale === "fr" ? "Repère stable" : "Stable reference"}
+                  </dt>
+                  <dd className="font-mono text-[var(--ovpt-text-primary)] break-all">
+                    {psStopTarget.container_name || `#${psStopTarget.session_id.slice(0, 8)}`} · #
+                    {psStopTarget.session_id.slice(0, 8)}
+                  </dd>
+                </div>
+                {psStopTarget.workspace_volume ? (
+                  <div className="sm:col-span-2">
+                    <dt className="text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
+                      {locale === "fr" ? "Volume conservé" : "Preserved volume"}
+                    </dt>
+                    <dd className="font-mono text-[var(--ovpt-text-primary)] break-all">
+                      {psStopTarget.workspace_volume}
+                    </dd>
+                  </div>
+                ) : null}
+              </dl>
+            ) : null}
+          </ConfirmDialog>
+        );
+      })()}
+
+      {/* AUI-1591 & AUI-1624: Revocation dialog naming unambiguous target & explicit volume-removal choice */}
+      {(() => {
+        const revIdx = psRevokeTarget
+          ? persistentSessions.findIndex((s) => s.session_id === psRevokeTarget.session_id)
+          : -1;
+        const revNum = revIdx >= 0 ? `#${revIdx + 1}` : "";
+        return (
+          <ConfirmDialog
+            open={psRevokeTarget !== null}
+            onClose={() => {
+              setPsRevokeTarget(null);
+              setPsRevokeRemoveVolume(false);
+            }}
+            onConfirm={() => void handlePsRevokeConfirm()}
+            loading={psBusyAction?.kind === "revoke"}
+            dataTestId="ps-revoke-dialog"
+            title={
+              psRevokeTarget
+                ? `${t("confirmStopTitle")} — ${
+                    locale === "fr" ? `Session isolée ${revNum}` : `Isolated Session ${revNum}`
+                  } (${psRevokeTarget.image_ref} · #${psRevokeTarget.session_id.slice(0, 8)})`
+                : t("confirmStopTitle")
+            }
+            body={
+              psRevokeTarget
+                ? locale === "fr"
+                  ? `Révoque immédiatement la session isolée ${revNum} (#${psRevokeTarget.session_id.slice(0, 8)}) et enregistre l’arrêt d’urgence dans l’audit. Par défaut, le volume de travail est conservé sauf si vous cochez sa suppression ci-dessous.`
+                  : `Immediately revokes isolated session ${revNum} (#${psRevokeTarget.session_id.slice(0, 8)}) and records the emergency stop in durable audit. By default, the workspace volume is preserved unless you opt in to removal below.`
+                : t("confirmStopBody")
+            }
+            confirmLabel={t("emergencyStopAction")}
+            confirmVariant="danger"
+          >
+            <div className="space-y-3">
+              {psRevokeTarget ? (
+                <dl
+                  data-testid="ps-revoke-target-summary"
+                  className="grid grid-cols-1 sm:grid-cols-2 gap-2 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3 text-xs"
+                >
+                  <div>
+                    <dt className="text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
+                      {locale === "fr" ? "Image" : "Image"}
+                    </dt>
+                    <dd className="font-semibold text-[var(--ovpt-text-primary)] break-all">
+                      {psRevokeTarget.image_ref}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
+                      {locale === "fr" ? "Conteneur & repère" : "Container & reference"}
+                    </dt>
+                    <dd className="font-mono text-[var(--ovpt-text-primary)] break-all">
+                      {psRevokeTarget.container_name || `#${psRevokeTarget.session_id.slice(0, 8)}`} · #
+                      {psRevokeTarget.session_id.slice(0, 8)}
+                    </dd>
+                  </div>
+                  {psRevokeTarget.workspace_volume ? (
+                    <div>
+                      <dt className="text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
+                        {locale === "fr" ? "Volume" : "Volume"}
+                      </dt>
+                      <dd className="font-mono text-[var(--ovpt-text-primary)] break-all">
+                        {psRevokeTarget.workspace_volume}
+                      </dd>
+                    </div>
+                  ) : null}
+                  {Number.isFinite(psRevokeTarget.created_at_ms) ? (
+                    <div>
+                      <dt className="text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
+                        {locale === "fr" ? "Créée" : "Created"}
+                      </dt>
+                      <dd className="text-[var(--ovpt-text-primary)]">
+                        <RelativeTime iso={new Date(psRevokeTarget.created_at_ms).toISOString()} />
+                      </dd>
+                    </div>
+                  ) : null}
+                </dl>
+              ) : null}
+              <div className="space-y-1.5">
+                <label htmlFor="ps-revoke-reason" className="block text-xs font-semibold text-[var(--ink)]">
+                  {t("decisionReasonLabel")}
+                </label>
+                <input
+                  id="ps-revoke-reason"
+                  type="text"
+                  maxLength={256}
+                  value={psRevokeReason}
+                  onChange={(e) => setPsRevokeReason(e.target.value)}
+                  data-testid="ps-revoke-reason-input"
+                  placeholder={locale === "fr" ? "Motif de l’arrêt d’urgence…" : "Reason for emergency stop…"}
+                  className="h-9 w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg)] px-3 text-sm text-[var(--ink)]"
+                />
+              </div>
+              <label className="flex items-start gap-2 text-xs text-[var(--ovpt-text-secondary)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={psRevokeRemoveVolume}
+                  onChange={(e) => setPsRevokeRemoveVolume(e.target.checked)}
+                  data-testid="ps-revoke-remove-volume"
+                  className="mt-0.5"
+                />
+                <span>
+                  {locale === "fr"
+                    ? `Demander aussi le retrait définitif du volume de travail${psRevokeTarget?.workspace_volume ? ` (${psRevokeTarget.workspace_volume})` : ""}`
+                    : `Also request permanent removal of the workspace volume${psRevokeTarget?.workspace_volume ? ` (${psRevokeTarget.workspace_volume})` : ""}`}
+                </span>
+              </label>
+            </div>
+          </ConfirmDialog>
+        );
+      })()}
+
+      {/* AUI-1604: Cancellable confirmation dialog for putting an Unleash workspace to sleep */}
       <ConfirmDialog
-        open={psRevokeTarget !== null}
-        onClose={() => setPsRevokeTarget(null)}
-        onConfirm={() => void handlePsRevokeConfirm()}
-        loading={psBusyId !== null}
-        dataTestId="ps-revoke-dialog"
-        title={t("confirmStopTitle")}
-        body={t("confirmStopBody")}
-        confirmLabel={t("emergencyStopAction")}
-        confirmVariant="danger"
-      >
-        <div className="space-y-1.5">
-          <label htmlFor="ps-revoke-reason" className="block text-xs font-semibold text-[var(--ink)]">
-            {t("decisionReasonLabel")}
-          </label>
-          <input
-            id="ps-revoke-reason"
-            type="text"
-            maxLength={256}
-            value={psRevokeReason}
-            onChange={(e) => setPsRevokeReason(e.target.value)}
-            data-testid="ps-revoke-reason-input"
-            placeholder={locale === "fr" ? "Motif de l’arrêt d’urgence…" : "Reason for emergency stop…"}
-            className="h-9 w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg)] px-3 text-sm text-[var(--ink)]"
-          />
-        </div>
-      </ConfirmDialog>
+        open={wsPauseTarget !== null}
+        onClose={() => setWsPauseTarget(null)}
+        onConfirm={() => {
+          if (wsPauseTarget) void handleWorkspacePause(wsPauseTarget);
+        }}
+        loading={wsPauseTarget !== null && wsBusyIds.has(wsPauseTarget.workspace_id)}
+        dataTestId="pw-pause-dialog"
+        title={
+          locale === "fr"
+            ? `Mettre en veille — ${wsPauseTarget?.label ?? ""}`
+            : `Pause workspace — ${wsPauseTarget?.label ?? ""}`
+        }
+        body={
+          wsPauseTarget
+            ? locale === "fr"
+              ? `Interrompt la charge active de l’espace « ${wsPauseTarget.label} » (${wsPauseTarget.owner_display_name}, génération #${wsPauseTarget.generation}) tout en conservant le volume persistant. ${
+                  wsPauseTarget.ui_origin
+                    ? "Vous pourrez le réveiller à tout moment depuis cette page via « Réveiller et ouvrir »."
+                    : "L’accès interactif n’est pas configuré pour cet espace : un opérateur devra assurer sa remise en route."
+                }`
+              : `Stops the active workload for workspace "${wsPauseTarget.label}" (${wsPauseTarget.owner_display_name}, generation #${wsPauseTarget.generation}) while preserving the persistent volume. ${
+                  wsPauseTarget.ui_origin
+                    ? 'You can wake it anytime from this page via "Wake and open".'
+                    : "Interactive access is not configured for this workspace: an operator will need to restart it."
+                }`
+            : ""
+        }
+        confirmLabel={locale === "fr" ? "Confirmer la mise en veille" : "Confirm pause"}
+        confirmVariant="primary"
+      />
 
       <ConfirmDialog
         open={wsKillTarget !== null}

@@ -1,6 +1,21 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  Component,
+  lazy,
+  memo,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ErrorInfo,
+  type FocusEvent as ReactFocusEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from "react";
 import {
   Activity,
+  AlertTriangle,
   CheckSquare,
   ChevronDown,
   Cpu,
@@ -27,7 +42,7 @@ import {
 import { HumanApiClient, HumanApiError, HumanSuperseded } from "./human-api.ts";
 import { HumanContractError, type HumanContext, type HumanIdentity } from "./human-model.ts";
 import type { HumanCapabilitiesV1 } from "./capabilities-model.ts";
-import { OidcSession, OidcSessionError } from "./oidc-session.ts";
+import { OidcSession, OidcSessionError, oidcErrorMessage, type OidcLogout } from "./oidc-session.ts";
 import { translateControlMessage } from "./human-messages.ts";
 import { can } from "./access-model.ts";
 import { defaultViewForContext, navDestinations, type NavDestination } from "./nav-model.ts";
@@ -38,6 +53,7 @@ import {
   isAdminOnlyView,
   markManualLogout,
   navDestinationToView,
+  parseRelativeUrl,
   parseRoute,
   routeToPath,
   viewToNavDestination,
@@ -62,16 +78,15 @@ import { TableSkeleton } from "./ui/Skeleton.tsx";
 import { BrandMark } from "./components/BrandMark.tsx";
 import { BuildIdentityPill } from "./components/BuildIdentityPill.tsx";
 import { HealthStatusPill } from "./components/HealthStatusPill.tsx";
-import { CommandPaletteModal, type PaletteAction } from "./components/CommandPaletteModal.tsx";
-import { ActionSimulatorModal, PolicySimulatorWorkspace } from "./components/ActionSimulatorModal.tsx";
+import type { PaletteAction } from "./components/CommandPaletteModal.tsx";
 import type { EgressWizardInitialDraft } from "./components/EgressPolicyWizardModal.tsx";
 import { LoginView } from "./views/LoginView.tsx";
-import { ContextsView } from "./views/ContextsView.tsx";
+import { ContextsView, type InterruptedContextResume } from "./views/ContextsView.tsx";
 import type { AttentionTarget } from "./views/SupervisionView.tsx";
 import type { UsageNavigationState } from "./views/UsageView.tsx";
 import { cn } from "./ui/cn.ts";
 
-// UX-16: Lazy-loaded views for optimal initial bundle splitting (react-best-practices).
+// UX-16 / AUI-1674: Lazy-loaded views and heavy modals for optimal startup bundle splitting.
 const OverviewView = lazy(() => import("./views/OverviewView.tsx").then((m) => ({ default: m.OverviewView })));
 const ApprovalsView = lazy(() => import("./views/ApprovalsView.tsx").then((m) => ({ default: m.ApprovalsView })));
 const EgressView = lazy(() => import("./views/EgressView.tsx").then((m) => ({ default: m.EgressView })));
@@ -84,8 +99,266 @@ const WorkspacesView = lazy(() => import("./views/WorkspacesView.tsx").then((m) 
 const WorkspaceLaunchView = lazy(() => import("./views/WorkspaceLaunchView.tsx").then((m) => ({ default: m.WorkspaceLaunchView })));
 const ProvidersAdminView = lazy(() => import("./views/ProvidersAdminView.tsx").then((m) => ({ default: m.ProvidersAdminView })));
 const PoliciesAdminView = lazy(() => import("./views/PoliciesAdminView.tsx").then((m) => ({ default: m.PoliciesAdminView })));
+const CommandPaletteModal = lazy(() => import("./components/CommandPaletteModal.tsx").then((m) => ({ default: m.CommandPaletteModal })));
+const ActionSimulatorModal = lazy(() => import("./components/ActionSimulatorModal.tsx").then((m) => ({ default: m.ActionSimulatorModal })));
+const PolicySimulatorWorkspace = lazy(() => import("./components/ActionSimulatorModal.tsx").then((m) => ({ default: m.PolicySimulatorWorkspace })));
 
 const INITIAL_USAGE_NAVIGATION: UsageNavigationState = { limit: 50, cursors: [null] };
+
+// AUI-1649: StrictMode-safe deduplication for one-time OIDC callback redemption (`/auth/oidc/complete`).
+interface SharedOidcCallback {
+  key: string;
+  session: OidcSession;
+  savedReturn: string | null;
+  hasConnectedOnce: boolean;
+  deliveredToCurrentMount: boolean;
+  handlers: {
+    onBeforeRefresh: () => void;
+    onChange: () => void;
+    onClose: (msg: string) => void;
+  };
+}
+let activeOidcCallback: SharedOidcCallback | null = null;
+
+export function __resetSharedOidcCallbackForTests(): void {
+  activeOidcCallback = null;
+}
+
+type LoginNoticeState =
+  | { kind: "raw"; text: string; tone: "error" | "info" }
+  | { kind: "oidc_code"; code: string }
+  | { kind: "api_error"; code: string; status: number }
+  | { kind: "signout_local" }
+  | { kind: "signout_oidc"; result: OidcLogout }
+  | { kind: "signout_oidc_unconfirmed" };
+
+function resolveLoginNotice(
+  notice: LoginNoticeState | null,
+  locale: Locale,
+): { text: string; tone: "error" | "info" } | null {
+  if (!notice) return null;
+  switch (notice.kind) {
+    case "raw":
+      return { text: notice.text, tone: notice.tone };
+    case "oidc_code":
+      return { text: oidcErrorMessage(notice.code, locale), tone: "error" };
+    case "api_error":
+      return {
+        text:
+          notice.code === "credential_expired"
+            ? locale === "fr"
+              ? "Votre session a expiré. Reconnectez-vous."
+              : "Your session has expired. Sign in again."
+            : notice.status === 401
+              ? locale === "fr"
+                ? "Jeton d’accès refusé ou expiré. Reconnectez-vous."
+                : "Access token rejected or expired. Sign in again."
+              : locale === "fr"
+                ? "Connexion au contrôle impossible. Vérifiez le service puis réessayez."
+                : "Unable to reach the control plane. Check the service and try again.",
+        tone: "error",
+      };
+    case "signout_local":
+      return {
+        text: locale === "fr" ? "Session locale fermée." : "Local session closed.",
+        tone: "info",
+      };
+    case "signout_oidc": {
+      // AUI-1665: Report local_session, provider_logout, and audit independently.
+      const { result } = notice;
+      const clean =
+        result.local_session === "closed" &&
+        result.provider_logout === "accepted" &&
+        result.audit === "recorded";
+      const providerDetail = humanProviderLogoutStatus(result.provider_logout, locale);
+      if (locale === "fr") {
+        if (clean) {
+          return {
+            text: "Session locale fermée, déconnexion fournisseur acceptée et audit enregistré.",
+            tone: "info",
+          };
+        }
+        const localPart =
+          result.local_session === "closed"
+            ? "Session locale fermée"
+            : "Clôture locale côté service inconnue (jetons effacés du navigateur)";
+        const auditPart = result.audit === "recorded" ? "audit enregistré" : "audit indisponible";
+        return { text: `${localPart} · ${providerDetail} · ${auditPart}.`, tone: "error" };
+      }
+      if (clean) {
+        return {
+          text: "Local session closed, provider sign-out accepted, and audit recorded.",
+          tone: "info",
+        };
+      }
+      const localPart =
+        result.local_session === "closed"
+          ? "Local session closed"
+          : "Server-side local session closure unknown (browser tokens cleared)";
+      const auditPart = result.audit === "recorded" ? "audit recorded" : "audit unavailable";
+      return { text: `${localPart} · ${providerDetail} · ${auditPart}.`, tone: "error" };
+    }
+    case "signout_oidc_unconfirmed":
+      return {
+        text:
+          locale === "fr"
+            ? "Jetons retirés du navigateur. Clôture locale côté service, fermeture fournisseur et audit non confirmés."
+            : "Browser tokens cleared. Server-side local closure, provider sign-out, and audit status could not be confirmed.",
+        tone: "error",
+      };
+  }
+}
+
+// AUI-1673: Isolate the 5s TTL countdown timer strictly inside the header indicator & label
+// so the interval stops when no context is active and NEVER re-renders WorkspaceApp or views.
+const ContextTtlDot = memo(function ContextTtlDot({ expiresAt }: { expiresAt: string | null }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!expiresAt) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 5000);
+    return () => clearInterval(timer);
+  }, [expiresAt]);
+
+  const ttlSec = expiresAt ? Math.max(0, Math.floor((Date.parse(expiresAt) - now) / 1000)) : 0;
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        "h-2 w-2 rounded-full shrink-0",
+        expiresAt
+          ? ttlSec < 45
+            ? "bg-[var(--ovpt-warn-solid)]"
+            : "bg-[var(--ovpt-ok-solid)]"
+          : "bg-[var(--ovpt-text-muted)]",
+      )}
+    />
+  );
+});
+
+const ContextTtlSummary = memo(function ContextTtlSummary({
+  context,
+  locale,
+}: {
+  context: HumanContext;
+  locale: Locale;
+}) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 5000);
+    return () => clearInterval(timer);
+  }, [context.expires_at]);
+
+  const ttlSec = Math.max(0, Math.floor((Date.parse(context.expires_at) - now) / 1000));
+  return (
+    <p className="text-[11px] text-[var(--ovpt-text-secondary)] tabular-nums">
+      {humanTenantName(context, locale)} · {formatDurationSeconds(ttlSec, locale)}
+    </p>
+  );
+});
+
+// AUI-1674: Explicit error recovery boundary for lazy-loaded views & chunks.
+class ViewErrorBoundary extends Component<
+  { resetKey: string; locale: Locale; children: ReactNode },
+  { hasError: boolean; retryNonce: number }
+> {
+  constructor(props: { resetKey: string; locale: Locale; children: ReactNode }) {
+    super(props);
+    this.state = { hasError: false, retryNonce: 0 };
+  }
+
+  static getDerivedStateFromError(): { hasError: boolean } {
+    return { hasError: true };
+  }
+
+  componentDidUpdate(prevProps: { resetKey: string }): void {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.hasError) {
+      this.setState({ hasError: false });
+    }
+  }
+
+  componentDidCatch(_error: Error, _info: ErrorInfo): void {
+    // Error handled cleanly by fallback UI
+  }
+
+  render() {
+    if (this.state.hasError) {
+      const isFr = this.props.locale === "fr";
+      return (
+        <div
+          role="alert"
+          data-testid="view-error-boundary"
+          className="rounded-2xl border border-[var(--ovpt-danger-border)] bg-[var(--ovpt-danger-bg)] p-6 text-sm text-[var(--ovpt-danger-ink)] space-y-3"
+        >
+          <p className="font-semibold">
+            {isFr
+              ? "Impossible de charger cette vue."
+              : "Unable to load this view."}
+          </p>
+          <p className="text-xs">
+            {isFr
+              ? "Un module d’interface n’a pas pu être chargé. Vérifiez votre connexion ou rechargez la vue."
+              : "An interface module could not be loaded. Check your connection or retry loading the view."}
+          </p>
+          <Button
+            variant="secondary"
+            size="sm"
+            data-testid="view-error-retry-btn"
+            onClick={() => this.setState((s) => ({ hasError: false, retryNonce: s.retryNonce + 1 }))}
+          >
+            {isFr ? "Réessayer" : "Retry"}
+          </Button>
+        </div>
+      );
+    }
+    return <div key={this.state.retryNonce}>{this.props.children}</div>;
+  }
+}
+
+// AUI-3020: Ensure opening or tabbing inside Radix DropdownMenu visibly focuses an active item.
+function focusFirstMenuItemInContainer(container: HTMLElement | null): boolean {
+  const firstItem = container?.querySelector<HTMLElement>('[role="menuitem"]:not([data-disabled])');
+  if (firstItem) {
+    firstItem.focus();
+    return true;
+  }
+  return false;
+}
+
+function handleMenuContentFocus(event: ReactFocusEvent<HTMLDivElement>): void {
+  if (event.target === event.currentTarget) {
+    focusFirstMenuItemInContainer(event.currentTarget);
+  }
+}
+
+function handleMenuContentKeyDown(event: ReactKeyboardEvent<HTMLDivElement>): void {
+  if (event.key === "Tab" && event.target === event.currentTarget) {
+    if (focusFirstMenuItemInContainer(event.currentTarget)) {
+      event.preventDefault();
+    }
+  }
+}
+
+interface InterruptedSessionRecord {
+  previousContext: {
+    tenant_id: string;
+    organization_scope: string;
+    mode: "personal" | "administration";
+  };
+  view: AppViewId;
+  search: string;
+  workspaceId?: string;
+  eventId?: string;
+  fleetFilter: { id: string; term: string } | null;
+}
+
+interface ApprovalsBadgeState {
+  contextId: string;
+  count: number;
+  malformedCount: number;
+  observedAt: number;
+}
 
 interface OvptThemeGlobal {
   getTheme: () => "light" | "dark";
@@ -114,7 +387,8 @@ interface NavItem {
   label: string;
   shortLabel?: string;
   icon: ReactNode;
-  badge?: number;
+  badge?: string;
+  badgeAriaLabel?: string;
 }
 
 function errorMessage(error: unknown, locale: Locale): string {
@@ -189,15 +463,28 @@ function WorkspaceApp() {
   const oidcRef = useRef<OidcSession | null>(null);
   const capsAbortRef = useRef<AbortController | null>(null);
   const pendingReturnPathRef = useRef<string | null>(null);
+  const contextRef = useRef<HumanContext | null>(null);
+  const routeRef = useRef<ParsedRoute>(readBrowserRoute());
+  const fleetFilterRef = useRef<{ id: string; term: string } | null>(null);
+  const pendingFocusTransferRef = useRef(false);
 
   const [identity, setIdentity] = useState<HumanIdentity | null>(null);
   const [context, setContext] = useState<HumanContext | null>(null);
   const [runtimeCaps, setRuntimeCaps] = useState<HumanCapabilitiesV1 | null>(null);
   const [route, setRoute] = useState<ParsedRoute>(readBrowserRoute);
-  const [loginNotice, setLoginNotice] = useState<{ text: string; tone: "error" | "info" } | null>(null);
+  const [loginNotice, setLoginNotice] = useState<LoginNoticeState | null>(null);
   const [identityLoading, setIdentityLoading] = useState(false);
+  const [identityError, setIdentityError] = useState<string | null>(null);
+  const [oidcCompleting, setOidcCompleting] = useState<boolean>(
+    () => typeof window !== "undefined" && window.location.pathname === "/auth/oidc/complete",
+  );
+  const [ssoRenewing, setSsoRenewing] = useState(false);
+  const [readBudgetStopped, setReadBudgetStopped] = useState(false);
+  const [budgetResuming, setBudgetResuming] = useState(false);
   const [refreshSignal, setRefreshSignal] = useState(0);
-  const [pendingApprovals, setPendingApprovals] = useState<number>(0);
+  const [approvalsBadge, setApprovalsBadge] = useState<ApprovalsBadgeState | null>(null);
+  const [simulatedContextIds, setSimulatedContextIds] = useState<Set<string>>(() => new Set());
+  const [interruptedSession, setInterruptedSession] = useState<InterruptedSessionRecord | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [simulatorOpen, setSimulatorOpen] = useState(false);
   const [healthOpen, setHealthOpen] = useState(false);
@@ -208,8 +495,19 @@ function WorkspaceApp() {
   const [usageNavigation, setUsageNavigation] = useState<UsageNavigationState>(INITIAL_USAGE_NAVIGATION);
   const [attentionTarget, setAttentionTarget] = useState<AttentionTarget | undefined>();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [now, setNow] = useState(() => Date.now());
   const [fleetFilter, setFleetFilter] = useState<{ id: string; term: string } | null>(null);
+
+  useEffect(() => {
+    contextRef.current = context;
+  }, [context]);
+
+  useEffect(() => {
+    routeRef.current = route;
+  }, [route]);
+
+  useEffect(() => {
+    fleetFilterRef.current = fleetFilter;
+  }, [fleetFilter]);
 
   const view = route.view;
   const isAdminContext = context?.mode === "administration";
@@ -219,10 +517,10 @@ function WorkspaceApp() {
   }, [view]);
 
   useEffect(() => {
-    setFleetFilter(null);
+    setFleetFilter((prev) => (prev && prev.id === context?.id ? prev : null));
   }, [context?.id]);
 
-  // Canonicalize legacy hash/query routes (#view=overview -> /overview) cleanly on boot.
+  // Canonicalize legacy hash/query routes (#view=overview&lang=en -> /overview?lang=en) cleanly on boot.
   useEffect(() => {
     if (route.isLegacyRedirect && typeof window !== "undefined" && window.history?.replaceState) {
       const qs = new URLSearchParams(route.query).toString();
@@ -249,6 +547,9 @@ function WorkspaceApp() {
       });
       const searchStr = options?.search ?? "";
       const nextUrl = `${pathname}${searchStr}`;
+      if (routeRef.current.pathname !== pathname || routeRef.current.view !== nextView) {
+        pendingFocusTransferRef.current = true;
+      }
       setRoute({
         view: nextView,
         pathname,
@@ -272,15 +573,16 @@ function WorkspaceApp() {
     [],
   );
 
-  // Navigate by legacy/view name (used by child views' `onNavigate` callbacks)
+  // Navigate by legacy/view name or relative path (preserving query string via parseRelativeUrl)
   const navigateByName = useCallback(
     (target: string, pushHistory = true) => {
       if (target.startsWith("/")) {
-        const parsed = parseRoute(target);
+        const { route: parsed, search } = parseRelativeUrl(target);
         navigateRoute(parsed.view, {
           pushHistory,
           workspaceId: parsed.workspaceId,
           eventId: parsed.eventId,
+          search,
         });
         return;
       }
@@ -295,6 +597,9 @@ function WorkspaceApp() {
   useEffect(() => {
     const onPopState = () => {
       const next = readBrowserRoute();
+      if (routeRef.current.pathname !== next.pathname || routeRef.current.view !== next.view) {
+        pendingFocusTransferRef.current = true;
+      }
       setRoute(next);
       if (next.view === "egress_new") {
         setEgressAutoDraft({ selector: "tenant", destinations: [], ttlHours: 24 });
@@ -304,40 +609,91 @@ function WorkspaceApp() {
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
+  // AUI-1668: Transfer keyboard focus to the destination heading on real route changes
+  // (including after lazy Suspense mount and after closing the mobile navigation drawer).
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 5000);
-    return () => clearInterval(timer);
-  }, []);
+    if (!pendingFocusTransferRef.current || mobileMenuOpen || !identity) return;
+    if (typeof document === "undefined") return;
+    const focusHeading = (): boolean => {
+      const mainEl = document.getElementById("main-content");
+      if (!mainEl) return false;
+      const heading = mainEl.querySelector<HTMLElement>("h1");
+      if (heading) {
+        if (!heading.hasAttribute("tabindex")) heading.setAttribute("tabindex", "-1");
+        heading.focus();
+        pendingFocusTransferRef.current = false;
+        return true;
+      }
+      return false;
+    };
+    if (focusHeading()) return;
+    const mainEl = document.getElementById("main-content");
+    if (!mainEl || typeof MutationObserver === "undefined") {
+      mainEl?.focus();
+      pendingFocusTransferRef.current = false;
+      return;
+    }
+    const observer = new MutationObserver(() => {
+      if (focusHeading()) {
+        observer.disconnect();
+      }
+    });
+    observer.observe(mainEl, { childList: true, subtree: true });
+    const fallbackTimer = setTimeout(() => {
+      observer.disconnect();
+      if (pendingFocusTransferRef.current) {
+        if (!focusHeading()) mainEl.focus();
+        pendingFocusTransferRef.current = false;
+      }
+    }, 600);
+    return () => {
+      observer.disconnect();
+      clearTimeout(fallbackTimer);
+    };
+  }, [context?.id, identity, mobileMenuOpen, route.pathname, route.view]);
 
   // Global Cmd+K / Ctrl+K shortcut for Quick Command Palette
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" && identity) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" && identity && !ssoRenewing) {
         e.preventDefault();
         setPaletteOpen((v) => !v);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [identity]);
+  }, [identity, ssoRenewing]);
 
-  const teardownSession = useCallback((notice?: string, tone: "error" | "info" = "error") => {
-    toast.clear();
-    capsAbortRef.current?.abort();
-    apiRef.current?.close();
-    apiRef.current = null;
-    setIdentity(null);
-    setContext(null);
-    setRuntimeCaps(null);
-    setPendingApprovals(0);
-    setPaletteOpen(false);
-    setSimulatorOpen(false);
-    setMobileMenuOpen(false);
-    setEgressAutoDraft(null);
-    setSessionAutoWizard(false);
-    setUsageNavigation(INITIAL_USAGE_NAVIGATION);
-    if (notice) setLoginNotice({ text: notice, tone });
-  }, [toast]);
+  const teardownSession = useCallback(
+    (notice?: LoginNoticeState | string, tone: "error" | "info" = "error") => {
+      toast.clear();
+      capsAbortRef.current?.abort();
+      apiRef.current?.close();
+      apiRef.current = null;
+      contextRef.current = null;
+      setIdentity(null);
+      setContext(null);
+      setRuntimeCaps(null);
+      setApprovalsBadge(null);
+      setSimulatedContextIds(new Set());
+      setInterruptedSession(null);
+      setIdentityError(null);
+      setOidcCompleting(false);
+      setSsoRenewing(false);
+      setReadBudgetStopped(false);
+      setBudgetResuming(false);
+      setPaletteOpen(false);
+      setSimulatorOpen(false);
+      setMobileMenuOpen(false);
+      setEgressAutoDraft(null);
+      setSessionAutoWizard(false);
+      setUsageNavigation(INITIAL_USAGE_NAVIGATION);
+      if (notice) {
+        setLoginNotice(typeof notice === "string" ? { kind: "raw", text: notice, tone } : notice);
+      }
+    },
+    [toast],
+  );
 
   useEffect(() => {
     const onUnload = () => {
@@ -376,30 +732,63 @@ function WorkspaceApp() {
     return () => controller.abort();
   }, [context, refreshSignal]);
 
+  // AUI-1666 / AUI-1694: Context-scoped approvals badge update ignoring stale context replies.
+  const updateApprovalsBadge = useCallback(
+    (ctxId: string, count: number, malformedCount = 0) => {
+      if (contextRef.current?.id !== ctxId) return;
+      setApprovalsBadge({
+        contextId: ctxId,
+        count,
+        malformedCount,
+        observedAt: Date.now(),
+      });
+    },
+    [],
+  );
+
+  // AUI-1662 / AUI-1663 / AUI-2658: Compute landing strictly from the target context's own
+  // server-offered operations (never stale runtimeCaps from a previous context), and inform
+  // the user cleanly when a saved deep-link destination is unavailable in this workspace.
   const resolveLandingForContext = useCallback(
     (selected: HumanContext, pushHistory: boolean) => {
       const pending = pendingReturnPathRef.current;
       pendingReturnPathRef.current = null;
       const isAdmin = selected.mode === "administration";
+      const offered = navDestinations(selected, false);
+      const offeredIds = new Set<NavDestination>([...offered.primary, ...offered.admin]);
 
       if (pending) {
-        const parsed = parseRoute(pending.split("?")[0] ?? "/", pending.includes("?") ? `?${pending.split("?")[1]}` : "");
-        if (parsed.view !== "root" && parsed.view !== "login" && parsed.view !== "oidc_complete" && (isAdmin || !isAdminOnlyView(parsed.view))) {
+        const { route: parsed, search } = parseRelativeUrl(pending);
+        const dest = viewToNavDestination(parsed.view);
+        const permitted =
+          parsed.view !== "root" &&
+          parsed.view !== "login" &&
+          parsed.view !== "oidc_complete" &&
+          (isAdmin || !isAdminOnlyView(parsed.view)) &&
+          (!dest || offeredIds.has(dest));
+        if (permitted) {
           navigateRoute(parsed.view, {
             pushHistory,
             workspaceId: parsed.workspaceId,
             eventId: parsed.eventId,
-            search: pending.includes("?") ? `?${pending.split("?")[1]}` : "",
+            search,
           });
           return;
         }
+        if (parsed.view !== "root" && parsed.view !== "login" && parsed.view !== "oidc_complete" && parsed.view !== "contexts") {
+          toast.info(
+            localeRef.current === "fr"
+              ? "La destination demandée n’est pas disponible dans cet espace. Redirection vers votre vue d’accueil autorisée."
+              : "The requested destination is not available in this workspace. Redirected to your authorized home view.",
+          );
+        }
       }
 
-      const fallbackDest = defaultViewForContext(selected, Boolean(runtimeCaps?.features.persistent_sessions_enabled));
+      const fallbackDest = defaultViewForContext(selected, false);
       const fallbackView: AppViewId = fallbackDest ? navDestinationToView(fallbackDest) : "contexts";
       navigateRoute(fallbackView, { pushHistory });
     },
-    [navigateRoute, runtimeCaps],
+    [navigateRoute, toast],
   );
 
   const connectWithToken = useCallback(
@@ -407,9 +796,13 @@ function WorkspaceApp() {
       const isRenewal = options?.isRenewal === true;
       capsAbortRef.current?.abort();
       apiRef.current?.close();
+      contextRef.current = null;
       setContext(null);
       setRuntimeCaps(null);
-      setPendingApprovals(0);
+      setApprovalsBadge(null);
+      setReadBudgetStopped(false);
+      setBudgetResuming(false);
+      setIdentityError(null);
       setPaletteOpen(false);
       setSimulatorOpen(false);
       setMobileMenuOpen(false);
@@ -425,21 +818,49 @@ function WorkspaceApp() {
             oidcRef.current = null;
             session.close(errorMessage(err, localeRef.current));
           }
-          teardownSession(errorMessage(err, localeRef.current), "error");
+          teardownSession({ kind: "api_error", code: err.code, status: err.status });
         },
         onContextInvalidated: (err, freshIdentity) => {
           if (apiRef.current !== client) return;
           capsAbortRef.current?.abort();
+          // AUI-1567: Capture interrupted view/filter only on context expiration/invalidation
+          // so ContextsView can offer a focused Resume action on an equivalent renewed context.
+          const prevCtx = contextRef.current;
+          const prevRoute = routeRef.current;
+          if (
+            prevCtx &&
+            prevRoute.view !== "contexts" &&
+            prevRoute.view !== "root" &&
+            prevRoute.view !== "login" &&
+            prevRoute.view !== "oidc_complete"
+          ) {
+            const qs = new URLSearchParams(prevRoute.query).toString();
+            setInterruptedSession({
+              previousContext: {
+                tenant_id: prevCtx.tenant_id,
+                organization_scope: prevCtx.organization_scope,
+                mode: prevCtx.mode,
+              },
+              view: prevRoute.view,
+              search: qs ? `?${qs}` : "",
+              workspaceId: prevRoute.workspaceId,
+              eventId: prevRoute.eventId,
+              fleetFilter:
+                fleetFilterRef.current?.id === prevCtx.id ? fleetFilterRef.current : null,
+            });
+          }
+          contextRef.current = null;
           setContext(null);
           setRuntimeCaps(null);
           navigateRoute("contexts", { pushHistory: false });
-          setPendingApprovals(0);
+          setApprovalsBadge(null);
           setPaletteOpen(false);
           setSimulatorOpen(false);
           setUsageNavigation(INITIAL_USAGE_NAVIGATION);
           // P2-CONC-01: immediately clear stale context offers and cleanly reload identity
           if (freshIdentity) {
             setIdentity(freshIdentity);
+            setIdentityError(null);
           } else {
             setIdentity((prev) => (prev ? { ...prev, contexts: [] } : prev));
           }
@@ -451,14 +872,18 @@ function WorkspaceApp() {
           ) {
             reloadingIdentityOnInvalidation = true;
             setIdentityLoading(true);
+            setIdentityError(null);
             void client
               .identity()
               .then((reloaded) => {
                 if (apiRef.current !== client) return;
                 setIdentity(reloaded);
+                setIdentityError(null);
               })
-              .catch(() => {
-                // Fail-closed: keep contexts empty until explicit retry
+              .catch((reloadErr) => {
+                // Fail-closed: keep contexts empty until explicit retry, expose recoverable error (AUI-1566)
+                if (apiRef.current !== client) return;
+                setIdentityError(errorMessage(reloadErr, localeRef.current));
               })
               .finally(() => {
                 reloadingIdentityOnInvalidation = false;
@@ -467,6 +892,7 @@ function WorkspaceApp() {
           }
         },
         onReadBudgetExhausted: (err) => {
+          setReadBudgetStopped(true);
           toast.error(errorMessage(err, localeRef.current));
         },
       });
@@ -476,21 +902,25 @@ function WorkspaceApp() {
         const id = await client.identity();
         if (apiRef.current !== client) return;
         setIdentity(id);
+        setIdentityError(null);
         setLoginNotice(null);
         // Preserve explicit return_to deep link if navigated directly before local login too
         if (!pendingReturnPathRef.current && typeof window !== "undefined") {
           const cur = parseRoute(window.location.pathname, window.location.search, window.location.hash);
           if (cur.view !== "root" && cur.view !== "login" && cur.view !== "oidc_complete" && cur.view !== "contexts") {
-            pendingReturnPathRef.current = `${cur.pathname}${window.location.search}`;
+            const qs = new URLSearchParams(cur.query).toString();
+            pendingReturnPathRef.current = `${cur.pathname}${qs ? `?${qs}` : ""}`;
           }
         }
         // Security invariant (docs/sso.md): after OIDC token renewal, require explicit confirmation.
         if (!isRenewal && id.contexts.length === 1) {
           const only = id.contexts[0]!;
           const selected = client.selectContext(only.id);
+          contextRef.current = selected;
           setContext(selected);
           resolveLandingForContext(selected, false);
         } else {
+          contextRef.current = null;
           setContext(null);
           navigateRoute("contexts", { pushHistory: false });
         }
@@ -502,47 +932,105 @@ function WorkspaceApp() {
         throw err;
       } finally {
         setIdentityLoading(false);
+        setOidcCompleting(false);
+        setSsoRenewing(false);
       }
     },
     [navigateRoute, resolveLandingForContext, teardownSession, toast],
   );
 
-  // OIDC callback completion (/auth/oidc/complete) with return_to preservation (UX-02 / UX-30)
+  // OIDC callback completion (/auth/oidc/complete) with return_to preservation (UX-02 / UX-30 / AUI-1649 / AUI-1664 / AUI-2657)
   useEffect(() => {
     if (window.location.pathname !== "/auth/oidc/complete") return;
-    let hasConnectedOnce = false;
+    setOidcCompleting(true);
+    const callbackKey = `${window.location.pathname}${window.location.search}`;
+    let isMounted = true;
+
+    const handleSessionChange = (shared: SharedOidcCallback) => {
+      const token = shared.session.accessToken;
+      if (!token || oidcRef.current !== shared.session) return;
+      clearOidcAutoAttempted();
+      clearManualLogout();
+      const isRenewal = shared.hasConnectedOnce;
+      shared.hasConnectedOnce = true;
+      shared.deliveredToCurrentMount = true;
+      void connectWithToken(token, { isRenewal }).catch((cause) => {
+        const code = cause instanceof OidcSessionError ? cause.code : undefined;
+        if (code) {
+          setLoginNotice({ kind: "oidc_code", code });
+        }
+        shared.session.close(errorMessage(cause, localeRef.current));
+      });
+    };
+
+    const bindHandlers = (shared: SharedOidcCallback) => {
+      shared.handlers = {
+        onBeforeRefresh: () => {
+          if (oidcRef.current !== shared.session) return;
+          // AUI-2657: Surface explicit renewing state and suspend actions while old client is closed.
+          setSsoRenewing(true);
+          capsAbortRef.current?.abort();
+          apiRef.current?.close();
+        },
+        onChange: () => {
+          if (!isMounted) return;
+          handleSessionChange(shared);
+        },
+        onClose: (msg) => {
+          if (activeOidcCallback === shared) activeOidcCallback = null;
+          if (oidcRef.current !== shared.session) return;
+          oidcRef.current = null;
+          if (window.location.pathname === "/auth/oidc/complete") {
+            window.history.replaceState(null, "", "/login");
+          }
+          teardownSession({ kind: "raw", text: msg, tone: "error" });
+        },
+      };
+    };
+
+    // AUI-1649: Reuse the single in-flight OIDC callback completion across React StrictMode double mounts.
+    if (activeOidcCallback && activeOidcCallback.key === callbackKey) {
+      const shared = activeOidcCallback;
+      if (shared.savedReturn) {
+        pendingReturnPathRef.current = shared.savedReturn;
+      }
+      oidcRef.current = shared.session;
+      bindHandlers(shared);
+      if (shared.session.accessToken && !shared.deliveredToCurrentMount) {
+        handleSessionChange(shared);
+      }
+      return () => {
+        isMounted = false;
+      };
+    }
+
     const savedReturn = consumeReturnTo();
     if (savedReturn) {
       pendingReturnPathRef.current = savedReturn;
     }
+
+    const shared: SharedOidcCallback = {
+      key: callbackKey,
+      session: null as unknown as OidcSession,
+      savedReturn,
+      hasConnectedOnce: false,
+      deliveredToCurrentMount: false,
+      handlers: {
+        onBeforeRefresh: () => {},
+        onChange: () => {},
+        onClose: () => {},
+      },
+    };
     const session = new OidcSession(fetch, {
-      onBeforeRefresh: () => {
-        if (oidcRef.current !== session) return;
-        capsAbortRef.current?.abort();
-        apiRef.current?.close();
-      },
-      onChange: () => {
-        const token = session.accessToken;
-        if (token && oidcRef.current === session) {
-          clearOidcAutoAttempted();
-          clearManualLogout();
-          const isRenewal = hasConnectedOnce;
-          hasConnectedOnce = true;
-          void connectWithToken(token, { isRenewal }).catch((cause) => {
-            session.close(errorMessage(cause, localeRef.current));
-          });
-        }
-      },
-      onClose: (msg) => {
-        if (oidcRef.current !== session) return;
-        oidcRef.current = null;
-        if (window.location.pathname === "/auth/oidc/complete") {
-          window.history.replaceState(null, "", "/login");
-        }
-        teardownSession(msg, "error");
-      },
+      onBeforeRefresh: () => shared.handlers.onBeforeRefresh(),
+      onChange: () => shared.handlers.onChange(),
+      onClose: (msg) => shared.handlers.onClose(msg),
     });
+    shared.session = session;
+    activeOidcCallback = shared;
     oidcRef.current = session;
+    bindHandlers(shared);
+
     void session
       .redeem()
       .then(() => {
@@ -550,9 +1038,17 @@ function WorkspaceApp() {
           window.history.replaceState(null, "", savedReturn ?? "/");
         }
       })
-      .catch(() => {
-        // onClose already handles redirect cleanup and notice
+      .catch((cause) => {
+        if (cause instanceof OidcSessionError) {
+          setLoginNotice({ kind: "oidc_code", code: cause.code });
+        }
+        setOidcCompleting(false);
+        setSsoRenewing(false);
       });
+
+    return () => {
+      isMounted = false;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -562,13 +1058,22 @@ function WorkspaceApp() {
     clearOidcAutoAttempted();
     const oidc = oidcRef.current;
     oidcRef.current = null;
+    if (activeOidcCallback?.session === oidc) activeOidcCallback = null;
     capsAbortRef.current?.abort();
     apiRef.current?.close();
     apiRef.current = null;
+    contextRef.current = null;
     setIdentity(null);
     setContext(null);
     setRuntimeCaps(null);
-    setPendingApprovals(0);
+    setApprovalsBadge(null);
+    setSimulatedContextIds(new Set());
+    setInterruptedSession(null);
+    setIdentityError(null);
+    setOidcCompleting(false);
+    setSsoRenewing(false);
+    setReadBudgetStopped(false);
+    setBudgetResuming(false);
     setSimulatorOpen(false);
     setPaletteOpen(false);
     setUsageNavigation(INITIAL_USAGE_NAVIGATION);
@@ -577,41 +1082,28 @@ function WorkspaceApp() {
     if (oidc) {
       try {
         const res = await oidc.logout();
-        const clean = res.provider_logout === "accepted" && res.audit === "recorded";
-        const providerDetail = humanProviderLogoutStatus(res.provider_logout, locale);
-        const msg =
-          locale === "fr"
-            ? clean
-              ? "Session fermée et auditée auprès du fournisseur."
-              : `Session locale fermée (${providerDetail}${res.audit === "unavailable" ? " · audit indisponible" : ""}).`
-            : clean
-              ? "Signed out cleanly and recorded in audit."
-              : `Local session closed (${providerDetail}${res.audit === "unavailable" ? " · audit unavailable" : ""}).`;
-        setLoginNotice({ text: msg, tone: clean ? "info" : "error" });
+        setLoginNotice({ kind: "signout_oidc", result: res });
       } catch {
-        setLoginNotice({
-          text:
-            locale === "fr"
-              ? "Session locale fermée. Fermeture fournisseur et audit de clôture non confirmés."
-              : "Local session closed. Provider logout and audit status could not be confirmed.",
-          tone: "error",
-        });
+        setLoginNotice({ kind: "signout_oidc_unconfirmed" });
       }
     } else {
-      setLoginNotice({
-        text: locale === "fr" ? "Session locale fermée." : "Local session closed.",
-        tone: "info",
-      });
+      setLoginNotice({ kind: "signout_local" });
     }
   };
 
   const handleSelectContext = (next: HumanContext) => {
     const api = apiRef.current;
-    if (!api) return;
+    if (!api || ssoRenewing) return;
     try {
       const selected = api.selectContext(next.id);
       toast.clear();
+      contextRef.current = selected;
       setContext(selected);
+      // AUI-1520 / AUI-1666 / AUI-2658 / AUI-1567: Reset context-bound caches, modal & resume offer on voluntary switch.
+      setRuntimeCaps(null);
+      setApprovalsBadge(null);
+      setSimulatorOpen(false);
+      setInterruptedSession(null);
       setUsageNavigation(INITIAL_USAGE_NAVIGATION);
       resolveLandingForContext(selected, true);
     } catch (err) {
@@ -619,21 +1111,91 @@ function WorkspaceApp() {
     }
   };
 
+  const handleResumeInterruptedContext = useCallback(
+    (next: HumanContext) => {
+      const api = apiRef.current;
+      const saved = interruptedSession;
+      if (!api || !saved || ssoRenewing) return;
+      try {
+        const selected = api.selectContext(next.id);
+        toast.clear();
+        contextRef.current = selected;
+        setContext(selected);
+        setRuntimeCaps(null);
+        setApprovalsBadge(null);
+        setSimulatorOpen(false);
+        setInterruptedSession(null);
+        setUsageNavigation(INITIAL_USAGE_NAVIGATION);
+        if (saved.view === "supervision" && saved.fleetFilter) {
+          setFleetFilter({ id: selected.id, term: saved.fleetFilter.term });
+        }
+        navigateRoute(saved.view, {
+          pushHistory: true,
+          workspaceId: saved.workspaceId,
+          eventId: saved.eventId,
+          search: saved.search,
+        });
+      } catch (err) {
+        toast.error(errorMessage(err, locale));
+      }
+    },
+    [interruptedSession, locale, navigateRoute, ssoRenewing, toast],
+  );
+
   const refreshIdentity = useCallback(async () => {
     const api = apiRef.current;
-    if (!api) return;
+    if (!api || ssoRenewing) return;
     setIdentityLoading(true);
+    setIdentityError(null);
     try {
       const id = await api.identity();
       setIdentity(id);
+      setIdentityError(null);
+      if (!api.readBudgetStopped) setReadBudgetStopped(false);
     } catch (err) {
-      toast.error(errorMessage(err, locale));
+      const msg = errorMessage(err, locale);
+      setIdentityError(msg);
+      toast.error(msg);
     } finally {
       setIdentityLoading(false);
     }
-  }, [locale, toast]);
+  }, [locale, ssoRenewing, toast]);
+
+  // AUI-1671: Global header/drawer Refresh refreshes identity when on the workspaces chooser,
+  // and increments refreshSignal on active workspace views.
+  const handleGlobalRefresh = useCallback(() => {
+    if (ssoRenewing) return;
+    if (!context || view === "contexts") {
+      void refreshIdentity();
+      return;
+    }
+    setRefreshSignal((n) => n + 1);
+  }, [context, refreshIdentity, ssoRenewing, view]);
+
+  // AUI-1722: Common explicit operator budget recovery across ALL views (single probe before resuming reads).
+  const handleShellBudgetRecovery = useCallback(async () => {
+    const api = apiRef.current;
+    if (!api || budgetResuming || ssoRenewing) return;
+    setBudgetResuming(true);
+    try {
+      api.allowReadAfterOperatorAction();
+      const fresh = await api.identity();
+      if (apiRef.current !== api) return;
+      setIdentity(fresh);
+      setIdentityError(null);
+      setReadBudgetStopped(false);
+      setRefreshSignal((n) => n + 1);
+    } catch (err) {
+      toast.error(errorMessage(err, locale));
+    } finally {
+      setBudgetResuming(false);
+    }
+  }, [budgetResuming, locale, ssoRenewing, toast]);
 
   // Adaptive RBAC Navigation driven STRICTLY by navDestinations(context) (UX-25).
+  const currentApprovalsBadge =
+    context && approvalsBadge?.contextId === context.id ? approvalsBadge : null;
+
   const { primaryNavItems, adminNavItems, allNavItems } = useMemo(() => {
     if (!context) {
       return { primaryNavItems: [] as NavItem[], adminNavItems: [] as NavItem[], allNavItems: [] as NavItem[] };
@@ -659,15 +1221,38 @@ function WorkspaceApp() {
             shortLabel: isAdmin ? (locale === "fr" ? "Espaces" : "Spaces") : t("navMyWorkspace"),
             icon: <FolderKanban className="h-4 w-4" aria-hidden="true" />,
           };
-        case "approvals":
+        case "approvals": {
+          const count = currentApprovalsBadge?.count ?? 0;
+          const malformed = currentApprovalsBadge?.malformedCount ?? 0;
+          const badge =
+            malformed > 0
+              ? count > 0
+                ? `${count}+`
+                : "!"
+              : count > 0
+                ? String(count)
+                : undefined;
+          const badgeAriaLabel =
+            malformed > 0
+              ? locale === "fr"
+                ? `${count} validation(s) lisible(s), ${malformed} entrée(s) illisible(s)`
+                : `${count} readable approval(s), ${malformed} unreadable entry(ies)`
+              : count > 0
+                ? formatCount(count, locale, {
+                    fr: ["validation en attente", "validations en attente"],
+                    en: ["pending approval", "pending approvals"],
+                  })
+                : undefined;
           return {
             id: "approvals",
             view: "approvals",
             label: t("navApprovals"),
             shortLabel: locale === "fr" ? "Validations" : "Approvals",
             icon: <CheckSquare className="h-4 w-4" aria-hidden="true" />,
-            badge: pendingApprovals > 0 ? pendingApprovals : undefined,
+            badge,
+            badgeAriaLabel,
           };
+        }
         case "egress":
           return {
             id: "egress",
@@ -743,7 +1328,7 @@ function WorkspaceApp() {
       adminNavItems: admin,
       allNavItems: [...primary, ...admin],
     };
-  }, [context, locale, pendingApprovals, runtimeCaps, t]);
+  }, [context, currentApprovalsBadge, locale, runtimeCaps, t]);
 
   // UX-25: Enforce strict RBAC route guard — personal (`user`) contexts attempting any admin route
   // are immediately redirected back to `/workspaces`.
@@ -860,12 +1445,61 @@ function WorkspaceApp() {
     document.title = activeItem ? `OVPT · AI-Guard — ${activeItem.label}` : "OVPT · AI-Guard";
   }, [allNavItems, context, identity, t, view]);
 
+  // AUI-1567: Compute focused resume offer for ContextsView only after expiration/invalidation.
+  const interruptedResume = useMemo<InterruptedContextResume | null>(() => {
+    if (!interruptedSession) return null;
+    const viewLabels: Partial<Record<AppViewId, string>> = {
+      overview: t("navOverviewAdmin"),
+      workspaces: t("navSessions"),
+      workspace_detail: t("navSessions"),
+      workspace_launch: t("navSessions"),
+      approvals: t("navApprovals"),
+      egress: t("navEgress"),
+      egress_new: t("navEgress"),
+      journal: t("navJournal"),
+      journal_event: t("navJournal"),
+      supervision: t("navSupervision"),
+      simulator: t("navSimulator"),
+      providers: t("navProviders"),
+      policies: t("navPolicies"),
+      memberships: t("navUsers"),
+      usage: t("navUsage"),
+      configuration: t("navConfig"),
+    };
+    const dest = viewToNavDestination(interruptedSession.view);
+    return {
+      viewLabel: viewLabels[interruptedSession.view] ?? interruptedSession.view,
+      isEquivalent: (candidate: HumanContext) => {
+        if (
+          candidate.tenant_id !== interruptedSession.previousContext.tenant_id ||
+          candidate.organization_scope !== interruptedSession.previousContext.organization_scope ||
+          candidate.mode !== interruptedSession.previousContext.mode
+        ) {
+          return false;
+        }
+        if (candidate.mode !== "administration" && isAdminOnlyView(interruptedSession.view)) {
+          return false;
+        }
+        if (!dest) return true;
+        const offered = navDestinations(candidate, false);
+        return offered.primary.includes(dest) || offered.admin.includes(dest);
+      },
+      onResume: handleResumeInterruptedContext,
+    };
+  }, [handleResumeInterruptedContext, interruptedSession, t]);
+
+  const resolvedLoginNotice = useMemo(
+    () => resolveLoginNotice(loginNotice, locale),
+    [locale, loginNotice],
+  );
+
   // Unauthenticated view
   if (!identity || !apiRef.current) {
     return (
       <LoginView
-        notice={loginNotice?.text}
-        noticeTone={loginNotice?.tone ?? "error"}
+        notice={resolvedLoginNotice?.text}
+        noticeTone={resolvedLoginNotice?.tone ?? "error"}
+        completingSso={oidcCompleting || identityLoading}
         dark={dark}
         onToggleTheme={handleToggleTheme}
         onLocalLogin={connectWithToken}
@@ -874,32 +1508,40 @@ function WorkspaceApp() {
   }
 
   const api = apiRef.current;
-  const ttlSec = context ? Math.max(0, Math.floor((Date.parse(context.expires_at) - now) / 1000)) : 0;
   const activeDest = viewToNavDestination(view);
   const activeInAdminDropdown = Boolean(activeDest && adminNavItems.some((item) => item.id === activeDest));
 
   return (
     <div className="min-h-dvh flex flex-col bg-[var(--ovpt-canvas)] text-[var(--ovpt-text-primary)]">
-      {/* UX-10 (WCAG 2.2 AA 2.4.1 Bypass Blocks) */}
+      {/* UX-10 / AUI-1667 (WCAG 2.2 AA 2.4.1 Bypass Blocks without mutating URL hash/history) */}
       <a
         href="#main-content"
         data-testid="skip-to-main"
+        onClick={(e) => {
+          e.preventDefault();
+          const mainEl = document.getElementById("main-content");
+          if (mainEl) {
+            mainEl.focus();
+            mainEl.scrollIntoView?.({ block: "start" });
+          }
+        }}
         className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-lg focus:bg-[var(--ovpt-accent)] focus:px-3 focus:py-2 focus:text-xs focus:font-semibold focus:text-[var(--ovpt-accent-ink)] focus:shadow-[var(--ovpt-shadow-md)]"
       >
         {t("skipToMain")}
       </a>
 
-      {/* UX-08: Compact Mono-Bar OVPT v2 Header (<= 64px max height) */}
+      {/* UX-08 / AUI-2659: Compact Mono-Bar OVPT v2 Header (<= 64px max height, fits cleanly down to 320px) */}
       <header className="sticky top-0 z-30 h-14 max-h-16 border-b border-[var(--ovpt-border)] bg-[var(--ovpt-surface)]">
-        <div className="mx-auto flex h-full max-w-[1440px] items-center justify-between gap-2 px-3 sm:px-4">
-          <div className="flex items-center gap-2 min-w-0 shrink-0">
+        <div className="mx-auto flex h-full max-w-[1440px] items-center justify-between gap-1 sm:gap-2 px-2 sm:px-4">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 shrink-0">
             {context ? (
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
+                disabled={ssoRenewing}
                 aria-label={t("menuOpen")}
                 data-testid="mobile-menu-open"
-                className="flex lg:hidden shrink-0 h-9 w-9 items-center justify-center rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] text-[var(--ovpt-text-primary)] cursor-pointer"
+                className="flex lg:hidden shrink-0 h-9 w-9 items-center justify-center rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] text-[var(--ovpt-text-primary)] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <Menu className="h-4 w-4" aria-hidden="true" />
               </button>
@@ -908,7 +1550,7 @@ function WorkspaceApp() {
             <button
               type="button"
               onClick={() => {
-                if (!context) return;
+                if (!context || ssoRenewing) return;
                 const dest = defaultViewForContext(context, Boolean(runtimeCaps?.features.persistent_sessions_enabled));
                 navigateRoute(dest ? navDestinationToView(dest) : "contexts");
               }}
@@ -931,11 +1573,12 @@ function WorkspaceApp() {
                     <button
                       key={item.id}
                       type="button"
+                      disabled={ssoRenewing}
                       aria-current={active ? "page" : undefined}
                       data-testid={`nav-${item.id}`}
                       onClick={() => navigateRoute(item.view)}
                       className={cn(
-                        "inline-flex items-center gap-1 xl:gap-1.5 rounded-lg px-2 xl:px-2.5 py-1.5 min-h-8 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer",
+                        "inline-flex items-center gap-1 xl:gap-1.5 rounded-lg px-2 xl:px-2.5 py-1.5 min-h-8 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
                         active
                           ? "bg-[var(--ovpt-accent-subtle)] text-[var(--ovpt-accent-subtle-ink)] font-semibold"
                           : "text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)]",
@@ -945,10 +1588,7 @@ function WorkspaceApp() {
                       <span>{item.shortLabel ?? item.label}</span>
                       {item.badge ? (
                         <span
-                          aria-label={formatCount(item.badge, locale, {
-                            fr: ["validation en attente", "validations en attente"],
-                            en: ["pending approval", "pending approvals"],
-                          })}
+                          aria-label={item.badgeAriaLabel}
                           className="rounded-full border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--ovpt-warn-ink)] tabular-nums"
                         >
                           {item.badge}
@@ -963,9 +1603,10 @@ function WorkspaceApp() {
                     <DropdownMenu.Trigger asChild>
                       <button
                         type="button"
+                        disabled={ssoRenewing}
                         data-testid="nav-admin-menu"
                         className={cn(
-                          "inline-flex items-center gap-1 xl:gap-1.5 rounded-lg px-2 xl:px-2.5 py-1.5 min-h-8 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer",
+                          "inline-flex items-center gap-1 xl:gap-1.5 rounded-lg px-2 xl:px-2.5 py-1.5 min-h-8 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
                           activeInAdminDropdown
                             ? "bg-[var(--ovpt-accent-subtle)] text-[var(--ovpt-accent-subtle-ink)] font-semibold"
                             : "text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)]",
@@ -980,8 +1621,10 @@ function WorkspaceApp() {
                       <DropdownMenu.Content
                         align="start"
                         sideOffset={6}
+                        onFocus={handleMenuContentFocus}
+                        onKeyDown={handleMenuContentKeyDown}
                         data-testid="nav-admin-dropdown-content"
-                        className="z-50 min-w-[220px] rounded-xl border border-[var(--ovpt-border-strong)] bg-[var(--ovpt-popover)] p-1.5 shadow-[var(--ovpt-shadow-md)]"
+                        className="z-50 min-w-[220px] rounded-xl border border-[var(--ovpt-border-strong)] bg-[var(--ovpt-popover)] p-1.5 shadow-[var(--ovpt-shadow-md)] focus:outline-2 focus:outline-offset-[-2px] focus:outline-[var(--ovpt-focus)] focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]"
                       >
                         {adminNavItems.map((item) => (
                           <DropdownMenu.Item
@@ -989,7 +1632,7 @@ function WorkspaceApp() {
                             data-testid={`nav-admin-${item.id}`}
                             onSelect={() => navigateRoute(item.view)}
                             className={cn(
-                              "flex cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-xs outline-none data-[highlighted]:bg-[var(--ovpt-surface-elevated)]",
+                              "flex cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-xs outline-none data-[highlighted]:bg-[var(--ovpt-accent-subtle)] data-[highlighted]:text-[var(--ovpt-accent-subtle-ink)] data-[highlighted]:ring-2 data-[highlighted]:ring-inset data-[highlighted]:ring-[var(--ovpt-focus)] focus:bg-[var(--ovpt-accent-subtle)] focus:text-[var(--ovpt-accent-subtle-ink)] focus:ring-2 focus:ring-inset focus:ring-[var(--ovpt-focus)] focus-visible:bg-[var(--ovpt-accent-subtle)] focus-visible:text-[var(--ovpt-accent-subtle-ink)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--ovpt-focus)]",
                               activeDest === item.id
                                 ? "font-semibold text-[var(--ovpt-accent-subtle-ink)] bg-[var(--ovpt-accent-subtle)]"
                                 : "text-[var(--ovpt-text-primary)]",
@@ -1008,7 +1651,7 @@ function WorkspaceApp() {
           </div>
 
           {/* Compact Right Utility Actions */}
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
             {/* UX-13 / UX-25: HealthStatusPill strictly hidden for standard `user` (Michel) */}
             {isAdminContext ? (
               <HealthStatusPill
@@ -1024,9 +1667,10 @@ function WorkspaceApp() {
               <Button
                 variant="ghost"
                 size="icon"
+                disabled={ssoRenewing}
                 data-testid="nav-refresh-btn"
                 aria-label={t("refresh")}
-                onClick={() => setRefreshSignal((n) => n + 1)}
+                onClick={handleGlobalRefresh}
                 className="h-8 w-8"
               >
                 <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1035,10 +1679,11 @@ function WorkspaceApp() {
 
             <button
               type="button"
+              disabled={ssoRenewing}
               onClick={() => setPaletteOpen(true)}
               aria-label={t("searchShortcut")}
               data-testid="header-palette-btn"
-              className="hidden md:inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2 text-xs text-[var(--ovpt-text-secondary)] hover:border-[var(--ovpt-control-border-hover)] hover:text-[var(--ovpt-text-primary)] cursor-pointer shrink-0"
+              className="hidden md:inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2 text-xs text-[var(--ovpt-text-secondary)] hover:border-[var(--ovpt-control-border-hover)] hover:text-[var(--ovpt-text-primary)] cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Search className="h-3.5 w-3.5" aria-hidden="true" />
               <kbd className="hidden xl:inline rounded border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface-elevated)] px-1 text-[10px] font-sans">
@@ -1052,9 +1697,9 @@ function WorkspaceApp() {
               onClick={toggleLocale}
               aria-label={t("switchLanguage")}
               data-testid="header-lang-toggle"
-              className={cn("h-8 px-1.5 shrink-0", context ? "hidden sm:inline-flex" : "inline-flex")}
+              className={cn("h-8 min-w-8 px-1.5 shrink-0", context ? "hidden sm:inline-flex" : "inline-flex")}
             >
-              <Globe className="h-3.5 w-3.5" aria-hidden="true" />
+              <Globe className="hidden sm:inline h-3.5 w-3.5" aria-hidden="true" />
               <span className="uppercase">{locale}</span>
             </Button>
 
@@ -1074,20 +1719,11 @@ function WorkspaceApp() {
               <DropdownMenu.Trigger asChild>
                 <button
                   type="button"
+                  disabled={ssoRenewing}
                   data-testid="header-identity-trigger"
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2 text-xs font-medium text-[var(--ovpt-text-primary)] hover:border-[var(--ovpt-control-border-hover)] cursor-pointer max-w-[110px] xl:max-w-[155px] shrink-0"
+                  className="inline-flex h-8 items-center gap-1 sm:gap-1.5 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-1.5 sm:px-2 text-xs font-medium text-[var(--ovpt-text-primary)] hover:border-[var(--ovpt-control-border-hover)] cursor-pointer max-w-[82px] sm:max-w-[110px] xl:max-w-[155px] shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  <span
-                    aria-hidden="true"
-                    className={cn(
-                      "h-2 w-2 rounded-full shrink-0",
-                      context
-                        ? ttlSec < 45
-                          ? "bg-[var(--ovpt-warn-solid)]"
-                          : "bg-[var(--ovpt-ok-solid)]"
-                        : "bg-[var(--ovpt-text-muted)]",
-                    )}
-                  />
+                  <ContextTtlDot expiresAt={context?.expires_at ?? null} />
                   <span className="truncate font-semibold" title={identity.display_name}>
                     {identity.display_name}
                   </span>
@@ -1098,22 +1734,21 @@ function WorkspaceApp() {
                 <DropdownMenu.Content
                   align="end"
                   sideOffset={6}
-                  className="z-50 min-w-[240px] rounded-xl border border-[var(--ovpt-border-strong)] bg-[var(--ovpt-popover)] p-1.5 shadow-[var(--ovpt-shadow-md)]"
+                  onFocus={handleMenuContentFocus}
+                  onKeyDown={handleMenuContentKeyDown}
+                  data-testid="header-identity-dropdown-content"
+                  className="z-50 min-w-[240px] rounded-xl border border-[var(--ovpt-border-strong)] bg-[var(--ovpt-popover)] p-1.5 shadow-[var(--ovpt-shadow-md)] focus:outline-2 focus:outline-offset-[-2px] focus:outline-[var(--ovpt-focus)] focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]"
                 >
                   <div className="px-3 py-2 border-b border-[var(--ovpt-border)] mb-1">
                     <p className="text-xs font-semibold text-[var(--ovpt-text-primary)]">{identity.display_name}</p>
-                    {context ? (
-                      <p className="text-[11px] text-[var(--ovpt-text-secondary)] tabular-nums">
-                        {humanTenantName(context, locale)} · {formatDurationSeconds(ttlSec, locale)}
-                      </p>
-                    ) : null}
+                    {context ? <ContextTtlSummary context={context} locale={locale} /> : null}
                   </div>
                   {identity.contexts.map((ctx) => (
                     <DropdownMenu.Item
                       key={ctx.id}
                       onSelect={() => handleSelectContext(ctx)}
                       data-testid={`switch-context-${ctx.mode}`}
-                      className="flex cursor-pointer items-center justify-between gap-3 rounded-lg px-3 py-2 text-xs text-[var(--ovpt-text-primary)] outline-none data-[highlighted]:bg-[var(--ovpt-surface-elevated)]"
+                      className="flex cursor-pointer items-center justify-between gap-3 rounded-lg px-3 py-2 text-xs text-[var(--ovpt-text-primary)] outline-none data-[highlighted]:bg-[var(--ovpt-accent-subtle)] data-[highlighted]:text-[var(--ovpt-accent-subtle-ink)] data-[highlighted]:ring-2 data-[highlighted]:ring-inset data-[highlighted]:ring-[var(--ovpt-focus)] focus:bg-[var(--ovpt-accent-subtle)] focus:text-[var(--ovpt-accent-subtle-ink)] focus:ring-2 focus:ring-inset focus:ring-[var(--ovpt-focus)] focus-visible:bg-[var(--ovpt-accent-subtle)] focus-visible:text-[var(--ovpt-accent-subtle-ink)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--ovpt-focus)]"
                     >
                       <span className="font-medium truncate">
                         {humanTenantName(ctx, locale)} · {ctx.mode === "administration" ? t("adminMode") : t("personalMode")}
@@ -1127,7 +1762,7 @@ function WorkspaceApp() {
                       <DropdownMenu.Item
                         onSelect={() => navigateRoute("contexts")}
                         data-testid="header-open-contexts"
-                        className="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-xs text-[var(--ovpt-text-secondary)] outline-none data-[highlighted]:bg-[var(--ovpt-surface-elevated)]"
+                        className="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-xs text-[var(--ovpt-text-secondary)] outline-none data-[highlighted]:bg-[var(--ovpt-accent-subtle)] data-[highlighted]:text-[var(--ovpt-accent-subtle-ink)] data-[highlighted]:ring-2 data-[highlighted]:ring-inset data-[highlighted]:ring-[var(--ovpt-focus)] focus:bg-[var(--ovpt-accent-subtle)] focus:text-[var(--ovpt-accent-subtle-ink)] focus:ring-2 focus:ring-inset focus:ring-[var(--ovpt-focus)] focus-visible:bg-[var(--ovpt-accent-subtle)] focus-visible:text-[var(--ovpt-accent-subtle-ink)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--ovpt-focus)]"
                       >
                         {t("navContexts")}
                       </DropdownMenu.Item>
@@ -1168,13 +1803,14 @@ function WorkspaceApp() {
               <button
                 key={item.id}
                 type="button"
+                disabled={ssoRenewing}
                 aria-current={active ? "page" : undefined}
                 onClick={() => {
                   navigateRoute(item.view);
                   setMobileMenuOpen(false);
                 }}
                 className={cn(
-                  "flex w-full items-center justify-between gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors cursor-pointer",
+                  "flex w-full items-center justify-between gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors cursor-pointer disabled:opacity-50",
                   active
                     ? "bg-[var(--ovpt-accent-subtle)] text-[var(--ovpt-accent-subtle-ink)] font-semibold"
                     : "text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)]",
@@ -1185,7 +1821,10 @@ function WorkspaceApp() {
                   <span>{item.label}</span>
                 </span>
                 {item.badge ? (
-                  <span className="rounded-full border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] px-2 py-0.5 text-[11px] font-bold text-[var(--ovpt-warn-ink)] tabular-nums">
+                  <span
+                    aria-label={item.badgeAriaLabel}
+                    className="rounded-full border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] px-2 py-0.5 text-[11px] font-bold text-[var(--ovpt-warn-ink)] tabular-nums"
+                  >
                     {item.badge}
                   </span>
                 ) : null}
@@ -1204,13 +1843,14 @@ function WorkspaceApp() {
                   <button
                     key={item.id}
                     type="button"
+                    disabled={ssoRenewing}
                     aria-current={active ? "page" : undefined}
                     onClick={() => {
                       navigateRoute(item.view);
                       setMobileMenuOpen(false);
                     }}
                     className={cn(
-                      "flex w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors cursor-pointer",
+                      "flex w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors cursor-pointer disabled:opacity-50",
                       active
                         ? "bg-[var(--ovpt-accent-subtle)] text-[var(--ovpt-accent-subtle-ink)] font-semibold"
                         : "text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)]",
@@ -1227,11 +1867,12 @@ function WorkspaceApp() {
           <div className="pt-3 mt-3 border-t border-[var(--ovpt-border)] space-y-1">
             <button
               type="button"
+              disabled={ssoRenewing}
               onClick={() => {
-                setRefreshSignal((n) => n + 1);
+                handleGlobalRefresh();
                 setMobileMenuOpen(false);
               }}
-              className="flex w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)] cursor-pointer"
+              className="flex w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)] cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className="h-4 w-4" aria-hidden="true" />
               <span>{t("refresh")}</span>
@@ -1242,11 +1883,12 @@ function WorkspaceApp() {
                 toggleLocale();
                 setMobileMenuOpen(false);
               }}
+              data-testid="mobile-lang-toggle"
               className="flex w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)] cursor-pointer"
             >
               <Globe className="h-4 w-4" aria-hidden="true" />
               <span>
-                {t("switchLanguage")} ({locale.toUpperCase()})
+                {t("switchLanguage")} ({locale === "fr" ? "EN" : "FR"})
               </span>
             </button>
             <button
@@ -1265,13 +1907,65 @@ function WorkspaceApp() {
       </NativeDialog>
 
       {/* Main Content Area */}
-      <main id="main-content" tabIndex={-1} className="flex-1 mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 sm:py-8 focus:outline-none">
+      <main
+        id="main-content"
+        tabIndex={-1}
+        aria-busy={ssoRenewing || undefined}
+        className="flex-1 mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 sm:py-8 focus:outline-none space-y-4"
+      >
+        {/* AUI-2657: Explicit SSO renewal banner suspending actions while the old client is closed */}
+        {ssoRenewing ? (
+          <div
+            role="status"
+            aria-live="polite"
+            data-testid="sso-renewing-banner"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--ovpt-info-border)] bg-[var(--ovpt-info-bg)] px-5 py-3.5 text-xs text-[var(--ovpt-info-ink)]"
+          >
+            <span className="font-medium">
+              {locale === "fr"
+                ? "Renouvellement de la session SSO en cours… Les commandes de lecture et d’action sont suspendues jusqu’à confirmation."
+                : "Renewing your SSO session… Read and action controls are paused until confirmation."}
+            </span>
+          </div>
+        ) : null}
+
+        {/* AUI-1722: Persistent common read-budget banner across ALL views with explicit operator recovery */}
+        {readBudgetStopped && context ? (
+          <div
+            role="status"
+            data-testid="read-budget-banner"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] px-5 py-3.5 text-xs text-[var(--ovpt-warn-ink)]"
+          >
+            <span className="flex items-center gap-2 font-medium">
+              <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>{t("budgetStopped")}</span>
+            </span>
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={budgetResuming}
+              disabled={ssoRenewing}
+              data-testid="read-budget-operator-retry"
+              onClick={() => void handleShellBudgetRecovery()}
+            >
+              {t("operatorRetry")}
+            </Button>
+          </div>
+        ) : null}
+
+        <div
+          className={cn(ssoRenewing && "pointer-events-none opacity-60")}
+          {...(ssoRenewing ? { inert: "" as unknown as boolean } : {})}
+        >
+        <ViewErrorBoundary resetKey={`${view}:${context?.id ?? ""}`} locale={locale}>
         <Suspense fallback={<ViewFallback />}>
           {!context || view === "contexts" ? (
             <ContextsView
               identity={identity}
               activeContextId={context?.id ?? null}
               loading={identityLoading}
+              error={identityError}
+              interruptedResume={interruptedResume}
               onSelect={handleSelectContext}
               onRefreshIdentity={() => void refreshIdentity()}
             />
@@ -1306,6 +2000,7 @@ function WorkspaceApp() {
               context={context}
               refreshSignal={refreshSignal}
               versionsMatched={versionsMatched}
+              hasSimulatedAction={simulatedContextIds.has(context.id)}
               onboardingDismissed={onboardingDismissed}
               onDismissOnboarding={() => setOnboardingDismissed(true)}
               onOpenSimulator={() => navigateRoute("simulator")}
@@ -1323,7 +2018,10 @@ function WorkspaceApp() {
                 navigateByName(v);
               }}
               onAccessDoubt={() => void refreshIdentity()}
-              onPendingApprovalsCount={setPendingApprovals}
+              onPendingApprovalsState={({ count, malformedCount }) =>
+                updateApprovalsBadge(context.id, count, malformedCount)
+              }
+              onBudgetRecovered={() => setReadBudgetStopped(false)}
             />
           ) : view === "simulator" && isAdminContext ? (
             <PolicySimulatorWorkspace
@@ -1332,6 +2030,13 @@ function WorkspaceApp() {
               capabilities={runtimeCaps}
               syncUrl
               standalone
+              onSimulated={() =>
+                setSimulatedContextIds((prev) => {
+                  const next = new Set(prev);
+                  next.add(context.id);
+                  return next;
+                })
+              }
               onOpenEgressWithHosts={
                 can(context, "egress_grant_approve")
                   ? (hosts) => {
@@ -1346,7 +2051,9 @@ function WorkspaceApp() {
               key={JSON.stringify([context.id, context.authorization_version])}
               api={api}
               refreshSignal={refreshSignal}
-              onCountChange={setPendingApprovals}
+              onApprovalsStateChange={({ count, malformedCount }) =>
+                updateApprovalsBadge(context.id, count, malformedCount)
+              }
               onOpenSimulator={() => navigateRoute("simulator")}
               onNavigate={(v) => navigateByName(v)}
             />
@@ -1425,6 +2132,8 @@ function WorkspaceApp() {
             />
           ) : null}
         </Suspense>
+        </ViewErrorBoundary>
+        </div>
       </main>
 
       {/* Subtle Footer — BuildIdentityPill shown ONLY to Administration roles (UX-20 / UX-25) */}
@@ -1435,23 +2144,37 @@ function WorkspaceApp() {
         </div>
       </footer>
 
-      <CommandPaletteModal open={paletteOpen} onClose={() => setPaletteOpen(false)} actions={paletteActions} />
+      {paletteOpen ? (
+        <Suspense fallback={null}>
+          <CommandPaletteModal open={paletteOpen} onClose={() => setPaletteOpen(false)} actions={paletteActions} />
+        </Suspense>
+      ) : null}
 
-      {context && isAdminContext ? (
-        <ActionSimulatorModal
-          open={simulatorOpen}
-          onClose={() => setSimulatorOpen(false)}
-          api={api}
-          capabilities={runtimeCaps}
-          onOpenEgressWithHosts={
-            can(context, "egress_grant_approve")
-              ? (hosts) => {
-                  setEgressAutoDraft({ selector: "tenant", destinations: hosts, ttlHours: 24 });
-                  navigateRoute("egress_new");
-                }
-              : undefined
-          }
-        />
+      {context && isAdminContext && simulatorOpen ? (
+        <Suspense fallback={null}>
+          <ActionSimulatorModal
+            key={JSON.stringify([context.id, context.authorization_version])}
+            open={simulatorOpen}
+            onClose={() => setSimulatorOpen(false)}
+            api={api}
+            capabilities={runtimeCaps}
+            onSimulated={() =>
+              setSimulatedContextIds((prev) => {
+                const next = new Set(prev);
+                next.add(context.id);
+                return next;
+              })
+            }
+            onOpenEgressWithHosts={
+              can(context, "egress_grant_approve")
+                ? (hosts) => {
+                    setEgressAutoDraft({ selector: "tenant", destinations: hosts, ttlHours: 24 });
+                    navigateRoute("egress_new");
+                  }
+                : undefined
+            }
+          />
+        </Suspense>
       ) : null}
     </div>
   );

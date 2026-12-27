@@ -90,6 +90,47 @@ export const EPHEMERAL_SANDBOX_STAGES: readonly EphemeralSandboxDisplayStatusV1[
   "DESTROYED",
 ];
 
+export type EphemeralStageState = "completed" | "current" | "pending" | "skipped";
+
+export interface EphemeralStageProgress {
+  stages: { stage: EphemeralSandboxDisplayStatusV1; state: EphemeralStageState }[];
+  currentStepNumber: number;
+  totalApplicableSteps: number;
+  percent: number;
+}
+
+/**
+ * Truthfully derives per-stage lifecycle state from observed facts only (AUI-1727).
+ * Optional approval (`AWAITING_APPROVAL`) and second-pod resume (`RESUMING`) are marked
+ * `skipped` (never `completed`) when bypassed without observed `approval_checkpoint` or
+ * `resumed_from_operation_id` / `previous_pod_uid`.
+ */
+export function ephemeralSandboxStageStates(sb: EphemeralSandboxViewV1): EphemeralStageProgress {
+  const stageIdx = EPHEMERAL_SANDBOX_STAGES.indexOf(sb.display_status);
+  const observedApproval =
+    sb.display_status === "AWAITING_APPROVAL" || sb.approval_checkpoint !== undefined;
+  const observedResume =
+    sb.display_status === "RESUMING" ||
+    sb.resumed_from_operation_id !== undefined ||
+    sb.previous_pod_uid !== undefined;
+
+  const stages = EPHEMERAL_SANDBOX_STAGES.map(
+    (stage, idx): { stage: EphemeralSandboxDisplayStatusV1; state: EphemeralStageState } => {
+      if (idx === stageIdx) return { stage, state: "current" };
+      if (idx > stageIdx) return { stage, state: "pending" };
+      if (stage === "AWAITING_APPROVAL" && !observedApproval) return { stage, state: "skipped" };
+      if (stage === "RESUMING" && !observedResume) return { stage, state: "skipped" };
+      return { stage, state: "completed" };
+    },
+  );
+
+  const applicable = stages.filter((s) => s.state !== "skipped");
+  const totalApplicableSteps = applicable.length;
+  const currentStepNumber = Math.max(0, applicable.findIndex((s) => s.state === "current")) + 1;
+  const percent = Math.round((currentStepNumber / totalApplicableSteps) * 100);
+  return { stages, currentStepNumber, totalApplicableSteps, percent };
+}
+
 export const ephemeralSandboxUrls = {
   list: (dataWorkspaceId?: string) => {
     if (dataWorkspaceId !== undefined) {

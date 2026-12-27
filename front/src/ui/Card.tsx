@@ -81,7 +81,12 @@ export function KpiCard({
           : "bg-transparent";
 
   const inner = (
-    <div className="relative flex h-full flex-col justify-between overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow-sm)] transition-colors hover:border-[var(--border-strong)]">
+    <div
+      className={cn(
+        "relative flex h-full flex-col justify-between overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow-sm)]",
+        onClick && "transition-colors hover:border-[var(--border-strong)]",
+      )}
+    >
       {tone !== "neutral" ? <span aria-hidden="true" className={cn("absolute inset-x-0 top-0 h-0.5", accentBar)} /> : null}
       <div className="flex items-center justify-between gap-2">
         <span className="flex items-center gap-2 text-xs font-medium uppercase tracking-wider text-[var(--ink-muted)]">

@@ -63,6 +63,7 @@ export function Combobox({
   const inputRef = useRef<HTMLInputElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const listboxId = useId();
+  const valueId = useId();
 
   const selectedOption = useMemo(
     () => options.find((opt) => opt.value === value) ?? null,
@@ -190,6 +191,15 @@ export function Combobox({
     else if (item.bottom > box.bottom) list.scrollTop += item.bottom - box.bottom;
   }, [activeDescendantId, query]);
 
+  const displayedValue = selectedOption ? selectedOption.label : value || placeholder;
+  const trimmedAriaLabel = ariaLabel.trim();
+  const describeChoice = Boolean(
+    trimmedAriaLabel &&
+      displayedValue &&
+      trimmedAriaLabel !== displayedValue &&
+      !trimmedAriaLabel.endsWith(" " + displayedValue),
+  );
+
   return (
     <div
       ref={containerRef}
@@ -207,6 +217,7 @@ export function Combobox({
         aria-controls={listboxId}
         aria-haspopup="listbox"
         aria-label={ariaLabel}
+        aria-describedby={describeChoice ? valueId : undefined}
         disabled={disabled}
         data-testid={dataTestId}
         onClick={() => (open ? setOpen(false) : openPanel())}
@@ -215,8 +226,11 @@ export function Combobox({
         )}
       >
         <span className="flex min-w-0 flex-1 items-center gap-2">
-          <span className={cn("truncate", !selectedOption && !value && "text-[var(--ovpt-text-muted)]")}>
-            {selectedOption ? selectedOption.label : value || placeholder}
+          <span
+            id={valueId}
+            className={cn("truncate", !selectedOption && !value && "text-[var(--ovpt-text-muted)]")}
+          >
+            {displayedValue}
           </span>
           {selectedOption?.badge ? <Badge tone="neutral">{selectedOption.badge}</Badge> : null}
         </span>

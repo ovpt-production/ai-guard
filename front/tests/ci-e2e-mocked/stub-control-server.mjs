@@ -458,6 +458,39 @@ export async function startStubControlServer() {
           read_receipt: receipt(),
         });
       }
+      if (path === "/api/v1/human/policy/simulate" && method === "POST") {
+        const body = await readJsonBody(req);
+        const target = String(body.target || "").trim();
+        const allowed = target.startsWith("api.github.com");
+        return sendJson(res, 200, {
+          version: 1,
+          kind: "action",
+          dry_run: true,
+          valid: true,
+          evaluated_at: evaluatedAt,
+          verdict: allowed ? "allow" : "deny",
+          reason_code: allowed ? "allowed_by_policy" : "default_deny",
+          summary_fr: allowed
+            ? `Destination ${target} autorisée par la politique active.`
+            : `Destination ${target} bloquée par défaut.`,
+          summary_en: allowed
+            ? `Destination ${target} allowed by active policy.`
+            : `Destination ${target} blocked by default.`,
+          checks: [
+            {
+              layer: "egress_policy",
+              outcome: allowed ? "pass" : "deny",
+              code: allowed ? "POLICY_MATCH" : "DEFAULT_DENY",
+              message_fr: allowed ? "Correspond à api.github.com:443." : "Aucune règle n'autorise cette destination.",
+              message_en: allowed ? "Matches api.github.com:443." : "No policy rule allows this destination.",
+            },
+          ],
+          conflicts: [],
+          normalized_destinations: [],
+          read_receipt: receipt(),
+        });
+      }
+
       if (path === "/api/v1/human/egress/simulate" && method === "POST") {
         const body = await readJsonBody(req);
         const host = String(body.host || "").toLowerCase();
