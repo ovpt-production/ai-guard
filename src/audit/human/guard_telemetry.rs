@@ -3298,7 +3298,8 @@ mod m309_coverage_tests {
         let total_grants = MAX_TELEMETRY_EGRESS_GRANTS + 1;
         let mut idx = 0usize;
         while idx < total_grants {
-            let chunk_end = (idx + 512).min(total_grants);
+            // Keep each write epoch well below MAX_EPOCH_TIME (12s) even on loaded CI runners.
+            let chunk_end = (idx + 64).min(total_grants);
             let epoch = bundle.owner.try_write_epoch()?;
             let access = HumanSourceAccess::write(&epoch, &token)?;
             let mut db = store.db.lock().unwrap();
