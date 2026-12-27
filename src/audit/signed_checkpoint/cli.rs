@@ -479,3 +479,7 @@ where
         }
     }
 }
+
+#[cfg(test)]
+#[path = "cldb_186_tests.rs"]
+mod cldb_186_tests;
