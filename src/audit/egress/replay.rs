@@ -7,6 +7,10 @@ use rusqlite::types::Value as Sql;
 #[path = "replay/emission_policy_tests.rs"]
 pub(super) mod emission_policy_tests;
 
+#[cfg(test)]
+#[path = "replay/cldb_358_tests.rs"]
+mod cldb_358_tests;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Head {
     pub(super) policy: WirePolicy,
@@ -426,7 +430,8 @@ impl Projection {
     }
     fn apply(
         &mut self,
-        db: &Connection,
+        cursor: &mut IdentityCursor,
+        rows: &mut impl Iterator<Item = rusqlite::Result<(i64, String)>>,
         stored: &StoredEvent,
         record: MutationRecord,
     ) -> anyhow::Result<()> {
@@ -434,21 +439,13 @@ impl Projection {
             chrono::DateTime::parse_from_rfc3339(&stored.received_at)?.timestamp_millis(),
         )?;
         let mut next = self.preflight(&record, at)?;
-        require_session(
-            db,
-            record.change.selector(),
-            Some(stored.seq),
-            &record.tenant_id,
-            Some(&record.actor.organization_scope),
-            matches!(record.change, Change::Replace { .. }),
-        )?;
         let genesis = &self
             .genesis
             .as_ref()
             .ok_or(EgressStoreFailure::Integrity)?
             .0;
         ensure(record.actor.source_id == genesis.source_id)?;
-        verify_historical_actor(db, stored.seq, &record.actor, &record.tenant_id)?;
+        verify_historical_actor(cursor, rows, stored.seq, &record)?;
         next.event_seq = stored.seq;
         let receipt = EgressPolicyReceiptV1::from_event(stored, &record, &next.policy);
         let receipt = bounded_json(&receipt, RECEIPT_BYTES)?;
@@ -484,21 +481,34 @@ impl Projection {
 /// active membership granting `ApproveEgress` on this tenant right before the
 /// recorded policy event. Descriptive evidence only; never manufactures a live
 /// credential or authority.
-fn verify_historical_actor(
-    db: &Connection,
-    before: i64,
-    actor: &OperatorActor,
-    tenant: &str,
-) -> anyhow::Result<()> {
-    use crate::identity::{HumanAccountV1, HumanCapabilityV1, IdentityChangeV1, MembershipV1};
+#[derive(Default)]
+struct IdentityCursor {
+    peeked: Option<(i64, String)>,
+    accounts: BTreeMap<String, crate::identity::HumanAccountV1>,
+    memberships: BTreeMap<String, crate::identity::MembershipV1>,
+    resources: BTreeMap<String, crate::identity::ResourceGrantV1>,
+}
 
-    let mut accounts: BTreeMap<String, HumanAccountV1> = BTreeMap::new();
-    let mut memberships: BTreeMap<String, MembershipV1> = BTreeMap::new();
-    let mut query = db.prepare(
-        "SELECT payload FROM events WHERE seq<?1 AND kind='control.identity.mutation' ORDER BY seq",
-    )?;
-    for row in query.query_map([before], |r| r.get::<_, String>(0))? {
-        let event: Event = serde_json::from_str(&row?)?;
+fn verify_historical_actor(
+    cursor: &mut IdentityCursor,
+    rows: &mut impl Iterator<Item = rusqlite::Result<(i64, String)>>,
+    before: i64,
+    policy_record: &MutationRecord,
+) -> anyhow::Result<()> {
+    use crate::identity::{HumanCapabilityV1, IdentityChangeV1, ResourceKindV1, ResourceRefV1};
+    let (actor, tenant) = (&policy_record.actor, policy_record.tenant_id.as_str());
+    let IdentityCursor {
+        peeked,
+        accounts,
+        memberships,
+        resources,
+    } = cursor;
+    while let Some((seq, raw)) = peeked.take().map(Ok).or_else(|| rows.next()).transpose()? {
+        if seq >= before {
+            *peeked = Some((seq, raw));
+            break;
+        }
+        let event: Event = serde_json::from_str(&raw)?;
         ensure(event.kind == "control.identity.mutation")?;
         let record = identity::projection::Record::decode_replay(&event.data)?;
         match record.mutation.change {
@@ -508,7 +518,24 @@ fn verify_historical_actor(
             IdentityChangeV1::Membership { membership, .. } => {
                 memberships.insert(membership.membership_id.clone(), membership);
             }
+            IdentityChangeV1::ResourceGrant { grant, .. } => {
+                resources.insert(grant.resource.key()?, grant);
+            }
             _ => {}
+        }
+    }
+    if let EgressPolicySelectorV1::Session(id) = policy_record.change.selector() {
+        let key = ResourceRefV1 {
+            kind: ResourceKindV1::Session,
+            resource_id: id.clone(),
+        }
+        .key()?;
+        let grant = resources.get(&key).ok_or(EgressStoreFailure::Permission)?;
+        ensure(grant.tenant_id == tenant)?;
+        grant.validate()?;
+        let active_ok = !matches!(policy_record.change, Change::Replace { .. }) || grant.active;
+        if !active_ok || grant.organization_scope != actor.organization_scope {
+            return Err(EgressStoreFailure::Permission.into());
         }
     }
     let account = accounts
@@ -542,6 +569,11 @@ pub(super) fn replay(db: &Connection) -> anyhow::Result<Projection> {
     )?;
     let authority = review_authority::replay(db)?;
     let mut projection = Projection::default();
+    let mut id_stmt = db.prepare(
+        "SELECT seq,payload FROM events WHERE kind='control.identity.mutation' ORDER BY seq",
+    )?;
+    let mut id_rows = id_stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let mut identity = IdentityCursor::default();
     // This family did not exist in legacy histories. Select its ASCII case
     // variants too; the closed marker then rejects every noncanonical name.
     // Inherited families deliberately retain their separate canonical GLOB.
@@ -570,7 +602,7 @@ pub(super) fn replay(db: &Connection) -> anyhow::Result<Projection> {
         } else {
             let record: MutationRecord = serde_json::from_value(stored.event.data.clone())?;
             record.validate(&tenant)?;
-            projection.apply(db, &stored, record)?;
+            projection.apply(&mut identity, &mut id_rows, &stored, record)?;
         }
     }
     ensure(projection.genesis.is_some())?;
