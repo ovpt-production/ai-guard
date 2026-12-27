@@ -1,7 +1,7 @@
 import { parseJournalTrends, trendsUrl, type TrendWindow } from "./journal-trends-model.ts";
 import { createSseParser } from "./sse.ts";
 import { registrySearchUrl, OWNED_WORKER_PROFILE, HumanContractError, boundedText, humanWorkersUrl, humanRecentEventsUrl, humanUrl, object, opaque, parseHumanWorkerPage, parseHumanEventPage, parseHumanIdentity, parseHumanRecentEventPage, parseResourcePage, uuid } from "./human-model.ts";
-import type { HumanContext, HumanEventPage, HumanIdentity, HumanOperation, HumanRecentEventPage, HumanSelection, Principal, ResourceRef } from "./human-model.ts";
+import type { HumanContext, HumanEventPage, HumanIdentity, HumanOperation, HumanRecentEventPage, HumanSelection, Principal, ReadReceipt, ResourceRef } from "./human-model.ts";
 import { humanOwnedBrokersUrl, parseHumanOwnedBrokerPage } from "./human-owned-brokers.ts";
 import { SUMMARY_PAGE_BYTES, humanSummaryUrl, parseHumanSummary, type HumanSummary, type SummaryWindow } from "./summary-model.ts";
 import { ADMIN_PAGE_BYTES, adminUrls, grantChangeBody, membershipChangeBody, parseGrantChangeReceipt, parseHumanConfiguration, parseHumanGrant, parseHumanIntegrity, parseHumanQuota,
@@ -109,8 +109,226 @@ import {
   type DataWorkspaceKillSwitchResponseV1,
   type PersistentWorkspaceDeleteResponseV1,
   type PersistentWorkspaceRecordV1,
+  type PersistentWorkspaceStateV1,
   type PersistentWorkspaceUiTicketResponseV1,
 } from "./persistent-workspaces-model.ts";
+
+export interface PersistentWorkspaceReadinessV1 {
+  state: PersistentWorkspaceStateV1;
+  ready: boolean;
+  stage: string;
+}
+
+export interface PersistentWorkspaceSkillsSyncResponseV1 {
+  schema_version: string;
+  workspace_id: string;
+  status: string;
+  aifm_skills_url: string;
+  synced_at: string;
+  audit_seq: number;
+  audit_hash: string;
+}
+
+export interface PersistentWorkspaceUiTicketWithLaunchV1 extends PersistentWorkspaceUiTicketResponseV1 {
+  launch_path?: string;
+  data_workspace_id?: string;
+  data_workspace_slug?: string;
+}
+
+export interface EnterpriseProviderRecordV1 {
+  id: string;
+  display_name: string;
+  provider_kind: string;
+  endpoint: string;
+  placement_class: string;
+  enabled: boolean;
+  source: string;
+  secret_status: string;
+  secret_ref?: string;
+  secret_fingerprint?: string;
+  health: string;
+  updated_at: string;
+  updated_by?: string;
+}
+
+export interface EnterpriseProvidersListResponseV1 {
+  version: number;
+  tenant_id: string;
+  can_manage: boolean;
+  evaluated_at: string;
+  items: EnterpriseProviderRecordV1[];
+  read_receipt: ReadReceipt;
+}
+
+export interface CreateEnterpriseProviderInputV1 {
+  id: string;
+  display_name: string;
+  provider_kind: string;
+  endpoint: string;
+  placement_class?: string;
+  enabled?: boolean;
+  source?: string;
+  secret_ref?: string;
+  api_key_write_only?: string;
+}
+
+export interface PatchEnterpriseProviderInputV1 {
+  display_name?: string;
+  provider_kind?: string;
+  endpoint?: string;
+  placement_class?: string;
+  enabled?: boolean;
+  source?: string;
+  secret_ref?: string;
+  api_key_write_only?: string;
+  clear_secret?: boolean;
+}
+
+export interface EnterpriseProviderWriteResponseV1 {
+  version: number;
+  provider: EnterpriseProviderRecordV1;
+  audit_event_id: string;
+  audit_hash: string;
+}
+
+export interface EnterpriseModelItemV1 {
+  id: string;
+  display_name: string;
+  provider: string;
+  capabilities: string[];
+  context_window: number;
+  status: string;
+  allowed_by_policy: boolean;
+  is_default: boolean;
+}
+
+export interface EnterpriseModelsResponseV1 {
+  version: number;
+  source: string;
+  fetched_at: string;
+  default_model_id: string;
+  policy_allowed_model_ids: string[];
+  models: EnterpriseModelItemV1[];
+  read_receipt: ReadReceipt;
+}
+
+export interface EnterpriseWorkspacePolicyV1 {
+  instance_lifecycle_mode: "persistent" | "ephemeral";
+  default_storage_mib: number;
+  default_idle_sleep_secs: number;
+  allowed_model_ids: string[];
+  default_model_id: string;
+  aifm_skills_auto_sync: boolean;
+}
+
+export interface EnterpriseWorkspacePolicyGetResponseV1 {
+  version: number;
+  tenant_id: string;
+  can_manage: boolean;
+  policy: EnterpriseWorkspacePolicyV1;
+  updated_at: string;
+  updated_by?: string;
+  read_receipt: ReadReceipt;
+}
+
+export interface UpdateEnterpriseWorkspacePolicyInputV1 {
+  instance_lifecycle_mode: "persistent" | "ephemeral";
+  default_storage_mib: number;
+  default_idle_sleep_secs: number;
+  allowed_model_ids: string[];
+  default_model_id: string;
+  aifm_skills_auto_sync: boolean;
+}
+
+export interface EnterpriseWorkspacePolicyWriteResponseV1 {
+  version: number;
+  tenant_id: string;
+  policy: EnterpriseWorkspacePolicyV1;
+  updated_at: string;
+  updated_by: string;
+  audit_event_id: string;
+  audit_hash: string;
+}
+
+const PROVIDER_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const WORKSPACE_STATES = new Set<PersistentWorkspaceStateV1>([
+  "PROVISIONING",
+  "RUNNING",
+  "PAUSED",
+  "STOPPED",
+  "KILLED",
+  "ERROR",
+]);
+
+function validProviderId(id: string): boolean {
+  return PROVIDER_ID_RE.test(id) && !id.includes("..");
+}
+
+function parseReadReceipt(value: unknown): ReadReceipt {
+  if (!object(value) || typeof value.request_id !== "string" || typeof value.audit_event_id !== "string" || typeof value.received_at !== "string") {
+    throw new HumanContractError();
+  }
+  return {
+    request_id: value.request_id,
+    audit_event_id: value.audit_event_id,
+    received_at: value.received_at,
+  };
+}
+
+function parseEnterpriseProvider(value: unknown): EnterpriseProviderRecordV1 {
+  if (
+    !object(value) ||
+    typeof value.id !== "string" ||
+    typeof value.display_name !== "string" ||
+    typeof value.provider_kind !== "string" ||
+    typeof value.endpoint !== "string" ||
+    typeof value.placement_class !== "string" ||
+    typeof value.enabled !== "boolean" ||
+    typeof value.source !== "string" ||
+    typeof value.secret_status !== "string" ||
+    typeof value.health !== "string" ||
+    typeof value.updated_at !== "string"
+  ) {
+    throw new HumanContractError();
+  }
+  return {
+    id: value.id,
+    display_name: value.display_name,
+    provider_kind: value.provider_kind,
+    endpoint: value.endpoint,
+    placement_class: value.placement_class,
+    enabled: value.enabled,
+    source: value.source,
+    secret_status: value.secret_status,
+    secret_ref: typeof value.secret_ref === "string" ? value.secret_ref : undefined,
+    secret_fingerprint: typeof value.secret_fingerprint === "string" ? value.secret_fingerprint : undefined,
+    health: value.health,
+    updated_at: value.updated_at,
+    updated_by: typeof value.updated_by === "string" ? value.updated_by : undefined,
+  };
+}
+
+function parseEnterprisePolicy(value: unknown): EnterpriseWorkspacePolicyV1 {
+  if (
+    !object(value) ||
+    (value.instance_lifecycle_mode !== "persistent" && value.instance_lifecycle_mode !== "ephemeral") ||
+    typeof value.default_storage_mib !== "number" ||
+    typeof value.default_idle_sleep_secs !== "number" ||
+    !Array.isArray(value.allowed_model_ids) ||
+    typeof value.default_model_id !== "string" ||
+    typeof value.aifm_skills_auto_sync !== "boolean"
+  ) {
+    throw new HumanContractError();
+  }
+  return {
+    instance_lifecycle_mode: value.instance_lifecycle_mode,
+    default_storage_mib: value.default_storage_mib,
+    default_idle_sleep_secs: value.default_idle_sleep_secs,
+    allowed_model_ids: value.allowed_model_ids.filter((id): id is string => typeof id === "string"),
+    default_model_id: value.default_model_id,
+    aifm_skills_auto_sync: value.aifm_skills_auto_sync,
+  };
+}
 
 export class HumanSuperseded extends Error { constructor() { super("Lecture abandonnée après changement de contexte."); } }
 export class HumanApiError extends Error {
@@ -169,6 +387,7 @@ export class HumanApiClient {
   static readonly #maxAbortUnwindGraceMs = 4000;
   static readonly #transientCapacityRetryDelaysMs = [400, 900] as const;
   static readonly #transientBusyRetryDelaysMs = [400, 1200, 2500] as const;
+  static readonly #transientGatewayRetryDelaysMs = [400, 400] as const;
   #token: string;
   #fetcher: typeof fetch;
   #handlers: Handlers;
@@ -255,7 +474,7 @@ export class HumanApiClient {
     // A refusal that does not follow the error contract, as an intermediary may answer, is still a refusal:
     // it is never offered another attempt as an unavailable control is.
     return new HumanApiError(status, status === 401 ? "authentication_required" : status === 403 ? "permission_denied" : "identity_unavailable",
-      status === 401 ? "Credential personnel refusé ou expiré. Reconnectez-vous." :
+      status === 401 ? "Jeton d’accès personnel refusé ou expiré. Reconnectez-vous." :
         status === 403 ? "Consultation refusée pour cette ressource. Faites vérifier vos permissions." : `Lecture humaine indisponible (HTTP ${status}). Réessayez ou contactez l’opérateur.`,
       status === 401 ? "authenticate" : status === 403 ? "review_permissions" : "retry");
   }
@@ -345,15 +564,26 @@ export class HumanApiClient {
       signal.addEventListener("abort", onAbort, { once: true });
     });
   }
-  /** `body` makes the request a POST of that JSON text: a delegated change, never a read. */
-  async #request(path: string, snapshot: Snapshot, signal?: AbortSignal, stream = false, body?: string): Promise<Response> {
+  /** `body` makes the request a write (`POST`/`PATCH`/`PUT`) of that JSON text: never a read. */
+  async #request(
+    path: string,
+    snapshot: Snapshot,
+    signal?: AbortSignal,
+    stream = false,
+    body?: string,
+    methodOverride?: "GET" | "POST" | "PATCH" | "PUT",
+  ): Promise<Response> {
     this.#assert(snapshot);
+    const httpMethod = methodOverride ?? (body === undefined ? "GET" : "POST");
     if (!/^\/api\/v1\/human\/(identity|resources|events|export|stream|workers|summary)(?:\/[0-9a-f-]{36})?(?:\?[^#]*)?$/.test(path) &&
       !(body === undefined && /^\/api\/v1\/human\/journal\/trends\?window=(?:1h|6h|24h|7d)$/.test(path)) &&
       !/^\/api\/v1\/human\/events\/recent(?:\?[^#]*)?$/.test(path) &&
       !/^\/api\/v1\/human\/owned\/brokers(?:\?[^#]*)?$/.test(path) &&
       !/^\/api\/v1\/human\/admin\/(memberships|quota|usage|configuration|grants)(?:\?[^#]*)?$/.test(path) &&
-      !(body === undefined && /^\/api\/v1\/human\/admin\/integrity$/.test(path)) &&
+      !(body === undefined && /^\/api\/v1\/human\/admin\/(?:integrity|providers|models|workspace-policy)$/.test(path)) &&
+      !(body !== undefined && httpMethod === "POST" && /^\/api\/v1\/human\/admin\/providers$/.test(path)) &&
+      !(body !== undefined && httpMethod === "PATCH" && /^\/api\/v1\/human\/admin\/providers\/[a-z0-9][a-z0-9._-]{0,63}$/.test(path) && !path.includes("..")) &&
+      !(body !== undefined && httpMethod === "PUT" && /^\/api\/v1\/human\/admin\/workspace-policy$/.test(path)) &&
       !(body !== undefined && /^\/api\/v1\/human\/admin\/memberships\/[0-9a-fA-F-]{36}$/.test(path)) &&
       !(body !== undefined && /^\/api\/v1\/human\/owned\/sessions\/(prepare|launch)$/.test(path)) &&
       !(body === undefined && /^\/api\/v1\/human\/owned\/sessions\/targets(?:\?[^#]*)?$/.test(path)) &&
@@ -380,7 +610,8 @@ export class HumanApiClient {
       !(body === undefined && /^\/api\/v1\/human\/ephemeral-sandboxes(?:\?data_workspace_id=[0-9a-f-]{36})?$/.test(path)) &&
       !(body !== undefined && /^\/api\/v1\/human\/ephemeral-sandboxes\/[0-9a-f-]{36}\/kill$/.test(path)) &&
       !(body === undefined && /^\/api\/v1\/human\/persistent-workspaces(?:\?data_workspace_id=[0-9a-f-]{36})?$/.test(path)) &&
-      !(body !== undefined && /^\/api\/v1\/human\/persistent-workspaces\/[0-9a-f-]{36}\/(?:pause|kill|ui-ticket)$/.test(path)) &&
+      !(body === undefined && /^\/api\/v1\/human\/persistent-workspaces\/[0-9a-f-]{36}\/readiness$/.test(path)) &&
+      !(body !== undefined && /^\/api\/v1\/human\/persistent-workspaces\/[0-9a-f-]{36}\/(?:start|pause|kill|ui-ticket|sync-skills)$/.test(path)) &&
       !(body !== undefined && /^\/api\/v1\/human\/data-workspaces\/[0-9a-f-]{36}\/kill-switch$/.test(path)) &&
       !/^\/api\/v1\/human\/persistent-sessions$/.test(path) &&
       !(body === undefined && /^\/api\/v1\/human\/persistent-sessions\/pages(?:\?[^#]*)?$/.test(path)) &&
@@ -419,7 +650,7 @@ export class HumanApiClient {
           const headers: Record<string, string> = { Authorization: `Bearer ${this.#token}`, Accept: "application/json",
             ...(hasNonEmptyBody ? { "Content-Type": "application/json" } : {}) };
           if (snapshot.context) headers["X-AiGuard-Context"] = snapshot.context.id;
-          response = await fetcher(path, { method: body === undefined ? "GET" : "POST", headers, ...(hasNonEmptyBody ? { body } : {}),
+          response = await fetcher(path, { method: httpMethod, headers, ...(hasNonEmptyBody ? { body } : {}),
             credentials: "same-origin", cache: "no-store", redirect: "error", signal: combinedSignal });
           if (body === undefined && response.ok) {
             const elapsed = Math.max(0, Date.now() - fetchStartedAt);
@@ -455,7 +686,7 @@ export class HumanApiClient {
         const headers: Record<string, string> = { Authorization: `Bearer ${this.#token}`, Accept: "text/event-stream",
           ...(hasNonEmptyBody ? { "Content-Type": "application/json" } : {}) };
         if (snapshot.context) headers["X-AiGuard-Context"] = snapshot.context.id;
-        response = await fetcher(path, { method: body === undefined ? "GET" : "POST", headers, ...(hasNonEmptyBody ? { body } : {}),
+        response = await fetcher(path, { method: httpMethod, headers, ...(hasNonEmptyBody ? { body } : {}),
           credentials: "same-origin", cache: "no-store", redirect: "error", signal: queueSignal });
       }
       if (!this.#token || this.#lifetime.signal.aborted) {
@@ -464,7 +695,7 @@ export class HumanApiClient {
       // Credential refusal applies to this client even when its context changed during the request.
       // Purge before touching the body; neither its bytes nor its cancellation may delay logout.
       if (response.status === 401) {
-        const error = new HumanApiError(401, "authentication_required", "Credential personnel refusé ou expiré. Reconnectez-vous.", "authenticate");
+        const error = new HumanApiError(401, "authentication_required", "Jeton d’accès personnel refusé ou expiré. Reconnectez-vous.", "authenticate");
         this.close(); this.#handlers.onAuthentication(error);
         void response.body?.cancel().catch(() => {}); throw error;
       }
@@ -512,7 +743,11 @@ export class HumanApiClient {
                 parsedError.code === "identity_unavailable" &&
                 parsedError.retryAction === "retry"
               ? HumanApiClient.#transientBusyRetryDelaysMs[attempt]
-              : undefined;
+              : (parsedError.status === 502 || parsedError.status === 504) &&
+                  parsedError.code !== "audit_unavailable" &&
+                  parsedError.retryAction === "retry"
+                ? HumanApiClient.#transientGatewayRetryDelaysMs[attempt]
+                : undefined;
         if (isRetryableRead && retryDelayMs !== undefined) {
           attempt += 1;
           const retryAfterHdr = response.headers.get("retry-after");
@@ -565,12 +800,12 @@ export class HumanApiClient {
     clearTimeout(this.#credentialExpiry);
     const expires = identity.authentication.expires_at;
     if (expires && Date.parse(expires) <= Date.now())
-      this.#reject(new HumanApiError(401, "credential_expired", "Votre credential personnel a expiré. Reconnectez-vous.", "authenticate"));
+      this.#reject(new HumanApiError(401, "credential_expired", "Votre jeton d’accès personnel a expiré. Reconnectez-vous.", "authenticate"));
     const checkExpiry = () => {
       if (!this.#token || !expires) return;
       const remaining = Date.parse(expires) - Date.now();
       if (remaining <= 0) {
-        const error = new HumanApiError(401, "credential_expired", "Votre credential personnel a expiré. Reconnectez-vous.", "authenticate");
+        const error = new HumanApiError(401, "credential_expired", "Votre jeton d’accès personnel a expiré. Reconnectez-vous.", "authenticate");
         this.close(); this.#handlers.onAuthentication(error);
       } else this.#credentialExpiry = setTimeout(checkExpiry, Math.min(remaining, 2147483647));
     };
@@ -1054,11 +1289,116 @@ export class HumanApiClient {
     return this.#finishSessionAction(sessionId, parsePersistentSessionRevocationOutcome(body.value), snapshot, signal);
   }
   /** List Mode 2 Persistent Unleash Workspaces visible in the current tenant/principal scope. */
-  async listPersistentWorkspaces(signal?: AbortSignal): Promise<PersistentWorkspaceRecordV1[]> {
+  async listPersistentWorkspaces(signal?: AbortSignal): Promise<(PersistentWorkspaceRecordV1 & { storage_mib?: number })[]> {
     const snapshot = this.#snapshot(true);
     const response = await this.#request(persistentWorkspaceUrls.list(), snapshot, signal);
     const body = await this.#json(response, snapshot, ADMIN_PAGE_BYTES);
-    return this.#finishRead(parsePersistentWorkspaceList(body.value), snapshot, signal);
+    const parsed = parsePersistentWorkspaceList(body.value);
+    const rawItems = object(body.value) && Array.isArray(body.value.items) ? body.value.items : [];
+    const enriched = parsed.map((rec, idx) => {
+      const raw = rawItems[idx];
+      const storageMib =
+        object(raw) && object(raw.resources) && typeof raw.resources.storage_mib === "number"
+          ? raw.resources.storage_mib
+          : undefined;
+      return storageMib !== undefined ? { ...rec, storage_mib: storageMib } : rec;
+    });
+    return this.#finishRead(enriched, snapshot, signal);
+  }
+  /** UX-23: Poll non-sensitive readiness of a persistent Unleash workspace. */
+  async persistentWorkspaceReadiness(
+    workspaceId: string,
+    signal?: AbortSignal,
+  ): Promise<PersistentWorkspaceReadinessV1> {
+    if (!uuid(workspaceId)) throw new HumanContractError();
+    const snapshot = this.#snapshot(true);
+    const response = await this.#request(
+      `/api/v1/human/persistent-workspaces/${workspaceId}/readiness`,
+      snapshot,
+      signal,
+    );
+    const body = await this.#json(response, snapshot, ADMIN_PAGE_BYTES);
+    const val = body.value;
+    if (
+      !object(val) ||
+      typeof val.state !== "string" ||
+      !WORKSPACE_STATES.has(val.state as PersistentWorkspaceStateV1) ||
+      typeof val.ready !== "boolean" ||
+      typeof val.stage !== "string"
+    ) {
+      throw new HumanContractError();
+    }
+    return this.#finishRead(
+      { state: val.state as PersistentWorkspaceStateV1, ready: val.ready, stage: val.stage },
+      snapshot,
+      signal,
+    );
+  }
+  /** UX-23: Wake or start a PAUSED/STOPPED persistent Unleash workspace. */
+  async startPersistentWorkspace(
+    workspaceId: string,
+    reason?: string,
+    signal?: AbortSignal,
+  ): Promise<PersistentWorkspaceRecordV1> {
+    if (!uuid(workspaceId)) throw new HumanContractError();
+    const snapshot = this.#snapshot(true);
+    const text = JSON.stringify({ reason: reason?.trim() || "dashboard_start" });
+    const response = await this.#request(
+      `/api/v1/human/persistent-workspaces/${workspaceId}/start`,
+      snapshot,
+      signal,
+      false,
+      text,
+    );
+    const body = await this.#json(response, snapshot, ADMIN_PAGE_BYTES);
+    const receipt = this.#finishRead(parsePersistentWorkspaceRecord(body.value), snapshot, signal);
+    if (receipt.workspace_id !== workspaceId) throw new HumanContractError();
+    return receipt;
+  }
+  /** UX-27: Trigger an audited AIFM published skills synchronization for a persistent workspace. */
+  async syncPersistentWorkspaceSkills(
+    workspaceId: string,
+    reason?: string,
+    signal?: AbortSignal,
+  ): Promise<PersistentWorkspaceSkillsSyncResponseV1> {
+    if (!uuid(workspaceId)) throw new HumanContractError();
+    const snapshot = this.#snapshot(true);
+    const text = JSON.stringify({ reason: reason?.trim() || "dashboard_sync_skills" });
+    const response = await this.#request(
+      `/api/v1/human/persistent-workspaces/${workspaceId}/sync-skills`,
+      snapshot,
+      signal,
+      false,
+      text,
+    );
+    const body = await this.#json(response, snapshot, ADMIN_PAGE_BYTES);
+    const val = body.value;
+    if (
+      !object(val) ||
+      typeof val.schema_version !== "string" ||
+      typeof val.workspace_id !== "string" ||
+      val.workspace_id !== workspaceId ||
+      typeof val.status !== "string" ||
+      typeof val.aifm_skills_url !== "string" ||
+      typeof val.synced_at !== "string" ||
+      typeof val.audit_seq !== "number" ||
+      typeof val.audit_hash !== "string"
+    ) {
+      throw new HumanContractError();
+    }
+    return this.#finishRead(
+      {
+        schema_version: val.schema_version,
+        workspace_id: val.workspace_id,
+        status: val.status,
+        aifm_skills_url: val.aifm_skills_url,
+        synced_at: val.synced_at,
+        audit_seq: val.audit_seq,
+        audit_hash: val.audit_hash,
+      },
+      snapshot,
+      signal,
+    );
   }
   /** Put a persistent Unleash workspace to sleep (stops container/Pod while preserving /workspace). */
   async pausePersistentWorkspace(
@@ -1139,11 +1479,11 @@ export class HumanApiClient {
     if (receipt.data_workspace_id !== dataWorkspaceId) throw new HumanContractError();
     return receipt;
   }
-  /** AUD-P5-AIGUARD-015: Issue a short-lived single-use UI Proxy ticket before opening workspace UI. */
+  /** AUD-P5-AIGUARD-015 / UX-23: Issue a short-lived single-use UI Proxy ticket before opening workspace UI. */
   async issuePersistentWorkspaceUiTicket(
     workspaceId: string,
     signal?: AbortSignal,
-  ): Promise<PersistentWorkspaceUiTicketResponseV1> {
+  ): Promise<PersistentWorkspaceUiTicketWithLaunchV1> {
     const snapshot = this.#snapshot(true);
     const response = await this.#request(
       persistentWorkspaceUrls.action(workspaceId, "ui-ticket"),
@@ -1153,9 +1493,253 @@ export class HumanApiClient {
       "{}",
     );
     const body = await this.#json(response, snapshot, ADMIN_PAGE_BYTES);
-    const receipt = this.#finishRead(parsePersistentWorkspaceUiTicketResponse(body.value), snapshot, signal);
-    if (receipt.workspace_id !== workspaceId) throw new HumanContractError();
-    return receipt;
+    const base = this.#finishRead(parsePersistentWorkspaceUiTicketResponse(body.value), snapshot, signal);
+    if (base.workspace_id !== workspaceId) throw new HumanContractError();
+    const raw = object(body.value) ? body.value : {};
+    const launchPath =
+      typeof raw.launch_path === "string" && raw.launch_path.startsWith("/ui-proxy/workspaces/")
+        ? raw.launch_path
+        : undefined;
+    const dwsId =
+      typeof raw.data_workspace_id === "string" && uuid(raw.data_workspace_id)
+        ? raw.data_workspace_id
+        : undefined;
+    const dwsSlug = typeof raw.data_workspace_slug === "string" ? raw.data_workspace_slug : undefined;
+    return {
+      ...base,
+      ...(launchPath ? { launch_path: launchPath } : {}),
+      ...(dwsId ? { data_workspace_id: dwsId } : {}),
+      ...(dwsSlug ? { data_workspace_slug: dwsSlug } : {}),
+    };
+  }
+  /** UX-26: List configured enterprise AI providers (Administration read, zero plaintext secrets). */
+  async enterpriseProviders(signal?: AbortSignal): Promise<EnterpriseProvidersListResponseV1> {
+    const snapshot = this.#snapshot(true);
+    const response = await this.#request("/api/v1/human/admin/providers", snapshot, signal);
+    const body = await this.#json(response, snapshot, ADMIN_PAGE_BYTES);
+    const val = body.value;
+    if (
+      !object(val) ||
+      typeof val.version !== "number" ||
+      typeof val.tenant_id !== "string" ||
+      typeof val.can_manage !== "boolean" ||
+      typeof val.evaluated_at !== "string" ||
+      !Array.isArray(val.items)
+    ) {
+      throw new HumanContractError();
+    }
+    return this.#finishRead(
+      {
+        version: val.version,
+        tenant_id: val.tenant_id,
+        can_manage: val.can_manage,
+        evaluated_at: val.evaluated_at,
+        items: val.items.map(parseEnterpriseProvider),
+        read_receipt: parseReadReceipt(val.read_receipt),
+      },
+      snapshot,
+      signal,
+    );
+  }
+  /** UX-26: Create an enterprise AI provider configuration (org-admin write, audited before effect). */
+  async createEnterpriseProvider(
+    input: CreateEnterpriseProviderInputV1,
+    signal?: AbortSignal,
+  ): Promise<EnterpriseProviderWriteResponseV1> {
+    if (!validProviderId(input.id.trim())) throw new HumanContractError();
+    const snapshot = this.#snapshot(true);
+    const response = await this.#request(
+      "/api/v1/human/admin/providers",
+      snapshot,
+      signal,
+      false,
+      JSON.stringify(input),
+      "POST",
+    );
+    const body = await this.#json(response, snapshot, ADMIN_PAGE_BYTES);
+    const val = body.value;
+    if (
+      !object(val) ||
+      typeof val.version !== "number" ||
+      typeof val.audit_event_id !== "string" ||
+      typeof val.audit_hash !== "string"
+    ) {
+      throw new HumanContractError();
+    }
+    return this.#finishRead(
+      {
+        version: val.version,
+        provider: parseEnterpriseProvider(val.provider),
+        audit_event_id: val.audit_event_id,
+        audit_hash: val.audit_hash,
+      },
+      snapshot,
+      signal,
+    );
+  }
+  /** UX-26: Update an enterprise AI provider configuration (org-admin write, audited before effect). */
+  async patchEnterpriseProvider(
+    providerId: string,
+    input: PatchEnterpriseProviderInputV1,
+    signal?: AbortSignal,
+  ): Promise<EnterpriseProviderWriteResponseV1> {
+    const cleanId = providerId.trim();
+    if (!validProviderId(cleanId)) throw new HumanContractError();
+    const snapshot = this.#snapshot(true);
+    const response = await this.#request(
+      `/api/v1/human/admin/providers/${cleanId}`,
+      snapshot,
+      signal,
+      false,
+      JSON.stringify(input),
+      "PATCH",
+    );
+    const body = await this.#json(response, snapshot, ADMIN_PAGE_BYTES);
+    const val = body.value;
+    if (
+      !object(val) ||
+      typeof val.version !== "number" ||
+      typeof val.audit_event_id !== "string" ||
+      typeof val.audit_hash !== "string"
+    ) {
+      throw new HumanContractError();
+    }
+    return this.#finishRead(
+      {
+        version: val.version,
+        provider: parseEnterpriseProvider(val.provider),
+        audit_event_id: val.audit_event_id,
+        audit_hash: val.audit_hash,
+      },
+      snapshot,
+      signal,
+    );
+  }
+  /** UX-26: Dynamically discover active enterprise models (c14-gateway live / Astra 6.3). */
+  async enterpriseModels(signal?: AbortSignal): Promise<EnterpriseModelsResponseV1> {
+    const snapshot = this.#snapshot(true);
+    const response = await this.#request("/api/v1/human/admin/models", snapshot, signal);
+    const body = await this.#json(response, snapshot, ADMIN_PAGE_BYTES);
+    const val = body.value;
+    if (
+      !object(val) ||
+      typeof val.version !== "number" ||
+      typeof val.source !== "string" ||
+      typeof val.fetched_at !== "string" ||
+      typeof val.default_model_id !== "string" ||
+      !Array.isArray(val.policy_allowed_model_ids) ||
+      !Array.isArray(val.models)
+    ) {
+      throw new HumanContractError();
+    }
+    const models: EnterpriseModelItemV1[] = val.models.map((item) => {
+      if (
+        !object(item) ||
+        typeof item.id !== "string" ||
+        typeof item.display_name !== "string" ||
+        typeof item.provider !== "string" ||
+        !Array.isArray(item.capabilities) ||
+        typeof item.context_window !== "number" ||
+        typeof item.status !== "string" ||
+        typeof item.allowed_by_policy !== "boolean" ||
+        typeof item.is_default !== "boolean"
+      ) {
+        throw new HumanContractError();
+      }
+      return {
+        id: item.id,
+        display_name: item.display_name,
+        provider: item.provider,
+        capabilities: item.capabilities.filter((c): c is string => typeof c === "string"),
+        context_window: item.context_window,
+        status: item.status,
+        allowed_by_policy: item.allowed_by_policy,
+        is_default: item.is_default,
+      };
+    });
+    return this.#finishRead(
+      {
+        version: val.version,
+        source: val.source,
+        fetched_at: val.fetched_at,
+        default_model_id: val.default_model_id,
+        policy_allowed_model_ids: val.policy_allowed_model_ids.filter((id): id is string => typeof id === "string"),
+        models,
+        read_receipt: parseReadReceipt(val.read_receipt),
+      },
+      snapshot,
+      signal,
+    );
+  }
+  /** UX-26/27: Read tenant enterprise workspace & PVC policy. */
+  async enterpriseWorkspacePolicy(signal?: AbortSignal): Promise<EnterpriseWorkspacePolicyGetResponseV1> {
+    const snapshot = this.#snapshot(true);
+    const response = await this.#request("/api/v1/human/admin/workspace-policy", snapshot, signal);
+    const body = await this.#json(response, snapshot, ADMIN_PAGE_BYTES);
+    const val = body.value;
+    if (
+      !object(val) ||
+      typeof val.version !== "number" ||
+      typeof val.tenant_id !== "string" ||
+      typeof val.can_manage !== "boolean" ||
+      typeof val.updated_at !== "string"
+    ) {
+      throw new HumanContractError();
+    }
+    return this.#finishRead(
+      {
+        version: val.version,
+        tenant_id: val.tenant_id,
+        can_manage: val.can_manage,
+        policy: parseEnterprisePolicy(val.policy),
+        updated_at: val.updated_at,
+        updated_by: typeof val.updated_by === "string" ? val.updated_by : undefined,
+        read_receipt: parseReadReceipt(val.read_receipt),
+      },
+      snapshot,
+      signal,
+    );
+  }
+  /** UX-26/27: Update tenant enterprise workspace & PVC policy (org-admin write, audited before effect). */
+  async updateEnterpriseWorkspacePolicy(
+    input: UpdateEnterpriseWorkspacePolicyInputV1,
+    signal?: AbortSignal,
+  ): Promise<EnterpriseWorkspacePolicyWriteResponseV1> {
+    const snapshot = this.#snapshot(true);
+    const response = await this.#request(
+      "/api/v1/human/admin/workspace-policy",
+      snapshot,
+      signal,
+      false,
+      JSON.stringify(input),
+      "PUT",
+    );
+    const body = await this.#json(response, snapshot, ADMIN_PAGE_BYTES);
+    const val = body.value;
+    if (
+      !object(val) ||
+      typeof val.version !== "number" ||
+      typeof val.tenant_id !== "string" ||
+      typeof val.updated_at !== "string" ||
+      typeof val.updated_by !== "string" ||
+      typeof val.audit_event_id !== "string" ||
+      typeof val.audit_hash !== "string"
+    ) {
+      throw new HumanContractError();
+    }
+    return this.#finishRead(
+      {
+        version: val.version,
+        tenant_id: val.tenant_id,
+        policy: parseEnterprisePolicy(val.policy),
+        updated_at: val.updated_at,
+        updated_by: val.updated_by,
+        audit_event_id: val.audit_event_id,
+        audit_hash: val.audit_hash,
+      },
+      snapshot,
+      signal,
+    );
   }
   /** AUD-P5-AIGUARD-016: Record a durable audited decision keeping a pending egress attempt denied. */
   async keepEgressAttemptDenied(

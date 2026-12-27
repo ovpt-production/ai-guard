@@ -26,6 +26,14 @@ pub(super) async fn summary(
     let selected = headers.clone();
     run_human(&state, &proof, Some(&selected), move |state, proof| {
         let (context, tenant, scope) = selected_context(&state, &proof, &headers)?;
+        if scope.mode() != ContextModeV1::Administration {
+            return Err(failure(
+                StatusCode::FORBIDDEN,
+                "permission_denied",
+                "An Administration context is required to inspect the tenant governance summary.",
+                "review_permissions",
+            ));
+        }
         let frame = HumanSummaryFrameV1::new(&context.id, &context.authorization_version)
             .map_err(store_failure)?;
         let body = if let Some(owned) = &state.owned_human {

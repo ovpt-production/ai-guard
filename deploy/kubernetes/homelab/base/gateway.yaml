@@ -6,6 +6,9 @@ metadata:
   labels:
     app.kubernetes.io/name: ai-guard
     app.kubernetes.io/component: gateway
+  annotations:
+    ovpt.io/ha-tier: "HA-Warm-Recovery"
+    ovpt.io/ha-exemption-reason: "SQLite WAL on RWO block PVC (src/control_fs.rs fcntl/mmap); Palier 2 MySQL HA unlocks replicas>=2 RollingUpdate"
 spec:
   replicas: 1
   strategy:
@@ -19,6 +22,9 @@ spec:
         app: gateway
         app.kubernetes.io/name: ai-guard
         app.kubernetes.io/component: gateway
+      annotations:
+        ovpt.io/ha-tier: "HA-Warm-Recovery"
+        ovpt.io/ha-exemption-reason: "SQLite WAL on RWO block PVC (src/control_fs.rs fcntl/mmap); Palier 2 MySQL HA unlocks replicas>=2 RollingUpdate"
     spec:
       # M299-B4 documented runc exception: `gateway` stays on hardened runc (PSS restricted,
       # RuntimeDefault seccomp, readOnlyRootFilesystem, drop ALL) because `src/control_fs.rs`
@@ -26,6 +32,7 @@ spec:
       # revalidation, and SQLite WAL `-shm` mmap/fcntl locking incompatible with gVisor gofer.
       automountServiceAccountToken: false
       enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -148,6 +155,18 @@ spec:
               cpu: "1000m"
               memory: "384Mi"
               ephemeral-storage: "256Mi"
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+              scheme: HTTP
+            periodSeconds: 2
+            timeoutSeconds: 3
+            failureThreshold: 30
           readinessProbe:
             httpGet:
               path: /healthz
@@ -155,7 +174,9 @@ spec:
               scheme: HTTP
             initialDelaySeconds: 2
             periodSeconds: 5
-            timeoutSeconds: 5
+            timeoutSeconds: 3
+            successThreshold: 1
+            failureThreshold: 2
           livenessProbe:
             httpGet:
               path: /healthz

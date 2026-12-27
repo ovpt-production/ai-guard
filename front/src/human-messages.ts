@@ -27,16 +27,16 @@ const EXACT_MESSAGES: Readonly<Record<string, string>> = {
   "The selected context is no longer valid.": "Le contexte n’est plus valide ou a été révoqué. Choisissez un nouveau contexte.",
   "The context was revoked.": "Le contexte a été révoqué. Choisissez un nouveau contexte.",
   "Authentication is required.": "Une authentification est requise. Reconnectez-vous.",
-  "The credential is invalid.": "Le credential personnel est refusé. Reconnectez-vous.",
-  "The credential has expired.": "Votre credential personnel a expiré. Reconnectez-vous.",
+  "The credential is invalid.": "Le jeton d’accès personnel est refusé. Reconnectez-vous.",
+  "The credential has expired.": "Votre jeton d’accès personnel a expiré. Reconnectez-vous.",
   "Permission denied.": "Accès refusé pour ce contexte. Faites vérifier vos permissions.",
   "Access denied.": "Accès refusé pour ce contexte. Faites vérifier vos permissions.",
 };
 
 const CODE_FALLBACKS: Readonly<Record<string, string>> = {
   authentication_required: "Une authentification est requise. Reconnectez-vous.",
-  credential_invalid: "Credential personnel refusé. Reconnectez-vous.",
-  credential_expired: "Votre credential personnel a expiré. Reconnectez-vous.",
+  credential_invalid: "Jeton d’accès personnel refusé ou expiré. Reconnectez-vous.",
+  credential_expired: "Votre jeton d’accès personnel a expiré. Reconnectez-vous.",
   identity_revoked: "Votre identité a été révoquée. Reconnectez-vous.",
   context_required: "Choisissez un contexte autorisé en cours de validité.",
   context_invalid: "Le contexte sélectionné n’est plus valide. Choisissez un nouveau contexte.",

@@ -84,10 +84,12 @@ export function ContextsView({
                       )}
                     </span>
                     <div className="min-w-0">
-                      <h2 className="text-base font-semibold text-[var(--ink)] truncate">{tenantLabel}</h2>
-                      <p className="flex items-center gap-1.5 text-xs text-[var(--ink-muted)]">
-                        <Building2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>
+                      <h2 className="text-base font-semibold text-[var(--ovpt-text-primary)] truncate" title={tenantLabel}>
+                        {tenantLabel}
+                      </h2>
+                      <p className="flex items-center gap-1.5 text-xs text-[var(--ovpt-text-secondary)]">
+                        <Building2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span className="truncate" title={`${t("organization")}${!isOpaqueMachineId(ctx.organization_scope) ? ` · ${ctx.organization_scope}` : ""}`}>
                           {t("organization")}
                           {!isOpaqueMachineId(ctx.organization_scope) ? ` · ${ctx.organization_scope}` : ""}
                         </span>
@@ -98,7 +100,7 @@ export function ContextsView({
                     <Badge tone={isAdmin ? "indigo" : "neutral"}>
                       {isAdmin ? t("adminMode") : t("personalMode")}
                     </Badge>
-                    {isActive ? <Badge tone="accent">{t("activeWorkspace")}</Badge> : null}
+                    {isActive ? <Badge tone="emerald">{t("activeWorkspace")}</Badge> : null}
                   </div>
                 </div>
 
@@ -124,19 +126,23 @@ export function ContextsView({
                 </div>
               </div>
 
-              <div className="flex items-center justify-between gap-3 pt-2 border-t border-[var(--border)]">
-                <TechDetailsButton
-                  label={t("techDetailsShort")}
-                  entries={[
-                    { label: "Tenant ID", value: ctx.tenant_id },
-                    { label: "Organization Scope", value: ctx.organization_scope },
-                    { label: "Context ID", value: ctx.id },
-                    { label: "Authorization Version", value: ctx.authorization_version },
-                    { label: "Membership Revision", value: ctx.membership_revision },
-                  ]}
-                />
+              <div className="flex items-center justify-between gap-3 pt-2 border-t border-[var(--ovpt-border)]">
+                {isAdmin ? (
+                  <TechDetailsButton
+                    label={t("techDetailsShort")}
+                    entries={[
+                      { label: locale === "fr" ? "Identifiant locataire" : "Tenant ID", value: ctx.tenant_id },
+                      { label: locale === "fr" ? "Périmètre d'organisation" : "Organization Scope", value: ctx.organization_scope },
+                      { label: locale === "fr" ? "Identifiant de contexte" : "Context ID", value: ctx.id },
+                      { label: locale === "fr" ? "Version d'autorisation" : "Authorization Version", value: ctx.authorization_version },
+                      { label: locale === "fr" ? "Révision d'appartenance" : "Membership Revision", value: ctx.membership_revision },
+                    ]}
+                  />
+                ) : (
+                  <span />
+                )}
                 <Button
-                  variant={isAdmin ? "primary" : "accent"}
+                  variant="primary"
                   disabled={expired}
                   data-testid={`context-enter-${ctx.mode}`}
                   aria-label={

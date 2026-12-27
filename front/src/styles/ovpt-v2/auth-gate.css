@@ -1,0 +1,267 @@
+/* OVPT Design System v2 — Unified AuthGate Styles (UX-04)
+ * Requires: ../tokens.css loaded before this stylesheet.
+ * Visually aligned 1:1 with Keycloak login theme ovpt-v2 (Light & Slate Dark).
+ * Airgap-safe: zero external CDN, zero external URLs.
+ */
+
+.ovpt-auth-gate {
+  min-block-size: 100svh;
+  inline-size: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding-block: clamp(1.25rem, 5vh, 3rem);
+  padding-inline: clamp(0.75rem, 4vw, 1.5rem);
+  background-color: var(--ovpt-canvas);
+  color: var(--ovpt-text-primary);
+  font-family: var(--ovpt-font-sans);
+  line-height: var(--ovpt-leading-normal);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+.ovpt-auth-gate *,
+.ovpt-auth-gate *::before,
+.ovpt-auth-gate *::after {
+  box-sizing: border-box;
+}
+
+.ovpt-auth-gate__container {
+  inline-size: 100%;
+  max-inline-size: 28rem;
+  margin-inline: auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: 1.25rem;
+}
+
+.ovpt-auth-gate__brand {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  margin: 0 auto;
+  color: var(--ovpt-text-primary);
+  font-size: 1.125rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.ovpt-auth-gate__mark {
+  inline-size: 2.25rem;
+  block-size: 2.25rem;
+  flex: 0 0 auto;
+  border-radius: 8px;
+  box-shadow: 0 0 0 1px var(--ovpt-mark-ring);
+  display: block;
+}
+
+.ovpt-auth-gate__card {
+  background-color: var(--ovpt-surface);
+  color: var(--ovpt-text-primary);
+  border: 1px solid var(--ovpt-border);
+  border-radius: var(--ovpt-radius-lg);
+  box-shadow: var(--ovpt-shadow-md);
+  overflow: hidden;
+  min-inline-size: 0;
+}
+
+.ovpt-auth-gate__card::before {
+  content: "";
+  display: block;
+  block-size: 4px;
+  inline-size: 100%;
+  background-color: var(--ovpt-accent);
+}
+
+.ovpt-auth-gate__body {
+  padding: 1.75rem 1.75rem 1.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.ovpt-auth-gate__title {
+  margin: 0;
+  font-size: 1.375rem;
+  font-weight: 680;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  color: var(--ovpt-text-primary);
+}
+
+.ovpt-auth-gate__message {
+  margin: 0;
+  font-size: 0.9375rem;
+  line-height: 1.5;
+  color: var(--ovpt-text-secondary);
+}
+
+.ovpt-auth-gate__alert {
+  padding: 0.75rem 0.875rem;
+  border-radius: var(--ovpt-radius-md);
+  border: 1px solid var(--ovpt-border);
+  border-inline-start-width: 3px;
+  font-size: var(--ovpt-text-sm);
+  line-height: 1.45;
+  font-weight: 500;
+}
+
+.ovpt-auth-gate__alert--warn {
+  background-color: var(--ovpt-warn-bg);
+  border-color: var(--ovpt-warn-border);
+  border-inline-start-color: var(--ovpt-warn-ink);
+  color: var(--ovpt-warn-ink);
+}
+
+.ovpt-auth-gate__alert--danger {
+  background-color: var(--ovpt-danger-bg);
+  border-color: var(--ovpt-danger-border);
+  border-inline-start-color: var(--ovpt-danger-ink);
+  color: var(--ovpt-danger-ink);
+}
+
+.ovpt-auth-gate__loading {
+  display: flex;
+  align-items: center;
+  gap: 0.875rem;
+  padding: 0.875rem 1rem;
+  border-radius: var(--ovpt-radius-md);
+  background-color: var(--ovpt-surface-elevated);
+  border: 1px solid var(--ovpt-border);
+  color: var(--ovpt-text-primary);
+  font-size: var(--ovpt-text-sm);
+  font-weight: 500;
+}
+
+.ovpt-auth-gate__spinner {
+  inline-size: 1.25rem;
+  block-size: 1.25rem;
+  flex-shrink: 0;
+  border-radius: var(--ovpt-radius-full);
+  border: 2.5px solid var(--ovpt-border-strong);
+  border-block-start-color: var(--ovpt-accent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ovpt-auth-gate__spinner {
+    animation: ovpt-auth-spin 0.8s linear infinite;
+  }
+
+  .ovpt-auth-gate__cta {
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+  }
+}
+
+@keyframes ovpt-auth-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.ovpt-auth-gate__actions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+  margin-block-start: 0.25rem;
+}
+
+.ovpt-auth-gate__cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  inline-size: 100%;
+  min-block-size: 46px;
+  padding: 0.625rem 1rem;
+  border-radius: var(--ovpt-radius-sm);
+  border: 1px solid var(--ovpt-accent);
+  background-color: var(--ovpt-accent);
+  color: var(--ovpt-accent-ink);
+  font-family: var(--ovpt-font-sans);
+  font-size: 0.9375rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.ovpt-auth-gate__cta:hover:not(:disabled) {
+  background-color: var(--ovpt-accent-hover);
+  border-color: var(--ovpt-accent-hover);
+  color: var(--ovpt-accent-ink);
+}
+
+.ovpt-auth-gate__cta:active:not(:disabled) {
+  background-color: var(--ovpt-accent-active);
+  border-color: var(--ovpt-accent-active);
+  color: var(--ovpt-accent-ink);
+}
+
+.ovpt-auth-gate__cta:focus-visible {
+  outline: 2px solid var(--ovpt-focus);
+  outline-offset: 2px;
+}
+
+.ovpt-auth-gate__cta:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.ovpt-auth-gate__footer {
+  padding: 0.875rem 1.75rem;
+  border-block-start: 1px solid var(--ovpt-border);
+  background-color: var(--ovpt-surface-elevated);
+  color: var(--ovpt-text-muted-on-elevated);
+  font-size: var(--ovpt-text-xs);
+  text-align: center;
+}
+
+@media (pointer: coarse) {
+  .ovpt-auth-gate__cta {
+    min-block-size: 48px;
+  }
+}
+
+@media (max-width: 520px) {
+  .ovpt-auth-gate__body {
+    padding: 1.375rem 1.25rem 1.25rem;
+  }
+
+  .ovpt-auth-gate__footer {
+    padding: 0.75rem 1.25rem;
+  }
+
+  .ovpt-auth-gate__title {
+    font-size: 1.25rem;
+  }
+
+  .ovpt-auth-gate__brand {
+    font-size: 1rem;
+  }
+}
+
+@media (forced-colors: active) {
+  .ovpt-auth-gate__card,
+  .ovpt-auth-gate__alert,
+  .ovpt-auth-gate__loading,
+  .ovpt-auth-gate__cta {
+    border: 1px solid ButtonText;
+    box-shadow: none;
+  }
+
+  .ovpt-auth-gate__card::before,
+  .ovpt-auth-gate__cta {
+    background-color: Highlight;
+    color: HighlightText;
+    forced-color-adjust: none;
+  }
+
+  .ovpt-auth-gate__cta:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}

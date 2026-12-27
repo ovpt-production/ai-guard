@@ -1037,9 +1037,9 @@ async fn ui_2026_gaps_1_through_4_end_to_end_via_dashboard_proxy() {
         );
     }
 
-    // Personal-mode user (Bob Reader, ReadMetadata only) MUST NOT see tenant-wide GuardPort
-    // evaluations, kill switches, or approvals (zero cross-user/cross-org leakage)!
-    let tele_user1: Value = client
+    // UX-25: Personal-mode user (Bob Reader, ReadMetadata only) MUST be refused (403 Forbidden)
+    // on tenant governance telemetry and approvals views (zero cross-user/cross-org leakage).
+    let tele_user1_resp = client
         .get(format!(
             "{ro_dash_url}/api/v1/human/guard/telemetry?window=24h"
         ))
@@ -1047,14 +1047,8 @@ async fn ui_2026_gaps_1_through_4_end_to_end_via_dashboard_proxy() {
         .header("x-aiguard-context", &user1_ctx_id)
         .send()
         .await
-        .unwrap()
-        .json()
-        .await
         .unwrap();
-    assert_eq!(tele_user1["verdicts"]["allow"], 0);
-    assert_eq!(tele_user1["verdicts"]["deny"], 0);
-    assert_eq!(tele_user1["verdicts"]["require_approval"], 0);
-    assert_eq!(tele_user1["kill_switches"]["total_count"], 0);
+    assert_eq!(tele_user1_resp.status(), StatusCode::FORBIDDEN);
 
     // Gap 2: GET /api/v1/human/approvals + POST /api/v1/human/approvals/{id}/decide via dashboard_proxy!
     let appr_admin: Value = client
@@ -1071,19 +1065,17 @@ async fn ui_2026_gaps_1_through_4_end_to_end_via_dashboard_proxy() {
     assert_eq!(appr_admin["items"][0]["status"], "pending");
     assert_eq!(appr_admin["items"][0]["can_decide"], true);
 
-    let appr_user1: Value = client
+    let appr_user1_resp = client
         .get(format!("{ro_dash_url}/api/v1/human/approvals"))
         .bearer_auth(&user1_token)
         .header("x-aiguard-context", &user1_ctx_id)
         .send()
         .await
-        .unwrap()
-        .json()
-        .await
         .unwrap();
-    assert!(
-        appr_user1["items"].as_array().unwrap().is_empty(),
-        "personal-mode user must not see tenant-wide GuardPort approvals: {appr_user1}"
+    assert_eq!(
+        appr_user1_resp.status(),
+        StatusCode::FORBIDDEN,
+        "UX-25: personal-mode user must be forbidden from GuardPort approvals"
     );
 
     // Admin's personal context MUST also be forbidden from deciding approvals (Administration mode required)!

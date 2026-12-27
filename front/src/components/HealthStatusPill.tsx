@@ -78,21 +78,24 @@ export function HealthStatusPill({
         onClick={() => setOpen(true)}
         data-testid="header-health-pill"
         aria-label={`${t("serviceVersions")} · ${modeLabel}`}
-        className="inline-flex items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] shadow-[var(--shadow-xs)] hover:border-[var(--border-strong)] hover:text-[var(--ink)] transition-colors cursor-pointer shrink-0"
+        title={`${t("serviceVersions")} · ${modeLabel} · ${result}`}
+        className="hidden md:inline-flex min-h-8 h-8 items-center gap-1.5 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2 text-xs font-medium text-[var(--ovpt-text-secondary)] shadow-[var(--ovpt-shadow-sm)] hover:border-[var(--ovpt-control-border-hover)] hover:text-[var(--ovpt-text-primary)] transition-colors cursor-pointer shrink-0"
       >
         <span
           aria-hidden="true"
           className={cn(
             "h-2 w-2 rounded-full shrink-0",
             loading
-              ? "bg-[var(--ink-muted)] ag-pulse"
+              ? "bg-[var(--ovpt-text-muted)] ag-pulse"
               : versionsMatch
-                ? "bg-[var(--emerald-solid)]"
-                : "bg-[var(--amber-solid)]",
+                ? "bg-[var(--ovpt-ok-solid)]"
+                : "bg-[var(--ovpt-warn-solid)]",
           )}
         />
-        <span className="hidden sm:inline font-semibold text-[var(--ink)]">{modeLabel}</span>
-        <span className="hidden xl:inline text-[var(--ink-muted)]">
+        <span className="font-semibold text-[var(--ovpt-text-primary)] truncate max-w-[78px] xl:max-w-[110px]">
+          {modeLabel}
+        </span>
+        <span className="hidden 2xl:inline text-[var(--ovpt-text-secondary)]">
           · {result}
         </span>
       </button>
@@ -116,13 +119,12 @@ export function HealthStatusPill({
         }
       >
         <div className="space-y-4">
-          {/* Overall Banner */}
           <div
             className={cn(
               "flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs",
               versionsMatch
-                ? "border-[var(--emerald-border)] bg-[var(--emerald-bg)] text-[var(--emerald-ink)]"
-                : "border-[var(--amber-border)] bg-[var(--amber-bg)] text-[var(--amber-ink)]",
+                ? "border-[var(--ovpt-ok-border)] bg-[var(--ovpt-ok-bg)] text-[var(--ovpt-ok-ink)]"
+                : "border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] text-[var(--ovpt-warn-ink)]",
             )}
           >
             <span className="flex items-center gap-2 font-semibold">
@@ -136,33 +138,33 @@ export function HealthStatusPill({
             <Badge tone={versionsMatch ? "emerald" : "amber"}>{modeLabel}</Badge>
           </div>
 
-          {/* Runtime & Security Posture */}
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 text-xs">
-            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+            <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] p-3">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
                 {locale === "fr" ? "Authentification" : "Authentication"}
               </p>
-              <p className="mt-1 font-semibold text-[var(--ink)]">
+              <p className="mt-1 font-semibold text-[var(--ovpt-text-primary)]">
                 {authMethod === "oidc"
-                  ? "SSO OIDC (PKCE S256)"
+                  ? locale === "fr"
+                    ? "SSO d’organisation"
+                    : "Organization SSO"
                   : locale === "fr"
                     ? "Jeton personnel local"
                     : "Local personal token"}
               </p>
             </div>
-            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+            <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] p-3">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
                 {locale === "fr" ? "Moteur de décision" : "Decision engine"}
               </p>
-              <p className="mt-1 font-semibold text-[var(--ink)]">
+              <p className="mt-1 font-semibold text-[var(--ovpt-text-primary)]">
                 {capabilities?.decision_engine.label ?? t("unavailable")}
               </p>
             </div>
           </div>
 
-          {/* Services Table */}
           <div className="space-y-2">
-            <p className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-secondary)]">
+            <p className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ovpt-text-secondary)]">
               <Server className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{locale === "fr" ? "Services observés" : "Observed services"}</span>
             </p>
@@ -171,11 +173,11 @@ export function HealthStatusPill({
               return (
                 <div
                   key={row.label}
-                  className="flex items-start justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 text-xs"
+                  className="flex items-start justify-between gap-3 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] px-3.5 py-2.5 text-xs"
                 >
                   <div>
-                    <p className="font-semibold text-[var(--ink)]">{row.label}</p>
-                    <p className="text-[var(--ink-muted)]">{row.message}</p>
+                    <p className="font-semibold text-[var(--ovpt-text-primary)]">{row.label}</p>
+                    <p className="text-[var(--ovpt-text-secondary)]">{row.message}</p>
                   </div>
                   <div className="text-right shrink-0">
                     <Badge tone={ok ? "emerald" : "amber"} dot>
@@ -188,11 +190,11 @@ export function HealthStatusPill({
           </div>
 
           {capabilities ? (
-            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)]/50 px-3.5 py-2.5 text-[11px] text-[var(--ink-secondary)]">
-              <ShieldCheck className="h-3.5 w-3.5 text-[var(--emerald-solid)] shrink-0" aria-hidden="true" />
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3.5 py-2.5 text-xs text-[var(--ovpt-text-secondary)]">
+              <ShieldCheck className="h-3.5 w-3.5 text-[var(--ovpt-ok-solid)] shrink-0" aria-hidden="true" />
               <span>
                 {capabilities.features.ai_assistant_enabled
-                  ? `${t("aiSourceAssistant")} : ${capabilities.features.ai_assistant_provider_label ?? "Actif"}`
+                  ? `${t("aiSourceAssistant")} : ${capabilities.features.ai_assistant_provider_label ?? t("active")}`
                   : t("aiSourceDeterministic")}
               </span>
               {capabilities.features.persistent_sessions_enabled ? (

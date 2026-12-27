@@ -50,6 +50,88 @@ function triggerFileDownload(content: string, filename: string, mimeType: string
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+type JournalDecisionFilter = "all" | "allow" | "deny" | "review" | "none";
+type JournalOrigin = HumanEvent["metadata"]["provenance"];
+type JournalKind = HumanEvent["metadata"]["resource"]["kind"];
+
+function readJournalUrlState(): {
+  q: string;
+  decision: JournalDecisionFilter;
+  origin: JournalOrigin | "all";
+  kind: JournalKind | "all";
+  workspace: string;
+  trendWindow: TrendWindow;
+  eventId: string | null;
+} {
+  if (typeof window === "undefined" || window.location.protocol === "about:") {
+    return { q: "", decision: "all", origin: "all", kind: "all", workspace: "all", trendWindow: "1h", eventId: null };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const rawDecision = params.get("decision");
+  const decision: JournalDecisionFilter =
+    rawDecision === "allow" || rawDecision === "deny" || rawDecision === "review" || rawDecision === "none"
+      ? rawDecision
+      : "all";
+  const rawOrigin = params.get("origin");
+  const origin: JournalOrigin | "all" =
+    rawOrigin === "observed" || rawOrigin === "declared" || rawOrigin === "inferred" ? rawOrigin : "all";
+  const rawKind = params.get("kind");
+  const kind: JournalKind | "all" =
+    rawKind === "project" || rawKind === "agent" || rawKind === "session" || rawKind === "sandbox" ? rawKind : "all";
+  const rawTw = params.get("tw");
+  const trendWindow: TrendWindow =
+    rawTw === "1h" || rawTw === "6h" || rawTw === "24h" || rawTw === "7d" ? rawTw : "1h";
+  const pathMatch = /^\/audit\/([^/]+)$/.exec(window.location.pathname);
+  const eventId = pathMatch ? decodeURIComponent(pathMatch[1]!) : params.get("event") || null;
+  return {
+    q: params.get("q") ?? "",
+    decision,
+    origin,
+    kind,
+    workspace: params.get("workspace") || "all",
+    trendWindow,
+    eventId,
+  };
+}
+
+function writeJournalUrlState(state: {
+  q: string;
+  decision: JournalDecisionFilter;
+  origin: JournalOrigin | "all";
+  kind: JournalKind | "all";
+  workspace: string;
+  trendWindow: TrendWindow;
+  eventId: string | null;
+}): void {
+  if (typeof window === "undefined" || window.location.protocol === "about:") return;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (state.q.trim()) params.set("q", state.q.trim());
+    else params.delete("q");
+    if (state.decision !== "all") params.set("decision", state.decision);
+    else params.delete("decision");
+    if (state.origin !== "all") params.set("origin", state.origin);
+    else params.delete("origin");
+    if (state.kind !== "all") params.set("kind", state.kind);
+    else params.delete("kind");
+    if (state.workspace !== "all") params.set("workspace", state.workspace);
+    else params.delete("workspace");
+    if (state.trendWindow !== "1h") params.set("tw", state.trendWindow);
+    else params.delete("tw");
+    params.delete("event");
+    let pathname = window.location.pathname;
+    if (pathname === "/audit" || pathname.startsWith("/audit/")) {
+      pathname = state.eventId ? `/audit/${encodeURIComponent(state.eventId)}` : "/audit";
+    } else if (state.eventId) {
+      params.set("event", state.eventId);
+    }
+    const qs = params.toString();
+    window.history.replaceState(window.history.state, "", `${pathname}${qs ? `?${qs}` : ""}`);
+  } catch {
+    // Ignore in opaque-origin test harnesses
+  }
+}
+
 export function JournalView({
   api,
   context,
@@ -61,6 +143,8 @@ export function JournalView({
 }) {
   const { t, locale } = useI18n();
   const toast = useToast();
+  const initialUrl = useMemo(readJournalUrlState, []);
+  const pendingEventIdRef = useRef<string | null>(initialUrl.eventId);
   const readingList = useRef(false);
   const retryList = useRef<HTMLButtonElement>(null);
   const newestButton = useRef<HTMLButtonElement>(null);
@@ -85,13 +169,13 @@ export function JournalView({
   const [liveStale, setLiveStale] = useState(false);
   const [liveStatus, setLiveStatus] = useState<"connecting" | "live" | "retrying" | "suspended" | "off">("off");
   const suspendedByTab = useRef(false);
-  const [search, setSearch] = useState("");
-  const [decisionFilter, setDecisionFilter] = useState<"all" | "allow" | "deny" | "review" | "none">("all");
-  type Origin = HumanEvent["metadata"]["provenance"];
-  type Kind = HumanEvent["metadata"]["resource"]["kind"];
-  const [origin, setOrigin] = useState<Origin | "all">("all");
-  const [kind, setKind] = useState<Kind | "all">("all");
-  const [workspaceFilter, setWorkspaceFilter] = useState<string>("all");
+  const [search, setSearch] = useState(initialUrl.q);
+  const [decisionFilter, setDecisionFilter] = useState<JournalDecisionFilter>(initialUrl.decision);
+  type Origin = JournalOrigin;
+  type Kind = JournalKind;
+  const [origin, setOrigin] = useState<Origin | "all">(initialUrl.origin);
+  const [kind, setKind] = useState<Kind | "all">(initialUrl.kind);
+  const [workspaceFilter, setWorkspaceFilter] = useState<string>(initialUrl.workspace);
   const allWorkspaces = useRef<HTMLButtonElement>(null);
   const [scope, setScope] = useState<{
     resource: HumanEvent["metadata"]["resource"]; display_name?: string; index: number;
@@ -99,7 +183,19 @@ export function JournalView({
   const scopeText = scope ? `${humanResourceKind(scope.resource.kind, locale)} · ${humanResourceLabel(scope, scope.index, locale)}` : "";
   const [selectedEvent, setSelectedEvent] = useState<{ event: HumanEvent; index: number } | null>(null);
 
-  const [trendWindow, setTrendWindow] = useState<TrendWindow>("1h");
+  const [trendWindow, setTrendWindow] = useState<TrendWindow>(initialUrl.trendWindow);
+
+  useEffect(() => {
+    writeJournalUrlState({
+      q: search,
+      decision: decisionFilter,
+      origin,
+      kind,
+      workspace: workspaceFilter,
+      trendWindow,
+      eventId: selectedEvent?.event.metadata.id ?? null,
+    });
+  }, [search, decisionFilter, origin, kind, workspaceFilter, trendWindow, selectedEvent]);
   const [trends, setTrends] = useState<JournalTrends | null>(null);
   const [trendsLoading, setTrendsLoading] = useState(false);
   const [showTrendRetry, setShowTrendRetry] = useState(false);
@@ -165,6 +261,11 @@ export function JournalView({
       setError(null);
       setLiveStale(false);
       setList({ events: page.items, history: false, trimmed: false, received: 0 });
+      if (pendingEventIdRef.current) {
+        const idx = page.items.findIndex((ev) => ev.metadata.id === pendingEventIdRef.current);
+        pendingEventIdRef.current = null;
+        if (idx >= 0) setSelectedEvent({ event: page.items[idx]!, index: idx });
+      }
       setLastPageReceipt(page.read_receipt);
       setNextCursor(page.next_cursor);
       setLoading(false);
@@ -577,8 +678,15 @@ export function JournalView({
               </span>
             </Badge>
           </div>
-          <p className="mt-1 text-sm text-[var(--ink-secondary)]">{t("journalSub")}</p>
-          {liveStale && !history && !loading && !error ? <p role="status">{t("staleWarning")}</p> : null}
+          <p className="mt-1 text-sm text-[var(--ovpt-text-secondary)]">{t("journalSub")}</p>
+          {liveStale && !history && !loading && !error ? (
+            <p
+              role="status"
+              className="mt-2 inline-flex items-center gap-2 rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3 py-1.5 text-xs font-medium text-[var(--amber-ink)]"
+            >
+              {t("staleWarning")}
+            </p>
+          ) : null}
         </div>
 
         <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</span>
@@ -644,7 +752,7 @@ export function JournalView({
             subtitle={t("activityOnlySub")}
             icon={<Activity className="h-4 w-4" />}
             action={
-              <div className="inline-flex rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] p-1">
+              <div className="inline-flex rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface-elevated)] p-1">
                 {(["1h", "6h", "24h", "7d"] as const).map((win) => (
                   <button
                     key={win}
@@ -657,10 +765,10 @@ export function JournalView({
                       void loadTrends(win);
                     }}
                     className={cn(
-                      "rounded-lg px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors",
+                      "min-h-[26px] min-w-[32px] rounded-lg px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors",
                       trendWindow === win
                         ? "bg-[var(--primary)] text-[var(--primary-ink)]"
-                        : "text-[var(--ink-secondary)] hover:text-[var(--ink)]",
+                        : "text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]",
                     )}
                   >
                     {win === "7d" && locale === "fr" ? "7j" : win}
@@ -681,8 +789,14 @@ export function JournalView({
               <TechDetailsButton
                 label={locale === "fr" ? "Reçu des tendances" : "Trends receipt"}
                 entries={[
-                  { label: "Read receipt ID", value: trends.read_receipt.request_id },
-                  { label: "Audit event ID", value: trends.read_receipt.audit_event_id },
+                  {
+                    label: locale === "fr" ? "Identifiant de reçu" : "Read receipt ID",
+                    value: trends.read_receipt.request_id,
+                  },
+                  {
+                    label: locale === "fr" ? "Identifiant d'événement d'audit" : "Audit event ID",
+                    value: trends.read_receipt.audit_event_id,
+                  },
                 ]}
               />
             </div>
@@ -742,7 +856,7 @@ export function JournalView({
           <select
             value={origin}
             onChange={(e) => setOrigin(e.target.value as Origin | "all")}
-            className="h-8 rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 text-xs font-medium text-[var(--ink)] focus:outline-none focus:ring-2 focus:ring-[var(--focus-ring)]"
+            className="h-9 rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2.5 py-1 text-xs font-medium leading-tight text-[var(--ovpt-text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--focus-ring)]"
           >
             <option value="all">{t("allCategories")}</option>
             {(["observed", "declared", "inferred"] as const).map((value) => (
@@ -757,7 +871,7 @@ export function JournalView({
           <select
             value={kind}
             onChange={(e) => setKind(e.target.value as Kind | "all")}
-            className="h-8 rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 text-xs font-medium text-[var(--ink)] focus:outline-none focus:ring-2 focus:ring-[var(--focus-ring)]"
+            className="h-9 rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2.5 py-1 text-xs font-medium leading-tight text-[var(--ovpt-text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--focus-ring)]"
           >
             <option value="all">{t("allCategories")}</option>
             {(["project", "agent", "session", "sandbox"] as const).map((value) => (
@@ -782,11 +896,11 @@ export function JournalView({
             data-testid="journal-search-input"
             placeholder={t("filterPlaceholder")}
             aria-label={t("filterPlaceholder")}
-            className="h-9 w-full rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] pl-9 pr-3 text-sm text-[var(--ink)] placeholder:text-[var(--ink-muted)]"
+            className="h-9 w-full rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] pl-9 pr-3 text-sm text-[var(--ovpt-text-primary)] placeholder:text-[var(--ovpt-text-muted)]"
           />
         </div>
 
-        <div role="group" aria-label={t("verdictDistribution")} className="inline-flex flex-wrap gap-1 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1">
+        <div role="group" aria-label={t("verdictDistribution")} className="inline-flex flex-wrap gap-1 rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] p-1">
           {(
             [
               ["all", t("allCategories")],
@@ -803,10 +917,10 @@ export function JournalView({
               data-testid={`journal-filter-${key}`}
               onClick={() => setDecisionFilter(key)}
               className={cn(
-                "rounded-lg px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors",
+                "min-h-[26px] rounded-lg px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors",
                 decisionFilter === key
                   ? "bg-[var(--primary)] text-[var(--primary-ink)]"
-                  : "text-[var(--ink-secondary)] hover:text-[var(--ink)]",
+                  : "text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]",
               )}
             >
               {label}
@@ -966,31 +1080,33 @@ export function JournalView({
                         </Badge>
                       </td>
                       <td data-label={t("actions")} className="text-right">
-                        {!scope ? (
+                        <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                          {!scope ? (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => {
+                                setSelectedEvent(null);
+                                setScope({
+                                  resource: ev.metadata.resource,
+                                  display_name: ev.metadata.resource_display_name,
+                                  index: resourceIndex(ev, idx),
+                                });
+                              }}
+                            >
+                              {locale === "fr" ? "Limiter" : "Limit"}
+                            </Button>
+                          ) : null}
                           <Button
-                            type="button"
                             variant="ghost"
                             size="sm"
-                            onClick={() => {
-                              setSelectedEvent(null);
-                              setScope({
-                                resource: ev.metadata.resource,
-                                display_name: ev.metadata.resource_display_name,
-                                index: resourceIndex(ev, idx),
-                              });
-                            }}
+                            data-testid="journal-inspect-btn"
+                            onClick={() => setSelectedEvent({ event: ev, index: idx })}
                           >
-                            {locale === "fr" ? "Limiter" : "Limit"}
+                            {t("inspect")}
                           </Button>
-                        ) : null}
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          data-testid="journal-inspect-btn"
-                          onClick={() => setSelectedEvent({ event: ev, index: idx })}
-                        >
-                          {t("inspect")}
-                        </Button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -1002,8 +1118,8 @@ export function JournalView({
       )}
 
       {(history || cursorExpired) ? (
-        <div className="flex flex-wrap items-center gap-3">
-          <span role="status">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-4 py-3 text-xs text-[var(--amber-ink)]">
+          <span role="status" className="font-medium">
             {cursorExpired
               ? locale === "fr"
                 ? "Position perdue. Reprendre depuis les plus récents."
@@ -1020,8 +1136,8 @@ export function JournalView({
         </div>
       ) : null}
       {trimmed && !history && !loading && !error ? (
-        <div className="flex flex-wrap gap-3">
-          <span role="status">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--indigo-border)] bg-[var(--indigo-bg)] px-4 py-3 text-xs text-[var(--indigo-ink)]">
+          <span role="status" className="font-medium">
             {locale === "fr"
               ? "Fenêtre partielle · des lignes plus anciennes ont quitté la liste."
               : "Partial window · older rows have left the list."}
@@ -1050,8 +1166,14 @@ export function JournalView({
           <TechDetailsButton
             label={locale === "fr" ? "Reçu de page" : "Page receipt"}
             entries={[
-              { label: "Read receipt ID", value: lastPageReceipt.request_id },
-              { label: "Audit event ID", value: lastPageReceipt.audit_event_id },
+              {
+                label: locale === "fr" ? "Identifiant de reçu" : "Read receipt ID",
+                value: lastPageReceipt.request_id,
+              },
+              {
+                label: locale === "fr" ? "Identifiant d'événement d'audit" : "Audit event ID",
+                value: lastPageReceipt.audit_event_id,
+              },
             ]}
           />
         </div>
@@ -1118,22 +1240,40 @@ export function JournalView({
         techEntries={
           selectedEvent
             ? [
-                { label: "Event ID", value: selectedEvent.event.metadata.id },
+                {
+                  label: locale === "fr" ? "Identifiant d'événement" : "Event ID",
+                  value: selectedEvent.event.metadata.id,
+                },
                 ...(selectedEvent.event.metadata.data_workspace_id
                   ? [
                       {
-                        label: "Data Workspace ID",
+                        label: locale === "fr" ? "Identifiant d'espace de données" : "Data Workspace ID",
                         value: selectedEvent.event.metadata.data_workspace_slug
                           ? `${selectedEvent.event.metadata.data_workspace_slug} (${selectedEvent.event.metadata.data_workspace_id})`
                           : selectedEvent.event.metadata.data_workspace_id,
                       },
                     ]
                   : []),
-                { label: "Technical Kind", value: selectedEvent.event.metadata.kind },
-                { label: "Technical Source", value: selectedEvent.event.metadata.source },
-                { label: "Resource Kind", value: selectedEvent.event.metadata.resource.kind },
-                { label: "Resource ID", value: selectedEvent.event.metadata.resource.resource_id },
-                { label: "Received At (UTC)", value: selectedEvent.event.metadata.received_at },
+                {
+                  label: locale === "fr" ? "Type technique" : "Technical Kind",
+                  value: selectedEvent.event.metadata.kind,
+                },
+                {
+                  label: locale === "fr" ? "Source technique" : "Technical Source",
+                  value: selectedEvent.event.metadata.source,
+                },
+                {
+                  label: locale === "fr" ? "Type de ressource" : "Resource Kind",
+                  value: selectedEvent.event.metadata.resource.kind,
+                },
+                {
+                  label: locale === "fr" ? "Identifiant de ressource" : "Resource ID",
+                  value: selectedEvent.event.metadata.resource.resource_id,
+                },
+                {
+                  label: locale === "fr" ? "Reçu à (UTC)" : "Received At (UTC)",
+                  value: selectedEvent.event.metadata.received_at,
+                },
               ]
             : []
         }

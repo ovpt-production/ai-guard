@@ -27,6 +27,7 @@ const MIME_TYPES = {
   ".json": "application/json; charset=utf-8",
   ".svg": "image/svg+xml",
   ".png": "image/png",
+  ".webp": "image/webp",
   ".ico": "image/x-icon",
   ".woff2": "font/woff2",
 };
@@ -561,6 +562,43 @@ export async function startStubControlServer() {
           tenant_id: "asterive-hermetic", valid: true, event_count: 12, head_hash: SHA_A, error: null, stored_events: 12,
           retention: { capability: true, segments: 0, archived_through_seq: 0, reclaimed_events: 0, reclaimed_bytes: 0, last: null, segment_list: [] },
           read_receipt: receipt(),
+        });
+      }
+      if (path === "/api/v1/human/admin/providers" && method === "GET") {
+        if (isPersonal) return sendJson(res, 403, { error: { code: "permission_denied", message: "Permission denied.", retry_action: "none" } });
+        return sendJson(res, 200, {
+          version: 1, tenant_id: "asterive-hermetic", can_manage: true, evaluated_at: evaluatedAt,
+          items: [{
+            id: "ovpt-c14-relay", display_name: "OVPT Cloud (C14 Gateway)", provider_kind: "aifm_c14_relay",
+            endpoint: "https://engine-v1.ovpt-aifm.svc.cluster.local:8447", placement_class: "sovereign_c14",
+            enabled: true, source: "managed_relay", secret_status: "configured_in_vault",
+            secret_ref: "openbao://secret/ovpt/c14-gateway", health: "healthy", updated_at: evaluatedAt,
+          }],
+          read_receipt: receipt(),
+        });
+      }
+      if (path === "/api/v1/human/admin/models" && method === "GET") {
+        if (isPersonal) return sendJson(res, 403, { error: { code: "permission_denied", message: "Permission denied.", retry_action: "none" } });
+        return sendJson(res, 200, {
+          version: 1, source: "c14_gateway_live", fetched_at: evaluatedAt,
+          default_model_id: "astra-6.3", policy_allowed_model_ids: ["*"],
+          models: [{
+            id: "astra-6.3", display_name: "Astra 6.3", provider: "OVPT Cloud (C14)",
+            capabilities: ["text", "streaming", "tools", "reasoning", "vision"],
+            context_window: 200000, status: "active", allowed_by_policy: true, is_default: true,
+          }],
+          read_receipt: receipt(),
+        });
+      }
+      if (path === "/api/v1/human/admin/workspace-policy" && method === "GET") {
+        if (isPersonal) return sendJson(res, 403, { error: { code: "permission_denied", message: "Permission denied.", retry_action: "none" } });
+        return sendJson(res, 200, {
+          version: 1, tenant_id: "asterive-hermetic", can_manage: true,
+          policy: {
+            instance_lifecycle_mode: "persistent", default_storage_mib: 512, default_idle_sleep_secs: 3600,
+            allowed_model_ids: ["*"], default_model_id: "astra-6.3", aifm_skills_auto_sync: true,
+          },
+          updated_at: evaluatedAt, read_receipt: receipt(),
         });
       }
 

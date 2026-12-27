@@ -217,6 +217,39 @@ struct Registry {
         HashMap<registry::RegistryTenantKey, gateway::CloseDebtReason>,
 }
 
+/// Canonical OVPT OIDC role names (`ovpt-cloud` / `ovpt-airgap`, UX-25).
+pub const OVPT_OIDC_ROLE_USER: &str = "user";
+pub const OVPT_OIDC_ROLE_AUDITOR: &str = "auditor";
+pub const OVPT_OIDC_ROLE_ORG_ADMIN: &str = "org-admin";
+pub const OVPT_OIDC_ROLE_TENANT_ADMIN: &str = "tenant-admin";
+
+/// Resolve the canonical capability ceiling for a standard OVPT OIDC role.
+/// Fails closed (`None`) for unknown roles and guarantees `user` receives zero
+/// administration capabilities.
+pub fn ovpt_role_capabilities(role: &str) -> Option<BTreeSet<HumanCapabilityV1>> {
+    use HumanCapabilityV1 as C;
+    match role {
+        OVPT_OIDC_ROLE_USER => Some(BTreeSet::from([
+            C::ReadMetadata,
+            C::LaunchSession,
+            C::SendSessionMessage,
+            C::StopSession,
+        ])),
+        OVPT_OIDC_ROLE_AUDITOR => Some(BTreeSet::from([
+            C::ReadMetadata,
+            C::ReadTenantMetadata,
+            C::ReadBrokerRegistry,
+            C::ReadWorkerRegistry,
+            C::ReadMemberships,
+            C::ReadConfiguration,
+        ])),
+        OVPT_OIDC_ROLE_ORG_ADMIN | OVPT_OIDC_ROLE_TENANT_ADMIN => {
+            Some(HumanCapabilityV1::ALL.into_iter().collect())
+        }
+        _ => None,
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OidcClaimRuleV1 {
@@ -323,7 +356,46 @@ fn safe_text(value: &str, max: usize) -> bool {
     !value.trim().is_empty() && value.len() <= max && !value.chars().any(char::is_control)
 }
 impl OidcClaimsMappingV1 {
-    fn capabilities(&self, claims: &Value) -> anyhow::Result<BTreeSet<HumanCapabilityV1>> {
+    /// Build a fail-closed OVPT standard claims mapping (`ovpt-cloud` / `ovpt-airgap`)
+    /// with empty `default_capabilities` and explicit rules for `user`, `auditor`,
+    /// `org-admin`, and `tenant-admin` on both `realm_access.roles` and
+    /// `resource_access.<client_id>.roles`.
+    pub fn ovpt_standard(revision: impl Into<String>, client_id: &str) -> Self {
+        let mut rules = Vec::new();
+        for role in [
+            OVPT_OIDC_ROLE_USER,
+            OVPT_OIDC_ROLE_AUDITOR,
+            OVPT_OIDC_ROLE_ORG_ADMIN,
+            OVPT_OIDC_ROLE_TENANT_ADMIN,
+        ] {
+            if let Some(capabilities) = ovpt_role_capabilities(role) {
+                rules.push(OidcClaimRuleV1 {
+                    claim_path: vec!["realm_access".into(), "roles".into()],
+                    equals: role.into(),
+                    capabilities: capabilities.clone(),
+                });
+                if !client_id.trim().is_empty() {
+                    rules.push(OidcClaimRuleV1 {
+                        claim_path: vec![
+                            "resource_access".into(),
+                            client_id.trim().into(),
+                            "roles".into(),
+                        ],
+                        equals: role.into(),
+                        capabilities,
+                    });
+                }
+            }
+        }
+        Self {
+            revision: revision.into(),
+            default_capabilities: BTreeSet::new(),
+            rules,
+            ..Self::default()
+        }
+    }
+
+    pub fn capabilities(&self, claims: &Value) -> anyhow::Result<BTreeSet<HumanCapabilityV1>> {
         let mut capabilities = self.default_capabilities.clone();
         for rule in &self.rules {
             let mut value = claims;
@@ -1407,5 +1479,63 @@ impl ControlledOidcIssuer {
         jti: &str,
     ) -> String {
         self.0.token(client_id, subject, nonce, roles, jti)
+    }
+}
+
+#[cfg(test)]
+mod ux25_oidc_role_mapping_tests {
+    use super::*;
+
+    #[test]
+    fn ux25_ovpt_standard_mapping_separates_user_auditor_and_org_admin_fail_closed() {
+        let mapping = OidcClaimsMappingV1::ovpt_standard("ovpt-cloud-v1", "ai-guard-web");
+        assert!(
+            mapping.default_capabilities.is_empty(),
+            "fail-closed: default_capabilities must never grant privileges"
+        );
+        assert!(ovpt_role_capabilities("unknown-role").is_none());
+
+        // Standard user (Michel): zero administration capabilities.
+        let user_caps = mapping
+            .capabilities(&json!({ "realm_access": { "roles": ["user"] } }))
+            .unwrap();
+        assert!(user_caps.contains(&HumanCapabilityV1::ReadMetadata));
+        assert!(user_caps.contains(&HumanCapabilityV1::LaunchSession));
+        assert!(user_caps.contains(&HumanCapabilityV1::StopSession));
+        assert!(
+            user_caps.iter().all(|c| !c.is_administration()),
+            "user role must never receive any administration capability: {user_caps:?}"
+        );
+
+        // Auditor (Nicolas): read-only administration capabilities, zero write/approve capabilities.
+        let auditor_caps = mapping
+            .capabilities(&json!({
+                "resource_access": { "ai-guard-web": { "roles": ["auditor"] } }
+            }))
+            .unwrap();
+        assert!(auditor_caps.contains(&HumanCapabilityV1::ReadTenantMetadata));
+        assert!(auditor_caps.contains(&HumanCapabilityV1::ReadConfiguration));
+        assert!(auditor_caps.contains(&HumanCapabilityV1::ReadWorkerRegistry));
+        assert!(!auditor_caps.contains(&HumanCapabilityV1::ManageMemberships));
+        assert!(!auditor_caps.contains(&HumanCapabilityV1::ManageGrants));
+        assert!(!auditor_caps.contains(&HumanCapabilityV1::ApproveLaunch));
+        assert!(!auditor_caps.contains(&HumanCapabilityV1::ApproveEgress));
+
+        // Org-admin / tenant-admin: full governance & write capabilities.
+        for role in ["org-admin", "tenant-admin"] {
+            let admin_caps = mapping
+                .capabilities(&json!({ "realm_access": { "roles": [role] } }))
+                .unwrap();
+            assert!(admin_caps.contains(&HumanCapabilityV1::ManageMemberships));
+            assert!(admin_caps.contains(&HumanCapabilityV1::ApproveEgress));
+            assert!(admin_caps.contains(&HumanCapabilityV1::ApproveLaunch));
+            assert!(admin_caps.contains(&HumanCapabilityV1::ReadConfiguration));
+        }
+
+        // Unmapped role -> empty capability set (fail-closed).
+        let unmapped = mapping
+            .capabilities(&json!({ "realm_access": { "roles": ["guest"] } }))
+            .unwrap();
+        assert!(unmapped.is_empty());
     }
 }

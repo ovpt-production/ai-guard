@@ -16,6 +16,7 @@ mod brokers;
 /// Proposed owned (formats 14/15) human broker registry projection, served on
 /// its own path because its page shape is not the legacy page's.
 mod brokers_owned;
+pub(super) mod enterprise_governance;
 pub(super) mod ephemeral_sandboxes;
 #[cfg(test)]
 pub(super) mod event_read_test_hook;
@@ -258,6 +259,16 @@ pub(super) fn guard_decision_change_failure(error: anyhow::Error) -> (StatusCode
         error,
         "This approval or egress decision was already recorded or expired. Re-read pending items before deciding again.",
         guard_telemetry::invalid_approval_decide_request,
+    )
+}
+
+pub(super) fn enterprise_governance_change_failure(
+    error: anyhow::Error,
+) -> (StatusCode, Json<Value>) {
+    identity_change_failure(
+        error,
+        "An enterprise governance provider with this identifier already exists. Use PATCH to update it.",
+        enterprise_governance::invalid_enterprise_governance_request,
     )
 }
 
@@ -814,7 +825,7 @@ const EGRESS_POLICY_INSPECT_ROUTE: &str = "/egress/policies/inspect";
 const EGRESS_POLICY_REPLACE_ROUTE: &str = "/egress/policies/replace";
 const EGRESS_POLICY_REVOKE_ROUTE: &str = "/egress/policies/revoke";
 
-pub(super) const OWNED_OIDC_ROUTES: [(axum::http::Method, &str); 58] = [
+pub(super) const OWNED_OIDC_ROUTES: [(axum::http::Method, &str); 67] = [
     (axum::http::Method::GET, IDENTITY_ROUTE),
     (axum::http::Method::GET, RESOURCES_ROUTE),
     (axum::http::Method::GET, EVENTS_ROUTE),
@@ -912,6 +923,14 @@ pub(super) const OWNED_OIDC_ROUTES: [(axum::http::Method, &str); 58] = [
         persistent_workspaces::PERSISTENT_WORKSPACES_ROUTE,
     ),
     (
+        axum::http::Method::GET,
+        persistent_workspaces::PERSISTENT_WORKSPACE_READINESS_ROUTE,
+    ),
+    (
+        axum::http::Method::POST,
+        persistent_workspaces::PERSISTENT_WORKSPACE_START_ROUTE,
+    ),
+    (
         axum::http::Method::POST,
         persistent_workspaces::PERSISTENT_WORKSPACE_PAUSE_ROUTE,
     ),
@@ -925,7 +944,35 @@ pub(super) const OWNED_OIDC_ROUTES: [(axum::http::Method, &str); 58] = [
     ),
     (
         axum::http::Method::POST,
+        persistent_workspaces::PERSISTENT_WORKSPACE_SYNC_SKILLS_ROUTE,
+    ),
+    (
+        axum::http::Method::POST,
         persistent_workspaces::DATA_WORKSPACE_KILL_SWITCH_ROUTE,
+    ),
+    (
+        axum::http::Method::GET,
+        enterprise_governance::ADMIN_PROVIDERS_ROUTE,
+    ),
+    (
+        axum::http::Method::POST,
+        enterprise_governance::ADMIN_PROVIDERS_ROUTE,
+    ),
+    (
+        axum::http::Method::PATCH,
+        enterprise_governance::ADMIN_PROVIDER_ITEM_ROUTE,
+    ),
+    (
+        axum::http::Method::GET,
+        enterprise_governance::ADMIN_MODELS_ROUTE,
+    ),
+    (
+        axum::http::Method::GET,
+        enterprise_governance::ADMIN_WORKSPACE_POLICY_ROUTE,
+    ),
+    (
+        axum::http::Method::PUT,
+        enterprise_governance::ADMIN_WORKSPACE_POLICY_ROUTE,
     ),
 ];
 fn owned_oidc_route(method: &axum::http::Method, matched: &str) -> bool {
@@ -2176,6 +2223,7 @@ pub(super) fn routes() -> Router<GatewayState> {
         .route("/human/owned/brokers", get(brokers_owned::brokers))
         .merge(ephemeral_sandboxes::routes())
         .merge(persistent_workspaces::routes())
+        .merge(enterprise_governance::routes())
         .route("/human/workers", get(workers::workers))
         .route(
             "/human/federation/workers",

@@ -312,7 +312,13 @@ jobs:
             exit 1
           fi
           export CHROMIUM_PATH
-          for check_script in front/tests/*.browser-check.py; do
+          shopt -s nullglob
+          check_scripts=(front/tests/*.browser-check.py front/tests/*.parcours.py)
+          if (( ${#check_scripts[@]} == 0 )); then
+            echo "No M298 offline Playwright browser checks discovered under front/tests/" >&2
+            exit 1
+          fi
+          for check_script in "${check_scripts[@]}"; do
             echo "=== Running ${check_script} ==="
             "$RUNNER_TEMP/pw-venv/bin/python" -B "$check_script"
           done

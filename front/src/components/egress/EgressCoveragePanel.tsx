@@ -163,9 +163,18 @@ export function EgressCoveragePanel({
               <TechDetailsButton
                 label={t("techDetailsShort")}
                 entries={[
-                  { label: "Request ID", value: summary.read_receipt.request_id },
-                  { label: "Audit Event ID", value: summary.read_receipt.audit_event_id },
-                  { label: "Evaluated At", value: summary.evaluated_at },
+                  {
+                    label: locale === "fr" ? "Identifiant de requête" : "Request ID",
+                    value: summary.read_receipt.request_id,
+                  },
+                  {
+                    label: locale === "fr" ? "Identifiant d'événement d'audit" : "Audit Event ID",
+                    value: summary.read_receipt.audit_event_id,
+                  },
+                  {
+                    label: locale === "fr" ? "Évalué à" : "Evaluated At",
+                    value: summary.evaluated_at,
+                  },
                 ]}
               />
             </div>
@@ -234,12 +243,30 @@ export function EgressCoveragePanel({
               <TechDetailsButton
                 label={t("techDetailsShort")}
                 entries={[
-                  { label: "Enforcement Mode", value: coverage.enforcement_mode },
-                  { label: "Default Policy", value: coverage.default_policy },
-                  { label: "Sensor Backend", value: coverage.direct_attempt_sensor.backend },
-                  { label: "Host Platform", value: coverage.direct_attempt_sensor.host_platform },
-                  { label: "Read Receipt ID", value: coverage.read_receipt.request_id },
-                  { label: "Audit Event ID", value: coverage.read_receipt.audit_event_id },
+                  {
+                    label: locale === "fr" ? "Mode d'application" : "Enforcement Mode",
+                    value: coverage.enforcement_mode,
+                  },
+                  {
+                    label: locale === "fr" ? "Politique par défaut" : "Default Policy",
+                    value: coverage.default_policy,
+                  },
+                  {
+                    label: locale === "fr" ? "Moteur de capteur" : "Sensor Backend",
+                    value: coverage.direct_attempt_sensor.backend,
+                  },
+                  {
+                    label: locale === "fr" ? "Plateforme hôte" : "Host Platform",
+                    value: coverage.direct_attempt_sensor.host_platform,
+                  },
+                  {
+                    label: locale === "fr" ? "Identifiant de reçu" : "Read Receipt ID",
+                    value: coverage.read_receipt.request_id,
+                  },
+                  {
+                    label: locale === "fr" ? "Identifiant d'événement d'audit" : "Audit Event ID",
+                    value: coverage.read_receipt.audit_event_id,
+                  },
                 ]}
               />
             </div>
@@ -299,11 +326,15 @@ export function EgressCoveragePanel({
               </div>
             </Card>
 
-            {/* 2. Dedicated Web Egress Mediator (`ai-guard-web-egress`) */}
+            {/* 2. Dedicated Web Egress Mediator */}
             <Card data-testid="egress-coverage-mediator-card">
               <CardHeader
                 title={t("egressMediatorTitle")}
-                subtitle="ai-guard-web-egress"
+                subtitle={
+                  locale === "fr"
+                    ? "Médiateur de sorties Web dédié"
+                    : "Dedicated web egress mediator"
+                }
                 icon={<Activity className="h-4 w-4" aria-hidden="true" />}
                 action={
                   <Badge tone={mediatorConfigured ? "emerald" : "amber"} dot>
@@ -376,10 +407,14 @@ export function EgressCoveragePanel({
                 </div>
                 <p
                   data-testid="egress-direct-sensor-honesty"
-                  className="rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-3 py-2 text-[11px] leading-relaxed text-[var(--ink-secondary)]"
+                  className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3 py-2 text-[11px] leading-relaxed text-[var(--ovpt-text-secondary)]"
                 >
-                  {locale === "fr" && !sensorObserved && coverage.direct_attempt_sensor.host_platform === "macos"
-                    ? "Les compteurs noyau/CNI de tentatives directes ne sont pas observables sur macOS ; les conteneurs restent isolés sans route externe et médiés par le proxy."
+                  {locale === "fr"
+                    ? !sensorObserved && coverage.direct_attempt_sensor.host_platform === "macos"
+                      ? "Les compteurs noyau/CNI de tentatives directes ne sont pas observables sur macOS ; les conteneurs restent isolés sans route externe et médiés par le proxy."
+                      : sensorObserved
+                        ? "Les tentatives directes hors proxy sont observées par le capteur noyau/CNI de la plateforme Linux et bloquées avant sortie."
+                        : "Les compteurs noyau/CNI de tentatives directes ne sont pas actifs sur cet hôte ; l'isolation réseau sans route externe et la médiation par proxy restent appliquées."
                     : coverage.direct_attempt_sensor.honesty_note}
                 </p>
               </div>

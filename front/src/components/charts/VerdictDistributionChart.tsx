@@ -36,11 +36,15 @@ export const VerdictDistributionChart = memo(function VerdictDistributionChart({
   ];
 
   const nonZero = slices.filter((s) => s.value > 0);
-  const chartData = nonZero.length > 0 ? nonZero : [{ key: "empty", name: "—", value: 1, color: "var(--border)" }];
+  const chartData = nonZero.length > 0 ? nonZero : [{ key: "empty", name: "—", value: 1, color: "var(--ovpt-border-strong)" }];
 
   return (
-    <div className="flex flex-col sm:flex-row items-center gap-6">
-      <div className="relative h-44 w-44 shrink-0" role="img" aria-label={`${t("verdictDistribution")}: ${total}`}>
+    <div className="flex flex-col sm:flex-row items-center gap-3.5 xl:gap-5 pr-1">
+      <div
+        className="relative h-36 w-36 xl:h-40 xl:w-40 shrink-0 text-[var(--ovpt-text-primary)]"
+        role="img"
+        aria-label={`${t("verdictDistribution")}: ${total}`}
+      >
         <ResponsiveContainer width="100%" height="100%">
           <PieChart>
             <Pie
@@ -49,8 +53,8 @@ export const VerdictDistributionChart = memo(function VerdictDistributionChart({
               nameKey="name"
               cx="50%"
               cy="50%"
-              innerRadius={54}
-              outerRadius={76}
+              innerRadius={44}
+              outerRadius={64}
               paddingAngle={nonZero.length > 1 ? 3 : 0}
               strokeWidth={0}
               isAnimationActive={false}
@@ -68,9 +72,9 @@ export const VerdictDistributionChart = memo(function VerdictDistributionChart({
                   const val = Number(row.value ?? 0);
                   const pct = share(val);
                   return (
-                    <div className="rounded-xl border border-[var(--border-strong)] bg-[var(--surface-raised)] px-3 py-2 text-xs shadow-[var(--shadow-md)]">
-                      <p className="font-semibold text-[var(--ink)]">{row.name}</p>
-                      <p className="mt-0.5 text-[var(--ink-secondary)] tabular-nums">
+                    <div className="rounded-xl border border-[var(--ovpt-border-strong)] bg-[var(--ovpt-popover)] text-[var(--ovpt-text-primary)] px-3 py-2 text-xs shadow-[var(--shadow-md)]">
+                      <p className="font-semibold text-[var(--ovpt-text-primary)]">{row.name}</p>
+                      <p className="mt-0.5 text-[var(--ovpt-text-secondary)] tabular-nums">
                         {val.toLocaleString(numTag)} ({pct}%)
                       </p>
                     </div>
@@ -81,31 +85,31 @@ export const VerdictDistributionChart = memo(function VerdictDistributionChart({
           </PieChart>
         </ResponsiveContainer>
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
-          <span className="text-2xl font-semibold tracking-tight text-[var(--ink)] tabular-nums">
+          <span className="text-xl xl:text-2xl font-semibold tracking-tight text-[var(--ovpt-text-primary)] tabular-nums">
             {total.toLocaleString(numTag)}
           </span>
-          <span className="text-[11px] font-medium text-[var(--ink-muted)]">
+          <span className="text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
             {total === 0 ? t("verdictEmptyLabel") : t("verdictTotalLabel")}
           </span>
         </div>
       </div>
 
-      <ul className="flex-1 w-full space-y-2.5">
+      <ul className="flex-1 min-w-0 w-full space-y-2 pr-1">
         {slices.map((s) => {
           const pct = share(s.value);
           return (
-            <li key={s.key} className="flex items-center justify-between gap-3 text-sm">
-              <span className="flex items-center gap-2.5 min-w-0 text-[var(--ink-secondary)]">
+            <li key={s.key} className="flex items-center justify-between gap-2 text-xs xl:text-sm">
+              <span className="flex items-center gap-2 min-w-0 text-[var(--ovpt-text-secondary)]">
                 <span
                   aria-hidden="true"
                   className={`h-2.5 w-2.5 rounded-full shrink-0 ${s.dotClass}`}
                   data-tone={s.key}
                 />
-                <span className="truncate">{s.name}</span>
+                <span className="truncate" title={s.name}>{s.name}</span>
               </span>
-              <span className="flex items-baseline gap-2 shrink-0 tabular-nums">
-                <strong className="font-semibold text-[var(--ink)]">{s.value.toLocaleString(numTag)}</strong>
-                <span className="min-w-9 text-right text-xs text-[var(--ink-muted)]">{total > 0 ? `${pct}%` : "—"}</span>
+              <span className="flex items-baseline gap-1.5 shrink-0 tabular-nums">
+                <strong className="font-semibold text-[var(--ovpt-text-primary)]">{s.value.toLocaleString(numTag)}</strong>
+                <span className="min-w-[3.25rem] text-right text-xs text-[var(--ovpt-text-secondary)]">{total > 0 ? `${pct}%` : "—"}</span>
               </span>
             </li>
           );

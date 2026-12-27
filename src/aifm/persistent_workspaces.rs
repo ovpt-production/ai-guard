@@ -44,6 +44,17 @@ use std::time::Duration;
 use uuid::Uuid;
 
 pub const PERSISTENT_WORKSPACE_SCHEMA_V1: &str = "aifm.persistent-workspace.v1";
+pub const MIN_WORKSPACE_STORAGE_MIB: u32 = 256;
+pub const MAX_WORKSPACE_STORAGE_MIB: u32 = 102_400;
+pub const DEFAULT_WORKSPACE_STORAGE_MIB: u32 = 512;
+pub const DEFAULT_WORKSPACE_DIR: &str = "/workspace/work";
+pub const DEFAULT_SKILLS_DIR: &str = "/workspace/.unleash/skills";
+pub const DEFAULT_AIFM_SKILLS_URL: &str =
+    "https://engine-v1.ovpt-aifm.svc.cluster.local:8447/internal/v1/skills/published";
+pub const DEFAULT_MODELS_CATALOG_URL: &str =
+    "https://engine-v1.ovpt-aifm.svc.cluster.local:8447/internal/v1/worker-missions/models";
+pub const PVC_ACCESS_MODE_RWOP: &str = "ReadWriteOncePod";
+pub const PVC_ACCESS_MODE_RWO: &str = "ReadWriteOnce";
 /// Strictly path-scoped workspace session cookie (`Path=/ui-proxy/workspaces/{workspace_id};
 /// Secure; HttpOnly; SameSite=Strict`, PISTE-GUARD-04) so the browser never transmits the
 /// workspace session cookie to `/auth/oidc/*`, `/api/v1/human/*`, or sibling workspaces.
@@ -166,6 +177,10 @@ pub struct PersistentWorkspaceResourcesV1 {
     pub memory_mib: u32,
     #[serde(default = "default_storage_gib")]
     pub storage_gib: u32,
+    /// Optional fine-grained PVC storage size in MiB (`256..=102400`, e.g. `256`–`512` MiB for M306).
+    /// When present, overrides `storage_gib` in PVC manifests and aggregate quota accounting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_mib: Option<u32>,
     #[serde(default = "default_pids_limit")]
     pub pids_limit: u32,
 }
@@ -176,6 +191,7 @@ impl Default for PersistentWorkspaceResourcesV1 {
             cpu_millicores: default_cpu_millicores(),
             memory_mib: default_memory_mib(),
             storage_gib: default_storage_gib(),
+            storage_mib: None,
             pids_limit: default_pids_limit(),
         }
     }
@@ -192,10 +208,33 @@ impl PersistentWorkspaceResourcesV1 {
         if !(1..=100).contains(&self.storage_gib) {
             return Err("storage_gib must be between 1 and 100".into());
         }
+        if let Some(mib) = self.storage_mib
+            && !(MIN_WORKSPACE_STORAGE_MIB..=MAX_WORKSPACE_STORAGE_MIB).contains(&mib)
+        {
+            return Err(format!(
+                "storage_mib must be between {MIN_WORKSPACE_STORAGE_MIB} and {MAX_WORKSPACE_STORAGE_MIB}"
+            ));
+        }
         if !(32..=1_024).contains(&self.pids_limit) {
             return Err("pids_limit must be between 32 and 1024".into());
         }
         Ok(())
+    }
+
+    /// Effective PVC storage allocation in MiB (used for aggregate quota enforcement).
+    pub const fn storage_mib_effective(&self) -> u64 {
+        match self.storage_mib {
+            Some(mib) => mib as u64,
+            None => (self.storage_gib as u64).saturating_mul(1024),
+        }
+    }
+
+    /// Canonical Kubernetes resource quantity emitted in `PVC.spec.resources.requests.storage`.
+    pub fn storage_quantity(&self) -> String {
+        match self.storage_mib {
+            Some(mib) => format!("{mib}Mi"),
+            None => format!("{}Gi", self.storage_gib),
+        }
     }
 }
 
@@ -443,6 +482,10 @@ pub struct UiTicketResponseV1 {
     pub workspace_id: Uuid,
     pub ticket: String,
     pub exchange_path: String,
+    /// UX-23: same-origin interstitial launch path (`/ui-proxy/workspaces/{workspace_id}/_auth/launch`)
+    /// so browsers never issue a cross-origin POST or GET against `_auth/exchange`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub launch_path: String,
     pub ui_base_path: String,
     pub expires_at: i64,
     pub generation: u64,
@@ -453,6 +496,26 @@ pub struct UiTicketResponseV1 {
     /// OPUS-033: absolute browser origin serving this workspace UI.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui_origin: Option<String>,
+}
+
+/// Non-sensitive readiness status for a persistent Unleash workspace (`UX-23`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersistentWorkspaceReadinessV1 {
+    pub state: PersistentWorkspaceStateV1,
+    pub ready: bool,
+    pub stage: String,
+}
+
+/// Audited result of an operator/owner-triggered AIFM skills sync request (`UX-27`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersistentWorkspaceSkillsSyncResponseV1 {
+    pub schema_version: String,
+    pub workspace_id: Uuid,
+    pub status: String,
+    pub aifm_skills_url: String,
+    pub synced_at: String,
+    pub audit_seq: i64,
+    pub audit_hash: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -753,6 +816,24 @@ pub(crate) fn derive_ui_proxy_origin(configured: &str, workspace_id: Uuid) -> St
     }
 }
 
+/// Derive the AIFM internal skills & models catalog endpoints from the workspace's C14 relay URL.
+pub fn derive_aifm_internal_urls(relay_url: &str) -> (String, String) {
+    if let Ok(parsed) = reqwest::Url::parse(relay_url)
+        && parsed.scheme() == "https"
+        && parsed.host_str().is_some()
+    {
+        let origin = parsed.origin().ascii_serialization();
+        return (
+            format!("{origin}/internal/v1/skills/published"),
+            format!("{origin}/internal/v1/worker-missions/models"),
+        );
+    }
+    (
+        DEFAULT_AIFM_SKILLS_URL.to_owned(),
+        DEFAULT_MODELS_CATALOG_URL.to_owned(),
+    )
+}
+
 /// Build the strictly Zero-Secret environment map injected into a persistent Unleash worker
 /// (validated via `verify_worker_zero_llm_secrets` before emission).
 pub fn build_zero_secret_worker_env(
@@ -760,6 +841,8 @@ pub fn build_zero_secret_worker_env(
     ui_proxy_origin: Option<&str>,
 ) -> Result<BTreeMap<String, String>, String> {
     let mut env = BTreeMap::new();
+    let (aifm_skills_url, models_catalog_url) =
+        derive_aifm_internal_urls(&record.c14_relay_config.relay_url);
     env.insert("UNLEASH_MODE".into(), "persistent_confined_ui".into());
     env.insert("UNLEASH_WEB_BASE_PATH".into(), record.ui_base_path.clone());
     if let Some(origin) = ui_proxy_origin {
@@ -772,10 +855,17 @@ pub fn build_zero_secret_worker_env(
         "UNLEASH_WEB_PORT".into(),
         record.c14_relay_config.internal_ui_port.to_string(),
     );
+    env.insert("WORKSPACE_DIR".into(), DEFAULT_WORKSPACE_DIR.into());
+    env.insert("UNLEASH_WORKSPACE_DIR".into(), DEFAULT_WORKSPACE_DIR.into());
     env.insert(
         "UNLEASH_STATE_DIR".into(),
         "/workspace/.unleash-state".into(),
     );
+    env.insert("UNLEASH_SKILLS_DIR".into(), DEFAULT_SKILLS_DIR.into());
+    env.insert("UNLEASH_AIFM_SKILLS_URL".into(), aifm_skills_url);
+    env.insert("UNLEASH_MODELS_CATALOG_URL".into(), models_catalog_url);
+    env.insert("UNLEASH_EMBEDDED_IN_AIGUARD".into(), "true".into());
+    env.insert("UNLEASH_ENTERPRISE_POLICY_LOCKED".into(), "true".into());
     env.insert(
         "UNLEASH_GUARD_URL".into(),
         record.c14_relay_config.guardport_url.clone(),
@@ -912,12 +1002,40 @@ pub fn build_docker_run_args(
     Ok(args)
 }
 
+/// Validate an explicit single-writer PVC access mode (`ReadWriteOncePod` or `ReadWriteOnce`).
+pub fn is_valid_workspace_pvc_access_mode(mode: &str) -> bool {
+    matches!(mode, PVC_ACCESS_MODE_RWOP | PVC_ACCESS_MODE_RWO)
+}
+
 /// Build the dedicated `ReadWriteOncePod` PVC manifest for a Kubernetes persistent workspace.
 pub fn build_kubernetes_workspace_pvc(
     namespace: &str,
     record: &PersistentWorkspaceRecordV1,
     storage_class_name: &str,
 ) -> Value {
+    build_kubernetes_workspace_pvc_with_access_mode(
+        namespace,
+        record,
+        storage_class_name,
+        PVC_ACCESS_MODE_RWOP,
+    )
+}
+
+/// Build the dedicated PVC manifest for a Kubernetes persistent workspace with an explicit
+/// single-writer access mode (`ReadWriteOncePod` default, or `ReadWriteOnce` for NFSv4.1
+/// StorageClasses that reject `ReadWriteOncePod`). Any unsupported mode falls back fail-closed
+/// to `ReadWriteOncePod`.
+pub fn build_kubernetes_workspace_pvc_with_access_mode(
+    namespace: &str,
+    record: &PersistentWorkspaceRecordV1,
+    storage_class_name: &str,
+    access_mode: &str,
+) -> Value {
+    let effective_mode = if is_valid_workspace_pvc_access_mode(access_mode) {
+        access_mode
+    } else {
+        PVC_ACCESS_MODE_RWOP
+    };
     let mut labels = serde_json::Map::from_iter([
         ("app.kubernetes.io/managed-by".into(), json!("ai-guard")),
         (
@@ -948,12 +1066,12 @@ pub fn build_kubernetes_workspace_pvc(
             "labels": Value::Object(labels)
         },
         "spec": {
-            "accessModes": ["ReadWriteOncePod"],
+            "accessModes": [effective_mode],
             "volumeMode": "Filesystem",
             "storageClassName": storage_class_name,
             "resources": {
                 "requests": {
-                    "storage": format!("{}Gi", record.resources.storage_gib)
+                    "storage": record.resources.storage_quantity()
                 }
             }
         }
@@ -1346,6 +1464,48 @@ pub fn build_kubernetes_workspace_pod_with_ids(
                 "fsGroup": run_as_group,
                 "seccompProfile": { "type": "RuntimeDefault" }
             },
+            "initContainers": [
+                {
+                    "name": "init-workspace-dirs",
+                    "image": record.image_ref,
+                    "imagePullPolicy": "IfNotPresent",
+                    "command": [
+                        "/usr/local/bin/unleash",
+                        "runtime",
+                        "init-workspace",
+                        "--workspace-dir",
+                        DEFAULT_WORKSPACE_DIR,
+                        "--state-dir",
+                        "/workspace/.unleash-state",
+                        "--skills-dir",
+                        DEFAULT_SKILLS_DIR
+                    ],
+                    "securityContext": {
+                        "runAsNonRoot": true,
+                        "runAsUser": run_as_user,
+                        "runAsGroup": run_as_group,
+                        "allowPrivilegeEscalation": false,
+                        "readOnlyRootFilesystem": true,
+                        "capabilities": { "drop": ["ALL"] },
+                        "seccompProfile": { "type": "RuntimeDefault" }
+                    },
+                    "resources": {
+                        "requests": {
+                            "cpu": "25m",
+                            "memory": "32Mi"
+                        },
+                        "limits": {
+                            "cpu": "200m",
+                            "memory": "128Mi",
+                            "ephemeral-storage": "64Mi"
+                        }
+                    },
+                    "volumeMounts": [
+                        { "name": "workspace", "mountPath": "/workspace" },
+                        { "name": "tmp", "mountPath": "/tmp" }
+                    ]
+                }
+            ],
             "containers": [
                 {
                     "name": "unleash-worker-ui",
@@ -2028,6 +2188,7 @@ pub struct KubernetesPersistentWorkspaceBackend {
     transport: Arc<Transport>,
     namespace: String,
     storage_class_name: String,
+    pvc_access_mode: String,
     capacity_enforcing_provisioners: Vec<String>,
     service_account_name: String,
     runtime_class_name: String,
@@ -2054,6 +2215,7 @@ impl KubernetesPersistentWorkspaceBackend {
             transport,
             namespace,
             storage_class_name,
+            pvc_access_mode: PVC_ACCESS_MODE_RWOP.to_owned(),
             capacity_enforcing_provisioners: Vec::new(),
             service_account_name,
             runtime_class_name,
@@ -2095,6 +2257,15 @@ impl KubernetesPersistentWorkspaceBackend {
 
     pub fn with_ui_proxy_origin(mut self, ui_proxy_origin: Option<String>) -> Self {
         self.ui_proxy_origin = ui_proxy_origin;
+        self
+    }
+
+    pub fn with_pvc_access_mode(mut self, access_mode: Option<String>) -> Self {
+        if let Some(mode) = access_mode
+            && is_valid_workspace_pvc_access_mode(&mode)
+        {
+            self.pvc_access_mode = mode;
+        }
         self
     }
 
@@ -2481,7 +2652,12 @@ impl KubernetesPersistentWorkspaceBackend {
                 "ui-proxy-hmac.key": encoded_key,
             }
         });
-        let pvc = build_kubernetes_workspace_pvc(&self.namespace, record, &self.storage_class_name);
+        let pvc = build_kubernetes_workspace_pvc_with_access_mode(
+            &self.namespace,
+            record,
+            &self.storage_class_name,
+            &self.pvc_access_mode,
+        );
         let netpol = build_kubernetes_workspace_network_policy_for_peers(
             &self.namespace,
             record,
@@ -3125,6 +3301,7 @@ mod proxy_key_rotation_tests {
                 cpu_millicores: 1000,
                 memory_mib: 1024,
                 storage_gib: 10,
+                storage_mib: None,
                 pids_limit: 256,
             },
             idle_sleep_secs: 1800,
@@ -3195,6 +3372,7 @@ mod proxy_key_rotation_tests {
                 cpu_millicores: 1000,
                 memory_mib: 1024,
                 storage_gib: 10,
+                storage_mib: None,
                 pids_limit: 256,
             },
             idle_sleep_secs: 1800,
@@ -3316,6 +3494,7 @@ mod proxy_key_rotation_tests {
                 cpu_millicores: 256,
                 memory_mib: 512,
                 storage_gib: 1,
+                storage_mib: None,
                 pids_limit: 128,
             },
             idle_sleep_secs: 600,
@@ -3657,6 +3836,7 @@ mod proxy_key_rotation_tests {
                 cpu_millicores: 500,
                 memory_mib: 512,
                 storage_gib: 2,
+                storage_mib: None,
                 pids_limit: 128,
             },
             idle_sleep_secs: 600,
@@ -3792,6 +3972,7 @@ mod proxy_key_rotation_tests {
                 cpu_millicores: 2000,
                 memory_mib: 2048,
                 storage_gib: 10,
+                storage_mib: None,
                 pids_limit: 256,
             },
             idle_sleep_secs: 1800,
@@ -3990,6 +4171,7 @@ mod p1_01_orphan_reconciler_tests {
                 cpu_millicores: 500,
                 memory_mib: 512,
                 storage_gib: 2,
+                storage_mib: None,
                 pids_limit: 128,
             },
             idle_sleep_secs: 600,

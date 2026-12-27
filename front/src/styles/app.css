@@ -1,110 +1,121 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
 }
 
-:root {
-  color-scheme: light;
-  --bg: #fafaf8;
-  --bg-subtle: #f3f3ef;
-  --surface: #ffffff;
-  --surface-raised: #ffffff;
-  --surface-hover: #f5f5f1;
-  --ink: #101010;
-  --ink-secondary: #52524e;
-  --ink-muted: #71716b;
-  --border: #e5e5df;
-  --border-strong: #cfcfc8;
-  --nav-bg: #161714;
-  --nav-surface: #22241f;
-  --nav-ink: #fafaf8;
-  --nav-muted: #a9aba1;
-  --nav-border: #2e302a;
-  --accent: #e2f471;
-  --accent-hover: #ecfa8e;
-  --accent-ink: #161a06;
-  --primary: #111111;
-  --primary-hover: #282924;
-  --primary-ink: #fafaf8;
-  --focus-ring: #5555ff;
+/* Canonical AI-Guard alias mapping to OVPT Design System v2 tokens (imported in main.tsx;
+ * fallback values keep standalone Tailwind R6 offline test harnesses 100% self-contained). */
+:root,
+[data-theme="light"] {
+  --bg: var(--ovpt-canvas, #F8FAFC);
+  --bg-subtle: var(--ovpt-surface-elevated, #F1F5F9);
+  --surface: var(--ovpt-surface, #FFFFFF);
+  --surface-raised: var(--ovpt-popover, #FFFFFF);
+  --surface-hover: var(--ovpt-surface-elevated, #F1F5F9);
+  --ink: var(--ovpt-text-primary, #0F172A);
+  --ink-secondary: var(--ovpt-text-secondary, #475569);
+  --ink-muted: var(--ovpt-text-muted-on-elevated, #52627A);
+  --border: var(--ovpt-border, #E2E8F0);
+  --border-strong: var(--ovpt-border-strong, #CBD5E1);
+  --ovpt-border-control: #64748B;
+  --ovpt-control-border: var(--ovpt-border-control);
+  --ovpt-surface-muted: #E2E8F0;
 
-  --emerald-bg: #ecfdf5;
-  --emerald-ink: #065f46;
-  --emerald-border: #a7f3d0;
-  --emerald-solid: #10b981;
+  --nav-bg: var(--ovpt-surface, #FFFFFF);
+  --nav-surface: var(--ovpt-surface-elevated, #F1F5F9);
+  --nav-ink: var(--ovpt-text-primary, #0F172A);
+  --nav-muted: var(--ovpt-text-secondary, #475569);
+  --nav-border: var(--ovpt-border, #E2E8F0);
 
-  --rose-bg: #fff1f2;
-  --rose-ink: #9f1239;
-  --rose-border: #fecdd3;
-  --rose-solid: #e11d48;
+  --accent: var(--ovpt-accent, #2563EB);
+  --accent-hover: var(--ovpt-accent-hover, #1D4ED8);
+  --accent-ink: var(--ovpt-accent-ink, #FFFFFF);
+  --primary: var(--ovpt-accent, #2563EB);
+  --primary-hover: var(--ovpt-accent-hover, #1D4ED8);
+  --primary-ink: var(--ovpt-accent-ink, #FFFFFF);
+  --focus-ring: var(--ovpt-focus, #1D4ED8);
 
-  --amber-bg: #fffbeb;
-  --amber-ink: #92400e;
-  --amber-border: #fde68a;
-  --amber-solid: #d97706;
+  --emerald-bg: var(--ovpt-ok-bg, #ECFDF5);
+  --emerald-ink: var(--ovpt-ok-ink, #166534);
+  --emerald-border: var(--ovpt-ok-border, #16A34A);
+  --emerald-solid: var(--ovpt-ok-solid, #15803D);
 
-  --indigo-bg: #eef2ff;
-  --indigo-ink: #3730a3;
-  --indigo-border: #c7d2fe;
-  --indigo-solid: #4f46e5;
+  --rose-bg: var(--ovpt-danger-bg, #FEF2F2);
+  --rose-ink: var(--ovpt-danger-ink, #B91C1C);
+  --rose-border: var(--ovpt-danger-border, #DC2626);
+  --rose-solid: var(--ovpt-danger-solid, #DC2626);
 
-  --shadow-xs: 0 1px 2px rgba(16, 16, 16, 0.04);
-  --shadow-sm: 0 1px 3px rgba(16, 16, 16, 0.06), 0 1px 2px rgba(16, 16, 16, 0.03);
-  --shadow-md: 0 10px 30px -10px rgba(16, 16, 16, 0.12), 0 2px 6px rgba(16, 16, 16, 0.04);
-  --shadow-lg: 0 24px 60px -12px rgba(16, 16, 16, 0.22);
+  --amber-bg: var(--ovpt-warn-bg, #FFFBEB);
+  --amber-ink: var(--ovpt-warn-ink, #92400E);
+  --amber-border: var(--ovpt-warn-border, #D97706);
+  --amber-solid: var(--ovpt-warn-solid, #B45309);
+
+  --indigo-bg: var(--ovpt-info-bg, #EFF6FF);
+  --indigo-ink: var(--ovpt-info-ink, #1E40AF);
+  --indigo-border: var(--ovpt-info-border, #2563EB);
+  --indigo-solid: var(--ovpt-info-solid, #2563EB);
+
+  --shadow-xs: var(--ovpt-shadow-sm, 0 1px 2px rgba(15, 23, 42, 0.05));
+  --shadow-sm: var(--ovpt-shadow-sm, 0 1px 2px rgba(15, 23, 42, 0.05));
+  --shadow-md: var(--ovpt-shadow-md, 0 1px 3px rgba(15, 23, 42, 0.06), 0 10px 26px -12px rgba(15, 23, 42, 0.12));
+  --shadow-lg: var(--ovpt-shadow-lg, 0 4px 12px rgba(15, 23, 42, 0.08), 0 20px 44px -16px rgba(15, 23, 42, 0.18));
 }
 
-:root[data-theme="dark"] {
-  color-scheme: dark;
-  --bg: #151713;
-  --bg-subtle: #272b23;
-  --surface: #1c1f19;
-  --surface-raised: #20211e;
-  --surface-hover: #272b23;
-  --ink: #f2f4eb;
-  --ink-secondary: #cfd4c6;
-  --ink-muted: #b9bfaf;
-  --border: #393a34;
-  --border-strong: #53554b;
-  --nav-bg: #111111;
-  --nav-surface: #1d1d1d;
-  --nav-ink: #f2f4eb;
-  --nav-muted: #b9bfaf;
-  --nav-border: #242424;
-  --accent: #e2f471;
-  --accent-hover: #efffa1;
-  --accent-ink: #171b07;
-  --primary: #f2f4eb;
-  --primary-hover: #ffffff;
-  --primary-ink: #111111;
-  --focus-ring: #8a8aff;
+[data-theme="dark"] {
+  --bg: var(--ovpt-canvas, #0B0F14);
+  --bg-subtle: var(--ovpt-surface-elevated, #18202A);
+  --surface: var(--ovpt-surface, #11161D);
+  --surface-raised: var(--ovpt-popover, #1C2532);
+  --surface-hover: var(--ovpt-surface-elevated, #18202A);
+  --ink: var(--ovpt-text-primary, #F3F6FA);
+  --ink-secondary: var(--ovpt-text-secondary, #A7B4C6);
+  --ink-muted: var(--ovpt-text-muted-on-elevated, #8EA0B8);
+  --border: var(--ovpt-border, #283445);
+  --border-strong: var(--ovpt-border-strong, #39485F);
+  --ovpt-border-control: #6B7E96;
+  --ovpt-control-border: var(--ovpt-border-control);
+  --ovpt-surface-muted: #18202A;
 
-  --emerald-bg: #052e20;
-  --emerald-ink: #7ed7ae;
-  --emerald-border: #065f46;
-  --emerald-solid: #34d399;
+  --nav-bg: var(--ovpt-surface, #11161D);
+  --nav-surface: var(--ovpt-surface-elevated, #18202A);
+  --nav-ink: var(--ovpt-text-primary, #F3F6FA);
+  --nav-muted: var(--ovpt-text-secondary, #A7B4C6);
+  --nav-border: var(--ovpt-border, #283445);
 
-  --rose-bg: #350b16;
-  --rose-ink: #ffa0ad;
-  --rose-border: #881337;
-  --rose-solid: #fb7185;
+  --accent: var(--ovpt-accent, #60A5FA);
+  --accent-hover: var(--ovpt-accent-hover, #93C5FD);
+  --accent-ink: var(--ovpt-accent-ink, #0B0F14);
+  --primary: var(--ovpt-accent, #60A5FA);
+  --primary-hover: var(--ovpt-accent-hover, #93C5FD);
+  --primary-ink: var(--ovpt-accent-ink, #0B0F14);
+  --focus-ring: var(--ovpt-focus, #60A5FA);
 
-  --amber-bg: #3b2906;
-  --amber-ink: #edc66b;
-  --amber-border: #78350f;
-  --amber-solid: #f59e0b;
+  --emerald-bg: var(--ovpt-ok-bg, #0B291E);
+  --emerald-ink: var(--ovpt-ok-ink, #6EE7B7);
+  --emerald-border: var(--ovpt-ok-border, #34D399);
+  --emerald-solid: var(--ovpt-ok-solid, #34D399);
 
-  --indigo-bg: #1e1b4b;
-  --indigo-ink: #c7d2fe;
-  --indigo-border: #312e81;
-  --indigo-solid: #818cf8;
+  --rose-bg: var(--ovpt-danger-bg, #35121B);
+  --rose-ink: var(--ovpt-danger-ink, #FCA5A5);
+  --rose-border: var(--ovpt-danger-border, #F87171);
+  --rose-solid: var(--ovpt-danger-solid, #F87171);
 
-  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.35);
-  --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.03);
-  --shadow-md: 0 14px 36px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  --shadow-lg: 0 28px 72px rgba(0, 0, 0, 0.78);
+  --amber-bg: var(--ovpt-warn-bg, #2E2009);
+  --amber-ink: var(--ovpt-warn-ink, #FCD34D);
+  --amber-border: var(--ovpt-warn-border, #FBBF24);
+  --amber-solid: var(--ovpt-warn-solid, #FBBF24);
+
+  --indigo-bg: var(--ovpt-info-bg, #13223D);
+  --indigo-ink: var(--ovpt-info-ink, #93C5FD);
+  --indigo-border: var(--ovpt-info-border, #60A5FA);
+  --indigo-solid: var(--ovpt-info-solid, #60A5FA);
+
+  --shadow-xs: var(--ovpt-shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.32));
+  --shadow-sm: var(--ovpt-shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.32));
+  --shadow-md: var(--ovpt-shadow-md, 0 2px 6px rgba(0, 0, 0, 0.40), 0 16px 36px -16px rgba(0, 0, 0, 0.65));
+  --shadow-lg: var(--ovpt-shadow-lg, 0 6px 18px rgba(0, 0, 0, 0.48), 0 24px 52px -18px rgba(0, 0, 0, 0.78));
 }
 
 html,
@@ -112,18 +123,39 @@ body {
   margin: 0;
   padding: 0;
   min-height: 100%;
-  background-color: var(--bg);
-  color: var(--ink);
-  font-family: var(--font-sans);
+  background-color: var(--ovpt-canvas);
+  color: var(--ovpt-text-primary);
+  font-family: var(--ovpt-font-sans);
   font-size: 15px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   overflow-x: clip;
 }
 
+/* Official OVPT adaptive logo visibility (zero FOUC, zero inline styles) */
+.ag-brand-light {
+  display: inline-flex;
+  align-items: center;
+}
+
+.ag-brand-dark {
+  display: none;
+  align-items: center;
+}
+
+:root[data-theme="dark"] .ag-brand-light,
+[data-theme="dark"] .ag-brand-light {
+  display: none;
+}
+
+:root[data-theme="dark"] .ag-brand-dark,
+[data-theme="dark"] .ag-brand-dark {
+  display: inline-flex;
+}
+
 /* Focus rings visible & WCAG 2.2 AA compliant */
 :focus-visible {
-  outline: 2px solid var(--focus-ring);
+  outline: 2px solid var(--ovpt-focus);
   outline-offset: 2px;
 }
 
@@ -131,19 +163,19 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-/* Native <dialog> styling per Modern Web Guidance (zero inline style injection) */
+/* Native <dialog> styling per Modern Web Guidance (UX-24 / UX-47 / UX-50 / UX-51) */
 dialog.ag-dialog {
   margin: auto;
   padding: 0;
-  border: 1px solid var(--border-strong);
+  border: 1.5px solid var(--ovpt-border-control);
   border-radius: 14px;
-  background: var(--surface-raised);
-  color: var(--ink);
-  box-shadow: var(--shadow-lg);
+  background: var(--ovpt-popover);
+  color: var(--ovpt-text-primary);
+  box-shadow: var(--ovpt-shadow-lg);
   max-width: min(560px, calc(100vw - 24px));
   width: 100%;
   max-height: calc(100dvh - 32px);
-  overflow: hidden;
+  overflow: visible;
 }
 
 dialog.ag-dialog[open] {
@@ -155,16 +187,16 @@ dialog.ag-drawer {
   margin: 0 0 0 auto;
   padding: 0;
   border: none;
-  border-left: 1px solid var(--border-strong);
+  border-left: 1px solid var(--ovpt-border-strong);
   border-radius: 16px 0 0 16px;
-  background: var(--surface-raised);
-  color: var(--ink);
-  box-shadow: var(--shadow-lg);
+  background: var(--ovpt-surface);
+  color: var(--ovpt-text-primary);
+  box-shadow: var(--ovpt-shadow-lg);
   max-width: min(520px, 95vw);
   width: 100%;
   height: 100dvh;
   max-height: 100dvh;
-  overflow: hidden;
+  overflow: visible;
 }
 
 dialog.ag-drawer[open] {
@@ -175,10 +207,10 @@ dialog.ag-drawer[open] {
 dialog.ag-drawer-left {
   margin: 0 auto 0 0;
   border-left: none;
-  border-right: 1px solid var(--nav-border);
+  border-right: 1px solid var(--ovpt-border-strong);
   border-radius: 0 16px 16px 0;
-  background: var(--nav-bg);
-  color: var(--nav-ink);
+  background: var(--ovpt-surface);
+  color: var(--ovpt-text-primary);
   max-width: min(300px, 86vw);
 }
 
@@ -187,10 +219,56 @@ dialog:modal {
 }
 
 dialog::backdrop {
-  background: rgba(10, 10, 10, 0.56);
+  background: var(--ovpt-backdrop);
   backdrop-filter: blur(4px);
   overflow: hidden;
   overscroll-behavior: contain;
+}
+
+/* Top-Layer Combobox popover (UX-04 / UX-24 / UX-49 — zero inline styles, zero dialog clipping) */
+.ag-combobox {
+  position: relative;
+  anchor-scope: all;
+}
+
+.ag-combobox-trigger {
+  anchor-name: --ag-cb-trigger;
+}
+
+[popover].ag-combobox-panel {
+  padding: 0.375rem;
+  border: 1px solid var(--ovpt-border-strong);
+  border-radius: var(--ovpt-radius-lg);
+  background-color: var(--ovpt-popover);
+  color: var(--ovpt-text-primary);
+  box-shadow: var(--ovpt-shadow-lg);
+  overflow: visible;
+  min-inline-size: min(18rem, calc(100vi - 1.5rem));
+  max-inline-size: min(32rem, calc(100vi - 1.5rem));
+}
+
+[popover].ag-combobox-panel:is(:popover-open, .\:popover-open) {
+  display: block;
+}
+
+@supports (position-area: block-end) {
+  [popover].ag-combobox-panel {
+    position-anchor: --ag-cb-trigger;
+    inset: auto;
+    margin: 0;
+    margin-block-start: 0.375rem;
+    inline-size: max(anchor-size(width), 16rem);
+    position-area: block-end span-inline-end;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  }
+}
+
+@supports not (position-area: block-end) {
+  [popover].ag-combobox-panel {
+    margin: auto;
+    inline-size: min(26rem, calc(100vi - 2rem));
+    max-block-size: min(75svh, 24rem);
+  }
 }
 
 /* Responsive data tables with container queries per Modern Web Guidance */
@@ -213,20 +291,20 @@ dialog::backdrop {
   position: sticky;
   inset-block-start: 0;
   z-index: 1;
-  background: var(--bg-subtle);
-  color: var(--ink-muted);
+  background: var(--ovpt-surface-elevated);
+  color: var(--ovpt-text-secondary);
   font-weight: 600;
   font-size: 0.75rem;
   letter-spacing: 0.03em;
   text-transform: uppercase;
   padding: 0.75rem 1rem;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--ovpt-border);
   white-space: nowrap;
 }
 
 .ag-table tbody td {
   padding: 0.875rem 1rem;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--ovpt-border);
   vertical-align: middle;
 }
 
@@ -235,7 +313,7 @@ dialog::backdrop {
 }
 
 .ag-table tbody tr:hover td {
-  background: var(--surface-hover);
+  background: var(--ovpt-surface-elevated);
 }
 
 @container (max-width: 760px) {
@@ -262,7 +340,7 @@ dialog::backdrop {
   .ag-table-stack .ag-measure-sort button {
     min-block-size: 2.25rem;
     padding-inline: 0.625rem;
-    border: 1px solid var(--border-strong);
+    border: 1px solid var(--ovpt-border-strong);
     border-radius: 0.5rem;
   }
   .ag-table-stack,
@@ -274,7 +352,7 @@ dialog::backdrop {
   }
   .ag-table-stack tr {
     padding: 0.875rem 1rem;
-    border-bottom: 1px solid var(--border);
+    border-bottom: 1px solid var(--ovpt-border);
   }
   .ag-table-stack tbody td {
     padding: 0.25rem 0;
@@ -290,19 +368,75 @@ dialog::backdrop {
     font-weight: 600;
     text-transform: uppercase;
     letter-spacing: 0.03em;
-    color: var(--ink-muted);
+    color: var(--ovpt-text-secondary);
     flex-shrink: 0;
   }
 }
 
-/* Recharts theme integration via CSS variables (no inline style tags needed) */
+/* Recharts theme integration via OVPT v2 CSS variables (Light + Dark WCAG AA) */
+.recharts-wrapper,
+.recharts-surface {
+  color: var(--ovpt-text-primary);
+}
+
+[role="img"],
+.recharts-surface {
+  fill: currentColor;
+}
+
 .recharts-cartesian-axis-tick-value {
-  fill: var(--ink-muted);
+  fill: var(--ovpt-text-secondary);
   font-size: 11px;
 }
 
 .recharts-cartesian-grid line {
-  stroke: var(--border);
+  stroke: var(--ovpt-border);
+}
+
+/* WCAG 2.2 SC 1.4.11 (>= 3.0:1) crisp interactive control borders + centered AuthGate hierarchy */
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not(.border-0),
+select:not(.border-0),
+textarea:not(.border-0),
+[role="combobox"],
+[data-testid="header-health-pill"],
+[data-testid="header-palette-btn"],
+[data-testid="mobile-menu-open"],
+[data-testid="header-identity-trigger"],
+button[aria-haspopup][class*="border"] {
+  border-color: var(--ovpt-border-control);
+}
+
+/* Allow compact Tailwind height/font utilities on .ovpt-select / .ovpt-input (UX-06 alignment) */
+:is(.ovpt-select, .ovpt-input):is(.h-8, .h-9, .h-10) {
+  min-block-size: 0;
+  padding-block: 0.25rem;
+}
+
+:is(.ovpt-select, .ovpt-input).text-xs {
+  font-size: 0.75rem;
+  line-height: 1.25;
+}
+
+:is(.ovpt-select, .ovpt-input).text-sm {
+  font-size: 0.875rem;
+  line-height: 1.35;
+}
+
+.ovpt-auth-gate__container {
+  max-inline-size: 34rem;
+}
+
+.ovpt-auth-gate__card {
+  border: 1.5px solid var(--ovpt-border-control);
+  box-shadow: var(--ovpt-shadow-lg);
+}
+
+.ovpt-auth-gate__card::before {
+  block-size: 5px;
+}
+
+.ovpt-auth-gate__footer {
+  border-block-start-color: var(--ovpt-border-control);
 }
 
 /* Pulse animation respectful of prefers-reduced-motion */
@@ -321,7 +455,7 @@ dialog::backdrop {
 }
 
 .ag-skeleton {
-  background: linear-gradient(90deg, var(--bg-subtle) 25%, var(--border) 50%, var(--bg-subtle) 75%);
+  background: linear-gradient(90deg, var(--ovpt-surface-elevated) 25%, var(--ovpt-border) 50%, var(--ovpt-surface-elevated) 75%);
   background-size: 200% 100%;
   animation: ag-shimmer 1.6s ease-in-out infinite;
 }

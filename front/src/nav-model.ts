@@ -2,6 +2,8 @@
 // Pure: no DOM, no network, no clock. The order is the visible order of the navigation bar, so the
 // default landing view after a context selection is always a destination the bar actually shows
 // (never a view the context cannot read, which would only produce refused reads).
+// UX-25: Standard personal (`user`) contexts land strictly on their Unleash workspace (`/workspaces`)
+// with zero governance/infra/admin tabs exposed.
 import type { HumanContext } from "./human-model.ts";
 import { adminDestinationState, can } from "./access-model.ts";
 import { sessionLaunchAvailable } from "./session-launch-model.ts";
@@ -14,6 +16,9 @@ export type NavDestination =
   | "egress"
   | "journal"
   | "supervision"
+  | "simulator"
+  | "providers"
+  | "policies"
   | "memberships"
   | "usage"
   | "configuration";
@@ -37,6 +42,12 @@ const EGRESS_READS = [
 export function navDestinations(context: HumanContext | null, persistentSessionsEnabled = false): NavDestinations {
   if (!context) return { primary: [], admin: [] };
   const isAdmin = context.mode === "administration";
+
+  // UX-25: Standard user (personal mode) sees ONLY their Unleash workspace entry ("sessions" -> /workspaces).
+  if (!isAdmin) {
+    return { primary: ["sessions"], admin: [] };
+  }
+
   const primary: NavDestination[] = [];
   const admin: NavDestination[] = [];
 
@@ -54,7 +65,8 @@ export function navDestinations(context: HumanContext | null, persistentSessions
   if (isAdmin || EGRESS_READS.some((operation) => can(context, operation))) primary.push("egress");
   if (can(context, "events_read_metadata")) primary.push("journal");
 
-  if (isAdmin && (can(context, "brokers_read") || can(context, "workers_read"))) admin.push("supervision");
+  if (can(context, "brokers_read") || can(context, "workers_read")) admin.push("supervision");
+  admin.push("simulator", "providers", "policies");
   if (adminDestinationState(context, "memberships") === "view") admin.push("memberships");
   if (adminDestinationState(context, "usage") === "view") admin.push("usage");
   if (adminDestinationState(context, "configuration") === "view") admin.push("configuration");

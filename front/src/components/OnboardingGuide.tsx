@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { CheckCircle2, GlobeLock, Play, ShieldCheck, Sparkles, X } from "lucide-react";
 import { Card } from "../ui/Card.tsx";
 import { Button } from "../ui/Button.tsx";
@@ -9,6 +10,7 @@ export function OnboardingGuide({
   versionsMatched,
   hasEgressRules,
   canManageEgress,
+  hasSimulatedAction = false,
   onOpenHealth,
   onOpenEgressWizard,
   onOpenSimulator,
@@ -18,6 +20,7 @@ export function OnboardingGuide({
   versionsMatched: boolean;
   hasEgressRules: boolean;
   canManageEgress: boolean;
+  hasSimulatedAction?: boolean;
   onOpenHealth: () => void;
   onOpenEgressWizard: () => void;
   onOpenSimulator: () => void;
@@ -25,6 +28,7 @@ export function OnboardingGuide({
   onDismiss: () => void;
 }) {
   const { t, locale } = useI18n();
+  const [step3Completed, setStep3Completed] = useState(false);
 
   const steps = [
     {
@@ -64,37 +68,43 @@ export function OnboardingGuide({
     {
       id: "try",
       number: "03",
-      done: false,
+      done: hasSimulatedAction || step3Completed,
       icon: <Play className="h-4 w-4" aria-hidden="true" />,
       title: locale === "fr" ? "Tester ou démarrer" : "Test or launch",
       desc:
         locale === "fr"
-          ? "Simulez une action en 1 clic ou lancez une session isolée."
-          : "Run a 1-click action dry-run or launch an isolated session.",
+          ? "Simulez une action en 1 clic ou consultez les espaces Unleash."
+          : "Run a 1-click policy dry-run or open Unleash workspaces.",
       cta: t("simulateActionCta"),
-      secondaryCta: locale === "fr" ? "Ouvrir Sessions" : "Open Sessions",
+      secondaryCta: locale === "fr" ? "Ouvrir Espaces" : "Open Workspaces",
       testId: "onboarding-step-simulate",
-      onClick: onOpenSimulator,
-      onSecondaryClick: onOpenSessions,
+      onClick: () => {
+        setStep3Completed(true);
+        onOpenSimulator();
+      },
+      onSecondaryClick: () => {
+        setStep3Completed(true);
+        onOpenSessions();
+      },
     },
   ];
 
   return (
     <Card
       data-testid="onboarding-guide"
-      className="border-[var(--border-strong)] bg-[var(--surface)] p-5 space-y-4"
+      className="border-[var(--ovpt-border-strong)] bg-[var(--ovpt-surface)] p-5 space-y-4"
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex items-center gap-2.5">
-          <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--accent)] text-[var(--accent-ink)]">
+          <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--ovpt-accent)] text-[var(--ovpt-accent-ink)]">
             <Sparkles className="h-4 w-4" aria-hidden="true" />
           </span>
           <div>
-            <h2 className="text-sm font-semibold text-[var(--ink)]">{t("onboardingTitle")}</h2>
-            <p className="text-xs text-[var(--ink-secondary)]">
+            <h2 className="text-sm font-semibold text-[var(--ovpt-text-primary)]">{t("onboardingTitle")}</h2>
+            <p className="text-xs text-[var(--ovpt-text-secondary)]">
               {locale === "fr"
-                ? "Parcours guidé rapide pour sécuriser votre espace en moins de 2 minutes."
-                : "Quick guided checklist to verify and configure your workspace in under 2 minutes."}
+                ? "Parcours guidé rapide pour vérifier et configurer la gouvernance en moins de 2 minutes."
+                : "Quick guided checklist to verify and configure governance in under 2 minutes."}
             </p>
           </div>
         </div>
@@ -117,14 +127,14 @@ export function OnboardingGuide({
             className={cn(
               "flex flex-col justify-between gap-3 rounded-xl border p-4 transition-colors",
               step.done
-                ? "border-[var(--emerald-border)] bg-[var(--emerald-bg)]/40"
-                : "border-[var(--border)] bg-[var(--bg-subtle)]/50",
+                ? "border-[var(--ovpt-ok-border)] bg-[var(--ovpt-ok-bg)]"
+                : "border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)]",
             )}
           >
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink)]">
-                  <span className="text-[11px] font-bold text-[var(--ink-muted)] tabular-nums">{step.number}</span>
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ovpt-text-primary)]">
+                  <span className="text-[11px] font-bold text-[var(--ovpt-text-secondary)] tabular-nums">{step.number}</span>
                   {step.icon}
                   <span>{step.title}</span>
                 </span>
@@ -135,7 +145,7 @@ export function OnboardingGuide({
                   </Badge>
                 ) : null}
               </div>
-              <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">{step.desc}</p>
+              <p className="text-xs text-[var(--ovpt-text-secondary)] leading-relaxed">{step.desc}</p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <Button

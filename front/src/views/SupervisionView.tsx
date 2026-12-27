@@ -18,7 +18,7 @@ import {
   humanWorkerNetwork,
   humanWorkerState,
 } from "../human-display.ts";
-import { heartbeatOfPreviousIncarnation, principalKey, searchTerms } from "../supervision-model.ts";
+import { FILTER_ANNOUNCE_MS, heartbeatOfPreviousIncarnation, principalKey, searchTerms, shownOfLoaded } from "../supervision-model.ts";
 import { useI18n } from "../i18n/index.tsx";
 import { Card } from "../ui/Card.tsx";
 import { Badge, type BadgeTone } from "../ui/Badge.tsx";
@@ -47,6 +47,12 @@ function brokerTone(state: HumanBroker["state"]): BadgeTone {
 type Page<T> = { items: T[]; next_cursor: string | null };
 type RegistryWindow<T> = Page<T> & { pages: number };
 
+// Keep supplied text distinct from a missing message, even if it matches a translation.
+type ReadFailure = { message: string };
+function readFailure(reason: unknown): ReadFailure {
+  return { message: reason instanceof Error ? reason.message.trim() : "" };
+}
+
 async function readWindow<T>(
   read: (cursor: string | null) => Promise<Page<T>>,
   key: (row: T) => string, pages: number, previous?: RegistryWindow<T> | null,
@@ -69,6 +75,36 @@ type DetailItem =
   | { kind: "resource"; item: HumanResource; index: number };
 
 export type AttentionTarget = { kind: "worker" | "broker"; id: string };
+
+function formatSupervisionVcpu(cpuMillis: number, locale: "fr" | "en"): string {
+  const vcpu = cpuMillis / 1000;
+  return `${vcpu.toLocaleString(locale === "fr" ? "fr-FR" : "en-US", { maximumFractionDigits: 2 })} vCPU`;
+}
+
+function readSupervisionUrlState(): { tab: string | null; q: string } {
+  if (typeof window === "undefined" || window.location.protocol === "about:") {
+    return { tab: null, q: "" };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const rawTab = params.get("tab");
+  const tab = rawTab === "workers" || rawTab === "brokers" || rawTab === "resources" ? rawTab : null;
+  return { tab, q: params.get("q") ?? "" };
+}
+
+function writeSupervisionUrlState(tab: string, defaultTab: string, q: string): void {
+  if (typeof window === "undefined" || window.location.protocol === "about:") return;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (tab && tab !== defaultTab) params.set("tab", tab);
+    else params.delete("tab");
+    if (q.trim()) params.set("q", q.trim());
+    else params.delete("q");
+    const qs = params.toString();
+    window.history.replaceState(window.history.state, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
+  } catch {
+    // Ignore in opaque-origin test harnesses
+  }
+}
 
 export function SupervisionView({
   initialTarget,
@@ -98,8 +134,20 @@ export function SupervisionView({
     ? "Heartbeat d’une ancienne incarnation"
     : "Heartbeat from a previous incarnation";
   const defaultTab = canWorkers ? "workers" : canBrokers ? "brokers" : "resources";
-  const [tab, setTab] = useState<string>(defaultTab);
-  const [search, setSearch] = useState(initialSearch);
+  const initialUrl = useMemo(readSupervisionUrlState, []);
+  const initialTab =
+    initialUrl.tab === "workers" && canWorkers
+      ? "workers"
+      : initialUrl.tab === "brokers" && canBrokers
+        ? "brokers"
+        : initialUrl.tab === "resources" && canResources
+          ? "resources"
+          : defaultTab;
+  const [tab, setTab] = useState<string>(initialTab);
+  const workersEnd = useRef<HTMLDivElement>(null);
+  const resourcesEnd = useRef<HTMLDivElement>(null);
+  const [search, setSearch] = useState(() => initialSearch || initialUrl.q);
+  const prevDefaultTabRef = useRef(defaultTab);
   const [pages, setPages] = useState<{
     workers: RegistryWindow<HumanWorker> | null; resources: RegistryWindow<HumanResource> | null;
   }>({ workers: null, resources: null });
@@ -107,14 +155,17 @@ export function SupervisionView({
   const workers = pages.workers?.items ?? null;
   const resources = pages.resources?.items ?? null;
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ReadFailure | null>(null);
   const [detail, setDetail] = useState<DetailItem | null>(null);
   const [pendingTarget, setPendingTarget] = useState(initialTarget);
   const [targetMissing, setTargetMissing] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const windowRef = useRef(pages);
-  const pending = useRef(false);
-  const [moreStatus, setMoreStatus] = useState<string | true | null>(null);
+  type PageSource = "workers" | "resources";
+  type MoreStatus = ReadFailure | true | null;
+  const pending = useRef(new Set<PageSource>());
+  const [moreBySource, setMoreBySource] = useState<Partial<Record<PageSource, MoreStatus>>>({});
+  const activeStatus = tab === "workers" || tab === "resources" ? moreBySource[tab] : null;
   const readWorkers = useCallback((signal: AbortSignal, append = false) => readWindow(
     cursor => api.workers(cursor, signal, SUPERVISION_PAGE), row => row.worker_id,
     windowRef.current.workers?.pages ?? 1, append ? windowRef.current.workers : null,
@@ -125,42 +176,48 @@ export function SupervisionView({
   ), [api]);
 
   useEffect(() => {
-    setTab(defaultTab);
+    if (prevDefaultTabRef.current !== defaultTab) {
+      prevDefaultTabRef.current = defaultTab;
+      setTab(defaultTab);
+    }
   }, [defaultTab]);
 
-  const load = useCallback(async () => {
+  useEffect(() => {
+    writeSupervisionUrlState(tab, defaultTab, search);
+  }, [tab, defaultTab, search]);
+
+  const [publishedBy, setPublishedBy] = useState<(() => Promise<void>) | null>(null);
+  const load: () => Promise<void> = useCallback(async () => {
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
     setLoading(true);
     setError(null);
-    pending.current = false;
-    setMoreStatus(null);
+    pending.current.clear();
+    setMoreBySource({});
     const [wRes, bRes, rRes] = await Promise.allSettled([
       canWorkers ? readWorkers(controller.signal) : Promise.resolve(null),
       canBrokers ? api.brokers(null, controller.signal, 100) : Promise.resolve(null),
       canResources ? readResources(controller.signal) : Promise.resolve(null),
     ]);
     if (controller.signal.aborted) return;
-    let firstErr: string | null = null;
+    let firstErr: ReadFailure | null = null;
     windowRef.current = { workers: wRes.status === "fulfilled" ? wRes.value : null,
       resources: rRes.status === "fulfilled" ? rRes.value : null };
     setPages(windowRef.current);
     if (wRes.status === "rejected" && !(wRes.reason instanceof HumanSuperseded)) {
-      setDetail(null);
-      firstErr ??= (wRes.reason instanceof Error && wRes.reason.message.trim()) || t("unavailable");
+      firstErr ??= readFailure(wRes.reason);
     }
     if (bRes.status === "fulfilled" && bRes.value) setBrokers(bRes.value.items);
     else if (bRes.status === "rejected" && !(bRes.reason instanceof HumanSuperseded)) {
       setBrokers(null);
-      setDetail(null);
-      firstErr ??= (bRes.reason instanceof Error && bRes.reason.message.trim()) || t("unavailable");
+      firstErr ??= readFailure(bRes.reason);
     }
     if (rRes.status === "rejected" && !(rRes.reason instanceof HumanSuperseded)) {
-      setDetail(null);
-      firstErr ??= (rRes.reason instanceof Error && rRes.reason.message.trim()) || t("unavailable");
+      firstErr ??= readFailure(rRes.reason);
     }
     // The drawer describes one row of the latest page, even if a refresh moved it.
+    setPublishedBy(() => load);
     setDetail((current): DetailItem | null => {
       if (!current) return null;
       if (current.kind === "worker" && wRes.status === "fulfilled" && wRes.value) {
@@ -185,7 +242,7 @@ export function SupervisionView({
     });
     setError(firstErr);
     setLoading(false);
-  }, [api, canBrokers, canResources, canWorkers, readWorkers, readResources, t]);
+  }, [api, canBrokers, canResources, canWorkers, readWorkers, readResources]);
 
   useEffect(() => {
     void load();
@@ -193,7 +250,8 @@ export function SupervisionView({
   }, [load, refreshSignal]);
 
   useEffect(() => {
-    if (!pendingTarget || loading || error) return;
+    if (!pendingTarget || loading) return;
+    if (error && (pendingTarget.kind === "worker" ? workers : brokers) === null) return;
     if (detail) {
       setPendingTarget(undefined);
       setTargetMissing(false);
@@ -226,14 +284,23 @@ export function SupervisionView({
     setPendingTarget(undefined);
   }, [pendingTarget, loading, error, detail, workers, brokers]);
 
-  function continuation(source: "workers" | "resources", cap: number) {
+  function continuation(source: PageSource, cap: number) {
     const window = pages[source];
+    const moreStatus = moreBySource[source];
+    const setMoreStatus = (value: MoreStatus) =>
+      setMoreBySource((prev) => ({ ...prev, [source]: value }));
     if (!window?.next_cursor) return null;
-    if (window.pages >= cap) return <p>{locale === "fr" ? "Limite d’affichage atteinte." : "Display limit reached."}</p>;
+    if (window.pages >= cap) {
+      return (
+        <p className="mt-3 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-4 py-2.5 text-xs text-[var(--ovpt-text-secondary)]">
+          {locale === "fr" ? "Limite d’affichage atteinte." : "Display limit reached."}
+        </p>
+      );
+    }
     const more = async () => {
       const signal = abortRef.current?.signal;
-      if (!signal || signal.aborted || pending.current || window !== windowRef.current[source]) return;
-      pending.current = true;
+      if (!signal || signal.aborted || pending.current.has(source) || window !== windowRef.current[source]) return;
+      pending.current.add(source);
       setMoreStatus(true);
       try {
         const next = source === "workers"
@@ -241,6 +308,12 @@ export function SupervisionView({
           : { resources: await readResources(signal, true) };
         if (signal.aborted) return;
         windowRef.current = { ...windowRef.current, ...next };
+        const received = windowRef.current[source];
+        if (!received?.next_cursor || received.pages >= cap) {
+          const end = source === "workers" ? workersEnd.current : resourcesEnd.current;
+          const active = end?.ownerDocument.activeElement;
+          if (active && end?.contains(active)) end.closest<HTMLElement>('[role="tabpanel"]')?.focus();
+        }
         setPages(windowRef.current);
         // The merge keeps existing positions, but replaces repeated rows with their latest values.
         setDetail(current => {
@@ -253,20 +326,31 @@ export function SupervisionView({
         setMoreStatus(null);
       } catch (reason) {
         if (!signal.aborted) setMoreStatus(reason instanceof HumanSuperseded ? null :
-          (reason instanceof Error && reason.message.trim()) || t("unavailable"));
+          readFailure(reason));
       } finally {
-        if (!signal.aborted) pending.current = false;
+        if (!signal.aborted) pending.current.delete(source);
       }
     };
     const label = locale === "fr" ? "Charger plus" : "Load more";
-    return <Button data-testid={`supervision-more-${source}`} aria-disabled={moreStatus === true} onClick={more}>{label}</Button>;
+    const isBusy = loading || moreStatus === true;
+    return (
+      <Button
+        data-testid={`supervision-more-${source}`}
+        loading={moreStatus === true}
+        aria-disabled={isBusy}
+        className={isBusy ? "mt-4 !cursor-not-allowed" : "mt-4"}
+        onClick={loading ? undefined : more}
+      >
+        {label}
+      </Button>
+    );
   }
 
   const term = search.trim().toLowerCase();
   const terms = useMemo(() => searchTerms(term), [term]);
   const matches = useCallback((fields: string) => {
-    const haystack = fields.toLowerCase();
-    return terms.every((part) => haystack.includes(part));
+    const haystack = fields.toLowerCase().normalize("NFC");
+    return terms.every((part) => haystack.includes(part.normalize("NFC")));
   }, [terms]);
 
   const filteredWorkers = useMemo(
@@ -277,10 +361,12 @@ export function SupervisionView({
           index,
           label: humanWorkerLabel(item, index, locale),
           stateLabel: humanWorkerState(item.state, locale),
+          allocation: item.allocation_inconsistent ? humanAttentionKind("worker_allocation_inconsistent", locale) : "",
+          memory: item.last_observation?.oom_killed === true ? humanAttentionKind("worker_oom_killed", locale) : "",
         }))
         .filter(
-          ({ item, label, stateLabel }) =>
-            matches(`${label} ${item.state} ${stateLabel} ${item.runtime_kind}`),
+          ({ item, label, stateLabel, allocation, memory }) =>
+            matches(`${label} ${item.state} ${stateLabel} ${item.runtime_kind} ${allocation} ${memory}`),
         ),
     [locale, matches, workers],
   );
@@ -322,11 +408,63 @@ export function SupervisionView({
     [locale, principal, resources, matches],
   );
 
+  // Keep the published table only while its own reader refreshes it.
+  const showTables = publishedBy === load;
   const count = (shown: number, loaded: number | undefined) => {
     if (loaded === undefined) return "—";
     if (!term) return loaded;
     return locale === "fr" ? `${shown} sur ${loaded} chargés` : `${shown} of ${loaded} loaded`;
   };
+  const noun = tab === "workers" ? "workers" : tab === "brokers" ? "brokers" : "resources";
+  const loaded = (noun === "workers" ? workers : noun === "brokers" ? brokers : resources)?.length;
+  const shown = (noun === "workers" ? filteredWorkers : noun === "brokers" ? filteredBrokers : filteredResources).length;
+  const page = noun === "brokers" ? 1 : pages[noun]?.pages;
+  const missingLabel = locale === "fr"
+    ? "L’élément choisi est hors de la liste chargée."
+    : "The selected item is not in the loaded list.";
+  const resultLabel = loaded === undefined ? "" : locale === "fr"
+    ? shownOfLoaded(noun, shown, loaded)
+    : `${t(noun)}, ${shown} of ${loaded} loaded`;
+  const [announcement, setAnnouncement] = useState("");
+  const focusList = useRef({ tab, search, due: 0, missing: false, announceTarget: false });
+  const published = useRef({ message: "", page: undefined as number | undefined, pending: false });
+  useEffect(() => {
+    const list = focusList.current;
+    if (list.tab !== tab || list.search !== search) {
+      list.tab = tab;
+      list.search = search;
+      list.due = Date.now() + FILTER_ANNOUNCE_MS;
+      list.announceTarget = false;
+      published.current.pending = true;
+    }
+    if (list.missing !== targetMissing) {
+      list.missing = targetMissing;
+      list.announceTarget = targetMissing;
+    }
+    if (loading) return;
+    const message = list.announceTarget ? missingLabel : resultLabel;
+    if (!message) {
+      published.current = { message, page, pending: false };
+      setAnnouncement("");
+      return;
+    }
+    const last = published.current;
+    if (!last.pending && last.message === message && last.page === page) return;
+    let repeat: ReturnType<typeof setTimeout> | undefined;
+    const publish = () => {
+      published.current = { message, page, pending: false };
+      setAnnouncement(message);
+    };
+    const timer = setTimeout(() => {
+      if (last.message === message) {
+        setAnnouncement("");
+        last.message = "";
+        repeat = setTimeout(publish, 100);
+      } else publish();
+    }, Math.max(0, list.due - Date.now()));
+    return () => { clearTimeout(timer); clearTimeout(repeat); };
+  }, [loading, missingLabel, resultLabel, page, search, tab, targetMissing]);
+
   const noMatch = locale === "fr"
     ? "Aucune correspondance parmi les lignes chargées."
     : "No match among the loaded rows.";
@@ -339,6 +477,7 @@ export function SupervisionView({
             {t("supervisionTitle")}
           </h1>
           <p className="mt-1 text-sm text-[var(--ink-secondary)]">{t("supervisionSub")}</p>
+          <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</span>
         </div>
 
         <div className="relative w-full sm:w-64">
@@ -362,10 +501,8 @@ export function SupervisionView({
       </div>
 
       {targetMissing ? (
-        <p role="status">
-          {locale === "fr"
-            ? "L’élément choisi est hors de la liste chargée."
-            : "The selected item is not in the loaded list."}
+        <p className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-4 py-3 text-xs font-medium text-[var(--amber-ink)]">
+          {missingLabel}
         </p>
       ) : null}
 
@@ -374,60 +511,71 @@ export function SupervisionView({
           role="alert"
           className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-5 py-4 text-sm text-[var(--rose-ink)]"
         >
-          <span>{error}</span>
+          <span>{error.message || t("unavailable")}</span>
           <Button variant="secondary" size="sm" onClick={() => void load()}>
             {t("retry")}
           </Button>
         </div>
       ) : null}
 
-      {typeof moreStatus === "string" && <p role="alert">{moreStatus}</p>}
+      {activeStatus && activeStatus !== true ? (
+        <p
+          role="alert"
+          className="rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-4 py-3 text-xs font-medium text-[var(--rose-ink)]"
+        >
+          {activeStatus.message || t("unavailable")}
+        </p>
+      ) : null}
       <Tabs.Root value={tab} onValueChange={setTab} className="space-y-4">
-        <Tabs.List className="inline-flex flex-wrap gap-1 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1 shadow-[var(--shadow-xs)]">
+        <Tabs.List className="inline-flex flex-wrap gap-1 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] p-1 shadow-[var(--shadow-xs)]">
           {canWorkers ? (
             <Tabs.Trigger
               value="workers"
               data-testid="supervision-tab-workers"
-              className="inline-flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] cursor-pointer data-[state=active]:bg-[var(--primary)] data-[state=active]:text-[var(--primary-ink)]"
+              className="inline-flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-medium text-[var(--ovpt-text-secondary)] cursor-pointer data-[state=active]:bg-[var(--primary)] data-[state=active]:text-[var(--primary-ink)]"
             >
               <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{t("workers")}</span>
-              <span className="opacity-70 tabular-nums">{count(filteredWorkers.length, workers?.length)}</span>
+              <span className="text-[11px] tabular-nums">{count(filteredWorkers.length, workers?.length)}</span>
             </Tabs.Trigger>
           ) : null}
           {canBrokers ? (
             <Tabs.Trigger
               value="brokers"
               data-testid="supervision-tab-brokers"
-              className="inline-flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] cursor-pointer data-[state=active]:bg-[var(--primary)] data-[state=active]:text-[var(--primary-ink)]"
+              className="inline-flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-medium text-[var(--ovpt-text-secondary)] cursor-pointer data-[state=active]:bg-[var(--primary)] data-[state=active]:text-[var(--primary-ink)]"
             >
               <Server className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{t("brokers")}</span>
-              <span className="opacity-70 tabular-nums">{count(filteredBrokers.length, brokers?.length)}</span>
+              <span className="text-[11px] tabular-nums">{count(filteredBrokers.length, brokers?.length)}</span>
             </Tabs.Trigger>
           ) : null}
           {canResources ? (
             <Tabs.Trigger
               value="resources"
               data-testid="supervision-tab-resources"
-              className="inline-flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] cursor-pointer data-[state=active]:bg-[var(--primary)] data-[state=active]:text-[var(--primary-ink)]"
+              className="inline-flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-medium text-[var(--ovpt-text-secondary)] cursor-pointer data-[state=active]:bg-[var(--primary)] data-[state=active]:text-[var(--primary-ink)]"
             >
               <Layers className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{t("resources")}</span>
-              <span className="opacity-70 tabular-nums">{count(filteredResources.length, resources?.length)}</span>
+              <span className="text-[11px] tabular-nums">{count(filteredResources.length, resources?.length)}</span>
             </Tabs.Trigger>
           ) : null}
         </Tabs.List>
 
-        {loading ? <TableSkeleton rows={4} /> : null}
+        {!showTables ? <TableSkeleton rows={4} /> : null}
 
         {/* Workers Tab */}
-        {!loading && canWorkers ? (
-          <Tabs.Content value="workers">
+        {showTables && canWorkers ? (
+          <Tabs.Content aria-busy={loading} value="workers">
             {workers === null ? (
-              <p>{t("unavailable")}</p>
+              <p className="rounded-2xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] px-5 py-6 text-center text-sm text-[var(--ovpt-text-secondary)]">
+                {t("unavailable")}
+              </p>
             ) : term && filteredWorkers.length === 0 ? (
-              <p>{noMatch}</p>
+              <p className="rounded-2xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] px-5 py-6 text-center text-sm text-[var(--ovpt-text-secondary)]">
+                {noMatch}
+              </p>
             ) : filteredWorkers.length === 0 && pages.workers?.next_cursor ? null : filteredWorkers.length === 0 ? (
               <div className="space-y-4">
                 <EmptyState
@@ -490,34 +638,34 @@ export function SupervisionView({
                   <table className="ag-table ag-table-stack">
                     <thead>
                       <tr>
-                        <th>Worker</th>
+                        <th>{locale === "fr" ? "Instance" : "Worker"}</th>
                         <th>{t("status")}</th>
-                        <th>Runtime</th>
+                        <th>{locale === "fr" ? "Moteur" : "Runtime"}</th>
                         <th>CPU / RAM</th>
                         <th>{t("date")}</th>
                         <th className="text-right">{t("actions")}</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {filteredWorkers.map(({ item, index, label, stateLabel }) => (
+                      {filteredWorkers.map(({ item, index, label, stateLabel, allocation, memory }) => (
                         <tr key={item.worker_id}>
-                          <td data-label="Worker" className="font-medium text-[var(--ink)]">
+                          <td data-label={locale === "fr" ? "Instance" : "Worker"} className="font-medium text-[var(--ovpt-text-primary)]">
                             {label}
                           </td>
                           <td data-label={t("status")}>
                             <Badge tone={workerTone(item.state)} dot>
                               {stateLabel}
                             </Badge>
-                            {item.allocation_inconsistent && (
-                              <Badge tone="amber">{humanAttentionKind("worker_allocation_inconsistent", locale)}</Badge>
-                            )}
-                            {item.last_observation?.oom_killed === true && (
-                              <Badge tone="rose">{humanAttentionKind("worker_oom_killed", locale)}</Badge>
-                            )}
+                            {allocation && <Badge tone="amber">{allocation}</Badge>}
+                            {memory && <Badge tone="rose">{memory}</Badge>}
                           </td>
-                          <td data-label="Runtime">{humanRuntimeLabel(item.runtime_kind)}</td>
-                          <td data-label="CPU / RAM" className="tabular-nums text-xs text-[var(--ink-secondary)]">
-                            {item.cpu_millis.toLocaleString(locale === "fr" ? "fr-FR" : "en-US")} mCPU · {formatGibibytes(item.memory_bytes, locale)}
+                          <td data-label={locale === "fr" ? "Moteur" : "Runtime"}>{humanRuntimeLabel(item.runtime_kind)}</td>
+                          <td
+                            data-label="CPU / RAM"
+                            title={`${item.cpu_millis.toLocaleString(locale === "fr" ? "fr-FR" : "en-US")} mCPU`}
+                            className="tabular-nums text-xs text-[var(--ovpt-text-secondary)]"
+                          >
+                            {formatSupervisionVcpu(item.cpu_millis, locale)} · {formatGibibytes(item.memory_bytes, locale)}
                           </td>
                           <td data-label={t("date")}>
                             <RelativeTime iso={item.last_observation?.observed_at ?? null} className="text-xs text-[var(--ink-muted)]" />
@@ -534,17 +682,21 @@ export function SupervisionView({
                 </div>
               </Card>
             )}
-            {continuation("workers", MAX_WORKER_PAGES)}
+            <div className="contents" ref={workersEnd}>{continuation("workers", MAX_WORKER_PAGES)}</div>
           </Tabs.Content>
         ) : null}
 
         {/* Brokers Tab */}
-        {!loading && canBrokers ? (
-          <Tabs.Content value="brokers">
+        {showTables && canBrokers ? (
+          <Tabs.Content aria-busy={loading} value="brokers">
             {brokers === null ? (
-              <p>{t("unavailable")}</p>
+              <p className="rounded-2xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] px-5 py-6 text-center text-sm text-[var(--ovpt-text-secondary)]">
+                {t("unavailable")}
+              </p>
             ) : term && filteredBrokers.length === 0 ? (
-              <p>{noMatch}</p>
+              <p className="rounded-2xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] px-5 py-6 text-center text-sm text-[var(--ovpt-text-secondary)]">
+                {noMatch}
+              </p>
             ) : filteredBrokers.length === 0 ? (
               <EmptyState
                 icon={<Server className="h-6 w-6" />}
@@ -565,10 +717,10 @@ export function SupervisionView({
                   <table className="ag-table ag-table-stack">
                     <thead>
                       <tr>
-                        <th>Broker</th>
+                        <th>{locale === "fr" ? "Courtier" : "Broker"}</th>
                         <th>{t("status")}</th>
-                        <th>Runtimes</th>
-                        <th>Heartbeat</th>
+                        <th>{locale === "fr" ? "Moteurs" : "Runtimes"}</th>
+                        <th>{locale === "fr" ? "Dernier signal" : "Heartbeat"}</th>
                         <th>{t("expiresAt")}</th>
                         <th className="text-right">{t("actions")}</th>
                       </tr>
@@ -576,7 +728,7 @@ export function SupervisionView({
                     <tbody>
                       {filteredBrokers.map(({ item, index, label, stateLabel }) => (
                         <tr key={item.broker_id}>
-                          <td data-label="Broker" className="font-medium text-[var(--ink)]">
+                          <td data-label={locale === "fr" ? "Courtier" : "Broker"} className="font-medium text-[var(--ovpt-text-primary)]">
                             {label}
                           </td>
                           <td data-label={t("status")}>
@@ -584,7 +736,7 @@ export function SupervisionView({
                               {stateLabel}
                             </Badge>
                           </td>
-                          <td data-label="Runtimes">
+                          <td data-label={locale === "fr" ? "Moteurs" : "Runtimes"}>
                             <div className="flex flex-wrap gap-1">
                               {item.authorities.map((a, i) => (
                                 <Badge key={i} tone="neutral">
@@ -595,7 +747,7 @@ export function SupervisionView({
                           </td>
                           <td data-label="Heartbeat">
                             {heartbeatOfPreviousIncarnation(item) ? <span>{previousHeartbeat} · </span> : null}
-                            <RelativeTime iso={item.last_heartbeat?.received_at} className="text-xs text-[var(--ink-muted)]" />
+                            <RelativeTime iso={item.last_heartbeat?.received_at} className="text-xs text-[var(--ovpt-text-secondary)]" />
                           </td>
                           <td data-label={t("expiresAt")}>
                             <RelativeTime iso={item.not_after} className="text-xs text-[var(--ink-muted)]" />
@@ -616,12 +768,16 @@ export function SupervisionView({
         ) : null}
 
         {/* Resources Tab */}
-        {!loading && canResources ? (
-          <Tabs.Content value="resources">
+        {showTables && canResources ? (
+          <Tabs.Content aria-busy={loading} value="resources">
             {resources === null ? (
-              <p>{t("unavailable")}</p>
+              <p className="rounded-2xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] px-5 py-6 text-center text-sm text-[var(--ovpt-text-secondary)]">
+                {t("unavailable")}
+              </p>
             ) : term && filteredResources.length === 0 ? (
-              <p>{noMatch}</p>
+              <p className="rounded-2xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] px-5 py-6 text-center text-sm text-[var(--ovpt-text-secondary)]">
+                {noMatch}
+              </p>
             ) : filteredResources.length === 0 && pages.resources?.next_cursor ? null : filteredResources.length === 0 ? (
               <EmptyState icon={<Box className="h-6 w-6" />} title={t("noResourcesTitle")} description={t("noResourcesDesc")} />
             ) : (
@@ -666,7 +822,7 @@ export function SupervisionView({
                 </div>
               </Card>
             )}
-            {continuation("resources", MAX_RESOURCE_PAGES)}
+            <div className="contents" ref={resourcesEnd}>{continuation("resources", MAX_RESOURCE_PAGES)}</div>
           </Tabs.Content>
         ) : null}
       </Tabs.Root>
@@ -689,7 +845,7 @@ export function SupervisionView({
           detail?.kind === "worker"
             ? {
                 who: humanRuntimeLabel(detail.item.runtime_kind),
-                what: `${detail.item.cpu_millis.toLocaleString(locale === "fr" ? "fr-FR" : "en-US")} mCPU · ${formatGibibytes(detail.item.memory_bytes, locale)}`,
+                what: `${formatSupervisionVcpu(detail.item.cpu_millis, locale)} · ${formatGibibytes(detail.item.memory_bytes, locale)}`,
                 decisionLabel: humanWorkerState(detail.item.state, locale),
                 decisionTone: workerTone(detail.item.state),
                 reason: `${t("networkLabel")}: ${humanWorkerNetwork(detail.item.network, locale)}`,
@@ -699,7 +855,7 @@ export function SupervisionView({
             : detail?.kind === "broker"
               ? {
                   who: humanBrokerLabel(detail.item, detail.index, locale),
-                  what: detail.item.authorities.map((a) => humanRuntimeLabel(a.runtime_kind)).join(", ") || "Broker",
+                  what: detail.item.authorities.map((a) => humanRuntimeLabel(a.runtime_kind)).join(", ") || (locale === "fr" ? "Courtier" : "Broker"),
                   decisionLabel: humanBrokerState(detail.item.state, locale),
                   decisionTone: brokerTone(detail.item.state),
                   reason: [
@@ -733,24 +889,58 @@ export function SupervisionView({
         techEntries={
           detail?.kind === "worker"
             ? [
-                { label: "Worker ID", value: detail.item.worker_id },
-                { label: "Session ID", value: detail.item.session_id },
-                { label: "Request ID", value: detail.item.request_id },
-                { label: "Attempt ID", value: detail.item.attempt_id },
-                { label: "Revision", value: detail.item.revision },
+                {
+                  label: locale === "fr" ? "Identifiant d'instance" : "Worker ID",
+                  value: detail.item.worker_id,
+                },
+                {
+                  label: locale === "fr" ? "Identifiant de session" : "Session ID",
+                  value: detail.item.session_id,
+                },
+                {
+                  label: locale === "fr" ? "Identifiant de requête" : "Request ID",
+                  value: detail.item.request_id,
+                },
+                {
+                  label: locale === "fr" ? "Identifiant de tentative" : "Attempt ID",
+                  value: detail.item.attempt_id,
+                },
+                {
+                  label: locale === "fr" ? "Révision" : "Revision",
+                  value: detail.item.revision,
+                },
+                {
+                  label: "CPU (mCPU)",
+                  value: String(detail.item.cpu_millis),
+                },
               ]
             : detail?.kind === "broker"
               ? [
-                  { label: "Broker ID", value: detail.item.broker_id },
-                  { label: "Incarnation ID", value: detail.item.incarnation_id },
-                  { label: "Grant Revision", value: detail.item.grant_revision },
-                  { label: "Heartbeat Revision", value: detail.item.heartbeat_revision },
+                  {
+                    label: locale === "fr" ? "Identifiant de courtier" : "Broker ID",
+                    value: detail.item.broker_id,
+                  },
+                  {
+                    label: locale === "fr" ? "Identifiant d'incarnation" : "Incarnation ID",
+                    value: detail.item.incarnation_id,
+                  },
+                  {
+                    label: locale === "fr" ? "Révision d'autorisation" : "Grant Revision",
+                    value: detail.item.grant_revision,
+                  },
+                  {
+                    label: locale === "fr" ? "Révision de signal" : "Heartbeat Revision",
+                    value: detail.item.heartbeat_revision,
+                  },
                 ]
               : detail?.kind === "resource"
                 ? [
-                    { label: "Resource ID", value: detail.item.resource.resource_id },
                     {
-                      label: "Owner Principal",
+                      label: locale === "fr" ? "Identifiant de ressource" : "Resource ID",
+                      value: detail.item.resource.resource_id,
+                    },
+                    {
+                      label: locale === "fr" ? "Propriétaire technique" : "Owner Principal",
                       value:
                         detail.item.owner.kind === "human_oidc"
                           ? `${detail.item.owner.issuer} :: ${detail.item.owner.subject}`
