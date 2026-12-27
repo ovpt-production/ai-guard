@@ -5929,11 +5929,29 @@ impl AifmService {
         let mut mission_ids: Vec<Uuid> = affected_ops.iter().map(|r| r.mission_id).collect();
         mission_ids.sort();
         mission_ids.dedup();
+        let mut warm_pool_term_failed = false;
         if let Some(wp) = self.warm_pool.get() {
             let now_ms = now.saturating_mul(1_000).max(1);
-            let _ = wp.terminate_pods_for_data_workspace(tenant_id, data_workspace_id, now_ms);
+            let mut note_fail = |err: crate::aifm::warm_pool::WarmPoolError| {
+                warm_pool_term_failed = true;
+                let _ = self.store.record_refusal(
+                    self.installation_id,
+                    tenant_id,
+                    actor_id,
+                    "warm_pool.termination_failed",
+                    &json!({"data_workspace_id": data_workspace_id, "revocation_id": revocation_id, "error": err.to_string()}),
+                    now,
+                );
+            };
+            if let Err(err) =
+                wp.terminate_pods_for_data_workspace(tenant_id, data_workspace_id, now_ms)
+            {
+                note_fail(err);
+            }
             for mid in &mission_ids {
-                let _ = wp.terminate_pods_for_mission(tenant_id, *mid, now_ms);
+                if let Err(err) = wp.terminate_pods_for_mission(tenant_id, *mid, now_ms) {
+                    note_fail(err);
+                }
             }
         }
         let mission_report = self
@@ -5943,7 +5961,7 @@ impl AifmService {
         // 5. Destroy all non-killed persistent workspaces bound to B.
         let mut killed_pw_ids = Vec::with_capacity(affected_pws.len());
         let mut total_ui_revoked = revoked_ui_pre;
-        let mut cleanup_confirmed = mission_report.cleanup_confirmed;
+        let mut cleanup_confirmed = mission_report.cleanup_confirmed && !warm_pool_term_failed;
         for pw in affected_pws {
             match self.kill_persistent_workspace_internal(
                 tenant_id,
