@@ -1711,3 +1711,6 @@ mod cldb_109_tests;
 #[cfg(test)]
 #[path = "cldb_182_tests.rs"]
 mod cldb_182_tests;
+
+#[cfg(test)]
+mod cldut_053_tests;
