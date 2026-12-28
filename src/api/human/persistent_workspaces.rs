@@ -1200,6 +1200,7 @@ mod m311_personal_workspace_and_bootstrap_tests {
                 } => {
                     *redactor = redactor.union(extra);
                 }
+                #[cfg(feature = "mysql-storage")]
                 crate::human_authority::startup::HumanOwnedSourceOptions::MysqlTenantStore {
                     ..
                 } => {}
