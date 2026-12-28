@@ -745,7 +745,7 @@ export function WorkspacesView({
                 <span>{locale === "fr" ? "Retour à mes espaces" : "Back to my spaces"}</span>
               </Button>
             ) : null}
-            <h1 className="text-2xl font-semibold tracking-tight text-[var(--ovpt-text-primary)]">
+            <h1 className="text-2xl font-semibold tracking-tight text-[var(--ovpt-text-primary)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]">
               {showPersonalSessionsTab
                 ? locale === "fr"
                   ? "Mes sessions IA"
@@ -1239,7 +1239,7 @@ export function WorkspacesView({
               </span>
             </Button>
           ) : null}
-          <h1 className="text-2xl font-semibold tracking-tight text-[var(--ovpt-text-primary)]">
+          <h1 className="text-2xl font-semibold tracking-tight text-[var(--ovpt-text-primary)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]">
             {locale === "fr" ? "Espaces Unleash & sessions" : "Unleash Workspaces & Sessions"}
           </h1>
           <p className="text-sm text-[var(--ovpt-text-secondary)]">
