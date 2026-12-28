@@ -637,6 +637,8 @@ export class HumanApiClient {
       !(body === undefined && /^\/api\/v1\/human\/ephemeral-sandboxes(?:\?data_workspace_id=[0-9a-f-]{36})?$/.test(path)) &&
       !(body !== undefined && /^\/api\/v1\/human\/ephemeral-sandboxes\/[0-9a-f-]{36}\/kill$/.test(path)) &&
       !(body === undefined && /^\/api\/v1\/human\/persistent-workspaces(?:\?data_workspace_id=[0-9a-f-]{36})?$/.test(path)) &&
+      !(body !== undefined && httpMethod === "POST" && /^\/api\/v1\/human\/persistent-workspaces$/.test(path)) &&
+      !(body !== undefined && httpMethod === "POST" && /^\/api\/v1\/human\/contexts\/personal$/.test(path)) &&
       !(body === undefined && /^\/api\/v1\/human\/persistent-workspaces\/[0-9a-f-]{36}\/readiness$/.test(path)) &&
       !(body !== undefined && /^\/api\/v1\/human\/persistent-workspaces\/[0-9a-f-]{36}\/(?:start|pause|kill|ui-ticket|sync-skills)$/.test(path)) &&
       !(body !== undefined && /^\/api\/v1\/human\/data-workspaces\/[0-9a-f-]{36}\/kill-switch$/.test(path)) &&
@@ -849,6 +851,25 @@ export class HumanApiClient {
       this.clearContext(); this.#handlers.onContextInvalidated(error, identity);
     }
     if (snapshot.operatorRetry) this.#readBudgetStopped = false;
+    return identity;
+  }
+  /** M311: Bootstrap a strictly personal-only context at t=0 (zero administration capabilities, audited before effect). */
+  async bootstrapPersonalContext(signal?: AbortSignal): Promise<HumanIdentity> {
+    const snapshot = this.#snapshot(false);
+    const request = ++this.#identityRequest;
+    const response = await this.#request(
+      "/api/v1/human/contexts/personal",
+      snapshot,
+      signal,
+      false,
+      "{}",
+      "POST",
+    );
+    const body = await this.#json(response, snapshot);
+    this.#assert(snapshot);
+    if (request !== this.#identityRequest) throw new HumanSuperseded();
+    const identity = parseHumanIdentity(body.value);
+    this.#identity = structuredClone(identity);
     return identity;
   }
   selectContext(id: string): HumanContext {
@@ -1345,6 +1366,24 @@ export class HumanApiClient {
       enriched.can_start = body.value.can_start;
     }
     return this.#finishRead(enriched, snapshot, signal);
+  }
+  /** M311: Idempotently provision or return the caller's personal Mode 2 Unleash workspace. */
+  async ensurePersonalWorkspace(
+    label?: string,
+    signal?: AbortSignal,
+  ): Promise<PersistentWorkspaceRecordV1> {
+    const snapshot = this.#snapshot(true);
+    const payload = label !== undefined ? JSON.stringify({ label: label.trim() }) : "{}";
+    const response = await this.#request(
+      persistentWorkspaceUrls.ensurePersonal(),
+      snapshot,
+      signal,
+      false,
+      payload,
+      "POST",
+    );
+    const body = await this.#json(response, snapshot, ADMIN_PAGE_BYTES);
+    return this.#finishRead(parsePersistentWorkspaceRecord(body.value), snapshot, signal);
   }
   /** UX-23: Poll non-sensitive readiness of a persistent Unleash workspace. */
   async persistentWorkspaceReadiness(

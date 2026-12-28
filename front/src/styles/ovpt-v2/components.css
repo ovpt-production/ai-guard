@@ -24,6 +24,7 @@
   :is(a, button, summary, input, select, textarea, [tabindex]):focus-visible {
   outline: 2px solid var(--ovpt-focus);
   outline-offset: 2px;
+  box-shadow: 0 0 0 4px var(--ovpt-focus-ring);
 }
 
 /* ── App Shell & Compact Header (< 12% viewport, max 64px) ────────────────── */
@@ -87,6 +88,7 @@
   min-block-size: 40px;
   padding-inline: var(--ovpt-space-3);
   padding-block: var(--ovpt-space-1);
+  border: 1px solid transparent;
   border-radius: var(--ovpt-radius-sm);
   color: var(--ovpt-text-secondary);
   font-size: var(--ovpt-text-sm);
@@ -104,6 +106,7 @@
 .ovpt-nav__link.is-active {
   background-color: var(--ovpt-accent-subtle);
   color: var(--ovpt-accent-subtle-ink);
+  border: 1px solid var(--ovpt-accent-subtle-border);
   font-weight: 600;
 }
 
@@ -213,12 +216,26 @@
   background-color: var(--ovpt-accent-hover);
   color: var(--ovpt-accent-ink);
   border-color: var(--ovpt-accent-hover);
+  box-shadow: 0 0 0 2px var(--ovpt-volt-ring);
 }
 
 .ovpt-btn--primary:active:not(:disabled) {
   background-color: var(--ovpt-accent-active);
   color: var(--ovpt-accent-ink);
   border-color: var(--ovpt-accent-active);
+}
+
+.ovpt-btn--accent {
+  background-color: var(--ovpt-volt);
+  color: var(--ovpt-volt-ink);
+  border-color: var(--ovpt-volt-deep);
+  font-weight: 600;
+}
+
+.ovpt-btn--accent:hover:not(:disabled) {
+  background-color: var(--ovpt-volt-hover);
+  color: var(--ovpt-volt-ink);
+  border-color: var(--ovpt-volt-deep);
 }
 
 .ovpt-btn--secondary {
@@ -424,8 +441,15 @@
   border-color: var(--ovpt-border-strong);
 }
 
+.ovpt-badge--accent {
+  background-color: var(--ovpt-volt);
+  color: var(--ovpt-volt-ink);
+  border-color: var(--ovpt-volt-deep);
+}
+
 /* ── Empty / Loading / Error States ───────────────────────────────────────── */
 .ovpt-state {
+  inline-size: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -709,7 +733,7 @@ details.ovpt-disclosure::details-content {
   .ovpt-input,
   .ovpt-select,
   .ovpt-textarea {
-    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
   }
 
   details.ovpt-disclosure > summary::after {
@@ -764,7 +788,9 @@ details.ovpt-disclosure::details-content {
     box-shadow: none;
   }
 
-  .ovpt-btn--primary {
+  .ovpt-btn--primary,
+  .ovpt-btn--accent,
+  .ovpt-badge--accent {
     background-color: Highlight;
     color: HighlightText;
     forced-color-adjust: none;

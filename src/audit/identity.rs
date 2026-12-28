@@ -6,6 +6,13 @@ use crate::identity::*;
 pub(crate) mod projection;
 use projection::{Genesis, Projection, ProjectionCell, Record, conflict, invalid};
 
+/// Outcome of bootstrapping a zero-admin personal context at `t=0` (`M311`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PersonalContextBootstrapOutcomeV1 {
+    AlreadyPresent,
+    Created(IdentityReceiptV1),
+}
+
 /// One bounded, transaction-consistent metadata observation. This is neither
 /// an authorization capability nor a substitute for the audited human profile.
 pub(crate) struct AuthenticationMembershipSnapshotV1 {
@@ -872,6 +879,171 @@ impl Store {
         // A rejected or uncertain commit yields neither receipt nor transition.
         self.commit_checked(tx)?;
         Ok((receipt, next))
+    }
+
+    /// Bootstrap a strictly personal-only membership (`t=0`) on an owned 15/16 source
+    /// under its exclusive write epoch, advancing `HumanDiscoveryGeneration` atomically
+    /// so subsequent reads never observe `HumanDiscoveryStale`.
+    ///
+    /// Security invariants (fail-closed):
+    /// - Requires an active `HumanAccountV1` for `principal` on this tenant store.
+    /// - Never grants any administration capability (`!is_administration() && !opens_administration_context()`).
+    /// - Intersects capabilities with `ceiling` when present (OIDC claim ceiling).
+    /// - Never reactivates a previously revoked (`active == false`) membership.
+    /// - Commits mandatory `control.identity.mutation` audit in the same SQLite transaction.
+    pub(crate) fn modern_bootstrap_personal_membership(
+        &self,
+        epoch: &crate::human_authority::HumanSourcesWriteEpoch,
+        source: &crate::human_authority::OwnedSourceToken,
+        principal: &PrincipalRefV1,
+        ceiling: Option<&std::collections::BTreeSet<HumanCapabilityV1>>,
+        expected: HumanDiscoveryGeneration,
+    ) -> anyhow::Result<(
+        PersonalContextBootstrapOutcomeV1,
+        Option<HumanDiscoveryGeneration>,
+    )> {
+        let access = HumanSourceAccess::write(epoch, source)?;
+        let mut db = self
+            .db
+            .try_lock()
+            .map_err(|_| crate::human_authority::HumanAuthorityFailure::StorageUnavailable)?;
+        let tx =
+            self.begin_checked_scoped(&mut db, &access, StoreOperationClass::IdentityAuthority)?;
+        self.bootstrap_personal_membership_tx(tx, principal, ceiling, Some(expected))
+    }
+
+    /// Non-owned native Store15/16 entry point for personal context bootstrap (`t=0`).
+    pub(crate) fn bootstrap_personal_membership(
+        &self,
+        principal: &PrincipalRefV1,
+        ceiling: Option<&std::collections::BTreeSet<HumanCapabilityV1>>,
+    ) -> anyhow::Result<PersonalContextBootstrapOutcomeV1> {
+        let mut db = self
+            .db
+            .lock()
+            .map_err(|_| anyhow::anyhow!("audit lock poisoned"))?;
+        let tx = self.begin_checked(&mut db)?;
+        let (outcome, _) = self.bootstrap_personal_membership_tx(tx, principal, ceiling, None)?;
+        Ok(outcome)
+    }
+
+    fn bootstrap_personal_membership_tx(
+        &self,
+        tx: CheckedTransaction<'_>,
+        principal: &PrincipalRefV1,
+        ceiling: Option<&std::collections::BTreeSet<HumanCapabilityV1>>,
+        expected: Option<HumanDiscoveryGeneration>,
+    ) -> anyhow::Result<(
+        PersonalContextBootstrapOutcomeV1,
+        Option<HumanDiscoveryGeneration>,
+    )> {
+        tx.require_identity_authority()?;
+        require_identity_projection(&tx)?;
+        if let Some(expected_gen) = expected
+            && human_modern::discovery_generation(&tx)? != expected_gen
+        {
+            return Err(HumanDiscoveryStale.into());
+        }
+        if !principal.is_human() {
+            return Err(IdentityFailureV1::PermissionDenied.into());
+        }
+        let key = principal.key()?;
+        let account: Option<HumanAccountV1> = json_row(
+            &tx,
+            "SELECT payload_json FROM identity_accounts WHERE principal_key=?1",
+            &key,
+        )?;
+        let Some(account) = account.filter(|acc| acc.active && acc.principal == *principal) else {
+            return Err(IdentityFailureV1::IdentityRevoked.into());
+        };
+        let _ = account;
+
+        let existing: Vec<MembershipV1> = {
+            let mut stmt = tx.prepare(
+                "SELECT payload_json FROM identity_memberships WHERE principal_key=?1 ORDER BY membership_id LIMIT 257",
+            )?;
+            stmt.query_map([&key], |row| row.get::<_, String>(0))?
+                .map(|row| Ok(serde_json::from_str(&row?)?))
+                .collect::<anyhow::Result<Vec<MembershipV1>>>()?
+        };
+        let has_usable_active = existing.iter().any(|member| {
+            if !member.active
+                || member.principal != *principal
+                || member.tenant_id != self.tenant_id
+            {
+                return false;
+            }
+            match ceiling {
+                Some(bound) => member.capabilities.iter().any(|cap| bound.contains(cap)),
+                None => !member.capabilities.is_empty(),
+            }
+        });
+        if has_usable_active {
+            self.commit_checked(tx)?;
+            return Ok((PersonalContextBootstrapOutcomeV1::AlreadyPresent, None));
+        }
+        // Never bypass an explicit operator revocation or restriction of prior memberships.
+        if !existing.is_empty() {
+            return Err(IdentityFailureV1::PermissionDenied.into());
+        }
+
+        let origin = crate::audit::fresh_tenant::TenantOrigin::read(&tx)?;
+        let Some(installation_id) = origin.native_installation() else {
+            return Err(IdentityFailureV1::PermissionDenied.into());
+        };
+        let rights_installed = super::human_rights::installed(&tx)?;
+        let mut capabilities: std::collections::BTreeSet<HumanCapabilityV1> = [
+            HumanCapabilityV1::ReadMetadata,
+            HumanCapabilityV1::LaunchSession,
+            HumanCapabilityV1::SendSessionMessage,
+            HumanCapabilityV1::StopSession,
+        ]
+        .into_iter()
+        .filter(|cap| !cap.is_administration() && !cap.opens_administration_context())
+        .filter(|cap| rights_installed || !cap.requires_human_rights_marker())
+        .collect();
+        if let Some(bound) = ceiling {
+            capabilities = capabilities.intersection(bound).copied().collect();
+        }
+        if capabilities.is_empty()
+            || capabilities
+                .iter()
+                .any(|cap| cap.is_administration() || cap.opens_administration_context())
+        {
+            return Err(IdentityFailureV1::PermissionDenied.into());
+        }
+
+        let mutation = IdentityMutationV1 {
+            version: 1,
+            operation_id: uuid::Uuid::new_v4().to_string(),
+            actor: PrincipalRefV1::trusted_control(
+                installation_id,
+                TrustedControlComponentV1::Installer,
+            ),
+            change: IdentityChangeV1::Membership {
+                expected_revision: 0,
+                membership: MembershipV1 {
+                    version: 1,
+                    membership_id: uuid::Uuid::new_v4().to_string(),
+                    principal: principal.clone(),
+                    tenant_id: self.tenant_id.clone(),
+                    organization_scope: "personal".to_owned(),
+                    revision: 1,
+                    active: true,
+                    capabilities,
+                },
+            },
+        };
+        let receipt = self.persist_identity_mutation_from(&tx, &mutation, &origin)?;
+        let next = match expected {
+            Some(expected_gen) => expected_gen.after_delegated_change(
+                human_modern::discovery_generation(&tx)?,
+                receipt.authorization_revision,
+            )?,
+            None => None,
+        };
+        self.commit_checked(tx)?;
+        Ok((PersonalContextBootstrapOutcomeV1::Created(receipt), next))
     }
 
     /// Atomically activate a prepared local account, credential and membership.

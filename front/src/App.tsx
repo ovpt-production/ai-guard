@@ -53,6 +53,7 @@ import {
   clearOidcAutoAttempted,
   consumeReturnTo,
   isAdminOnlyView,
+  isDirectUnleashLaunchRoute,
   markManualLogout,
   navDestinationToView,
   parseRelativeUrl,
@@ -631,6 +632,7 @@ function WorkspaceApp() {
   const routeRef = useRef<ParsedRoute>(readBrowserRoute());
   const fleetFilterRef = useRef<{ id: string; term: string } | null>(null);
   const pendingFocusTransferRef = useRef(false);
+  const bootstrappingPersonalRef = useRef(false);
 
   const [identity, setIdentity] = useState<HumanIdentity | null>(null);
   const [context, setContext] = useState<HumanContext | null>(null);
@@ -638,6 +640,7 @@ function WorkspaceApp() {
   const [route, setRoute] = useState<ParsedRoute>(readBrowserRoute);
   const [loginNotice, setLoginNotice] = useState<LoginNoticeState | null>(null);
   const [identityLoading, setIdentityLoading] = useState(false);
+  const [bootstrappingPersonal, setBootstrappingPersonal] = useState(false);
   const [identityError, setIdentityError] = useState<string | null>(null);
   const [oidcCompleting, setOidcCompleting] = useState<boolean>(
     () => typeof window !== "undefined" && window.location.pathname === "/auth/oidc/complete",
@@ -858,6 +861,8 @@ function WorkspaceApp() {
       setSimulatedContextIds(new Set());
       setInterruptedSession(null);
       setIdentityError(null);
+      bootstrappingPersonalRef.current = false;
+      setBootstrappingPersonal(false);
       setOidcCompleting(false);
       setSsoRenewing(false);
       setReadBudgetStopped(false);
@@ -941,20 +946,26 @@ function WorkspaceApp() {
 
       if (pending) {
         const { route: parsed, search } = parseRelativeUrl(pending);
-        const dest = viewToNavDestination(parsed.view);
+        const directUnleash = isDirectUnleashLaunchRoute(parsed);
+        const dest = viewToNavDestination(directUnleash ? "launch_unleash" : parsed.view);
         const permitted =
           parsed.view !== "root" &&
           parsed.view !== "login" &&
           parsed.view !== "oidc_complete" &&
+          (!directUnleash || !isAdmin) &&
           (isAdmin || !isAdminOnlyView(parsed.view)) &&
           (!dest || offeredIds.has(dest));
         if (permitted) {
-          navigateRoute(parsed.view, {
-            pushHistory,
-            workspaceId: parsed.workspaceId,
-            eventId: parsed.eventId,
-            search,
-          });
+          if (directUnleash) {
+            navigateRoute("launch_unleash", { pushHistory });
+          } else {
+            navigateRoute(parsed.view, {
+              pushHistory,
+              workspaceId: parsed.workspaceId,
+              eventId: parsed.eventId,
+              search,
+            });
+          }
           return;
         }
         if (parsed.view !== "root" && parsed.view !== "login" && parsed.view !== "oidc_complete" && parsed.view !== "contexts") {
@@ -1103,15 +1114,67 @@ function WorkspaceApp() {
         setIdentityError(null);
         setLoginNotice(null);
         // Preserve explicit return_to deep link if navigated directly before local login too
-        if (!pendingReturnPathRef.current && typeof window !== "undefined") {
-          const cur = parseRoute(window.location.pathname, window.location.search, window.location.hash);
-          if (cur.view !== "root" && cur.view !== "login" && cur.view !== "oidc_complete" && cur.view !== "contexts") {
-            const qs = new URLSearchParams(cur.query).toString();
-            pendingReturnPathRef.current = `${cur.pathname}${qs ? `?${qs}` : ""}`;
+        if (!pendingReturnPathRef.current) {
+          const savedFromStorage = consumeReturnTo();
+          if (savedFromStorage) {
+            pendingReturnPathRef.current = savedFromStorage;
+          } else if (typeof window !== "undefined") {
+            const cur = parseRoute(window.location.pathname, window.location.search, window.location.hash);
+            if (cur.view !== "root" && cur.view !== "login" && cur.view !== "oidc_complete" && cur.view !== "contexts") {
+              const qs = new URLSearchParams(cur.query).toString();
+              pendingReturnPathRef.current = `${cur.pathname}${qs ? `?${qs}` : ""}`;
+            }
           }
         }
+        const pendingParsed = pendingReturnPathRef.current
+          ? parseRelativeUrl(pendingReturnPathRef.current).route
+          : null;
+        const wantsDirectUnleash = Boolean(pendingParsed && isDirectUnleashLaunchRoute(pendingParsed));
         // Security invariant (docs/sso.md): after OIDC token renewal, require explicit confirmation.
-        if (!isRenewal && id.contexts.length === 1) {
+        if (!isRenewal && wantsDirectUnleash) {
+          const personalCtx = id.contexts.find((c) => c.mode === "personal");
+          if (personalCtx) {
+            pendingReturnPathRef.current = null;
+            const selected = client.selectContext(personalCtx.id);
+            contextRef.current = selected;
+            setContext(selected);
+            navigateRoute("launch_unleash", { pushHistory: false });
+          } else if (id.contexts.length === 0) {
+            try {
+              const bootstrapped = await client.bootstrapPersonalContext();
+              if (apiRef.current !== client) return;
+              setIdentity(bootstrapped);
+              const createdPersonal = bootstrapped.contexts.find((c) => c.mode === "personal");
+              if (createdPersonal) {
+                pendingReturnPathRef.current = null;
+                const selected = client.selectContext(createdPersonal.id);
+                contextRef.current = selected;
+                setContext(selected);
+                navigateRoute("launch_unleash", { pushHistory: false });
+              } else {
+                pendingReturnPathRef.current = null;
+                contextRef.current = null;
+                setContext(null);
+                navigateRoute("contexts", { pushHistory: false });
+              }
+            } catch (bootstrapErr) {
+              if (apiRef.current !== client) return;
+              setIdentityError(errorMessage(bootstrapErr, localeRef.current));
+              pendingReturnPathRef.current = null;
+              contextRef.current = null;
+              setContext(null);
+              navigateRoute("contexts", { pushHistory: false });
+            }
+          } else {
+            // Only administration context(s) exist (zero personal context): never auto-enter
+            // personal Unleash launch under an administration context (prevents cross-user
+            // confusion and read-only auditor 403 loops); land explicitly on /contexts.
+            pendingReturnPathRef.current = null;
+            contextRef.current = null;
+            setContext(null);
+            navigateRoute("contexts", { pushHistory: false });
+          }
+        } else if (!isRenewal && id.contexts.length === 1) {
           const only = id.contexts[0]!;
           const selected = client.selectContext(only.id);
           contextRef.current = selected;
@@ -1268,6 +1331,8 @@ function WorkspaceApp() {
     setSimulatedContextIds(new Set());
     setInterruptedSession(null);
     setIdentityError(null);
+    bootstrappingPersonalRef.current = false;
+    setBootstrappingPersonal(false);
     setOidcCompleting(false);
     setSsoRenewing(false);
     setReadBudgetStopped(false);
@@ -1311,6 +1376,74 @@ function WorkspaceApp() {
       toast.error(errorMessage(err, locale));
     }
   };
+
+  // M311 Chantier E: 1-click direct Unleash handoff from a personal context card.
+  const handleOpenUnleashDirect = useCallback(
+    (next: HumanContext) => {
+      const api = apiRef.current;
+      if (!api || ssoRenewing) return;
+      try {
+        const selected = api.selectContext(next.id);
+        toast.clear();
+        contextRef.current = selected;
+        setContext(selected);
+        setRuntimeCaps(null);
+        setApprovalsBadge(null);
+        setSimulatorOpen(false);
+        setHealthOpen(false);
+        setInterruptedSession(null);
+        setUsageNavigation(INITIAL_USAGE_NAVIGATION);
+        pendingReturnPathRef.current = null;
+        navigateRoute("launch_unleash", { pushHistory: true });
+      } catch (err) {
+        toast.error(errorMessage(err, locale));
+      }
+    },
+    [locale, navigateRoute, ssoRenewing, toast],
+  );
+
+  // M311 Chantier D/E (t=0): Create strictly personal context (zero admin rights) and enter Unleash handoff.
+  const handleBootstrapPersonalAndOpenUnleash = useCallback(async () => {
+    const api = apiRef.current;
+    if (!api || ssoRenewing || bootstrappingPersonalRef.current) return;
+    bootstrappingPersonalRef.current = true;
+    setBootstrappingPersonal(true);
+    setIdentityError(null);
+    try {
+      const fresh = await api.bootstrapPersonalContext();
+      if (apiRef.current !== api) return;
+      setIdentity(fresh);
+      const personalCtx = fresh.contexts.find((c) => c.mode === "personal") ?? fresh.contexts[0];
+      if (!personalCtx) {
+        toast.info(
+          locale === "fr"
+            ? "Aucun contexte personnel actif n’a été retourné. Contactez un administrateur."
+            : "No active personal context was returned. Contact an administrator.",
+        );
+        return;
+      }
+      const selected = api.selectContext(personalCtx.id);
+      toast.clear();
+      contextRef.current = selected;
+      setContext(selected);
+      setRuntimeCaps(null);
+      setApprovalsBadge(null);
+      setSimulatorOpen(false);
+      setHealthOpen(false);
+      setInterruptedSession(null);
+      setUsageNavigation(INITIAL_USAGE_NAVIGATION);
+      pendingReturnPathRef.current = null;
+      navigateRoute("launch_unleash", { pushHistory: true });
+    } catch (err) {
+      if (apiRef.current !== api) return;
+      const msg = errorMessage(err, locale);
+      setIdentityError(msg);
+      toast.error(msg);
+    } finally {
+      bootstrappingPersonalRef.current = false;
+      setBootstrappingPersonal(false);
+    }
+  }, [locale, navigateRoute, ssoRenewing, toast]);
 
   const handleResumeInterruptedContext = useCallback(
     (next: HumanContext) => {
@@ -1678,6 +1811,7 @@ function WorkspaceApp() {
       workspaces: t("navSessions"),
       workspace_detail: t("navSessions"),
       workspace_launch: t("navSessions"),
+      launch_unleash: t("navMyWorkspace"),
       approvals: t("navApprovals"),
       egress: t("navEgress"),
       egress_new: t("navEgress"),
@@ -1745,7 +1879,7 @@ function WorkspaceApp() {
     : "";
   const onboardingDismissed = Boolean(onboardingScopeKey && dismissedOnboardingKeys.has(onboardingScopeKey));
   const targetLangCode = locale === "fr" ? "EN" : "FR";
-  const showGlobalRefresh = Boolean(context && view !== "workspace_launch");
+  const showGlobalRefresh = Boolean(context && view !== "workspace_launch") && !isDirectUnleashLaunchRoute(route);
   const paletteShortcutLabel = commandPaletteShortcutLabel();
 
   return (
@@ -1767,9 +1901,9 @@ function WorkspaceApp() {
         {t("skipToMain")}
       </a>
 
-      {/* UX-08 / AUI-2659 / AUI-4650 / AUI-5032: Compact Mono-Bar OVPT v2 Header aligned with main & footer (max-w-7xl) */}
+      {/* UX-08 / AUI-2659 / AUI-4650 / AUI-5032 / M311: Compact Mono-Bar OVPT v2.1 Header aligned with main & footer (max-w-[1640px]) */}
       <header className="sticky top-0 z-30 h-14 max-h-16 border-b border-[var(--ovpt-border)] bg-[var(--ovpt-surface)]">
-        <div className="mx-auto flex h-full max-w-7xl items-center justify-between gap-1 sm:gap-2 px-4 sm:px-6">
+        <div className="w-full max-w-[1640px] mx-auto flex h-full items-center justify-between gap-1 sm:gap-2 px-4 sm:px-6 lg:px-8">
           <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
             {context ? (
               <button
@@ -2233,7 +2367,7 @@ function WorkspaceApp() {
         id="main-content"
         tabIndex={-1}
         aria-busy={ssoRenewing || undefined}
-        className="flex-1 mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 sm:py-8 focus:outline-none space-y-4"
+        className="flex-1 w-full max-w-[1640px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 focus:outline-none space-y-4"
       >
         {/* AUI-2657: Explicit SSO renewal banner suspending actions while the old client is closed */}
         {ssoRenewing ? (
@@ -2290,15 +2424,18 @@ function WorkspaceApp() {
               identity={identity}
               activeContextId={context?.id ?? null}
               loading={identityLoading}
+              bootstrappingPersonal={bootstrappingPersonal}
               error={identityError}
               interruptedResume={interruptedResume}
               onSelect={handleSelectContext}
+              onOpenUnleashDirect={handleOpenUnleashDirect}
+              onBootstrapAndOpenUnleash={() => void handleBootstrapPersonalAndOpenUnleash()}
               onRefreshIdentity={() => void refreshIdentity()}
             />
           ) : view === "not_found" ? (
             <section
               data-testid="route-not-found"
-              className="mx-auto max-w-xl rounded-2xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] p-6 text-center space-y-4 shadow-[var(--shadow-sm)]"
+              className="mx-auto max-w-3xl w-full rounded-2xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] p-6 text-center space-y-4 shadow-[var(--shadow-sm)]"
             >
               <h1 className="text-xl font-semibold text-[var(--ovpt-text-primary)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]">
                 {locale === "fr" ? "Page introuvable" : "Page not found"}
@@ -2348,7 +2485,7 @@ function WorkspaceApp() {
                 <section
                   data-testid="enterprise-governance-storage-unavailable"
                   role="status"
-                  className="mx-auto max-w-xl rounded-2xl border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] p-6 space-y-3 text-sm text-[var(--ovpt-warn-ink)]"
+                  className="mx-auto max-w-3xl w-full rounded-2xl border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] p-6 space-y-3 text-sm text-[var(--ovpt-warn-ink)]"
                 >
                   <h1 className="text-lg font-semibold focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]">
                     {view === "providers"
@@ -2387,6 +2524,13 @@ function WorkspaceApp() {
                 </section>
               );
             })()
+          ) : view === "launch_unleash" || isDirectUnleashLaunchRoute(route) ? (
+            <WorkspaceLaunchView
+              key={JSON.stringify([context.id, context.authorization_version, "direct-unleash"])}
+              api={api}
+              directUnleash
+              onBack={() => navigateRoute("workspaces")}
+            />
           ) : view === "workspace_launch" && route.workspaceId ? (
             <WorkspaceLaunchView
               key={JSON.stringify([context.id, context.authorization_version])}
@@ -2566,7 +2710,7 @@ function WorkspaceApp() {
 
       {/* Subtle Footer — BuildIdentityPill shown ONLY to Administration roles (UX-20 / UX-25 / AUI-3203 / AUI-4411) */}
       <footer className="border-t border-[var(--ovpt-border)] bg-[var(--ovpt-canvas)]">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+        <div className="w-full max-w-[1640px] mx-auto flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 lg:px-8 py-3">
           {isAdminContext ? <BuildIdentityPill announce={false} /> : null}
           <span className="text-xs text-[var(--ovpt-text-secondary)]">OVPT · AI-Guard</span>
         </div>

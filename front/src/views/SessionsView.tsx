@@ -2182,7 +2182,7 @@ export function SessionsView({
     <div className="space-y-6" data-testid="sessions-view">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--ink)]">{t("sessionsTitle")}</h1>
+          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--ink)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]">{t("sessionsTitle")}</h1>
           <p className="mt-1 text-sm text-[var(--ink-secondary)]" data-testid="sessions-header-subtitle">
             {offers.prepare
               ? canMessage
@@ -2364,7 +2364,7 @@ export function SessionsView({
               </p>
             ) : (
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <p className="text-xs text-[var(--ovpt-text-secondary)] leading-relaxed">
+                <p className="flex-1 min-w-[240px] text-xs text-[var(--ovpt-text-secondary)] leading-relaxed">
                   {context.mode === "administration"
                     ? locale === "fr"
                       ? "Aucun espace Unleash n’est actuellement provisionné pour cette organisation. Après provisionnement d’un espace persistant, actualisez cette liste pour l’afficher."
@@ -2924,6 +2924,13 @@ export function SessionsView({
                   </div>
                 ) : null}
 
+                {filteredPersistentSessions.length > 0 ? (
+                <div
+                  className={cn(
+                    "grid grid-cols-1 gap-3",
+                    filteredPersistentSessions.length > 1 && "xl:grid-cols-2",
+                  )}
+                >
                 {filteredPersistentSessions.map(({ ps, idx }) => {
                   const busy = psBusyId !== null;
                   const active = persistentSessionActive(ps);
@@ -3125,6 +3132,8 @@ export function SessionsView({
                     </div>
                   );
                 })}
+                </div>
+                ) : null}
 
                 {psLastExec && selectedPersistentEntry && psLastExec.session_id === selectedPersistentEntry.ps.session_id ? (
                   <div
@@ -3196,9 +3205,9 @@ export function SessionsView({
         const collapsePersonalDeck =
           context.mode === "administration" && !offers.prepare && sessions.length === 0 && resourcePage?.index === 1 && !resourcePage.next;
         const deckBody = (
-          <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Left Column: Create New Nominative Session */}
-        <Card className="xl:col-span-5 flex flex-col">
+        <Card className="lg:col-span-5 flex flex-col">
           <CardHeader
             title={t("newSession")}
             icon={<Sparkles className="h-4 w-4" />}
@@ -3707,7 +3716,7 @@ export function SessionsView({
         </Card>
 
         {/* Right Column: Active Sessions + Instruction Channel + Emergency Stop */}
-        <Card className="xl:col-span-7 flex flex-col">
+        <Card className="lg:col-span-7 flex flex-col">
           <CardHeader
             title={t("conversationChannel")}
             subtitle={t("deliveryNotExecuted")}
@@ -3770,8 +3779,8 @@ export function SessionsView({
               />
             ) : sessions.length === 0 ? (
               <div className="space-y-4" data-testid="sessions-empty-guide">
-                <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-4 space-y-3">
-                  <div className="flex items-start gap-3">
+                <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-4">
+                  <div className="flex items-start gap-3 min-w-0 flex-1">
                     <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--surface)] border border-[var(--border)] text-[var(--ink-secondary)]">
                       <Terminal className="h-4 w-4" aria-hidden="true" />
                     </span>

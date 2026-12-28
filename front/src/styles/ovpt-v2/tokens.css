@@ -1,7 +1,7 @@
-/* OVPT Design System v2 — Canonical Design Tokens (Airgap-Safe, Zero External URLs)
- * Light Mode default (#F8FAFC / #FFFFFF + Sovereign Cobalt #2563EB)
- * Slate/Graphite Dark Mode (#0B0F14 / #11161D / #18202A + Accessible Cobalt #60A5FA)
- * WCAG 2.2 AA verified (>= 4.5:1 text, >= 3.0:1 UI components & borders).
+/* OVPT Design System v2.1 — Direction 1 Canonical Design Tokens (Airgap-Safe, Zero External URLs)
+ * Light Mode default (#F8FAFC / #FFFFFF + Encre Noire #0F172A + Volt OVPT #E2FA66)
+ * Slate/Graphite Dark Mode (#0B0F14 / #131A24 / #192231 / #1F2A3B + Volt OVPT #E2FA66)
+ * WCAG 2.2 AAA/AA verified (>= 4.5:1 text, >= 3.0:1 UI components & borders, zero Volt text on light surfaces).
  */
 
 :root {
@@ -45,7 +45,7 @@
   --ovpt-header-height: 56px;
   --ovpt-header-max-height: 64px;
   --ovpt-control-min-height: 44px;
-  --ovpt-container-max: 80rem;
+  --ovpt-container-max: 102.5rem;
 
   --ovpt-z-base: 0;
   --ovpt-z-sticky: 20;
@@ -71,15 +71,29 @@
   --ovpt-text-muted: #64748B;
   --ovpt-text-muted-on-elevated: #52627A;
 
-  /* ── Light Mode Sovereign Cobalt Accent (CTA / Focus / Active Only) ─────── */
-  --ovpt-accent: #2563EB;
-  --ovpt-accent-hover: #1D4ED8;
-  --ovpt-accent-active: #1E40AF;
+  /* ── Light Mode Volt OVPT & Ink Accent (Direction 1 — WCAG 2.2 AAA) ─────── */
+  --ovpt-volt: #E2FA66;
+  --ovpt-volt-hover: #D4F33D;
+  --ovpt-volt-deep: #C5DE3B;
+  --ovpt-volt-ink: #0F172A;
+  --ovpt-volt-ring: rgba(226, 250, 102, 0.55);
+
+  --ovpt-brand-volt: #E2FA66;
+  --ovpt-brand-volt-ink: #0F172A;
+  --ovpt-brand-volt-border: #C5DE3B;
+  --ovpt-brand-volt-ui: #6A7E00;
+
+  --ovpt-accent: #0F172A;
+  --ovpt-accent-hover: #1E293B;
+  --ovpt-accent-active: #020617;
   --ovpt-accent-ink: #FFFFFF;
-  --ovpt-accent-subtle: #EFF6FF;
-  --ovpt-accent-subtle-ink: #1D4ED8;
-  --ovpt-focus: #1D4ED8;
-  --ovpt-focus-ring: rgba(37, 99, 235, 0.28);
+  --ovpt-accent-subtle: rgba(226, 250, 102, 0.28);
+  --ovpt-accent-subtle-border: #C5DE3B;
+  --ovpt-accent-subtle-ink: #0F172A;
+  --ovpt-link: #4D5E00;
+  --ovpt-link-hover: #3A4700;
+  --ovpt-focus: #0F172A;
+  --ovpt-focus-ring: rgba(226, 250, 102, 0.65);
 
   /* ── Light Mode Semantic Status (WCAG AA >= 4.5:1 text / >= 3.0:1 UI) ───── */
   --ovpt-danger-bg: #FEF2F2;
@@ -100,10 +114,10 @@
   --ovpt-ok-solid: #15803D;
   --ovpt-ok-solid-ink: #FFFFFF;
 
-  --ovpt-info-bg: #EFF6FF;
-  --ovpt-info-ink: #1E40AF;
-  --ovpt-info-border: #2563EB;
-  --ovpt-info-solid: #2563EB;
+  --ovpt-info-bg: #F1F5F9;
+  --ovpt-info-ink: #334155;
+  --ovpt-info-border: #64748B;
+  --ovpt-info-solid: #334155;
   --ovpt-info-solid-ink: #FFFFFF;
 
   /* ── Light Mode Elevation & Overlays ────────────────────────────────────── */
@@ -111,13 +125,15 @@
   --ovpt-shadow-md: 0 1px 3px rgba(15, 23, 42, 0.06), 0 10px 26px -12px rgba(15, 23, 42, 0.12);
   --ovpt-shadow-lg: 0 4px 12px rgba(15, 23, 42, 0.08), 0 20px 44px -16px rgba(15, 23, 42, 0.18);
   --ovpt-backdrop: rgba(15, 23, 42, 0.48);
-  --ovpt-mark-ring: rgba(15, 23, 42, 0.12);
+  --ovpt-mark-ring: rgba(15, 23, 42, 0.14);
 
   /* ── Short Compatibility Aliases ────────────────────────────────────────── */
   --ovpt-bg: var(--ovpt-canvas);
   --ovpt-panel: var(--ovpt-surface-elevated);
   --ovpt-text: var(--ovpt-text-primary);
   --ovpt-muted: var(--ovpt-text-muted);
+  --ovpt-cta-bg: var(--ovpt-accent);
+  --ovpt-cta-ink: var(--ovpt-accent-ink);
 
   /* ── Tailwind / shadcn Semantic Aliases ─────────────────────────────────── */
   --background: var(--ovpt-canvas);
@@ -151,6 +167,7 @@
   --color-ovpt-text-primary: var(--ovpt-text-primary);
   --color-ovpt-text-secondary: var(--ovpt-text-secondary);
   --color-ovpt-text-muted: var(--ovpt-text-muted);
+  --color-ovpt-volt: var(--ovpt-volt);
   --color-ovpt-accent: var(--ovpt-accent);
   --color-ovpt-accent-hover: var(--ovpt-accent-hover);
   --color-ovpt-accent-ink: var(--ovpt-accent-ink);
@@ -167,28 +184,42 @@
     color-scheme: dark;
 
     --ovpt-canvas: #0B0F14;
-    --ovpt-surface: #11161D;
-    --ovpt-surface-elevated: #18202A;
-    --ovpt-popover: #1C2532;
+    --ovpt-surface: #131A24;
+    --ovpt-surface-elevated: #192231;
+    --ovpt-popover: #1F2A3B;
 
-    --ovpt-border: #283445;
-    --ovpt-border-strong: #39485F;
+    --ovpt-border: #253244;
+    --ovpt-border-strong: #334155;
     --ovpt-control-border: #64748B;
     --ovpt-control-border-hover: #94A3B8;
 
-    --ovpt-text-primary: #F3F6FA;
-    --ovpt-text-secondary: #A7B4C6;
-    --ovpt-text-muted: #7F8FA6;
-    --ovpt-text-muted-on-elevated: #8EA0B8;
+    --ovpt-text-primary: #F8FAFC;
+    --ovpt-text-secondary: #94A3B8;
+    --ovpt-text-muted: #8494A7;
+    --ovpt-text-muted-on-elevated: #94A3B8;
 
-    --ovpt-accent: #60A5FA;
-    --ovpt-accent-hover: #93C5FD;
-    --ovpt-accent-active: #3B82F6;
-    --ovpt-accent-ink: #0B0F14;
-    --ovpt-accent-subtle: #172554;
-    --ovpt-accent-subtle-ink: #BFDBFE;
-    --ovpt-focus: #60A5FA;
-    --ovpt-focus-ring: rgba(96, 165, 250, 0.32);
+    --ovpt-volt: #E2FA66;
+    --ovpt-volt-hover: #C5DE3B;
+    --ovpt-volt-deep: #B4CF2E;
+    --ovpt-volt-ink: #090D16;
+    --ovpt-volt-ring: rgba(226, 250, 102, 0.40);
+
+    --ovpt-brand-volt: #E2FA66;
+    --ovpt-brand-volt-ink: #090D16;
+    --ovpt-brand-volt-border: rgba(226, 250, 102, 0.34);
+    --ovpt-brand-volt-ui: #E2FA66;
+
+    --ovpt-accent: #E2FA66;
+    --ovpt-accent-hover: #C5DE3B;
+    --ovpt-accent-active: #B4CF2E;
+    --ovpt-accent-ink: #090D16;
+    --ovpt-accent-subtle: rgba(226, 250, 102, 0.14);
+    --ovpt-accent-subtle-border: rgba(226, 250, 102, 0.34);
+    --ovpt-accent-subtle-ink: #E2FA66;
+    --ovpt-link: #E2FA66;
+    --ovpt-link-hover: #F0FF9E;
+    --ovpt-focus: #E2FA66;
+    --ovpt-focus-ring: rgba(226, 250, 102, 0.35);
 
     --ovpt-danger-bg: #35121B;
     --ovpt-danger-ink: #FCA5A5;
@@ -203,22 +234,22 @@
     --ovpt-warn-solid-ink: #0B0F14;
 
     --ovpt-ok-bg: #0B291E;
-    --ovpt-ok-ink: #6EE7B7;
-    --ovpt-ok-border: #34D399;
-    --ovpt-ok-solid: #34D399;
+    --ovpt-ok-ink: #86EFAC;
+    --ovpt-ok-border: #4ADE80;
+    --ovpt-ok-solid: #4ADE80;
     --ovpt-ok-solid-ink: #0B0F14;
 
-    --ovpt-info-bg: #13223D;
-    --ovpt-info-ink: #93C5FD;
-    --ovpt-info-border: #60A5FA;
-    --ovpt-info-solid: #60A5FA;
+    --ovpt-info-bg: #192231;
+    --ovpt-info-ink: #CBD5E1;
+    --ovpt-info-border: #64748B;
+    --ovpt-info-solid: #94A3B8;
     --ovpt-info-solid-ink: #0B0F14;
 
     --ovpt-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.32);
     --ovpt-shadow-md: 0 2px 6px rgba(0, 0, 0, 0.40), 0 16px 36px -16px rgba(0, 0, 0, 0.65);
     --ovpt-shadow-lg: 0 6px 18px rgba(0, 0, 0, 0.48), 0 24px 52px -18px rgba(0, 0, 0, 0.78);
     --ovpt-backdrop: rgba(3, 7, 18, 0.72);
-    --ovpt-mark-ring: rgba(96, 165, 250, 0.32);
+    --ovpt-mark-ring: rgba(226, 250, 102, 0.30);
   }
 }
 
@@ -228,28 +259,42 @@
   color-scheme: dark;
 
   --ovpt-canvas: #0B0F14;
-  --ovpt-surface: #11161D;
-  --ovpt-surface-elevated: #18202A;
-  --ovpt-popover: #1C2532;
+  --ovpt-surface: #131A24;
+  --ovpt-surface-elevated: #192231;
+  --ovpt-popover: #1F2A3B;
 
-  --ovpt-border: #283445;
-  --ovpt-border-strong: #39485F;
+  --ovpt-border: #253244;
+  --ovpt-border-strong: #334155;
   --ovpt-control-border: #64748B;
   --ovpt-control-border-hover: #94A3B8;
 
-  --ovpt-text-primary: #F3F6FA;
-  --ovpt-text-secondary: #A7B4C6;
-  --ovpt-text-muted: #7F8FA6;
-  --ovpt-text-muted-on-elevated: #8EA0B8;
+  --ovpt-text-primary: #F8FAFC;
+  --ovpt-text-secondary: #94A3B8;
+  --ovpt-text-muted: #8494A7;
+  --ovpt-text-muted-on-elevated: #94A3B8;
 
-  --ovpt-accent: #60A5FA;
-  --ovpt-accent-hover: #93C5FD;
-  --ovpt-accent-active: #3B82F6;
-  --ovpt-accent-ink: #0B0F14;
-  --ovpt-accent-subtle: #172554;
-  --ovpt-accent-subtle-ink: #BFDBFE;
-  --ovpt-focus: #60A5FA;
-  --ovpt-focus-ring: rgba(96, 165, 250, 0.32);
+  --ovpt-volt: #E2FA66;
+  --ovpt-volt-hover: #C5DE3B;
+  --ovpt-volt-deep: #B4CF2E;
+  --ovpt-volt-ink: #090D16;
+  --ovpt-volt-ring: rgba(226, 250, 102, 0.40);
+
+  --ovpt-brand-volt: #E2FA66;
+  --ovpt-brand-volt-ink: #090D16;
+  --ovpt-brand-volt-border: rgba(226, 250, 102, 0.34);
+  --ovpt-brand-volt-ui: #E2FA66;
+
+  --ovpt-accent: #E2FA66;
+  --ovpt-accent-hover: #C5DE3B;
+  --ovpt-accent-active: #B4CF2E;
+  --ovpt-accent-ink: #090D16;
+  --ovpt-accent-subtle: rgba(226, 250, 102, 0.14);
+  --ovpt-accent-subtle-border: rgba(226, 250, 102, 0.34);
+  --ovpt-accent-subtle-ink: #E2FA66;
+  --ovpt-link: #E2FA66;
+  --ovpt-link-hover: #F0FF9E;
+  --ovpt-focus: #E2FA66;
+  --ovpt-focus-ring: rgba(226, 250, 102, 0.35);
 
   --ovpt-danger-bg: #35121B;
   --ovpt-danger-ink: #FCA5A5;
@@ -264,22 +309,22 @@
   --ovpt-warn-solid-ink: #0B0F14;
 
   --ovpt-ok-bg: #0B291E;
-  --ovpt-ok-ink: #6EE7B7;
-  --ovpt-ok-border: #34D399;
-  --ovpt-ok-solid: #34D399;
+  --ovpt-ok-ink: #86EFAC;
+  --ovpt-ok-border: #4ADE80;
+  --ovpt-ok-solid: #4ADE80;
   --ovpt-ok-solid-ink: #0B0F14;
 
-  --ovpt-info-bg: #13223D;
-  --ovpt-info-ink: #93C5FD;
-  --ovpt-info-border: #60A5FA;
-  --ovpt-info-solid: #60A5FA;
+  --ovpt-info-bg: #192231;
+  --ovpt-info-ink: #CBD5E1;
+  --ovpt-info-border: #64748B;
+  --ovpt-info-solid: #94A3B8;
   --ovpt-info-solid-ink: #0B0F14;
 
   --ovpt-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.32);
   --ovpt-shadow-md: 0 2px 6px rgba(0, 0, 0, 0.40), 0 16px 36px -16px rgba(0, 0, 0, 0.65);
   --ovpt-shadow-lg: 0 6px 18px rgba(0, 0, 0, 0.48), 0 24px 52px -18px rgba(0, 0, 0, 0.78);
   --ovpt-backdrop: rgba(3, 7, 18, 0.72);
-  --ovpt-mark-ring: rgba(96, 165, 250, 0.32);
+  --ovpt-mark-ring: rgba(226, 250, 102, 0.30);
 }
 
 /* ── Explicit Light Mode (overrides system dark or parent dark container) ─── */
@@ -302,14 +347,28 @@
   --ovpt-text-muted: #64748B;
   --ovpt-text-muted-on-elevated: #52627A;
 
-  --ovpt-accent: #2563EB;
-  --ovpt-accent-hover: #1D4ED8;
-  --ovpt-accent-active: #1E40AF;
+  --ovpt-volt: #E2FA66;
+  --ovpt-volt-hover: #D4F33D;
+  --ovpt-volt-deep: #C5DE3B;
+  --ovpt-volt-ink: #0F172A;
+  --ovpt-volt-ring: rgba(226, 250, 102, 0.55);
+
+  --ovpt-brand-volt: #E2FA66;
+  --ovpt-brand-volt-ink: #0F172A;
+  --ovpt-brand-volt-border: #C5DE3B;
+  --ovpt-brand-volt-ui: #6A7E00;
+
+  --ovpt-accent: #0F172A;
+  --ovpt-accent-hover: #1E293B;
+  --ovpt-accent-active: #020617;
   --ovpt-accent-ink: #FFFFFF;
-  --ovpt-accent-subtle: #EFF6FF;
-  --ovpt-accent-subtle-ink: #1D4ED8;
-  --ovpt-focus: #1D4ED8;
-  --ovpt-focus-ring: rgba(37, 99, 235, 0.28);
+  --ovpt-accent-subtle: rgba(226, 250, 102, 0.28);
+  --ovpt-accent-subtle-border: #C5DE3B;
+  --ovpt-accent-subtle-ink: #0F172A;
+  --ovpt-link: #4D5E00;
+  --ovpt-link-hover: #3A4700;
+  --ovpt-focus: #0F172A;
+  --ovpt-focus-ring: rgba(226, 250, 102, 0.65);
 
   --ovpt-danger-bg: #FEF2F2;
   --ovpt-danger-ink: #B91C1C;
@@ -329,17 +388,17 @@
   --ovpt-ok-solid: #15803D;
   --ovpt-ok-solid-ink: #FFFFFF;
 
-  --ovpt-info-bg: #EFF6FF;
-  --ovpt-info-ink: #1E40AF;
-  --ovpt-info-border: #2563EB;
-  --ovpt-info-solid: #2563EB;
+  --ovpt-info-bg: #F1F5F9;
+  --ovpt-info-ink: #334155;
+  --ovpt-info-border: #64748B;
+  --ovpt-info-solid: #334155;
   --ovpt-info-solid-ink: #FFFFFF;
 
   --ovpt-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
   --ovpt-shadow-md: 0 1px 3px rgba(15, 23, 42, 0.06), 0 10px 26px -12px rgba(15, 23, 42, 0.12);
   --ovpt-shadow-lg: 0 4px 12px rgba(15, 23, 42, 0.08), 0 20px 44px -16px rgba(15, 23, 42, 0.18);
   --ovpt-backdrop: rgba(15, 23, 42, 0.48);
-  --ovpt-mark-ring: rgba(15, 23, 42, 0.12);
+  --ovpt-mark-ring: rgba(15, 23, 42, 0.14);
 }
 
 /* ── Fallback Scrollbar Styling for Engines Without scrollbar-color ───────── */
@@ -381,12 +440,23 @@
     --ovpt-text-secondary: CanvasText;
     --ovpt-text-muted: CanvasText;
     --ovpt-text-muted-on-elevated: CanvasText;
+    --ovpt-volt: Highlight;
+    --ovpt-volt-hover: Highlight;
+    --ovpt-volt-deep: Highlight;
+    --ovpt-volt-ink: HighlightText;
+    --ovpt-brand-volt: Highlight;
+    --ovpt-brand-volt-ink: HighlightText;
+    --ovpt-brand-volt-border: Highlight;
+    --ovpt-brand-volt-ui: Highlight;
     --ovpt-accent: Highlight;
     --ovpt-accent-hover: Highlight;
     --ovpt-accent-active: Highlight;
     --ovpt-accent-ink: HighlightText;
     --ovpt-accent-subtle: Canvas;
+    --ovpt-accent-subtle-border: Highlight;
     --ovpt-accent-subtle-ink: LinkText;
+    --ovpt-link: LinkText;
+    --ovpt-link-hover: LinkText;
     --ovpt-focus: Highlight;
     --ovpt-shadow-sm: none;
     --ovpt-shadow-md: none;

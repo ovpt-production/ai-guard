@@ -14,7 +14,7 @@ export function Card({
     <section
       data-testid={dataTestId}
       className={cn(
-        "rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-sm)]",
+        "min-w-0 rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-sm)]",
         className,
       )}
     >
@@ -69,7 +69,7 @@ export function KpiCard({
   icon?: ReactNode;
   badge?: ReactNode;
   onClick?: () => void;
-  tone?: "neutral" | "emerald" | "rose" | "amber";
+  tone?: "neutral" | "emerald" | "rose" | "amber" | "accent";
 }) {
   const accentBar =
     tone === "emerald"
@@ -78,13 +78,15 @@ export function KpiCard({
         ? "bg-[var(--rose-solid)]"
         : tone === "amber"
           ? "bg-[var(--amber-solid)]"
-          : "bg-transparent";
+          : tone === "accent"
+            ? "bg-[var(--ovpt-volt)]"
+            : "bg-transparent";
 
   const inner = (
     <div
       className={cn(
         "relative flex h-full flex-col justify-between overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow-sm)]",
-        onClick && "transition-colors hover:border-[var(--border-strong)]",
+        onClick && "transition-colors hover:border-[var(--ovpt-control-border-hover)]",
       )}
     >
       {tone !== "neutral" ? <span aria-hidden="true" className={cn("absolute inset-x-0 top-0 h-0.5", accentBar)} /> : null}

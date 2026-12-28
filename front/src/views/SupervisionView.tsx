@@ -953,7 +953,7 @@ export function SupervisionView({
     <div ref={viewRef} tabIndex={-1} className="space-y-6" data-testid="supervision-view">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--ink)]">
+          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--ink)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]">
             {t("supervisionTitle")}
           </h1>
           <p className="mt-1 text-sm text-[var(--ink-secondary)]">{t("supervisionSub")}</p>
@@ -1010,7 +1010,7 @@ export function SupervisionView({
             <span>{t("refresh")}</span>
           </Button>
 
-          <div className="w-full sm:w-72 space-y-1">
+          <div className="w-full sm:w-72 xl:w-80 space-y-1">
             <div className="relative">
               <Search
                 className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[var(--ink-muted)]"
@@ -1207,7 +1207,7 @@ export function SupervisionView({
                   }
                 />
                 {!term ? (
-                  <div className="grid grid-cols-1 gap-3 md:grid-cols-3" data-testid="supervision-posture-guide">
+                  <div className="grid grid-cols-1 gap-4 md:grid-cols-3" data-testid="supervision-posture-guide">
                     {[
                       {
                         title: locale === "fr" ? "1. Isolation par conteneur" : "1. Container isolation",
