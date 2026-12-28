@@ -34,7 +34,7 @@ const AXIS_LABELS: Record<"fr" | "en", Record<string, string>> = {
     identity: "Identité",
     storage: "Stockage",
     decision: "Décision",
-    runtime: "Moteurs d'exécution",
+    runtime: "Exécution",
     egress: "Sorties réseau",
     providers: "Clients IA",
   },
@@ -249,6 +249,10 @@ export function ConfigurationView({
   };
 
   const capabilitiesUnknown = capabilities == null;
+  const storageBackendEntry = config?.entries.find((e) => e.axis === "storage" && e.key === "backend");
+  const enterpriseGovernanceUnsupported =
+    capabilities?.features.enterprise_governance_enabled === false ||
+    storageBackendEntry?.value === "mysql";
 
   const { primaryEntries, diagnosticEntries, axes } = useMemo(() => {
     const entries = config?.entries ?? [];
@@ -318,7 +322,25 @@ export function ConfigurationView({
         ) : null}
       </div>
 
-      {/* Enterprise Governance Direct Access (/providers & /policies) */}
+      {/* Enterprise Governance Direct Access (/providers & /policies) — AUI-3575 storage dependency */}
+      {enterpriseGovernanceUnsupported ? (
+        <div
+          role="status"
+          data-testid="config-enterprise-storage-unavailable"
+          className="rounded-2xl border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] px-5 py-4 text-xs text-[var(--ovpt-warn-ink)] space-y-2"
+        >
+          <p className="font-semibold">
+            {locale === "fr"
+              ? "Fournisseurs IA & Politiques Espaces indisponibles sur ce profil de stockage"
+              : "AI Providers & Workspace Policies unavailable on this storage profile"}
+          </p>
+          <p>
+            {locale === "fr"
+              ? "Le stockage actif de cet espace est MySQL. La gestion des fournisseurs IA, du catalogue dynamique et des politiques d’espaces persistants requiert actuellement un stockage SQLite local."
+              : "The active storage backend for this workspace is MySQL. Managing AI providers, dynamic model catalogs, and persistent workspace policies currently requires local SQLite storage."}
+          </p>
+        </div>
+      ) : (
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
         <a
           href="/providers"
@@ -378,6 +400,7 @@ export function ConfigurationView({
           <ArrowRight className="h-4 w-4 shrink-0 text-[var(--ovpt-text-secondary)] group-hover:text-[var(--ovpt-accent-subtle-ink)]" aria-hidden="true" />
         </a>
       </div>
+      )}
 
       {!loading && error ? (
         <div
@@ -577,8 +600,8 @@ export function ConfigurationView({
                 className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3.5 py-2 text-xs text-[var(--amber-ink)]"
               >
                 {locale === "fr"
-                  ? "Capacités d’exécution non confirmées : tous les paramètres reçus du contrôle sont affichés sans filtrage."
-                  : "Runtime capabilities not confirmed: all settings received from the control plane are displayed without filtering."}
+                  ? "Capacités d’exécution non confirmées : seuls les paramètres dépendant des capacités restent inclus (les filtres de catégorie et la section de diagnostics restent actifs)."
+                  : "Runtime capabilities not confirmed: only capability-dependent settings remain unfiltered (category tabs and the diagnostics disclosure remain active)."}
               </p>
             ) : null}
 

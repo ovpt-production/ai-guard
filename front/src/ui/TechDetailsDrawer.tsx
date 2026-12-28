@@ -83,6 +83,7 @@ export function TechDetailsButton({
   detached = false,
   rawJson,
   label,
+  ariaLabel,
   className,
 }: {
   title?: string;
@@ -91,6 +92,7 @@ export function TechDetailsButton({
   detached?: boolean;
   rawJson?: unknown;
   label?: string;
+  ariaLabel?: string;
   className?: string;
 }) {
   const [open, setOpen] = useState(false);
@@ -104,19 +106,24 @@ export function TechDetailsButton({
   const filtered = entries.filter((e) => e.value.trim().length > 0);
   const copyLabelFor = (entryLabel: string) =>
     locale === "fr" ? `${t("copyValue")} : ${entryLabel}` : `${t("copyValue")}: ${entryLabel}`;
+  // AUI-4640 / AUI-4754: Qualify repeated "Preuve technique" buttons using explicit ariaLabel or title.
+  const visibleLabel = label ?? t("techDetailsShort");
+  const resolvedAriaLabel =
+    ariaLabel ?? (title && title.trim() !== visibleLabel.trim() ? `${visibleLabel} — ${title}` : undefined);
 
   return (
     <>
       <button
         type="button"
         onClick={() => setOpen(true)}
+        aria-label={resolvedAriaLabel}
         className={cn(
-          "inline-flex items-center gap-1.5 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)] transition-colors cursor-pointer",
+          "inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--bg-subtle)] px-3 py-2 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)] transition-colors cursor-pointer",
           className,
         )}
       >
         <ShieldCheck className="h-3.5 w-3.5 text-[var(--ink-muted)]" aria-hidden="true" />
-        <span>{label ?? t("techDetailsShort")}</span>
+        <span>{visibleLabel}</span>
         <ChevronRight className="h-3.5 w-3.5 text-[var(--ink-muted)]" aria-hidden="true" />
       </button>
 

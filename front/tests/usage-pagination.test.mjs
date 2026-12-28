@@ -267,11 +267,11 @@ test("PREC-024: pagination supports 1/10/25/50 sizes, 49/50/51 and 103 rows, lea
         nodes = mounted.render({ navigation: navState });
         assert.deepEqual(extractRowDurations(nodes), [51]);
         const row = nodes.find(n => n.type === "tr" && n.props.children?.[0]?.type === "td");
-        const cpu = row.props.children[3].props.children.join("");
+        const cpu = String(row.props.children[3].props.children ?? "");
         assert.equal(
           cpu.replace(/\s+/gu, " "),
-          locale === "fr" ? "5 100 mCPU·s" : "5,100 mCPU·s",
-          "FIAB-1175 / T5-15: 100 mCPU for 51 seconds",
+          locale === "fr" ? "5,1 vCPU·s" : "5.1 vCPU·s",
+          "FIAB-1175 / T5-15 / AUI-3390: 100 mCPU for 51 seconds displayed in vCPU·s",
         );
         assert.match(extractRowNumbers(nodes)[0], /#51\b/);
       }

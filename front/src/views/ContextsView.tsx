@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, ArrowRight, Building2, RefreshCw, RotateCcw, Shield, UserCheck } from "lucide-react";
 import type { HumanContext, HumanIdentity } from "../human-model.ts";
-import { formatCount, formatDurationSeconds, humanTenantName, isOpaqueMachineId } from "../human-display.ts";
+import { can } from "../access-model.ts";
+import { formatCount, formatDurationSeconds, humanCapabilityLabel, humanTenantName, isOpaqueMachineId } from "../human-display.ts";
 import { Card } from "../ui/Card.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
@@ -14,6 +15,62 @@ export interface InterruptedContextResume {
   viewLabel: string;
   isEquivalent: (context: HumanContext) => boolean;
   onResume: (context: HumanContext) => void;
+}
+
+/**
+ * AUI-4806: Summarize active allowed usages strictly from `ctx.operations` via `can(ctx, ...)`
+ * (never querying individual `ctx.capabilities`, per `source-boundary.test.mjs`).
+ */
+function summarizeContextOperations(ctx: HumanContext, locale: "fr" | "en"): string {
+  const isAdmin = ctx.mode === "administration";
+  const items: string[] = [];
+  if (isAdmin) {
+    if (can(ctx, "launch_approve") || can(ctx, "egress_grant_approve")) {
+      items.push(locale === "fr" ? "validations" : "approvals");
+    }
+    if (
+      can(ctx, "egress_policies_read") ||
+      can(ctx, "egress_grant_approve") ||
+      can(ctx, "egress_grant_revoke")
+    ) {
+      items.push(locale === "fr" ? "règles réseau" : "network policies");
+    }
+    if (can(ctx, "memberships_manage") || can(ctx, "grants_manage")) {
+      items.push(locale === "fr" ? "utilisateurs & partages" : "users & sharing");
+    }
+    if (can(ctx, "events_read_metadata") || can(ctx, "events_export")) {
+      items.push(locale === "fr" ? "journal d’audit" : "audit log");
+    }
+    if (
+      can(ctx, "workers_read") ||
+      can(ctx, "brokers_read") ||
+      can(ctx, "quota_read") ||
+      can(ctx, "usage_read")
+    ) {
+      items.push(locale === "fr" ? "flotte & quotas" : "fleet & quotas");
+    }
+    if (can(ctx, "configuration_read")) {
+      items.push(locale === "fr" ? "paramètres" : "settings");
+    }
+  } else {
+    if (can(ctx, "session_launch") || can(ctx, "session_launch_prepare")) {
+      items.push(locale === "fr" ? "lancer des sessions IA" : "launch AI sessions");
+    }
+    if (can(ctx, "session_message_send")) {
+      items.push(locale === "fr" ? "envoyer des consignes" : "send session prompts");
+    }
+    if (can(ctx, "resources_read") || can(ctx, "events_read_metadata")) {
+      items.push(locale === "fr" ? "consulter vos espaces autorisés" : "view authorized workspaces");
+    }
+  }
+  if (items.length === 0) {
+    return locale === "fr"
+      ? "Aucune opération active sur cet espace."
+      : "No active operations in this space.";
+  }
+  return locale === "fr"
+    ? `Usages autorisés : ${items.join(", ")}.`
+    : `Allowed actions: ${items.join(", ")}.`;
 }
 
 export function ContextsView({
@@ -160,19 +217,48 @@ export function ContextsView({
                       <h2 className="text-base font-semibold leading-snug text-[var(--ovpt-text-primary)] break-words">
                         {tenantLabel}
                       </h2>
-                      <p className="flex items-center gap-1.5 text-xs text-[var(--ovpt-text-secondary)]">
-                        <Building2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                        <span className="break-words">
-                          {t("organization")}
-                          {!isOpaqueMachineId(ctx.organization_scope) ? ` · ${ctx.organization_scope}` : ""}
-                        </span>
-                      </p>
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                     <Badge tone={isAdmin ? "indigo" : "neutral"}>{modeLabel}</Badge>
                     {isActive ? <Badge tone="emerald">{t("activeWorkspace")}</Badge> : null}
                   </div>
+                </div>
+                <p className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--ovpt-text-secondary)]">
+                  <Building2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t("organization")}</span>
+                  {!isOpaqueMachineId(ctx.organization_scope) ? (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="break-all font-medium">{ctx.organization_scope}</span>
+                    </>
+                  ) : null}
+                </p>
+
+                <div className="space-y-1.5">
+                  <p className="text-xs text-[var(--ovpt-text-secondary)] leading-relaxed">
+                    {summarizeContextOperations(ctx, locale)}
+                  </p>
+                  {ctx.capabilities.length > 0 ? (
+                    <details className="text-xs text-[var(--ovpt-text-secondary)]">
+                      <summary className="cursor-pointer font-medium text-[var(--ovpt-text-primary)] hover:underline">
+                        {formatCount(ctx.capabilities.length, locale, {
+                          fr: ["capacité accordée", "capacités accordées"],
+                          en: ["granted capability", "granted capabilities"],
+                        })}
+                      </summary>
+                      <ul className="mt-1.5 flex flex-wrap gap-1.5">
+                        {ctx.capabilities.map((cap) => (
+                          <li
+                            key={cap}
+                            className="rounded-md border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-2 py-0.5 text-[11px] text-[var(--ovpt-text-secondary)]"
+                          >
+                            {humanCapabilityLabel(cap, locale)}
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  ) : null}
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-muted)]">
@@ -188,12 +274,6 @@ export function ContextsView({
                       </>
                     )}
                   </span>
-                  <span>
-                    {formatCount(ctx.capabilities.length, locale, {
-                      fr: ["capacité", "capacités"],
-                      en: ["capability", "capabilities"],
-                    })}
-                  </span>
                 </div>
               </div>
 
@@ -201,6 +281,7 @@ export function ContextsView({
                 {isAdmin ? (
                   <TechDetailsButton
                     label={t("techDetailsShort")}
+                    ariaLabel={`${t("techDetailsShort")} — ${modeLabel} · ${tenantLabel}`}
                     entries={[
                       { label: locale === "fr" ? "Nom de l’espace" : "Workspace name", value: tenantLabel },
                       { label: locale === "fr" ? "Identifiant locataire" : "Tenant ID", value: ctx.tenant_id },

@@ -31,9 +31,14 @@ fn transport_failure(reason: ControlTransportFailureReasonV1) -> Response {
         axum::Json(serde_json::json!({"error":ControlTransportFailureV1::new(reason)})),
     )
         .into_response();
-    response.headers_mut().insert(
+    let headers = response.headers_mut();
+    headers.insert(
         header::CACHE_CONTROL,
         axum::http::HeaderValue::from_static("no-store"),
+    );
+    headers.insert(
+        header::STRICT_TRANSPORT_SECURITY,
+        axum::http::HeaderValue::from_static("max-age=31536000; includeSubDomains"),
     );
     response
 }
@@ -47,9 +52,14 @@ fn protocol_failure(reason: &'static str) -> Response {
         }})),
     )
         .into_response();
-    response.headers_mut().insert(
+    let headers = response.headers_mut();
+    headers.insert(
         header::CACHE_CONTROL,
         axum::http::HeaderValue::from_static("no-store"),
+    );
+    headers.insert(
+        header::STRICT_TRANSPORT_SECURITY,
+        axum::http::HeaderValue::from_static("max-age=31536000; includeSubDomains"),
     );
     response
 }

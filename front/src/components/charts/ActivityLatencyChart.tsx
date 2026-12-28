@@ -71,8 +71,8 @@ export const ActivityLatencyChart = memo(function ActivityLatencyChart({
                 tickLine={false}
                 axisLine={false}
                 tick={{ fill: "var(--ovpt-text-secondary)", fontSize: 11 }}
-                unit=" ms"
-                width={48}
+                tickFormatter={(val: number) => `${val}\u00A0ms`}
+                width={64}
               />
             ) : null}
             <Tooltip
@@ -162,7 +162,8 @@ export const ActivityLatencyChart = memo(function ActivityLatencyChart({
                   dataKey="p50Ms"
                   stroke="var(--indigo-solid)"
                   strokeWidth={2}
-                  dot={{ r: 2, fill: "var(--indigo-solid)" }}
+                  dot={{ r: 3.5, fill: "var(--indigo-solid)", stroke: "var(--ovpt-surface)", strokeWidth: 2 }}
+                  activeDot={{ r: 5, fill: "var(--indigo-solid)", stroke: "var(--ovpt-surface)", strokeWidth: 2 }}
                   connectNulls={false}
                   isAnimationActive={false}
                 />
@@ -173,7 +174,8 @@ export const ActivityLatencyChart = memo(function ActivityLatencyChart({
                   stroke="var(--ovpt-text-primary)"
                   strokeWidth={2}
                   strokeDasharray="4 3"
-                  dot={{ r: 2, fill: "var(--ovpt-text-primary)" }}
+                  dot={{ r: 4, fill: "var(--ovpt-text-primary)", stroke: "var(--ovpt-surface)", strokeWidth: 2.5 }}
+                  activeDot={{ r: 5.5, fill: "var(--ovpt-text-primary)", stroke: "var(--ovpt-surface)", strokeWidth: 2.5 }}
                   connectNulls={false}
                   isAnimationActive={false}
                 />

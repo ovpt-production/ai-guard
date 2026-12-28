@@ -357,6 +357,10 @@ async fn wave2_capabilities_status_modes_and_rbac_scoping() {
     assert_eq!(admin_caps["features"]["ai_assistant_enabled"], false);
     assert!(admin_caps["features"]["ai_assistant_provider_label"].is_null());
     assert_eq!(
+        admin_caps["features"]["enterprise_governance_enabled"],
+        true
+    );
+    assert_eq!(
         admin_caps["catalog"]["security_presets"]
             .as_array()
             .unwrap()

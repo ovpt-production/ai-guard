@@ -3,7 +3,7 @@ import { CheckCircle2, Play, ShieldAlert, ShieldCheck, XCircle } from "lucide-re
 import type { HumanApiClient } from "../../human-api.ts";
 import { HumanSuperseded } from "../../human-api.ts";
 import type { EgressSimulateResultV1 } from "../../egress-model.ts";
-import { humanEgressOutcome, humanEgressReason } from "../../human-display.ts";
+import { formatCount, humanEgressOutcome, humanEgressReason } from "../../human-display.ts";
 import { validateEgressPortInput, validateEgressTargetInput } from "../../egress-input-validation.ts";
 import { translateControlError } from "../../human-messages.ts";
 import { useI18n } from "../../i18n/index.tsx";
@@ -22,20 +22,39 @@ export type EgressSessionsSourceStatus =
   | "stale"
   | "unavailable";
 
-function readSimUrlDefaults(): { host: string; port: string; protocol: "https" | "http" | "tcp" } {
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const NIL_UUID = "00000000-0000-0000-0000-000000000000";
+
+function readSimUrlDefaults(): {
+  host: string;
+  port: string;
+  protocol: "https" | "http" | "tcp";
+  sessionId: string;
+  invalidLinkedSession: boolean;
+} {
   if (typeof window === "undefined" || window.location.protocol === "about:") {
-    return { host: "", port: "443", protocol: "https" };
+    return { host: "", port: "443", protocol: "https", sessionId: "", invalidLinkedSession: false };
   }
   const params = new URLSearchParams(window.location.search);
   const rawProto = params.get("sim_proto");
+  const rawSession = params.get("sim_session")?.trim() ?? "";
+  const validLinkedSession = rawSession.length > 0 && UUID_RE.test(rawSession) && rawSession !== NIL_UUID;
+  const invalidLinkedSession = rawSession.length > 0 && !validLinkedSession;
   return {
     host: params.get("sim_host") ?? "",
     port: params.get("sim_port") || "443",
     protocol: rawProto === "http" || rawProto === "tcp" ? rawProto : "https",
+    sessionId: validLinkedSession ? rawSession : "",
+    invalidLinkedSession,
   };
 }
 
-function writeSimUrlParams(host: string, port: string, protocol: "https" | "http" | "tcp"): void {
+function writeSimUrlParams(
+  host: string,
+  port: string,
+  protocol: "https" | "http" | "tcp",
+  sessionId: string | null,
+): void {
   if (typeof window === "undefined" || window.location.protocol === "about:") return;
   try {
     const params = new URLSearchParams(window.location.search);
@@ -45,6 +64,12 @@ function writeSimUrlParams(host: string, port: string, protocol: "https" | "http
     else params.delete("sim_port");
     if (protocol !== "https") params.set("sim_proto", protocol);
     else params.delete("sim_proto");
+    // AUI-3386: Preserve only the opaque authorized UUID reference (never private session names).
+    if (sessionId && UUID_RE.test(sessionId) && sessionId !== NIL_UUID) {
+      params.set("sim_session", sessionId);
+    } else {
+      params.delete("sim_session");
+    }
     const qs = params.toString();
     window.history.replaceState(window.history.state, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
   } catch {
@@ -82,7 +107,8 @@ export function EgressSimulatorCard({
   const [host, setHost] = useState(initialSim.host);
   const [port, setPort] = useState(initialSim.port);
   const [protocol, setProtocol] = useState<"https" | "http" | "tcp">(initialSim.protocol);
-  const [sessionId, setSessionId] = useState("");
+  const [sessionId, setSessionId] = useState(initialSim.sessionId);
+  const [linkedSessionInvalid, setLinkedSessionInvalid] = useState(initialSim.invalidLinkedSession);
   const [running, setRunning] = useState(false);
   // Store validation flags (recomputed on locale change for AUI-2656) instead of frozen translated strings.
   const [hostInvalid, setHostInvalid] = useState(false);
@@ -94,10 +120,16 @@ export function EgressSimulatorCard({
   const simAbortRef = useRef<AbortController | null>(null);
   const lastKnownSessionLabelRef = useRef<string | null>(null);
 
+  const linkedSessionAwaitingLoad = Boolean(
+    sessionId && (sessionsStatus === "loading" || sessionsStatus === "idle"),
+  );
+
   const sessionDisappeared = Boolean(
-    sessionId &&
-      sessionsStatus !== "loading" &&
-      !sessions.some((s) => s.id === sessionId),
+    linkedSessionInvalid ||
+      (sessionId &&
+        sessionsStatus !== "loading" &&
+        sessionsStatus !== "idle" &&
+        !sessions.some((s) => s.id === sessionId)),
   );
 
   useEffect(() => {
@@ -141,6 +173,11 @@ export function EgressSimulatorCard({
 
   const sessionError = useMemo(() => {
     if (!sessionDisappeared) return null;
+    if (linkedSessionInvalid) {
+      return locale === "fr"
+        ? "Le lien de simulation ciblait une session non valide. Resélectionnez explicitement le périmètre (organisation ou session) avant de simuler."
+        : "The simulation link targeted an invalid session reference. Explicitly select a scope (organization or session) before simulating.";
+    }
     const prior = lastKnownSessionLabelRef.current;
     return locale === "fr"
       ? prior
@@ -149,7 +186,7 @@ export function EgressSimulatorCard({
       : prior
         ? `Session "${prior}" is no longer present in the refreshed list. Choose a new scope before simulating.`
         : "The selected session is no longer present in the refreshed list. Choose a new scope before simulating.";
-  }, [locale, sessionDisappeared]);
+  }, [linkedSessionInvalid, locale, sessionDisappeared]);
 
   const submitError = useMemo(() => {
     if (submitErrorRaw === null) return null;
@@ -164,7 +201,7 @@ export function EgressSimulatorCard({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (running) return;
+    if (running || linkedSessionAwaitingLoad) return;
     if (sessionDisappeared) {
       onResult(null);
       return;
@@ -179,12 +216,12 @@ export function EgressSimulatorCard({
       return;
     }
 
-    writeSimUrlParams(hostCheck.normalized, String(portCheck.port), protocol);
+    const submittedSessionId = sessionId || null;
+    writeSimUrlParams(hostCheck.normalized, String(portCheck.port), protocol, submittedSessionId);
     simAbortRef.current?.abort();
     const controller = new AbortController();
     simAbortRef.current = controller;
     const seq = ++simSeqRef.current;
-    const submittedSessionId = sessionId || null;
     const submittedLabel = submittedSessionId
       ? (sessions.find((s) => s.id === submittedSessionId)?.label ?? null)
       : null;
@@ -244,8 +281,8 @@ export function EgressSimulatorCard({
   }, [evaluatedSessionLabel, locale, result, sessions, t]);
 
   return (
-    <Card className="p-5 space-y-4" data-testid="egress-live-simulator">
-      <div className="flex flex-wrap items-start justify-between gap-2">
+    <Card className="p-5 space-y-4 scroll-mt-20 sm:scroll-mt-24" data-testid="egress-live-simulator">
+      <div className="flex flex-wrap items-start justify-between gap-2 scroll-mt-20 sm:scroll-mt-24">
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-base font-semibold text-[var(--ink)]">{t("egressSimTitle")}</h2>
@@ -332,6 +369,7 @@ export function EgressSimulatorCard({
               value={sessionId}
               onChange={(e) => {
                 setSessionId(e.target.value);
+                if (linkedSessionInvalid) setLinkedSessionInvalid(false);
                 if (submitErrorRaw !== null) setSubmitErrorRaw(null);
                 invalidateInFlightAndResult();
               }}
@@ -348,11 +386,11 @@ export function EgressSimulatorCard({
               className="h-9 w-full rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2.5 py-1.5 text-xs leading-tight text-[var(--ovpt-text-primary)]"
             >
               <option value="">{t("egressSimAllSessions")}</option>
-              {sessionDisappeared ? (
+              {sessionDisappeared && sessionId ? (
                 <option value={sessionId} disabled>
                   {locale === "fr"
-                    ? `${lastKnownSessionLabelRef.current ?? "Session"} (absente de la liste relue)`
-                    : `${lastKnownSessionLabelRef.current ?? "Session"} (missing from refreshed list)`}
+                    ? `${lastKnownSessionLabelRef.current ?? `Session (${compactRef(sessionId)})`} (absente de la liste relue)`
+                    : `${lastKnownSessionLabelRef.current ?? `Session (${compactRef(sessionId)})`} (missing from refreshed list)`}
                 </option>
               ) : null}
               {sessions.map((s) => (
@@ -379,8 +417,8 @@ export function EgressSimulatorCard({
                 <>
                   <span>
                     {locale === "fr"
-                      ? `Liste partielle (${sessions.length} chargées) · d’autres pages de ressources existent.`
-                      : `Partial list (${sessions.length} loaded) · additional resource pages exist.`}
+                      ? `Liste partielle (${formatCount(sessions.length, "fr", { fr: ["session chargée", "sessions chargées"], en: ["session loaded", "sessions loaded"] })}) · d’autres pages de ressources existent.`
+                      : `Partial list (${formatCount(sessions.length, "en", { fr: ["session chargée", "sessions chargées"], en: ["session loaded", "sessions loaded"] })}) · additional resource pages exist.`}
                   </span>
                   {sessionsHasMore && onLoadMoreSessions ? (
                     <button
@@ -460,11 +498,11 @@ export function EgressSimulatorCard({
             variant="primary"
             size="sm"
             loading={running}
-            disabled={sessionDisappeared}
+            disabled={sessionDisappeared || linkedSessionAwaitingLoad}
             data-testid="egress-sim-submit-btn"
             className="h-9 w-full"
           >
-            <Play className="h-3.5 w-3.5" aria-hidden="true" />
+            <Play className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>{t("egressSimRunBtn")}</span>
           </Button>
         </div>
@@ -543,6 +581,11 @@ export function EgressSimulatorCard({
           <div className="shrink-0">
             <TechDetailsButton
               label={t("techDetailsShort")}
+              title={
+                locale === "fr"
+                  ? "Preuve technique — simulation réseau"
+                  : "Technical proof — network simulation"
+              }
               entries={[
                 {
                   label: locale === "fr" ? "Périmètre évalué" : "Evaluated Scope",

@@ -7,6 +7,7 @@ import type { Membership } from "../admin-model.ts";
 import {
   CHOICE_REASON,
   MEMBERSHIP_PROBLEM_TEXT,
+  canonical,
   capabilityChoices,
   delegatedContextLost,
   delegationOffers,
@@ -53,23 +54,116 @@ function isDefinitiveMembershipError(err: unknown): boolean {
   );
 }
 
-function readUsersUrlParams(): { q: string; status: "all" | "active" | "inactive" } {
+type SavedUsersPosition = {
+  contextKey: string;
+  query: string;
+  status: "all" | "active" | "inactive";
+  cursors: (string | null)[];
+};
+
+// AUI-3391: In-memory navigation position cache scoped strictly to (context.id, authorization_version),
+// never publishing opaque cursors in shareable URLs or browser storage.
+const SAVED_USERS_POSITIONS = new Map<string, SavedUsersPosition>();
+
+function readSavedUsersPosition(
+  contextKey: string,
+  query: string,
+  status: "all" | "active" | "inactive",
+): (string | null)[] {
+  if (typeof window !== "undefined" && window.location?.protocol !== "about:" && window.history) {
+    const rawState = window.history.state as {
+      usersPosition?: SavedUsersPosition;
+      usersPositionsByContext?: Record<string, SavedUsersPosition>;
+    } | null;
+    const statePos = rawState?.usersPositionsByContext?.[contextKey] ?? rawState?.usersPosition;
+    if (
+      statePos &&
+      statePos.contextKey === contextKey &&
+      statePos.query === query &&
+      statePos.status === status &&
+      Array.isArray(statePos.cursors) &&
+      statePos.cursors.length > 0 &&
+      statePos.cursors[0] === null
+    ) {
+      return statePos.cursors;
+    }
+  }
+  const cached = SAVED_USERS_POSITIONS.get(contextKey);
+  if (
+    cached &&
+    cached.query === query &&
+    cached.status === status &&
+    cached.cursors.length > 0 &&
+    cached.cursors[0] === null
+  ) {
+    return cached.cursors;
+  }
+  return [null];
+}
+
+function saveUsersPosition(pos: SavedUsersPosition): void {
+  if (SAVED_USERS_POSITIONS.size > 16) {
+    const oldestKey = SAVED_USERS_POSITIONS.keys().next().value;
+    if (oldestKey !== undefined) SAVED_USERS_POSITIONS.delete(oldestKey);
+  }
+  SAVED_USERS_POSITIONS.set(pos.contextKey, pos);
+  if (
+    typeof window === "undefined" ||
+    window.location?.protocol === "about:" ||
+    typeof window.history?.replaceState !== "function"
+  ) {
+    return;
+  }
+  try {
+    const prev =
+      window.history.state && typeof window.history.state === "object"
+        ? (window.history.state as Record<string, unknown>)
+        : {};
+    const prevMap =
+      prev.usersPositionsByContext && typeof prev.usersPositionsByContext === "object"
+        ? { ...(prev.usersPositionsByContext as Record<string, SavedUsersPosition>) }
+        : {};
+    prevMap[pos.contextKey] = pos;
+    const keys = Object.keys(prevMap);
+    if (keys.length > 8) delete prevMap[keys[0]!];
+    window.history.replaceState(
+      { ...prev, usersPosition: pos, usersPositionsByContext: prevMap },
+      "",
+      `${window.location.pathname}${window.location.search}`,
+    );
+  } catch {
+    // Ignore in opaque-origin test harnesses
+  }
+}
+
+function readUsersUrlParams(): { q: string; filter: string; status: "all" | "active" | "inactive" } {
   if (typeof window === "undefined" || window.location.protocol === "about:") {
-    return { q: "", status: "all" };
+    return { q: "", filter: "", status: "all" };
   }
   const params = new URLSearchParams(window.location.search);
   const q = params.get("q") ?? "";
+  const filter = params.get("filter") ?? "";
   const rawStatus = params.get("status");
   const status = rawStatus === "active" || rawStatus === "inactive" ? rawStatus : "all";
-  return { q, status };
+  return { q, filter, status };
 }
 
-function writeUsersUrlParams(q: string, status: "all" | "active" | "inactive"): void {
+function writeUsersUrlParams(
+  serverQuery: string,
+  localFilter: string,
+  status: "all" | "active" | "inactive",
+): void {
   if (typeof window === "undefined" || window.location.protocol === "about:") return;
   try {
     const params = new URLSearchParams(window.location.search);
-    if (q.trim()) params.set("q", q.trim());
+    // AUI-3200: Keep committed server query (`q`) strictly distinct from local page filter (`filter`).
+    if (serverQuery.trim()) params.set("q", serverQuery.trim());
     else params.delete("q");
+    if (localFilter.trim() && localFilter.trim() !== serverQuery.trim()) {
+      params.set("filter", localFilter.trim());
+    } else {
+      params.delete("filter");
+    }
     if (status !== "all") params.set("status", status);
     else params.delete("status");
     const qs = params.toString();
@@ -78,6 +172,30 @@ function writeUsersUrlParams(q: string, status: "all" | "active" | "inactive"): 
     // Ignore in opaque-origin test harnesses
   }
 }
+
+type UncertainReconciliation =
+  | { status: "unverified" }
+  | { status: "verified_not_applied"; checkedAt: string; currentRevision: string }
+  | { status: "verified_diverged"; checkedAt: string; currentRevision: string }
+  | { status: "member_not_on_page"; checkedAt: string }
+  | { status: "reload_failed"; checkedAt: string; detail?: string };
+
+type UncertainOpState = {
+  key: string;
+  operationId: string;
+  memberId: string;
+  displayName: string;
+  expectedRevision: string;
+  desiredActive: boolean;
+  desiredCapabilities: Membership["capabilities"];
+  reconciliation: UncertainReconciliation;
+};
+
+type EditorConflictState =
+  | null
+  | { phase: "reloading"; staleRevision: string }
+  | { phase: "refreshed"; staleRevision: string; latestMember: Membership }
+  | { phase: "member_missing"; staleRevision: string };
 
 export function UsersView({
   api,
@@ -92,35 +210,53 @@ export function UsersView({
 }) {
   const { t, locale } = useI18n();
   const toast = useToast();
+  const toastRef = useRef(toast);
+  toastRef.current = toast;
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
   const canManage = delegationOffers(context).memberships;
   const initialUrl = useMemo(readUsersUrlParams, []);
+  const contextKey = `${context.id}:${context.authorization_version ?? ""}`;
+  const initialServerQuery = validRegistryQuery(initialUrl.q.trim()) ? initialUrl.q.trim() : "";
 
   const [items, setItems] = useState<Membership[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [position, setPosition] = useState({
-    query: validRegistryQuery(initialUrl.q.trim()) ? initialUrl.q.trim() : "",
-    cursors: [null] as (string | null)[],
-  });
+  const [cursorExpired, setCursorExpired] = useState(false);
+  const [position, setPosition] = useState(() => ({
+    query: initialServerQuery,
+    cursors: readSavedUsersPosition(contextKey, initialServerQuery, initialUrl.status),
+  }));
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [search, setSearch] = useState(initialUrl.q);
+  const [search, setSearch] = useState(() => initialUrl.filter || initialServerQuery);
   const [statusFilter, setStatusFilter] = useState<"all" | "active" | "inactive">(initialUrl.status);
   const [editing, setEditing] = useState<{ member: Membership; draft: MembershipDraft } | null>(null);
+  const editingRef = useRef(editing);
+  editingRef.current = editing;
+  const [editorConflict, setEditorConflict] = useState<EditorConflictState>(null);
+  const editorConflictRef = useRef(editorConflict);
+  editorConflictRef.current = editorConflict;
   const [confirmRemoveAll, setConfirmRemoveAll] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [uncertainOp, setUncertainOp] = useState<{
-    key: string;
-    operationId: string;
-    memberId: string;
-    displayName: string;
-  } | null>(null);
+  const [uncertainOp, setUncertainOp] = useState<UncertainOpState | null>(null);
+  const uncertainOpRef = useRef(uncertainOp);
+  uncertainOpRef.current = uncertainOp;
   const [contextRefreshNotice, setContextRefreshNotice] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    writeUsersUrlParams(search, statusFilter);
-  }, [search, statusFilter]);
+    writeUsersUrlParams(position.query, search, statusFilter);
+  }, [position.query, search, statusFilter]);
+
+  useEffect(() => {
+    saveUsersPosition({
+      contextKey,
+      query: position.query,
+      status: statusFilter,
+      cursors: position.cursors,
+    });
+  }, [contextKey, position.cursors, position.query, statusFilter]);
 
   const load = useCallback(async () => {
     abortRef.current?.abort();
@@ -128,18 +264,109 @@ export function UsersView({
     abortRef.current = controller;
     setLoading(true);
     setError(null);
+    setCursorExpired(false);
     try {
       const page = await api.memberships(position.cursors.at(-1) ?? null, controller.signal, position.query);
       if (!controller.signal.aborted) {
         setItems(page.items);
         setNextCursor(page.next_cursor);
+        const checkedAt = new Date().toISOString();
+
+        // AUI-4404: Refresh open editor revision awareness on reload after 409 conflict or background update.
+        const currentEditing = editingRef.current;
+        if (currentEditing) {
+          const fresh = page.items.find((m) => m.membership_id === currentEditing.member.membership_id);
+          if (fresh && (fresh.revision !== currentEditing.member.revision || editorConflictRef.current?.phase === "reloading")) {
+            setEditorConflict({
+              phase: "refreshed",
+              staleRevision: currentEditing.member.revision,
+              latestMember: fresh,
+            });
+          } else if (!fresh && editorConflictRef.current?.phase === "reloading") {
+            setEditorConflict({
+              phase: "member_missing",
+              staleRevision: currentEditing.member.revision,
+            });
+          }
+        }
+
+        // AUI-4405: Reconcile uncertain operation against reloaded membership rows before clearing notice/ref.
+        const pendingUncertain = uncertainOpRef.current;
+        if (pendingUncertain) {
+          const matched = page.items.find((m) => m.membership_id === pendingUncertain.memberId);
+          if (!matched) {
+            setUncertainOp((prev) =>
+              prev && prev.operationId === pendingUncertain.operationId
+                ? { ...prev, reconciliation: { status: "member_not_on_page", checkedAt } }
+                : prev,
+            );
+          } else if (
+            matched.revision !== pendingUncertain.expectedRevision &&
+            matched.active === pendingUncertain.desiredActive &&
+            JSON.stringify(canonical(matched.capabilities)) === JSON.stringify(pendingUncertain.desiredCapabilities)
+          ) {
+            if (saveOpRef.current?.operationId === pendingUncertain.operationId) {
+              saveOpRef.current = null;
+            }
+            setUncertainOp(null);
+            toastRef.current.success(
+              localeRef.current === "fr"
+                ? `Relecture confirmée : la modification de « ${pendingUncertain.displayName} » est appliquée (révision ${matched.revision}).`
+                : `Reload confirmed: changes for "${pendingUncertain.displayName}" are applied (revision ${matched.revision}).`,
+            );
+          } else if (matched.revision !== pendingUncertain.expectedRevision) {
+            setUncertainOp((prev) =>
+              prev && prev.operationId === pendingUncertain.operationId
+                ? {
+                    ...prev,
+                    reconciliation: {
+                      status: "verified_diverged",
+                      checkedAt,
+                      currentRevision: matched.revision,
+                    },
+                  }
+                : prev,
+            );
+          } else {
+            setUncertainOp((prev) =>
+              prev && prev.operationId === pendingUncertain.operationId
+                ? {
+                    ...prev,
+                    reconciliation: {
+                      status: "verified_not_applied",
+                      checkedAt,
+                      currentRevision: matched.revision,
+                    },
+                  }
+                : prev,
+            );
+          }
+        }
       }
     } catch (err) {
       if (!(err instanceof HumanSuperseded) && !controller.signal.aborted) {
+        const msg = err instanceof Error ? err.message : t("unavailable");
+        const isExpiredCursor =
+          position.cursors.length > 1 &&
+          err instanceof HumanApiError &&
+          (err.code === "invalid_cursor" || err.status === 400);
+        if (isExpiredCursor) {
+          setCursorExpired(true);
+        }
         setItems([]);
         setEditing(null);
+        setEditorConflict(null);
         setConfirmRemoveAll(false);
-        setError(err instanceof Error ? err.message : t("unavailable"));
+        setError(msg);
+        // AUI-4405: On failed reload, preserve uncertainOp and saveOpRef intact and record failure detail.
+        if (uncertainOpRef.current) {
+          const checkedAt = new Date().toISOString();
+          setUncertainOp((prev) =>
+            prev
+              ? { ...prev, reconciliation: { status: "reload_failed", checkedAt, detail: msg } }
+              : prev,
+          );
+        }
       }
     } finally {
       if (!controller.signal.aborted) setLoading(false);
@@ -171,6 +398,7 @@ export function UsersView({
       if (saving || savingRef.current) return;
       setSaveError(null);
       setConfirmRemoveAll(false);
+      setEditorConflict(null);
       setEditing(null);
       if (reconcileIfUncertain && uncertainOp) {
         void load();
@@ -180,7 +408,7 @@ export function UsersView({
   );
 
   const handleSave = async () => {
-    if (!editing || saving || savingRef.current) return;
+    if (!editing || saving || savingRef.current || editorConflict !== null) return;
     const problems = membershipProblems(context, editing.member, editing.draft);
     if (problems.length > 0) return;
     savingRef.current = true;
@@ -199,6 +427,7 @@ export function UsersView({
       });
       saveOpRef.current = null;
       setUncertainOp(null);
+      setEditorConflict(null);
       setConfirmRemoveAll(false);
       toast.success(locale === "fr" ? "Droits mis à jour et audités." : "Permissions updated and audited.");
       setEditing(null);
@@ -222,6 +451,12 @@ export function UsersView({
         setUncertainOp(null);
         setConfirmRemoveAll(false);
         if (err instanceof HumanApiError && err.status === 409) {
+          const conflictInfo: EditorConflictState = {
+            phase: "reloading",
+            staleRevision: editing.member.revision,
+          };
+          editorConflictRef.current = conflictInfo;
+          setEditorConflict(conflictInfo);
           void load();
         }
       } else {
@@ -230,6 +465,10 @@ export function UsersView({
           operationId,
           memberId: editing.member.membership_id,
           displayName: editing.member.display_name,
+          expectedRevision: editing.member.revision,
+          desiredActive: editing.draft.active,
+          desiredCapabilities: canonical(editing.draft.capabilities),
+          reconciliation: { status: "unverified" },
         });
       }
     } finally {
@@ -249,13 +488,17 @@ export function UsersView({
   const isMultiPage = Boolean(nextCursor || position.cursors.length > 1);
 
   const handlePrimarySaveClick = () => {
-    if (!editing || !editingDiff || editingProblems.length > 0 || saving) return;
+    if (!editing || !editingDiff || editingProblems.length > 0 || saving || editorConflict !== null) return;
     if (editingDiff.removesAllAccess && !confirmRemoveAll) {
       setConfirmRemoveAll(true);
       return;
     }
     void handleSave();
   };
+
+  const membershipStatusColumnLabel = locale === "fr" ? "État de l’appartenance" : "Membership status";
+  const pageFilterFieldLabel =
+    locale === "fr" ? "Filtrer les noms sur cette page" : "Filter names on this page";
 
   return (
     <div className="space-y-6" data-testid="users-view">
@@ -265,30 +508,66 @@ export function UsersView({
           <p className="mt-1 text-sm text-[var(--ink-secondary)]">{t("usersSub")}</p>
         </div>
 
-        {/* Single unified search + filter bar (no duplicate server/local search bars!) */}
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative w-full sm:w-56">
-            <Search
-              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[var(--ink-muted)]"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => {
-                const nextVal = e.target.value;
-                setSearch(nextVal);
-                if (nextVal.trim() === "" && position.query !== "") {
-                  setPosition({ query: "", cursors: [null] });
-                }
-              }}
-              data-testid="users-search-input"
-              aria-invalid={showInvalidQueryHint || undefined}
+        {/* Single unified search + filter bar (AUI-4641 & AUI-4861: global search grouped directly with the search input) */}
+        <div className="flex flex-wrap items-end gap-2">
+          <div className="flex flex-wrap items-end gap-2 w-full sm:w-auto" data-testid="users-search-group">
+            <div className="w-full sm:w-64 space-y-1">
+              <label
+                htmlFor="users-search-input"
+                className="block text-[11px] font-medium text-[var(--ovpt-text-secondary)]"
+              >
+                {pageFilterFieldLabel}
+              </label>
+              <div className="relative">
+                <Search
+                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[var(--ink-muted)]"
+                  aria-hidden="true"
+                />
+                <input
+                  id="users-search-input"
+                  type="search"
+                  value={search}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setSearch(nextVal);
+                    if (nextVal.trim() === "" && position.query !== "") {
+                      setPosition({ query: "", cursors: [null] });
+                    }
+                  }}
+                  data-testid="users-search-input"
+                  aria-invalid={showInvalidQueryHint || undefined}
+                  aria-describedby={showInvalidQueryHint ? "users-search-hint users-search-constraints" : "users-search-constraints"}
+                  placeholder={pageFilterFieldLabel}
+                  aria-label={pageFilterFieldLabel}
+                  className="h-9 w-full rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] pl-9 pr-3 text-sm text-[var(--ovpt-text-primary)] placeholder:text-[var(--ovpt-text-muted)]"
+                />
+              </div>
+            </div>
+            <Button
+              size="sm"
+              data-testid="users-server-search-btn"
+              disabled={loading || !searchQueryValid}
+              aria-label={
+                locale === "fr" ? "Rechercher dans tout le registre" : "Search across the entire registry"
+              }
               aria-describedby={showInvalidQueryHint ? "users-search-hint users-search-constraints" : "users-search-constraints"}
-              placeholder={t("filterPlaceholder")}
-              aria-label={t("filterPlaceholder")}
-              className="h-9 w-full rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] pl-9 pr-3 text-sm text-[var(--ovpt-text-primary)] placeholder:text-[var(--ovpt-text-muted)]"
-            />
+              title={
+                trimmedSearch.length === 0
+                  ? locale === "fr"
+                    ? "Saisissez 1 à 64 caractères pour rechercher dans tout le registre"
+                    : "Enter 1 to 64 characters to search across the entire registry"
+                  : showInvalidQueryHint
+                    ? locale === "fr"
+                      ? "1 à 64 caractères : lettres, chiffres, espaces et . _ @ -"
+                      : "1 to 64 characters: letters, digits, spaces, and . _ @ -"
+                    : locale === "fr"
+                      ? "Rechercher dans tout le registre du contrôle"
+                      : "Search across the entire control plane registry"
+              }
+              onClick={() => setPosition({ query: trimmedSearch, cursors: [null] })}
+            >
+              {locale === "fr" ? "Rechercher sur le contrôle" : "Search on server"}
+            </Button>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -298,15 +577,17 @@ export function UsersView({
             >
               {locale === "fr"
                 ? isMultiPage
-                  ? "Sur cette page uniquement :"
-                  : "Sur cette page :"
+                  ? "Appartenance — Sur cette page uniquement :"
+                  : "Appartenance — Sur cette page :"
                 : isMultiPage
-                  ? "On this page only:"
-                  : "On this page:"}
+                  ? "Membership — On this page only:"
+                  : "Membership — On this page:"}
             </span>
             <div
               role="group"
-              aria-label={locale === "fr" ? "Statut (sur cette page)" : "Status (on this page)"}
+              aria-label={
+                locale === "fr" ? "État de l’appartenance (sur cette page)" : "Membership status (on this page)"
+              }
               className="inline-flex rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] p-1"
             >
               {(
@@ -349,31 +630,12 @@ export function UsersView({
           aria-label={t("usersTitle")}
         >
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              size="sm"
-              disabled={loading || !searchQueryValid}
-              aria-describedby={showInvalidQueryHint ? "users-search-hint users-search-constraints" : "users-search-constraints"}
-              title={
-                trimmedSearch.length === 0
-                  ? locale === "fr"
-                    ? "Saisissez 1 à 64 caractères pour rechercher dans tous les résultats"
-                    : "Enter 1 to 64 characters to search across all results"
-                  : showInvalidQueryHint
-                    ? locale === "fr"
-                      ? "1 à 64 caractères : lettres, chiffres, espaces et . _ @ -"
-                      : "1 to 64 characters: letters, digits, spaces, and . _ @ -"
-                    : locale === "fr"
-                      ? "Rechercher dans tous les résultats du contrôle"
-                      : "Search across all control plane results"
-              }
-              onClick={() => setPosition({ query: trimmedSearch, cursors: [null] })}
-            >
-              {locale === "fr" ? "Rechercher sur le contrôle" : "Search on server"}
-            </Button>
             {position.query ? (
               <>
                 <Badge tone="indigo" data-testid="users-active-server-query">
-                  {locale === "fr" ? `Filtre serveur : « ${position.query} »` : `Server filter: "${position.query}"`}
+                  {locale === "fr"
+                    ? `Recherche sur tout le registre : « ${position.query} »`
+                    : `Full registry search: "${position.query}"`}
                 </Badge>
                 <Button
                   size="sm"
@@ -387,25 +649,33 @@ export function UsersView({
                   {locale === "fr" ? "Effacer la recherche" : "Clear search"}
                 </Button>
               </>
-            ) : null}
+            ) : (
+              <span className="text-xs text-[var(--ovpt-text-secondary)]">
+                {locale === "fr"
+                  ? "Portée actuelle : page chargée (utilisez « Rechercher sur le contrôle » pour tout le registre)."
+                  : "Current scope: loaded page (use \"Search on server\" to query the entire registry)."}
+              </span>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             {position.cursors.length > 1 ? (
               <Button
                 size="sm"
+                data-testid="users-prev-page"
                 disabled={loading}
                 onClick={() => setPosition({ ...position, cursors: position.cursors.slice(0, -1) })}
               >
                 {t("usagePrevPage")}
               </Button>
             ) : null}
-            <span className="inline-flex min-h-8 items-center px-2 text-xs font-medium text-[var(--ovpt-text-secondary)] tabular-nums">
+            <span className="inline-flex min-h-8 items-center px-2 text-xs font-medium text-[var(--ovpt-text-secondary)] tabular-nums" data-testid="users-page-indicator">
               {t("usagePageLabel")} {position.cursors.length}
             </span>
             {!error && nextCursor ? (
               <Button
                 size="sm"
+                data-testid="users-next-page"
                 disabled={loading}
                 onClick={() => setPosition({ ...position, cursors: [...position.cursors, nextCursor] })}
               >
@@ -421,8 +691,8 @@ export function UsersView({
           className="px-1 text-[11px] text-[var(--ovpt-text-secondary)]"
         >
           {locale === "fr"
-            ? "Recherche sur tous les résultats : 1 à 64 caractères (lettres, chiffres, espaces, . _ @ -)."
-            : "Search across all results: 1 to 64 characters (letters, digits, spaces, . _ @ -)."}
+            ? "La saisie filtre les noms sur cette page ; le bouton « Rechercher sur le contrôle » interroge tout le registre (1 à 64 caractères : lettres, chiffres, espaces, . _ @ -)."
+            : "Typing filters names on this page; \"Search on server\" queries the entire registry (1 to 64 characters: letters, digits, spaces, . _ @ -)."}
         </p>
 
         {showInvalidQueryHint ? (
@@ -452,29 +722,92 @@ export function UsersView({
           </div>
         ) : null}
 
+        {cursorExpired ? (
+          <div
+            role="alert"
+            data-testid="users-expired-cursor-notice"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-4 py-3 text-xs text-[var(--amber-ink)]"
+          >
+            <span>
+              {locale === "fr"
+                ? "La position de cette page a expiré ou n’est plus valide. Revenez à la première page pour relire le registre."
+                : "This page position has expired or is no longer valid. Return to the first page to reload the registry."}
+            </span>
+            <Button
+              variant="secondary"
+              size="sm"
+              data-testid="users-expired-cursor-reset"
+              onClick={() => {
+                setCursorExpired(false);
+                setPosition((prev) => ({ ...prev, cursors: [null] }));
+              }}
+            >
+              {t("usageFirstPage")}
+            </Button>
+          </div>
+        ) : null}
+
         {uncertainOp && !editing ? (
           <div
             role="status"
             data-testid="users-uncertain-banner"
             className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-4 py-3 text-xs text-[var(--amber-ink)]"
           >
-            <span>
-              {locale === "fr"
-                ? `Résultat incertain pour la modification de « ${uncertainOp.displayName} » : relisez la liste avant d’engager un autre changement.`
-                : `Uncertain outcome for changes to "${uncertainOp.displayName}": reload memberships before starting another change.`}
-            </span>
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={loading}
-              onClick={() => {
-                setUncertainOp(null);
-                saveOpRef.current = null;
-                void load();
-              }}
-            >
-              {locale === "fr" ? "Relire les appartenances" : "Reload memberships"}
-            </Button>
+            <div className="space-y-1 min-w-0 flex-1">
+              <p className="font-medium">
+                {locale === "fr"
+                  ? `Résultat incertain pour la modification de « ${uncertainOp.displayName} » : la référence d’opération est conservée jusqu’à vérification probante.`
+                  : `Uncertain outcome for changes to "${uncertainOp.displayName}": the operation identifier is preserved until verified.`}
+              </p>
+              {uncertainOp.reconciliation.status !== "unverified" ? (
+                <p data-testid="users-uncertain-reconcile-status" className="text-[11px]">
+                  {uncertainOp.reconciliation.status === "verified_not_applied"
+                    ? locale === "fr"
+                      ? `Liste relue : le membre reste en révision ${uncertainOp.reconciliation.currentRevision} (modification non observée). Rouvrir et soumettre le même brouillon réutilise la même référence.`
+                      : `List reloaded: member remains at revision ${uncertainOp.reconciliation.currentRevision} (change not observed). Reopening and submitting the identical draft reuses the same reference.`
+                    : uncertainOp.reconciliation.status === "verified_diverged"
+                      ? locale === "fr"
+                        ? `Liste relue : la révision est désormais ${uncertainOp.reconciliation.currentRevision}, mais ne correspond pas exactement au brouillon initial. Vérifiez l’état du membre.`
+                        : `List reloaded: revision is now ${uncertainOp.reconciliation.currentRevision}, which differs from the initial draft. Verify the member state.`
+                      : uncertainOp.reconciliation.status === "member_not_on_page"
+                        ? locale === "fr"
+                          ? "Liste relue : ce membre n’apparaît pas sur cette page. Recherchez-le ou parcourez les autres pages ; la référence d’opération reste conservée."
+                          : "List reloaded: this member is not on this page. Search or browse other pages; the operation identifier remains preserved."
+                        : locale === "fr"
+                          ? `Relecture impossible${uncertainOp.reconciliation.detail ? ` (${uncertainOp.reconciliation.detail})` : ""}. L’avis d’incertitude et la référence d’opération sont conservés.`
+                          : `Reload failed${uncertainOp.reconciliation.detail ? ` (${uncertainOp.reconciliation.detail})` : ""}. The uncertainty notice and operation identifier are preserved.`}
+                </p>
+              ) : null}
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <Button
+                variant="secondary"
+                size="sm"
+                data-testid="users-uncertain-reload-btn"
+                disabled={loading}
+                onClick={() => {
+                  // AUI-4405: Never clear uncertainOp or saveOpRef before reload succeeds and reconciles.
+                  void load();
+                }}
+              >
+                {locale === "fr" ? "Relire les appartenances" : "Reload memberships"}
+              </Button>
+              {uncertainOp.reconciliation.status === "verified_diverged" ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  data-testid="users-uncertain-dismiss-btn"
+                  onClick={() => {
+                    if (saveOpRef.current?.operationId === uncertainOp.operationId) {
+                      saveOpRef.current = null;
+                    }
+                    setUncertainOp(null);
+                  }}
+                >
+                  {t("close")}
+                </Button>
+              ) : null}
+            </div>
           </div>
         ) : null}
       </div>
@@ -536,7 +869,7 @@ export function UsersView({
               <thead>
                 <tr>
                   <th>{t("userColumn")}</th>
-                  <th>{t("status")}</th>
+                  <th>{membershipStatusColumnLabel}</th>
                   <th>{t("permissionsColumn")}</th>
                   <th className="text-right">{t("actions")}</th>
                 </tr>
@@ -601,28 +934,67 @@ export function UsersView({
                               </span>
                               {member.own ? <Badge tone="indigo">{t("youBadge")}</Badge> : null}
                             </div>
-                            <p className="text-xs text-[var(--ink-muted)] break-words">
+                            <p className="text-xs text-[var(--ink-muted)] break-words" data-testid="users-account-status">
                               {humanPrincipalAuthBadge(member.principal, locale)}
-                              {!member.account_active ? ` · ${t("inactive")}` : ""}
+                              {" · "}
+                              {locale === "fr"
+                                ? `Compte : ${member.account_active ? "actif" : "inactif"}`
+                                : `Account: ${member.account_active ? "active" : "inactive"}`}
                             </p>
                           </div>
                         </div>
                       </td>
-                      <td data-label={t("status")}>
-                        <Badge tone={member.active ? "emerald" : "amber"} dot>
-                          {member.active ? t("active") : t("inactive")}
+                      <td data-label={membershipStatusColumnLabel}>
+                        <Badge tone={member.active ? "emerald" : "amber"} dot data-testid="users-membership-status">
+                          {locale === "fr"
+                            ? member.active
+                              ? "Appartenance active"
+                              : "Appartenance inactive"
+                            : member.active
+                              ? "Active membership"
+                              : "Inactive membership"}
                         </Badge>
                       </td>
                       <td data-label={t("permissionsColumn")}>
-                        <Badge tone="neutral">
-                          <Shield className="h-3 w-3" aria-hidden="true" />
-                          <span>
-                            {formatCount(member.capabilities.length, locale, {
-                              fr: ["capacité", "capacités"],
-                              en: ["capability", "capabilities"],
-                            })}
-                          </span>
-                        </Badge>
+                        {member.capabilities.length > 0 ? (
+                          <details className="group" data-testid="users-caps-details">
+                            <summary
+                              aria-label={
+                                locale === "fr"
+                                  ? `Consulter les ${member.capabilities.length} capacités de ${member.display_name}`
+                                  : `Inspect ${member.capabilities.length} capabilities for ${member.display_name}`
+                              }
+                              className="inline-flex min-h-[36px] sm:min-h-8 items-center gap-1.5 cursor-pointer list-none select-none rounded-lg focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]"
+                            >
+                              <Badge tone="neutral">
+                                <Shield className="h-3 w-3" aria-hidden="true" />
+                                <span>
+                                  {formatCount(member.capabilities.length, locale, {
+                                    fr: ["capacité", "capacités"],
+                                    en: ["capability", "capabilities"],
+                                  })}
+                                </span>
+                              </Badge>
+                            </summary>
+                            <ul
+                              data-testid="users-caps-list"
+                              className="mt-2 space-y-1 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3 py-2 text-xs text-[var(--ovpt-text-primary)]"
+                            >
+                              {member.capabilities.map((cap) => (
+                                <li key={cap}>{humanCapabilityLabel(cap, locale)}</li>
+                              ))}
+                            </ul>
+                          </details>
+                        ) : (
+                          <Badge tone="neutral" data-testid="users-caps-empty">
+                            <Shield className="h-3 w-3" aria-hidden="true" />
+                            <span>
+                              {locale === "fr"
+                                ? "0 capacité (aucun droit)"
+                                : "0 capabilities (no rights)"}
+                            </span>
+                          </Badge>
+                        )}
                       </td>
                       <td data-label={t("actions")}>
                         <div className="flex flex-wrap items-center justify-end gap-2 min-w-0">
@@ -636,9 +1008,11 @@ export function UsersView({
                               variant="secondary"
                               size="sm"
                               data-testid="users-edit-btn"
+                              aria-label={`${t("editMembership")} — ${member.display_name}`}
                               onClick={() => {
                                 setSaveError(null);
                                 setConfirmRemoveAll(false);
+                                setEditorConflict(null);
                                 setEditing({ member, draft: membershipDraft(member) });
                               }}
                             >
@@ -676,7 +1050,7 @@ export function UsersView({
                 variant="danger"
                 loading={saving}
                 data-testid="users-confirm-remove-all-submit"
-                disabled={!editing || editingProblems.length > 0}
+                disabled={!editing || editingProblems.length > 0 || editorConflict !== null}
                 onClick={() => void handleSave()}
               >
                 {locale === "fr" ? "Confirmer le retrait total" : "Confirm full access removal"}
@@ -690,7 +1064,7 @@ export function UsersView({
               <Button
                 variant="primary"
                 loading={saving}
-                disabled={!editing || editingProblems.length > 0}
+                disabled={!editing || editingProblems.length > 0 || editorConflict !== null}
                 aria-describedby={editingProblems.length > 0 ? "users-edit-problems" : undefined}
                 onClick={handlePrimarySaveClick}
               >
@@ -720,6 +1094,85 @@ export function UsersView({
                       ? `Un envoi précédent pour « ${uncertainOp.displayName} » reste incertain. Ce brouillon différent recevra un nouvel identifiant ; relisez la liste si nécessaire.`
                       : `A previous submission for "${uncertainOp.displayName}" remains uncertain. This different draft will receive a fresh operation identifier; reload memberships if needed.`}
                 </p>
+              </div>
+            ) : null}
+
+            {editorConflict ? (
+              <div
+                role="alert"
+                data-testid={
+                  editorConflict.phase === "member_missing"
+                    ? "users-edit-conflict-missing"
+                    : "users-edit-conflict-panel"
+                }
+                className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3.5 py-3 text-xs text-[var(--amber-ink)] space-y-2"
+              >
+                <p className="font-semibold">
+                  {editorConflict.phase === "reloading"
+                    ? locale === "fr"
+                      ? `Conflit de révision détecté (version ${editorConflict.staleRevision}) : relecture de la dernière révision en cours…`
+                      : `Revision conflict detected (version ${editorConflict.staleRevision}): reloading latest revision…`
+                    : editorConflict.phase === "refreshed"
+                      ? locale === "fr"
+                        ? `Nouvelle révision détectée : ${editorConflict.latestMember.revision} (remplace la révision ${editorConflict.staleRevision}). L’envoi sur l’ancienne révision est bloqué.`
+                        : `New revision detected: ${editorConflict.latestMember.revision} (replaces revision ${editorConflict.staleRevision}). Submitting against the stale revision is blocked.`
+                      : locale === "fr"
+                        ? `Conflit de révision (${editorConflict.staleRevision}) : ce membre n’apparaît plus sur la page relue. L’envoi est bloqué ; votre brouillon reste visible pour relecture.`
+                        : `Revision conflict (${editorConflict.staleRevision}): this member is no longer on the reloaded page. Submission is blocked; your draft stays visible for review.`}
+                </p>
+                {editorConflict.phase === "refreshed" ? (
+                  <>
+                    <p>
+                      {locale === "fr"
+                        ? `État relu (révision ${editorConflict.latestMember.revision}) : appartenance ${
+                            editorConflict.latestMember.active ? "active" : "inactive"
+                          }, ${editorConflict.latestMember.capabilities.length} capacité(s) (${
+                            editorConflict.latestMember.capabilities
+                              .map((c) => humanCapabilityLabel(c, locale))
+                              .join(", ") || "aucune"
+                          }).`
+                        : `Reloaded state (revision ${editorConflict.latestMember.revision}): ${
+                            editorConflict.latestMember.active ? "active" : "inactive"
+                          } membership, ${editorConflict.latestMember.capabilities.length} capability(ies) (${
+                            editorConflict.latestMember.capabilities
+                              .map((c) => humanCapabilityLabel(c, locale))
+                              .join(", ") || "none"
+                          }).`}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        data-testid="users-conflict-rebase-draft"
+                        onClick={() => {
+                          const latest = editorConflict.latestMember;
+                          setEditing((prev) => (prev ? { member: latest, draft: prev.draft } : null));
+                          setEditorConflict(null);
+                          setSaveError(null);
+                        }}
+                      >
+                        {locale === "fr"
+                          ? `Conserver mon brouillon sur la révision ${editorConflict.latestMember.revision}`
+                          : `Keep my draft on revision ${editorConflict.latestMember.revision}`}
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        data-testid="users-conflict-reset-draft"
+                        onClick={() => {
+                          const latest = editorConflict.latestMember;
+                          setEditing({ member: latest, draft: membershipDraft(latest) });
+                          setEditorConflict(null);
+                          setSaveError(null);
+                        }}
+                      >
+                        {locale === "fr"
+                          ? `Repartir de la révision ${editorConflict.latestMember.revision}`
+                          : `Reset to revision ${editorConflict.latestMember.revision}`}
+                      </Button>
+                    </div>
+                  </>
+                ) : null}
               </div>
             ) : null}
 

@@ -35,6 +35,7 @@ pub(crate) const ADMIN_WORKSPACE_POLICY_ROUTE: &str = "/human/admin/workspace-po
 
 pub(crate) const ENTERPRISE_GOV_BODY_MAX_BYTES: usize = 16 * 1024;
 const MAX_MODELS_CATALOG_BYTES: usize = 256 * 1024;
+const MODELS_DISCOVERY_LIMIT: usize = 128;
 const BUILTIN_C14_PROVIDER_ID: &str = "ovpt-c14-relay";
 const DEFAULT_C14_ENDPOINT: &str = "https://engine-v1.ovpt-aifm.svc.cluster.local:8447";
 
@@ -431,6 +432,13 @@ struct EnterpriseModelItemV1 {
     status: String,
     allowed_by_policy: bool,
     is_default: bool,
+    /// AUI-3571: `"live_discovered"` vs `"builtin_sovereign"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model_source: Option<&'static str>,
+    /// AUI-3572: true when upstream explicitly declared valid capabilities.
+    capabilities_declared: bool,
+    /// AUI-3572: true when upstream explicitly declared a valid context_window.
+    context_window_declared: bool,
 }
 
 #[derive(Serialize)]
@@ -442,6 +450,12 @@ struct EnterpriseModelsResponseV1 {
     policy_allowed_model_ids: Vec<String>,
     models: Vec<EnterpriseModelItemV1>,
     read_receipt: HumanReadReceiptV1,
+    /// AUI-3571: true when a live catalog merged a built-in sovereign entry not returned by live.
+    mixed_with_builtin: bool,
+    /// AUI-3573: true when upstream catalog exceeded `discovery_limit` (128).
+    truncated: bool,
+    discovery_limit: usize,
+    total_discovered: usize,
 }
 
 #[derive(Serialize)]
@@ -449,10 +463,13 @@ struct EnterpriseWorkspacePolicyGetResponseV1 {
     version: u8,
     tenant_id: String,
     can_manage: bool,
+    can_sync_skills: bool,
     policy: EnterpriseWorkspacePolicyV1,
     updated_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     updated_by: Option<String>,
+    /// AUI-3566: true when no policy has been saved yet and built-in defaults are returned.
+    is_default: bool,
     read_receipt: HumanReadReceiptV1,
 }
 
@@ -902,6 +919,16 @@ struct DiscoveredModelEntry {
     capabilities: Vec<String>,
     context_window: u32,
     status: String,
+    model_source: &'static str,
+    capabilities_declared: bool,
+    context_window_declared: bool,
+}
+
+#[derive(Debug, Clone)]
+struct ParsedModelsCatalog {
+    entries: Vec<DiscoveredModelEntry>,
+    total_discovered: usize,
+    truncated: bool,
 }
 
 fn sovereign_active_models_catalog() -> Vec<DiscoveredModelEntry> {
@@ -918,6 +945,9 @@ fn sovereign_active_models_catalog() -> Vec<DiscoveredModelEntry> {
         ],
         context_window: 200_000,
         status: "active".to_owned(),
+        model_source: "builtin_sovereign",
+        capabilities_declared: true,
+        context_window_declared: true,
     }]
 }
 
@@ -941,16 +971,22 @@ fn build_models_http_client() -> Option<reqwest::Client> {
     builder.build().ok()
 }
 
-fn parse_discovered_models_payload(payload: &Value) -> Vec<DiscoveredModelEntry> {
+fn parse_discovered_models_payload(payload: &Value) -> ParsedModelsCatalog {
     let mut out = Vec::new();
     let entries = payload
         .get("models")
         .and_then(Value::as_array)
         .or_else(|| payload.get("data").and_then(Value::as_array));
     let Some(entries) = entries else {
-        return out;
+        return ParsedModelsCatalog {
+            entries: out,
+            total_discovered: 0,
+            truncated: false,
+        };
     };
-    for item in entries.iter().take(128) {
+    let mut total_discovered = 0usize;
+    let mut truncated = false;
+    for item in entries {
         let Some(id) = item
             .get("id")
             .and_then(Value::as_str)
@@ -959,6 +995,11 @@ fn parse_discovered_models_payload(payload: &Value) -> Vec<DiscoveredModelEntry>
         else {
             continue;
         };
+        total_discovered += 1;
+        if out.len() >= MODELS_DISCOVERY_LIMIT {
+            truncated = true;
+            continue;
+        }
         let display_name = item
             .get("display_name")
             .or_else(|| item.get("name"))
@@ -981,7 +1022,7 @@ fn parse_discovered_models_payload(payload: &Value) -> Vec<DiscoveredModelEntry>
             .filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))
             .map(str::to_owned)
             .unwrap_or_else(|| "OVPT Cloud (C14)".to_owned());
-        let capabilities = item
+        let declared_capabilities = item
             .get("capabilities")
             .and_then(Value::as_array)
             .map(|arr| {
@@ -993,14 +1034,17 @@ fn parse_discovered_models_payload(payload: &Value) -> Vec<DiscoveredModelEntry>
                     .take(16)
                     .collect::<Vec<_>>()
             })
-            .filter(|v| !v.is_empty())
+            .filter(|v| !v.is_empty());
+        let capabilities_declared = declared_capabilities.is_some();
+        let capabilities = declared_capabilities
             .unwrap_or_else(|| vec!["text".into(), "streaming".into(), "tools".into()]);
-        let context_window = item
+        let declared_context_window = item
             .get("context_window")
             .and_then(Value::as_u64)
             .and_then(|v| u32::try_from(v).ok())
-            .filter(|v| *v >= 1024)
-            .unwrap_or(200_000);
+            .filter(|v| *v >= 1024);
+        let context_window_declared = declared_context_window.is_some();
+        let context_window = declared_context_window.unwrap_or(200_000);
         let status = item
             .get("status")
             .and_then(Value::as_str)
@@ -1015,12 +1059,19 @@ fn parse_discovered_models_payload(payload: &Value) -> Vec<DiscoveredModelEntry>
             capabilities,
             context_window,
             status,
+            model_source: "live_discovered",
+            capabilities_declared,
+            context_window_declared,
         });
     }
-    out
+    ParsedModelsCatalog {
+        entries: out,
+        total_discovered,
+        truncated,
+    }
 }
 
-async fn fetch_live_models_catalog() -> Option<Vec<DiscoveredModelEntry>> {
+async fn fetch_live_models_catalog() -> Option<ParsedModelsCatalog> {
     let raw_url = std::env::var("AI_GUARD_MODELS_CATALOG_URL").ok()?;
     let trimmed = raw_url.trim();
     if trimmed.is_empty() || trimmed.len() > 512 {
@@ -1057,8 +1108,8 @@ async fn fetch_live_models_catalog() -> Option<Vec<DiscoveredModelEntry>> {
         bytes.extend_from_slice(&chunk);
     }
     let value: Value = serde_json::from_slice(&bytes).ok()?;
-    let models = parse_discovered_models_payload(&value);
-    (!models.is_empty()).then_some(models)
+    let catalog = parse_discovered_models_payload(&value);
+    (!catalog.entries.is_empty()).then_some(catalog)
 }
 
 async fn list_models(
@@ -1101,20 +1152,28 @@ async fn list_models(
 
     // Step 2: Live bounded discovery from c14-gateway / configured catalog URL (TLS strict).
     let live = fetch_live_models_catalog().await;
-    let source = if live.is_some() {
-        "c14_gateway_live"
-    } else {
-        "sovereign_catalog_fallback"
+    let (source, has_live, truncated, total_discovered) = match &live {
+        Some(catalog) => (
+            "c14_gateway_live",
+            true,
+            catalog.truncated,
+            catalog.total_discovered,
+        ),
+        None => ("sovereign_catalog_fallback", false, false, 0),
     };
     let mut merged: BTreeMap<String, DiscoveredModelEntry> = BTreeMap::new();
     for entry in sovereign_active_models_catalog() {
         merged.insert(entry.id.clone(), entry);
     }
-    if let Some(live_entries) = live {
-        for entry in live_entries {
+    if let Some(live_catalog) = live {
+        for entry in live_catalog.entries {
             merged.insert(entry.id.clone(), entry);
         }
     }
+    let mixed_with_builtin = has_live
+        && merged
+            .values()
+            .any(|entry| entry.model_source == "builtin_sovereign");
 
     // Step 3: Re-verify context before publishing.
     let selected_after = headers.clone();
@@ -1146,6 +1205,9 @@ async fn list_models(
             capabilities: entry.capabilities,
             context_window: entry.context_window,
             status: entry.status,
+            model_source: Some(entry.model_source),
+            capabilities_declared: entry.capabilities_declared,
+            context_window_declared: entry.context_window_declared,
         })
         .collect();
     models.sort_by(|a, b| {
@@ -1162,6 +1224,10 @@ async fn list_models(
         policy_allowed_model_ids: policy.allowed_model_ids,
         models,
         read_receipt,
+        mixed_with_builtin,
+        truncated,
+        discovery_limit: MODELS_DISCOVERY_LIMIT,
+        total_discovered,
     };
     let value = serde_json::to_value(&body).map_err(|_| invalid_enterprise_governance_request())?;
     if redactor.value(&value) != value {
@@ -1205,12 +1271,19 @@ async fn get_workspace_policy(
             return Err(context_failure("context_revoked"));
         }
         current.ensure_valid().map_err(state_failure)?;
+        let can_sync_skills = scope.mode() == ContextModeV1::Administration
+            && (scope.has_capability(HumanCapabilityV1::ManageMemberships)
+                || scope.has_capability(HumanCapabilityV1::ManageGrants)
+                || scope.has_capability(HumanCapabilityV1::StopSession)
+                || scope.has_capability(HumanCapabilityV1::SettleExecution));
         let body = EnterpriseWorkspacePolicyGetResponseV1 {
             version: 1,
             tenant_id: snapshot.tenant_id,
             can_manage: snapshot.can_manage,
+            can_sync_skills,
             policy: snapshot.policy,
             updated_at: snapshot.updated_at,
+            is_default: snapshot.updated_by.is_none(),
             updated_by: snapshot.updated_by,
             read_receipt: snapshot.read_receipt,
         };
@@ -1324,4 +1397,72 @@ async fn put_workspace_policy(
         Ok(Json(response))
     })
     .await
+}
+
+#[cfg(test)]
+mod enterprise_governance_contract_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn aui_3571_3572_3573_parse_discovered_models_tracks_declared_fields_and_truncation() {
+        let mut raw_models = Vec::new();
+        raw_models.push(json!({
+            "id": "declared-model",
+            "display_name": "Declared Model",
+            "provider": "Internal",
+            "capabilities": ["text", "tools"],
+            "context_window": 131072,
+            "status": "active"
+        }));
+        raw_models.push(json!({
+            "id": "defaulted-model",
+            "display_name": "Defaulted Model"
+        }));
+        for idx in 0..135 {
+            raw_models.push(json!({
+                "id": format!("extra-model-{idx:03}"),
+                "capabilities": ["text"],
+                "context_window": 32768
+            }));
+        }
+        let parsed = parse_discovered_models_payload(&json!({ "models": raw_models }));
+        assert_eq!(parsed.entries.len(), MODELS_DISCOVERY_LIMIT);
+        assert_eq!(parsed.total_discovered, 137);
+        assert!(parsed.truncated);
+
+        let declared = parsed
+            .entries
+            .iter()
+            .find(|m| m.id == "declared-model")
+            .expect("declared-model");
+        assert_eq!(declared.model_source, "live_discovered");
+        assert!(declared.capabilities_declared);
+        assert!(declared.context_window_declared);
+        assert_eq!(declared.context_window, 131_072);
+
+        let defaulted = parsed
+            .entries
+            .iter()
+            .find(|m| m.id == "defaulted-model")
+            .expect("defaulted-model");
+        assert_eq!(defaulted.model_source, "live_discovered");
+        assert!(!defaulted.capabilities_declared);
+        assert!(!defaulted.context_window_declared);
+        assert_eq!(defaulted.context_window, 200_000);
+        assert_eq!(defaulted.capabilities, vec!["text", "streaming", "tools"]);
+
+        let small = parse_discovered_models_payload(&json!({
+            "models": [{ "id": "single-live", "capabilities": ["text"], "context_window": 8192 }]
+        }));
+        assert_eq!(small.entries.len(), 1);
+        assert_eq!(small.total_discovered, 1);
+        assert!(!small.truncated);
+
+        let builtin = sovereign_active_models_catalog();
+        assert_eq!(builtin.len(), 1);
+        assert_eq!(builtin[0].model_source, "builtin_sovereign");
+        assert!(builtin[0].capabilities_declared);
+        assert!(builtin[0].context_window_declared);
+    }
 }

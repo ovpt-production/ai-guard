@@ -527,6 +527,8 @@ async fn ux23_interstitial_launch_handoff_preserves_piste_guard_04_and_human_rou
     assert_eq!(prov_ready["state"], "PROVISIONING");
     assert_eq!(prov_ready["ready"], false);
     assert_eq!(prov_ready["stage"], "workspace_mounting");
+    assert_eq!(prov_ready["expired"], false);
+    assert_eq!(prov_ready["transition_active"], false);
 
     let started: Value = http
         .post(format!(
@@ -624,24 +626,107 @@ async fn ux23_interstitial_launch_handoff_preserves_piste_guard_04_and_human_rou
         launch_resp.headers().get("cache-control").unwrap(),
         "no-store"
     );
+    assert_eq!(
+        launch_resp
+            .headers()
+            .get("strict-transport-security")
+            .unwrap(),
+        "max-age=31536000; includeSubDomains"
+    );
     let launch_html = launch_resp.text().await.unwrap();
     assert!(launch_html.contains("data-theme=\"dark\""));
     assert!(launch_html.contains(&format!("/ui-proxy/workspaces/{ws_id}/_auth/launch.css")));
     assert!(launch_html.contains(&format!("/ui-proxy/workspaces/{ws_id}/_auth/launch.js")));
+    assert!(launch_html.contains(&format!(
+        "/ui-proxy/workspaces/{ws_id}/_auth/assets/ai-guard-light.webp"
+    )));
+    assert!(launch_html.contains(&format!(
+        "/ui-proxy/workspaces/{ws_id}/_auth/assets/favicon.svg"
+    )));
+    assert!(launch_html.contains("<title>OVPT · AI-Guard —"));
+    assert!(!launch_html.contains("launch-badge-dot"));
+    assert!(!launch_html.contains("Handoff same-origin"));
+    assert!(launch_html.contains("data-stage=\"checking\""));
+    assert!(launch_html.contains("<noscript>"));
     assert!(!launch_html.contains("<style"));
     assert!(!launch_html.contains("style=\""));
     assert!(!launch_html.contains("onclick="));
 
-    // Reject query string on /_auth/launch (never allow ?ticket=... in URL/logs).
-    let launch_with_query = http
+    // AUI-3553 + AUI-3559: English lang (?lang=en) and system theme preference on /_auth/launch.
+    let launch_en_sys = http
         .get(format!(
-            "{gw_url}/ui-proxy/workspaces/{ws_id}/_auth/launch?ticket=leak"
+            "{gw_url}/ui-proxy/workspaces/{ws_id}/_auth/launch?lang=en"
+        ))
+        .header("host", &ws_host)
+        .header("cookie", "ovpt_theme=system")
+        .header("sec-fetch-site", "cross-site")
+        .header("sec-fetch-mode", "navigate")
+        .header("sec-fetch-dest", "document")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(launch_en_sys.status(), StatusCode::OK);
+    let launch_en_html = launch_en_sys.text().await.unwrap();
+    assert!(launch_en_html.contains("lang=\"en\""));
+    assert!(launch_en_html.contains("data-theme-preference=\"system\""));
+    assert!(!launch_en_html.contains("data-theme=\"light\""));
+    assert!(launch_en_html.contains("Opening your Unleash workspace"));
+
+    // Reject query string with ticket or unknown params on /_auth/launch (never allow ?ticket=... in URL/logs).
+    for bad_q in ["?ticket=leak", "?lang=en&ticket=leak", "?foo=bar"] {
+        let launch_with_query = http
+            .get(format!(
+                "{gw_url}/ui-proxy/workspaces/{ws_id}/_auth/launch{bad_q}"
+            ))
+            .header("host", &ws_host)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            launch_with_query.status(),
+            StatusCode::BAD_REQUEST,
+            "{bad_q}"
+        );
+    }
+
+    // 4b. AUI-3551/3552: Official v3 assets served same-origin with HSTS & strict CSP; unknown -> 404.
+    for (asset, expected_ct) in [
+        ("ai-guard-light.webp", "image/webp"),
+        ("ai-guard-dark.webp", "image/webp"),
+        ("favicon.svg", "image/svg+xml"),
+        ("favicon-32x32.png", "image/png"),
+    ] {
+        let asset_resp = http
+            .get(format!(
+                "{gw_url}/ui-proxy/workspaces/{ws_id}/_auth/assets/{asset}"
+            ))
+            .header("host", &ws_host)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(asset_resp.status(), StatusCode::OK, "asset {asset}");
+        assert_eq!(
+            asset_resp.headers().get("content-type").unwrap(),
+            expected_ct
+        );
+        assert_eq!(
+            asset_resp
+                .headers()
+                .get("strict-transport-security")
+                .unwrap(),
+            "max-age=31536000; includeSubDomains"
+        );
+        assert!(!asset_resp.bytes().await.unwrap().is_empty());
+    }
+    let bad_asset = http
+        .get(format!(
+            "{gw_url}/ui-proxy/workspaces/{ws_id}/_auth/assets/does-not-exist.png"
         ))
         .header("host", &ws_host)
         .send()
         .await
         .unwrap();
-    assert_eq!(launch_with_query.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(bad_asset.status(), StatusCode::NOT_FOUND);
 
     // 5. GET /_auth/launch.js & launch.css
     let js_resp = http
@@ -684,10 +769,19 @@ async fn ux23_interstitial_launch_handoff_preserves_piste_guard_04_and_human_rou
         .await
         .unwrap();
     assert_eq!(readiness_resp.status(), StatusCode::OK);
+    assert_eq!(
+        readiness_resp
+            .headers()
+            .get("strict-transport-security")
+            .unwrap(),
+        "max-age=31536000; includeSubDomains"
+    );
     let readiness_json: Value = readiness_resp.json().await.unwrap();
     assert_eq!(readiness_json["state"], "RUNNING");
     assert_eq!(readiness_json["ready"], true);
     assert_eq!(readiness_json["stage"], "ready");
+    assert_eq!(readiness_json["expired"], false);
+    assert_eq!(readiness_json["transition_active"], false);
     let raw_readiness = readiness_json.to_string();
     assert!(!raw_readiness.contains("127.0.0.1"));
     assert!(!raw_readiness.contains(&michel_owner_id));
@@ -717,6 +811,13 @@ async fn ux23_interstitial_launch_handoff_preserves_piste_guard_04_and_human_rou
         .await
         .unwrap();
     assert_eq!(ok_exchange.status(), StatusCode::OK);
+    assert_eq!(
+        ok_exchange
+            .headers()
+            .get("strict-transport-security")
+            .unwrap(),
+        "max-age=31536000; includeSubDomains"
+    );
     let set_cookie = ok_exchange
         .headers()
         .get("set-cookie")
@@ -757,6 +858,8 @@ async fn ux23_interstitial_launch_handoff_preserves_piste_guard_04_and_human_rou
         .await
         .unwrap();
     assert_eq!(human_ready["ready"], true);
+    assert_eq!(human_ready["expired"], false);
+    assert_eq!(human_ready["transition_active"], false);
 
     let paused: Value = http
         .post(format!(
@@ -861,6 +964,11 @@ async fn ux30_dashboard_spa_fallback_and_csp_are_strict() {
             resp.headers().get("cache-control").unwrap(),
             "no-cache",
             "GET {path} cache-control"
+        );
+        assert_eq!(
+            resp.headers().get("strict-transport-security").unwrap(),
+            "max-age=31536000; includeSubDomains",
+            "GET {path} HSTS"
         );
         let csp = resp
             .headers()
@@ -1117,11 +1225,17 @@ async fn ux25_rbac_and_ux26_enterprise_governance_providers_models_policy() {
         .await
         .unwrap();
     assert_eq!(aud_models["default_model_id"], "astra-6.3");
+    assert_eq!(aud_models["mixed_with_builtin"], false);
+    assert_eq!(aud_models["truncated"], false);
+    assert_eq!(aud_models["discovery_limit"], 128);
     assert!(aud_models["models"].as_array().unwrap().iter().any(|m| {
         m["id"] == "astra-6.3"
             && m["display_name"] == "Astra 6.3"
             && m["allowed_by_policy"] == true
             && m["is_default"] == true
+            && m["model_source"] == "builtin_sovereign"
+            && m["capabilities_declared"] == true
+            && m["context_window_declared"] == true
     }));
 
     let aud_policy: Value = http
@@ -1140,6 +1254,8 @@ async fn ux25_rbac_and_ux26_enterprise_governance_providers_models_policy() {
         .await
         .unwrap();
     assert_eq!(aud_policy["can_manage"], false);
+    assert_eq!(aud_policy["can_sync_skills"], false);
+    assert_eq!(aud_policy["is_default"], true);
     assert_eq!(
         aud_policy["policy"]["instance_lifecycle_mode"],
         "persistent"
@@ -1362,6 +1478,9 @@ async fn ux25_rbac_and_ux26_enterprise_governance_providers_models_policy() {
         .unwrap();
     assert_eq!(reloaded_policy["policy"]["default_storage_mib"], 256);
     assert_eq!(reloaded_policy["policy"]["default_idle_sleep_secs"], 1800);
+    assert_eq!(reloaded_policy["can_manage"], true);
+    assert_eq!(reloaded_policy["can_sync_skills"], true);
+    assert_eq!(reloaded_policy["is_default"], false);
 }
 
 // ============================================================================

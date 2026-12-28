@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, CheckCircle2, Clock, Eye, Globe, Plus, ShieldOff, Trash2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Clock, Eye, Globe, Plus, RefreshCw, ShieldOff, Trash2 } from "lucide-react";
 import type { EgressGrantItemV1, EgressGrantStatus } from "../../egress-model.ts";
 import {
   formatCount,
   formatRevision,
   humanEgressOwnerLabel,
   humanEgressStatus,
-  humanGuardScopeLabel,
 } from "../../human-display.ts";
+import { formatEgressScopeLabel, normalizeGrantStatusForTab } from "./egress-ui-helpers.ts";
 import { useI18n } from "../../i18n/index.tsx";
 import { Card } from "../../ui/Card.tsx";
 import { Badge, type BadgeTone } from "../../ui/Badge.tsx";
@@ -31,7 +31,7 @@ function RevocationProgression({ status }: { status: EgressGrantStatus }) {
   return (
     <ol
       className="flex flex-wrap items-center gap-1.5 text-[11px]"
-      aria-label={t("egressTabRevocations")}
+      aria-label={locale === "fr" ? "Progression de la révocation" : "Revocation progress"}
       data-testid="egress-revocation-stepper"
     >
       {[
@@ -110,7 +110,7 @@ function writeGrantStatusToUrl(status: "all" | EgressGrantStatus): void {
 
 const GRANTS_SERVER_PAGE_LIMIT = 100;
 
-/** Views 4 & 5: Temporary bounded grants (`mode="grants"`) and Live revocations (`mode="revocations"`). */
+/** Views 4 & 5: Temporary bounded grants (`mode="grants"`) and Revocations (`mode="revocations"`). */
 export function EgressGrantsPanel({
   mode,
   grants,
@@ -119,6 +119,9 @@ export function EgressGrantsPanel({
   statusFilter: controlledStatusFilter,
   onStatusFilterChange,
   serverLimit = GRANTS_SERVER_PAGE_LIMIT,
+  loadedAt = null,
+  refreshing = false,
+  onRefresh,
   onOpenWizard,
   onRevokeGrant,
   onInspectGrant,
@@ -130,6 +133,9 @@ export function EgressGrantsPanel({
   statusFilter?: "all" | EgressGrantStatus;
   onStatusFilterChange?: (next: "all" | EgressGrantStatus) => void;
   serverLimit?: number;
+  loadedAt?: string | null;
+  refreshing?: boolean;
+  onRefresh?: () => void;
   onOpenWizard: () => void;
   onRevokeGrant: (grant: EgressGrantItemV1) => void;
   onInspectGrant: (grant: EgressGrantItemV1) => void;
@@ -138,10 +144,12 @@ export function EgressGrantsPanel({
   const [uncontrolledStatus, setUncontrolledStatus] = useState<"all" | EgressGrantStatus>(() =>
     readGrantStatusFromUrl(mode),
   );
-  const statusFilter = controlledStatusFilter ?? uncontrolledStatus;
+  // AUI-4387: Always normalize incompatible statuses (`pending`/`expired`) to `all` in `revocations`.
+  const statusFilter = normalizeGrantStatusForTab(mode, controlledStatusFilter ?? uncontrolledStatus);
   const setStatusFilter = (next: "all" | EgressGrantStatus) => {
-    if (onStatusFilterChange) onStatusFilterChange(next);
-    else setUncontrolledStatus(next);
+    const normalized = normalizeGrantStatusForTab(mode, next);
+    if (onStatusFilterChange) onStatusFilterChange(normalized);
+    else setUncontrolledStatus(normalized);
   };
 
   useEffect(() => {
@@ -175,8 +183,29 @@ export function EgressGrantsPanel({
   const hasOtherModeGrantsOnly =
     mode === "revocations" && statusFilter === "all" && baseGrants.length === 0 && grants.length > 0;
 
+  const revocationsGeneralEmptyTitle =
+    locale === "fr"
+      ? "Aucune autorisation active, en révocation ou révoquée"
+      : "No active, revoking, or revoked authorizations";
+
+  const grantsEmptyDescription = canApprove
+    ? locale === "fr"
+      ? "Aucune autorisation temporaire dans le dernier relevé. Cette vue reflète un relevé ponctuel : utilisez Actualiser après une création externe."
+      : "No temporary authorizations in the latest read. This view reflects a point-in-time snapshot: use Refresh after an external creation."
+    : locale === "fr"
+      ? `${t("readOnlyApproval")} Cette liste reflète le dernier relevé : utilisez Actualiser après une création par un administrateur ou opérateur d’approbation.`
+      : `${t("readOnlyApproval")} This list reflects the latest read: use Refresh after creation by an administrator or approval operator.`;
+
+  const revocationsEmptyDescription =
+    locale === "fr"
+      ? "Aucune autorisation active révocable, révocation en cours ni autorisation déjà révoquée dans ce relevé ponctuel. Utilisez Actualiser pour relire l’état côté contrôle."
+      : "No active revocable authorization, in-progress revocation, or already revoked authorization in this point-in-time snapshot. Use Refresh to re-read control-plane state.";
+
   return (
-    <div className="space-y-4" data-testid={mode === "grants" ? "egress-grants-panel" : "egress-revocations-panel"}>
+    <div
+      className="space-y-4 scroll-mt-20 sm:scroll-mt-24"
+      data-testid={mode === "grants" ? "egress-grants-panel" : "egress-revocations-panel"}
+    >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div
           className="flex flex-wrap items-center gap-1.5"
@@ -191,7 +220,7 @@ export function EgressGrantsPanel({
               aria-pressed={statusFilter === st}
               onClick={() => setStatusFilter(st)}
               className={cn(
-                "min-h-[26px] rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
+                "min-h-[44px] rounded-lg border px-3 py-2 text-xs font-medium transition-colors cursor-pointer",
                 statusFilter === st
                   ? "border-transparent bg-[var(--primary)] text-[var(--primary-ink)]"
                   : "border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]",
@@ -202,18 +231,61 @@ export function EgressGrantsPanel({
           ))}
         </div>
 
-        {mode === "grants" && canApprove ? (
-          <Button
-            variant="primary"
-            size="sm"
-            data-testid="egress-grants-create-btn"
-            onClick={onOpenWizard}
-          >
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{t("egressNewTempGrantBtn")}</span>
-          </Button>
-        ) : null}
+        <div className="flex flex-wrap items-center gap-2">
+          {mode === "grants" && !canApprove ? (
+            <div
+              data-testid="egress-grants-readonly-notice"
+              className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3.5 py-2 text-xs text-[var(--ovpt-text-secondary)]"
+            >
+              {t("readOnlyApproval")}
+            </div>
+          ) : null}
+          {mode === "grants" && canApprove ? (
+            <Button
+              variant="primary"
+              size="sm"
+              data-testid="egress-grants-create-btn"
+              onClick={onOpenWizard}
+            >
+              <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{t("egressNewTempGrantBtn")}</span>
+            </Button>
+          ) : null}
+        </div>
       </div>
+
+      {/* AUI-4712 / AUI-4758: Explicit point-in-time snapshot freshness & manual refresh control */}
+      {loadedAt || onRefresh ? (
+        <div
+          data-testid={`egress-${mode}-snapshot-bar`}
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-3.5 py-2 text-xs text-[var(--ink-secondary)]"
+        >
+          <span data-testid={`egress-${mode}-loaded-at`}>
+            {locale === "fr"
+              ? "Relevé ponctuel (actualisation manuelle)"
+              : "Point-in-time snapshot (manual refresh)"}
+            {loadedAt ? (
+              <>
+                {" "}
+                · {locale === "fr" ? "Dernière lecture : " : "Last read: "}
+                <RelativeTime iso={loadedAt} />
+              </>
+            ) : null}
+          </span>
+          {onRefresh ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={refreshing}
+              data-testid={`egress-${mode}-refresh-btn`}
+              onClick={onRefresh}
+            >
+              <RefreshCw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{locale === "fr" ? "Actualiser" : "Refresh"}</span>
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
 
       {mayBeTruncated ? (
         <div
@@ -233,6 +305,7 @@ export function EgressGrantsPanel({
       {visibleGrants.length === 0 ? (
         isFilteredEmpty ? (
           <EmptyState
+            className="[&_p]:text-balance"
             icon={mode === "grants" ? <Clock className="h-6 w-6" /> : <ShieldOff className="h-6 w-6" />}
             title={
               locale === "fr"
@@ -261,24 +334,32 @@ export function EgressGrantsPanel({
           />
         ) : hasOtherModeGrantsOnly ? (
           <EmptyState
+            className="[&_p]:text-balance"
             icon={<ShieldOff className="h-6 w-6" />}
-            title={t("egressRevocationsEmptyTitle")}
+            title={revocationsGeneralEmptyTitle}
             description={
               locale === "fr"
-                ? `${formatCount(grants.length, "fr", { fr: ["autre autorisation existe", "autres autorisations existent"], en: ["other grant exists", "other grants exist"] })} (expirées ou planifiées) dans l’onglet Approbations temporaires.`
+                ? `${formatCount(grants.length, "fr", { fr: ["autre autorisation existe", "autres autorisations existent"], en: ["other grant exists", "other grants exist"] })} (expirées ou planifiées) dans l’onglet Autorisations temporaires.`
                 : `${formatCount(grants.length, "en", { fr: ["autre autorisation", "autres autorisations"], en: ["other grant exists", "other grants exist"] })} (expired or scheduled) in the Temporary grants tab.`
             }
           />
         ) : (
           <EmptyState
+            className="[&_p]:text-balance"
             icon={mode === "grants" ? <Clock className="h-6 w-6" /> : <ShieldOff className="h-6 w-6" />}
-            title={mode === "grants" ? t("egressGrantsEmptyTitle") : t("egressRevocationsEmptyTitle")}
-            description={mode === "grants" ? t("egressGrantsEmptyDesc") : t("egressRevocationsEmptyDesc")}
+            title={mode === "grants" ? t("egressGrantsEmptyTitle") : revocationsGeneralEmptyTitle}
+            description={mode === "grants" ? grantsEmptyDescription : revocationsEmptyDescription}
             action={
-              mode === "grants" && canApprove ? (
-                <Button variant="secondary" size="sm" onClick={onOpenWizard}>
-                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{t("egressNewTempGrantBtn")}</span>
+              onRefresh ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  loading={refreshing}
+                  data-testid={`egress-${mode}-empty-refresh-btn`}
+                  onClick={onRefresh}
+                >
+                  <RefreshCw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{locale === "fr" ? "Actualiser la liste" : "Refresh list"}</span>
                 </Button>
               ) : undefined
             }
@@ -307,7 +388,7 @@ export function EgressGrantsPanel({
                   <div className="space-y-1.5 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <h3 className="text-sm font-semibold text-[var(--ink)] break-words">
-                        {humanGuardScopeLabel(grant.session_label, locale)}
+                        {formatEgressScopeLabel(grant.session_label, locale)}
                       </h3>
                       <Badge
                         data-testid="egress-grant-status-badge"

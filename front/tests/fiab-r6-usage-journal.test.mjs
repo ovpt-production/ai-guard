@@ -160,14 +160,16 @@ test("FIAB-1306: JournalView live stream deduplicates within same batch and coun
   const ui = _track(shallowView("views/JournalView", "JournalView", { api, context: streamCtx, refreshSignal: 0 }, "fr"));
   ui.render();
   let nodes = await ui.settle();
-  assert.ok(textOf([nodes.find((n) => n["data-testid"] === "journal-live-badge")]).includes("reçus 0"));
+  assert.ok(
+    textOf([nodes.find((n) => n["data-testid"] === "journal-live-badge")]).includes("0 nouvel événement en direct"),
+  );
 
   // Push a batch containing duplicate ev 2 twice + already seen ev 1 + new ev 3 -> only 2 distinct new rows!
   pushBatch({ items: [mkEv(1), mkEv(2), mkEv(2), mkEv(3)], has_more: false }, "live-2");
   nodes = ui.render();
   assert.ok(
-    textOf([nodes.find((n) => n["data-testid"] === "journal-live-badge")]).includes("reçus 2"),
-    "FIAB-1306: duplicate in same batch must count once",
+    textOf([nodes.find((n) => n["data-testid"] === "journal-live-badge")]).includes("2 nouveaux événements en direct"),
+    "FIAB-1306 / AUI-4716: duplicate in same batch must count once",
   );
   assert.match(textOf([nodes.find((n) => n["data-testid"] === "journal-shown-count")]), /3 \/ 3/);
   ui.close();

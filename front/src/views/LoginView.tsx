@@ -83,6 +83,7 @@ export function LoginView({
   notice,
   noticeTone = "error",
   completingSso = false,
+  localAuthLoading = false,
   dark,
   onToggleTheme,
   onLocalLogin,
@@ -90,11 +91,16 @@ export function LoginView({
   notice?: string;
   noticeTone?: "error" | "info";
   completingSso?: boolean;
+  localAuthLoading?: boolean;
   dark: boolean;
   onToggleTheme: () => void;
   onLocalLogin: (token: string) => Promise<void>;
 }) {
   const { t, locale, toggleLocale } = useI18n();
+  const localeRef = useRef<Locale>(locale);
+  useEffect(() => {
+    localeRef.current = locale;
+  }, [locale]);
   const [ssoState, setSsoState] = useState<
     | { kind: "loading" }
     | { kind: "enabled"; status: OidcStatus; session: OidcSession }
@@ -131,8 +137,10 @@ export function LoginView({
     setSsoBusy(true);
     setLoginError({ kind: "none" });
     try {
-      // AUI-1663: Persist active locale & canonical internal destination before leaving for the IdP.
-      writeStoredLocale(locale);
+      // AUI-1663 & AUI-4428: Persist live active locale (never a stale pre-discovery closure)
+      // and canonical internal destination before leaving for the IdP.
+      const activeLocale = localeRef.current;
+      writeStoredLocale(activeLocale);
       if (typeof window !== "undefined") {
         const parsed = parseRoute(
           window.location.pathname,
@@ -140,7 +148,7 @@ export function LoginView({
           window.location.hash,
         );
         const params = new URLSearchParams(parsed.query);
-        if (!params.get("lang")) params.set("lang", locale);
+        if (!params.get("lang")) params.set("lang", activeLocale);
         const qs = params.toString();
         const canonicalTarget =
           parsed.view !== "root" && parsed.view !== "login" && parsed.view !== "oidc_complete"
@@ -255,14 +263,16 @@ export function LoginView({
   })();
 
   const ssoEnabled = ssoState.kind === "enabled";
+  const effectiveLocalBusy = localBusy || localAuthLoading;
   const showLocalSection =
     !completingSso &&
     (ssoState.kind === "disabled" ||
       ssoState.kind === "unavailable" ||
       (ssoEnabled && allowEmergencyLocalToggle && showLocalForm));
 
+  const isDiscoveringAuth = !completingSso && !ssoBusy && ssoState.kind === "loading";
   const gateState: AuthGateState =
-    completingSso || ssoState.kind === "loading" || ssoBusy
+    completingSso || isDiscoveringAuth || ssoBusy
       ? "loading"
       : errorMsg && errorTone === "error"
         ? /expir/i.test(errorMsg) || (loginError.kind === "api" && loginError.code === "credential_expired") || (loginError.kind === "oidc" && loginError.code === "credential_expired")
@@ -272,19 +282,55 @@ export function LoginView({
 
   const ssoCtaLabel =
     locale === "fr" ? "Se connecter avec OVPT SSO" : "Sign in with OVPT SSO";
+  const targetLangCode = locale === "fr" ? "EN" : "FR";
+  const langToggleAriaLabel = `${targetLangCode} — ${t("switchLanguage")}`;
+
+  const authGateTitle = completingSso
+    ? locale === "fr"
+      ? "Finalisation de la connexion"
+      : "Completing sign-in"
+    : isDiscoveringAuth
+      ? locale === "fr"
+        ? "Vérification des modes de connexion"
+        : "Checking sign-in methods"
+      : ssoEnabled
+        ? undefined
+        : t("signInTitle");
+
+  const authGateMessage = completingSso
+    ? locale === "fr"
+      ? "Validation de votre session SSO et lecture de vos espaces autorisés en cours…"
+      : "Validating your SSO session and loading your authorized workspaces…"
+    : isDiscoveringAuth
+      ? locale === "fr"
+        ? "Le contrôle vérifie les méthodes d’authentification disponibles sur cette instance."
+        : "The control plane is checking which sign-in methods are enabled on this instance."
+      : ssoEnabled
+        ? undefined
+        : t("signInSubtitle");
+
+  const authGateLoadingLabel = completingSso
+    ? locale === "fr"
+      ? "Validation de la session SSO…"
+      : "Validating SSO session…"
+    : isDiscoveringAuth
+      ? locale === "fr"
+        ? "Vérification des modes de connexion…"
+        : "Checking sign-in methods…"
+      : undefined;
 
   return (
     <div className="min-h-dvh flex flex-col overflow-x-hidden bg-[var(--ovpt-canvas)] text-[var(--ovpt-text-primary)]">
-      <div className="mx-auto flex w-full max-w-5xl items-center justify-end gap-2 px-4 pt-3 sm:px-6">
+      <div className="mx-auto flex w-full max-w-[28rem] items-center justify-end gap-2 px-4 pt-3 sm:px-0">
         <Button
           variant="ghost"
           size="sm"
           onClick={toggleLocale}
-          aria-label={t("switchLanguage")}
+          aria-label={langToggleAriaLabel}
           data-testid="login-lang-toggle"
         >
           <Globe className="h-4 w-4" aria-hidden="true" />
-          <span className="uppercase">{locale}</span>
+          <span className="uppercase">{targetLangCode}</span>
         </Button>
         <Button
           variant="ghost"
@@ -300,28 +346,13 @@ export function LoginView({
       <AuthGate
         state={gateState}
         locale={locale}
-        title={
-          completingSso
-            ? locale === "fr"
-              ? "Finalisation de la connexion"
-              : "Completing sign-in"
-            : ssoEnabled
-              ? undefined
-              : t("signInTitle")
-        }
-        message={
-          completingSso
-            ? locale === "fr"
-              ? "Validation de votre session SSO et lecture de vos espaces autorisés en cours…"
-              : "Validating your SSO session and loading your authorized workspaces…"
-            : ssoEnabled
-              ? undefined
-              : t("signInSubtitle")
-        }
+        title={authGateTitle}
+        message={authGateMessage}
+        loadingLabel={authGateLoadingLabel}
         errorMessage={errorMsg || undefined}
         noticeTone={errorTone}
         ctaLabel={ssoCtaLabel}
-        ctaDisabled={localBusy || completingSso}
+        ctaDisabled={effectiveLocalBusy || completingSso}
         ctaTestId="login-sso-btn"
         onLogin={!completingSso && ssoEnabled ? () => void handleSsoClick() : undefined}
       >
@@ -362,7 +393,7 @@ export function LoginView({
               <label htmlFor="human-token" className="block text-xs font-semibold text-[var(--ovpt-text-primary)]">
                 {t("localTokenLabel")}
               </label>
-              <div className="flex items-center rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] focus-within:border-[var(--ovpt-focus)] focus-within:ring-2 focus-within:ring-[var(--ovpt-focus-ring)]">
+              <div className="flex min-h-[44px] items-center rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] focus-within:border-[var(--ovpt-focus)] focus-within:ring-2 focus-within:ring-[var(--ovpt-focus-ring)]">
                 <input
                   id="human-token"
                   type={tokenVisible ? "text" : "password"}
@@ -373,14 +404,14 @@ export function LoginView({
                   spellCheck={false}
                   data-testid="login-token-input"
                   placeholder={t("localTokenPlaceholder")}
-                  className="border-0 bg-transparent h-10 min-h-10 flex-1 min-w-0 pl-3.5 pr-2 text-sm text-[var(--ovpt-text-primary)] placeholder:text-[var(--ovpt-text-muted)] focus:outline-none"
+                  className="border-0 bg-transparent h-11 min-h-[44px] flex-1 min-w-0 pl-3.5 pr-2 text-sm text-[var(--ovpt-text-primary)] placeholder:text-[var(--ovpt-text-muted)] focus:outline-none"
                 />
                 <button
                   type="button"
                   onClick={() => setTokenVisible((v) => !v)}
                   aria-label={tokenVisible ? t("hideToken") : t("showToken")}
                   aria-pressed={tokenVisible}
-                  className="mr-1.5 flex h-8 w-8 min-h-[32px] min-w-[32px] shrink-0 items-center justify-center rounded-lg text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)] cursor-pointer"
+                  className="mr-0.5 flex h-11 w-11 min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)] cursor-pointer"
                 >
                   {tokenVisible ? (
                     <EyeOff className="h-4 w-4" aria-hidden="true" />
@@ -396,12 +427,12 @@ export function LoginView({
               type="submit"
               variant={ssoEnabled ? "secondary" : "primary"}
               size="lg"
-              loading={localBusy}
-              disabled={ssoBusy || !token.trim()}
+              loading={effectiveLocalBusy}
+              disabled={ssoBusy || effectiveLocalBusy || !token.trim()}
               data-testid="login-token-submit"
               className="w-full"
             >
-              <span>{localBusy ? t("connecting") : t("openSpace")}</span>
+              <span>{effectiveLocalBusy ? t("connecting") : t("openSpace")}</span>
               <ArrowRight className="h-4 w-4" aria-hidden="true" />
             </Button>
 

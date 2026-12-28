@@ -18,12 +18,14 @@ import {
   AlertTriangle,
   CheckSquare,
   ChevronDown,
+  Clock,
   Cpu,
   FileText,
   FolderKanban,
   Gauge,
   Globe,
   GlobeLock,
+  Layers,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -86,22 +88,27 @@ import type { AttentionTarget } from "./views/SupervisionView.tsx";
 import type { UsageNavigationState } from "./views/UsageView.tsx";
 import { cn } from "./ui/cn.ts";
 
-// UX-16 / AUI-1674: Lazy-loaded views and heavy modals for optimal startup bundle splitting.
-const OverviewView = lazy(() => import("./views/OverviewView.tsx").then((m) => ({ default: m.OverviewView })));
-const ApprovalsView = lazy(() => import("./views/ApprovalsView.tsx").then((m) => ({ default: m.ApprovalsView })));
-const EgressView = lazy(() => import("./views/EgressView.tsx").then((m) => ({ default: m.EgressView })));
-const SupervisionView = lazy(() => import("./views/SupervisionView.tsx").then((m) => ({ default: m.SupervisionView })));
-const JournalView = lazy(() => import("./views/JournalView.tsx").then((m) => ({ default: m.JournalView })));
-const UsersView = lazy(() => import("./views/UsersView.tsx").then((m) => ({ default: m.UsersView })));
-const UsageView = lazy(() => import("./views/UsageView.tsx").then((m) => ({ default: m.UsageView })));
-const ConfigurationView = lazy(() => import("./views/ConfigurationView.tsx").then((m) => ({ default: m.ConfigurationView })));
-const WorkspacesView = lazy(() => import("./views/WorkspacesView.tsx").then((m) => ({ default: m.WorkspacesView })));
-const WorkspaceLaunchView = lazy(() => import("./views/WorkspaceLaunchView.tsx").then((m) => ({ default: m.WorkspaceLaunchView })));
-const ProvidersAdminView = lazy(() => import("./views/ProvidersAdminView.tsx").then((m) => ({ default: m.ProvidersAdminView })));
-const PoliciesAdminView = lazy(() => import("./views/PoliciesAdminView.tsx").then((m) => ({ default: m.PoliciesAdminView })));
-const CommandPaletteModal = lazy(() => import("./components/CommandPaletteModal.tsx").then((m) => ({ default: m.CommandPaletteModal })));
-const ActionSimulatorModal = lazy(() => import("./components/ActionSimulatorModal.tsx").then((m) => ({ default: m.ActionSimulatorModal })));
-const PolicySimulatorWorkspace = lazy(() => import("./components/ActionSimulatorModal.tsx").then((m) => ({ default: m.PolicySimulatorWorkspace })));
+// UX-16 / AUI-1674 / AUI-3204: Factory that creates fresh React.lazy wrappers on retry so a transient
+// dynamic import rejection is genuinely re-attempted rather than re-throwing a cached module rejection.
+function createLazyViews() {
+  return {
+    OverviewView: lazy(() => import("./views/OverviewView.tsx").then((m) => ({ default: m.OverviewView }))),
+    ApprovalsView: lazy(() => import("./views/ApprovalsView.tsx").then((m) => ({ default: m.ApprovalsView }))),
+    EgressView: lazy(() => import("./views/EgressView.tsx").then((m) => ({ default: m.EgressView }))),
+    SupervisionView: lazy(() => import("./views/SupervisionView.tsx").then((m) => ({ default: m.SupervisionView }))),
+    JournalView: lazy(() => import("./views/JournalView.tsx").then((m) => ({ default: m.JournalView }))),
+    UsersView: lazy(() => import("./views/UsersView.tsx").then((m) => ({ default: m.UsersView }))),
+    UsageView: lazy(() => import("./views/UsageView.tsx").then((m) => ({ default: m.UsageView }))),
+    ConfigurationView: lazy(() => import("./views/ConfigurationView.tsx").then((m) => ({ default: m.ConfigurationView }))),
+    WorkspacesView: lazy(() => import("./views/WorkspacesView.tsx").then((m) => ({ default: m.WorkspacesView }))),
+    WorkspaceLaunchView: lazy(() => import("./views/WorkspaceLaunchView.tsx").then((m) => ({ default: m.WorkspaceLaunchView }))),
+    ProvidersAdminView: lazy(() => import("./views/ProvidersAdminView.tsx").then((m) => ({ default: m.ProvidersAdminView }))),
+    PoliciesAdminView: lazy(() => import("./views/PoliciesAdminView.tsx").then((m) => ({ default: m.PoliciesAdminView }))),
+    CommandPaletteModal: lazy(() => import("./components/CommandPaletteModal.tsx").then((m) => ({ default: m.CommandPaletteModal }))),
+    ActionSimulatorModal: lazy(() => import("./components/ActionSimulatorModal.tsx").then((m) => ({ default: m.ActionSimulatorModal }))),
+    PolicySimulatorWorkspace: lazy(() => import("./components/ActionSimulatorModal.tsx").then((m) => ({ default: m.PolicySimulatorWorkspace }))),
+  };
+}
 
 const INITIAL_USAGE_NAVIGATION: UsageNavigationState = { limit: 50, cursors: [null] };
 
@@ -209,9 +216,16 @@ function resolveLoginNotice(
   }
 }
 
-// AUI-1673: Isolate the 5s TTL countdown timer strictly inside the header indicator & label
+// AUI-1673 / AUI-4720: Isolate the 5s TTL countdown timer strictly inside the header indicator & label
 // so the interval stops when no context is active and NEVER re-renders WorkspaceApp or views.
-const ContextTtlDot = memo(function ContextTtlDot({ expiresAt }: { expiresAt: string | null }) {
+// Approaching expiry (< 45s) surfaces an explicit clock icon + localized text rather than a color-only dot.
+const ContextTtlDot = memo(function ContextTtlDot({
+  expiresAt,
+  locale,
+}: {
+  expiresAt: string | null;
+  locale: Locale;
+}) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!expiresAt) return;
@@ -221,16 +235,33 @@ const ContextTtlDot = memo(function ContextTtlDot({ expiresAt }: { expiresAt: st
   }, [expiresAt]);
 
   const ttlSec = expiresAt ? Math.max(0, Math.floor((Date.parse(expiresAt) - now) / 1000)) : 0;
+  const expiringSoon = Boolean(expiresAt && ttlSec < 45);
+  if (expiringSoon) {
+    const label =
+      ttlSec === 0
+        ? locale === "fr"
+          ? "Expiré"
+          : "Expired"
+        : locale === "fr"
+          ? "Expire bientôt"
+          : "Expiring soon";
+    return (
+      <span
+        data-testid="header-context-expiring"
+        className="inline-flex items-center gap-1 rounded-md border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ovpt-warn-ink)] shrink-0"
+      >
+        <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
+        <span className="hidden sm:inline">{label}</span>
+        <span className="sr-only sm:hidden">{label}</span>
+      </span>
+    );
+  }
   return (
     <span
       aria-hidden="true"
       className={cn(
         "h-2 w-2 rounded-full shrink-0",
-        expiresAt
-          ? ttlSec < 45
-            ? "bg-[var(--ovpt-warn-solid)]"
-            : "bg-[var(--ovpt-ok-solid)]"
-          : "bg-[var(--ovpt-text-muted)]",
+        expiresAt ? "bg-[var(--ovpt-ok-solid)]" : "bg-[var(--ovpt-text-muted)]",
       )}
     />
   );
@@ -251,19 +282,46 @@ const ContextTtlSummary = memo(function ContextTtlSummary({
   }, [context.expires_at]);
 
   const ttlSec = Math.max(0, Math.floor((Date.parse(context.expires_at) - now) / 1000));
+  // AUI-4713: Explicitly clarify that the duration is the remaining access lifetime (or expired at 0).
+  const expiryLabel =
+    ttlSec === 0
+      ? locale === "fr"
+        ? "Cet accès a expiré"
+        : "This access has expired"
+      : locale === "fr"
+        ? `Cet accès expire dans ${formatDurationSeconds(ttlSec, locale)}`
+        : `This access expires in ${formatDurationSeconds(ttlSec, locale)}`;
   return (
-    <p className="text-[11px] text-[var(--ovpt-text-secondary)] tabular-nums">
-      {humanTenantName(context, locale)} · {formatDurationSeconds(ttlSec, locale)}
+    <p
+      data-testid="identity-context-ttl"
+      className="text-[11px] text-[var(--ovpt-text-secondary)] tabular-nums"
+    >
+      {humanTenantName(context, locale)} · {expiryLabel}
     </p>
   );
 });
 
-// AUI-1674: Explicit error recovery boundary for lazy-loaded views & chunks.
+// AUI-1674 / AUI-3204: Explicit error recovery boundary for lazy-loaded views & auxiliary dialogs.
+// Calls `onRetry` so the parent rebuilds fresh React.lazy wrappers and genuinely retries the import.
 class ViewErrorBoundary extends Component<
-  { resetKey: string; locale: Locale; children: ReactNode },
+  {
+    resetKey: string;
+    locale: Locale;
+    onRetry?: () => void;
+    onDismiss?: () => void;
+    compact?: boolean;
+    children: ReactNode;
+  },
   { hasError: boolean; retryNonce: number }
 > {
-  constructor(props: { resetKey: string; locale: Locale; children: ReactNode }) {
+  constructor(props: {
+    resetKey: string;
+    locale: Locale;
+    onRetry?: () => void;
+    onDismiss?: () => void;
+    compact?: boolean;
+    children: ReactNode;
+  }) {
     super(props);
     this.state = { hasError: false, retryNonce: 0 };
   }
@@ -288,27 +346,46 @@ class ViewErrorBoundary extends Component<
       return (
         <div
           role="alert"
-          data-testid="view-error-boundary"
-          className="rounded-2xl border border-[var(--ovpt-danger-border)] bg-[var(--ovpt-danger-bg)] p-6 text-sm text-[var(--ovpt-danger-ink)] space-y-3"
+          data-testid={this.props.compact ? "modal-error-boundary" : "view-error-boundary"}
+          className={cn(
+            "rounded-2xl border border-[var(--ovpt-danger-border)] bg-[var(--ovpt-danger-bg)] p-6 text-sm text-[var(--ovpt-danger-ink)] space-y-3",
+            this.props.compact && "fixed bottom-4 right-4 z-50 max-w-sm shadow-[var(--ovpt-shadow-lg)]",
+          )}
         >
           <p className="font-semibold">
-            {isFr
-              ? "Impossible de charger cette vue."
-              : "Unable to load this view."}
+            {isFr ? "Impossible de charger cette vue." : "Unable to load this view."}
           </p>
           <p className="text-xs">
             {isFr
               ? "Un module d’interface n’a pas pu être chargé. Vérifiez votre connexion ou rechargez la vue."
               : "An interface module could not be loaded. Check your connection or retry loading the view."}
           </p>
-          <Button
-            variant="secondary"
-            size="sm"
-            data-testid="view-error-retry-btn"
-            onClick={() => this.setState((s) => ({ hasError: false, retryNonce: s.retryNonce + 1 }))}
-          >
-            {isFr ? "Réessayer" : "Retry"}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              data-testid="view-error-retry-btn"
+              onClick={() => {
+                this.props.onRetry?.();
+                this.setState((s) => ({ hasError: false, retryNonce: s.retryNonce + 1 }));
+              }}
+            >
+              {isFr ? "Réessayer" : "Retry"}
+            </Button>
+            {this.props.onDismiss ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                data-testid="view-error-dismiss-btn"
+                onClick={() => {
+                  this.setState({ hasError: false });
+                  this.props.onDismiss?.();
+                }}
+              >
+                {isFr ? "Fermer" : "Close"}
+              </Button>
+            ) : null}
+          </div>
         </div>
       );
     }
@@ -372,9 +449,44 @@ function getOvptTheme(): OvptThemeGlobal | null {
   return candidate && typeof candidate.getTheme === "function" ? candidate : null;
 }
 
+function readPersistedThemeFallback(): "light" | "dark" | null {
+  try {
+    if (typeof document !== "undefined" && document.cookie) {
+      const parts = document.cookie.split(";");
+      for (const raw of parts) {
+        const trimmed = raw.trim();
+        if (trimmed.startsWith("ovpt_theme=")) {
+          const val = decodeURIComponent(trimmed.slice("ovpt_theme=".length));
+          if (val === "light" || val === "dark") return val;
+        }
+      }
+    }
+  } catch {
+    // Ignore restricted cookie access
+  }
+  return null;
+}
+
+function writePersistedThemeFallback(theme: "light" | "dark"): void {
+  if (typeof document !== "undefined") {
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.style.colorScheme = theme;
+    const meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
+    if (meta) meta.setAttribute("content", theme);
+    try {
+      const secure = typeof window !== "undefined" && window.location?.protocol === "https:" ? "; Secure" : "";
+      document.cookie = `ovpt_theme=${theme}; Path=/; Max-Age=31536000; SameSite=Lax${secure}`;
+    } catch {
+      // Ignore restricted cookie access
+    }
+  }
+}
+
 function readInitialDark(): boolean {
   const themeApi = getOvptTheme();
   if (themeApi) return themeApi.getTheme() === "dark";
+  const persisted = readPersistedThemeFallback();
+  if (persisted) return persisted === "dark";
   if (typeof document !== "undefined") {
     return document.documentElement.dataset.theme === "dark";
   }
@@ -428,7 +540,7 @@ function WorkspaceApp() {
     toast.clear();
   }, [locale, toast]);
 
-  // UX-05 / UX-14: Theme synchronized strictly via window.OvptTheme (Light default, never overwritten by OS).
+  // UX-05 / UX-14 / M310-C05: Theme synchronized strictly via window.OvptTheme (with cookie+localStorage fallback).
   const [dark, setDark] = useState<boolean>(readInitialDark);
   useEffect(() => {
     const themeApi = getOvptTheme();
@@ -436,8 +548,11 @@ function WorkspaceApp() {
       setDark(themeApi.getTheme() === "dark");
       return themeApi.subscribe(({ theme }) => setDark(theme === "dark"));
     }
+    const persisted = readPersistedThemeFallback();
+    const initial = persisted ?? (dark ? "dark" : "light");
     if (typeof document !== "undefined") {
-      document.documentElement.dataset.theme = dark ? "dark" : "light";
+      document.documentElement.dataset.theme = initial;
+      document.documentElement.style.colorScheme = initial;
     }
     return undefined;
   }, []);
@@ -450,9 +565,7 @@ function WorkspaceApp() {
     } else {
       setDark((prev) => {
         const next = !prev;
-        if (typeof document !== "undefined") {
-          document.documentElement.dataset.theme = next ? "dark" : "light";
-        }
+        writePersistedThemeFallback(next ? "dark" : "light");
         return next;
       });
     }
@@ -489,7 +602,26 @@ function WorkspaceApp() {
   const [simulatorOpen, setSimulatorOpen] = useState(false);
   const [healthOpen, setHealthOpen] = useState(false);
   const [versionsMatched, setVersionsMatched] = useState(false);
-  const [onboardingDismissed, setOnboardingDismissed] = useState(false);
+  const [dismissedOnboardingKeys, setDismissedOnboardingKeys] = useState<Set<string>>(() => new Set());
+  const [lazyRetryGen, setLazyRetryGen] = useState(0);
+  const lazyViews = useMemo(() => createLazyViews(), [lazyRetryGen]);
+  const {
+    OverviewView,
+    ApprovalsView,
+    EgressView,
+    SupervisionView,
+    JournalView,
+    UsersView,
+    UsageView,
+    ConfigurationView,
+    WorkspacesView,
+    WorkspaceLaunchView,
+    ProvidersAdminView,
+    PoliciesAdminView,
+    CommandPaletteModal,
+    ActionSimulatorModal,
+    PolicySimulatorWorkspace,
+  } = lazyViews;
   const [egressAutoDraft, setEgressAutoDraft] = useState<EgressWizardInitialDraft | null>(null);
   const [sessionAutoWizard, setSessionAutoWizard] = useState(false);
   const [usageNavigation, setUsageNavigation] = useState<UsageNavigationState>(INITIAL_USAGE_NAVIGATION);
@@ -684,7 +816,9 @@ function WorkspaceApp() {
       setBudgetResuming(false);
       setPaletteOpen(false);
       setSimulatorOpen(false);
+      setHealthOpen(false);
       setMobileMenuOpen(false);
+      setDismissedOnboardingKeys(new Set());
       setEgressAutoDraft(null);
       setSessionAutoWizard(false);
       setUsageNavigation(INITIAL_USAGE_NAVIGATION);
@@ -805,6 +939,7 @@ function WorkspaceApp() {
       setIdentityError(null);
       setPaletteOpen(false);
       setSimulatorOpen(false);
+      setHealthOpen(false);
       setMobileMenuOpen(false);
       setUsageNavigation(INITIAL_USAGE_NAVIGATION);
 
@@ -823,18 +958,30 @@ function WorkspaceApp() {
         onContextInvalidated: (err, freshIdentity) => {
           if (apiRef.current !== client) return;
           capsAbortRef.current?.abort();
-          // AUI-1567: Capture interrupted view/filter only on context expiration/invalidation
-          // so ContextsView can offer a focused Resume action on an equivalent renewed context.
+          // AUI-1567 / AUI-4406: Capture LIVE pathname + search (validated via parseRoute) at
+          // interruption time so replaceState filter updates (e.g. Configuration axis/diag) survive resume.
           const prevCtx = contextRef.current;
-          const prevRoute = routeRef.current;
+          const liveRoute =
+            typeof window !== "undefined"
+              ? parseRoute(window.location.pathname, window.location.search, "")
+              : routeRef.current;
+          const prevRoute =
+            liveRoute.view !== "root" && liveRoute.view !== "not_found" ? liveRoute : routeRef.current;
+          const liveSearch =
+            typeof window !== "undefined" && window.location.search
+              ? window.location.search
+              : (() => {
+                  const qs = new URLSearchParams(prevRoute.query).toString();
+                  return qs ? `?${qs}` : "";
+                })();
           if (
             prevCtx &&
             prevRoute.view !== "contexts" &&
             prevRoute.view !== "root" &&
+            prevRoute.view !== "not_found" &&
             prevRoute.view !== "login" &&
             prevRoute.view !== "oidc_complete"
           ) {
-            const qs = new URLSearchParams(prevRoute.query).toString();
             setInterruptedSession({
               previousContext: {
                 tenant_id: prevCtx.tenant_id,
@@ -842,7 +989,7 @@ function WorkspaceApp() {
                 mode: prevCtx.mode,
               },
               view: prevRoute.view,
-              search: qs ? `?${qs}` : "",
+              search: liveSearch,
               workspaceId: prevRoute.workspaceId,
               eventId: prevRoute.eventId,
               fleetFilter:
@@ -856,6 +1003,7 @@ function WorkspaceApp() {
           setApprovalsBadge(null);
           setPaletteOpen(false);
           setSimulatorOpen(false);
+          setHealthOpen(false);
           setUsageNavigation(INITIAL_USAGE_NAVIGATION);
           // P2-CONC-01: immediately clear stale context offers and cleanly reload identity
           if (freshIdentity) {
@@ -864,6 +1012,8 @@ function WorkspaceApp() {
           } else {
             setIdentity((prev) => (prev ? { ...prev, contexts: [] } : prev));
           }
+          // AUI-4319: Clear toasts belonging to the expired scope before announcing context expiry.
+          toast.clear();
           toast.info(errorMessage(err, localeRef.current));
           if (
             (!freshIdentity || freshIdentity.contexts.length === 0) &&
@@ -1076,6 +1226,8 @@ function WorkspaceApp() {
     setBudgetResuming(false);
     setSimulatorOpen(false);
     setPaletteOpen(false);
+    setHealthOpen(false);
+    setDismissedOnboardingKeys(new Set());
     setUsageNavigation(INITIAL_USAGE_NAVIGATION);
     navigateRoute("login", { pushHistory: false });
 
@@ -1103,6 +1255,7 @@ function WorkspaceApp() {
       setRuntimeCaps(null);
       setApprovalsBadge(null);
       setSimulatorOpen(false);
+      setHealthOpen(false);
       setInterruptedSession(null);
       setUsageNavigation(INITIAL_USAGE_NAVIGATION);
       resolveLandingForContext(selected, true);
@@ -1124,6 +1277,7 @@ function WorkspaceApp() {
         setRuntimeCaps(null);
         setApprovalsBadge(null);
         setSimulatorOpen(false);
+        setHealthOpen(false);
         setInterruptedSession(null);
         setUsageNavigation(INITIAL_USAGE_NAVIGATION);
         if (saved.view === "supervision" && saved.fleetFilter) {
@@ -1196,12 +1350,18 @@ function WorkspaceApp() {
   const currentApprovalsBadge =
     context && approvalsBadge?.contextId === context.id ? approvalsBadge : null;
 
+  const enterpriseGovernanceEnabled = runtimeCaps?.features.enterprise_governance_enabled !== false;
+
   const { primaryNavItems, adminNavItems, allNavItems } = useMemo(() => {
     if (!context) {
       return { primaryNavItems: [] as NavItem[], adminNavItems: [] as NavItem[], allNavItems: [] as NavItem[] };
     }
     const isAdmin = context.mode === "administration";
-    const dests = navDestinations(context, Boolean(runtimeCaps?.features.persistent_sessions_enabled));
+    const dests = navDestinations(
+      context,
+      Boolean(runtimeCaps?.features.persistent_sessions_enabled),
+      enterpriseGovernanceEnabled,
+    );
 
     const describe = (dest: NavDestination): NavItem => {
       switch (dest) {
@@ -1328,14 +1488,18 @@ function WorkspaceApp() {
       adminNavItems: admin,
       allNavItems: [...primary, ...admin],
     };
-  }, [context, currentApprovalsBadge, locale, runtimeCaps, t]);
+  }, [context, currentApprovalsBadge, enterpriseGovernanceEnabled, locale, runtimeCaps, t]);
 
-  // UX-25: Enforce strict RBAC route guard — personal (`user`) contexts attempting any admin route
-  // are immediately redirected back to `/workspaces`.
+  // UX-25 / AUI-3550 / AUI-3575: Enforce strict RBAC route guard without silently hiding not_found
+  // or storage-unavailable enterprise governance pages.
   useEffect(() => {
-    if (!context || view === "contexts") return;
+    if (!context || view === "contexts" || view === "not_found") return;
     if (view === "root" || view === "login" || view === "oidc_complete") {
-      const dest = defaultViewForContext(context, Boolean(runtimeCaps?.features.persistent_sessions_enabled));
+      const dest = defaultViewForContext(
+        context,
+        Boolean(runtimeCaps?.features.persistent_sessions_enabled),
+        enterpriseGovernanceEnabled,
+      );
       navigateRoute(dest ? navDestinationToView(dest) : "contexts", { pushHistory: false });
       return;
     }
@@ -1343,11 +1507,14 @@ function WorkspaceApp() {
       navigateRoute("workspaces", { pushHistory: false });
       return;
     }
+    if (isAdminContext && !enterpriseGovernanceEnabled && (view === "providers" || view === "policies")) {
+      return;
+    }
     const activeDest = viewToNavDestination(view);
     if (activeDest && allNavItems.length > 0 && !allNavItems.some((item) => item.id === activeDest)) {
       navigateRoute(allNavItems[0]!.view, { pushHistory: false });
     }
-  }, [allNavItems, context, isAdminContext, navigateRoute, runtimeCaps, view]);
+  }, [allNavItems, context, enterpriseGovernanceEnabled, isAdminContext, navigateRoute, runtimeCaps, view]);
 
   // UX-13 / UX-25: Strictly filter Command Palette actions by role (ZERO admin/infra actions for `user`)
   const paletteActions = useMemo<PaletteAction[]>(() => {
@@ -1358,6 +1525,22 @@ function WorkspaceApp() {
       icon: item.icon,
       onSelect: () => navigateRoute(item.view),
     }));
+
+    // AUI-3214: Expose persistent-session launch in palette for BOTH personal and admin contexts
+    // whenever runtime persistent sessions and launch permissions are active.
+    if (context && runtimeCaps?.features.persistent_sessions_enabled && sessionLaunchAvailable(context)) {
+      list.push({
+        id: "open-session-wizard",
+        label: t("newPersistentSession"),
+        group: locale === "fr" ? "Actions rapides" : "Quick actions",
+        keywords: "session sandbox worker unleash lancer",
+        icon: <Terminal className="h-4 w-4" aria-hidden="true" />,
+        onSelect: () => {
+          setSessionAutoWizard(true);
+          navigateRoute("workspaces");
+        },
+      });
+    }
 
     if (context && isAdminContext) {
       list.push({
@@ -1383,20 +1566,6 @@ function WorkspaceApp() {
         });
       }
 
-      if (runtimeCaps?.features.persistent_sessions_enabled && sessionLaunchAvailable(context)) {
-        list.push({
-          id: "open-session-wizard",
-          label: t("newPersistentSession"),
-          group: locale === "fr" ? "Actions rapides" : "Quick actions",
-          keywords: "session sandbox worker unleash lancer",
-          icon: <Terminal className="h-4 w-4" aria-hidden="true" />,
-          onSelect: () => {
-            setSessionAutoWizard(true);
-            navigateRoute("workspaces");
-          },
-        });
-      }
-
       list.push({
         id: "open-health",
         label: t("serviceVersions"),
@@ -1412,19 +1581,23 @@ function WorkspaceApp() {
         id: "switch-ctx",
         label: t("navContexts"),
         group: locale === "fr" ? "Espaces" : "Workspaces",
+        icon: <Layers className="h-4 w-4" aria-hidden="true" />,
         onSelect: () => navigateRoute("contexts"),
       });
     }
+    // AUI-4787: Every preference action supplies its matching icon for aligned columns.
     list.push({
       id: "toggle-theme",
       label: dark ? t("lightTheme") : t("darkTheme"),
       group: locale === "fr" ? "Préférences" : "Preferences",
+      icon: dark ? <Sun className="h-4 w-4" aria-hidden="true" /> : <Moon className="h-4 w-4" aria-hidden="true" />,
       onSelect: handleToggleTheme,
     });
     list.push({
       id: "toggle-lang",
       label: t("switchLanguage"),
       group: locale === "fr" ? "Préférences" : "Preferences",
+      icon: <Globe className="h-4 w-4" aria-hidden="true" />,
       onSelect: toggleLocale,
     });
     return list;
@@ -1438,6 +1611,10 @@ function WorkspaceApp() {
     }
     if (!context || view === "contexts") {
       document.title = `OVPT · AI-Guard — ${t("chooseWorkspace")}`;
+      return;
+    }
+    if (view === "not_found") {
+      document.title = `OVPT · AI-Guard — ${locale === "fr" ? "Page introuvable" : "Page not found"}`;
       return;
     }
     const activeDest = viewToNavDestination(view);
@@ -1493,13 +1670,14 @@ function WorkspaceApp() {
     [locale, loginNotice],
   );
 
-  // Unauthenticated view
+  // Unauthenticated view (AUI-4407: separate federated SSO completion from local token submission)
   if (!identity || !apiRef.current) {
     return (
       <LoginView
         notice={resolvedLoginNotice?.text}
         noticeTone={resolvedLoginNotice?.tone ?? "error"}
-        completingSso={oidcCompleting || identityLoading}
+        completingSso={oidcCompleting}
+        localAuthLoading={identityLoading && !oidcCompleting}
         dark={dark}
         onToggleTheme={handleToggleTheme}
         onLocalLogin={connectWithToken}
@@ -1510,6 +1688,16 @@ function WorkspaceApp() {
   const api = apiRef.current;
   const activeDest = viewToNavDestination(view);
   const activeInAdminDropdown = Boolean(activeDest && adminNavItems.some((item) => item.id === activeDest));
+  const onboardingScopeKey = context
+    ? `${identity.principal.kind}:${
+        identity.principal.kind === "human_oidc"
+          ? identity.principal.subject
+          : identity.principal.account_id
+      }:${context.id}`
+    : "";
+  const onboardingDismissed = Boolean(onboardingScopeKey && dismissedOnboardingKeys.has(onboardingScopeKey));
+  const targetLangCode = locale === "fr" ? "EN" : "FR";
+  const showGlobalRefresh = Boolean(context && view !== "workspace_launch");
 
   return (
     <div className="min-h-dvh flex flex-col bg-[var(--ovpt-canvas)] text-[var(--ovpt-text-primary)]">
@@ -1530,9 +1718,9 @@ function WorkspaceApp() {
         {t("skipToMain")}
       </a>
 
-      {/* UX-08 / AUI-2659: Compact Mono-Bar OVPT v2 Header (<= 64px max height, fits cleanly down to 320px) */}
+      {/* UX-08 / AUI-2659 / AUI-4650: Compact Mono-Bar OVPT v2 Header aligned with main & footer (max-w-7xl) */}
       <header className="sticky top-0 z-30 h-14 max-h-16 border-b border-[var(--ovpt-border)] bg-[var(--ovpt-surface)]">
-        <div className="mx-auto flex h-full max-w-[1440px] items-center justify-between gap-1 sm:gap-2 px-2 sm:px-4">
+        <div className="mx-auto flex h-full max-w-7xl items-center justify-between gap-1 sm:gap-2 px-4 sm:px-6">
           <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 shrink-0">
             {context ? (
               <button
@@ -1547,18 +1735,34 @@ function WorkspaceApp() {
               </button>
             ) : null}
 
-            <button
-              type="button"
-              onClick={() => {
-                if (!context || ssoRenewing) return;
-                const dest = defaultViewForContext(context, Boolean(runtimeCaps?.features.persistent_sessions_enabled));
-                navigateRoute(dest ? navDestinationToView(dest) : "contexts");
-              }}
-              aria-label="OVPT · AI-Guard"
-              className="inline-flex items-center shrink-0 cursor-pointer rounded-lg"
-            >
-              <BrandMark compact />
-            </button>
+            {/* AUI-3202: Static brand mark when no context is active so keyboard users never activate a no-op button */}
+            {context ? (
+              <button
+                type="button"
+                onClick={() => {
+                  if (ssoRenewing) return;
+                  const dest = defaultViewForContext(
+                    context,
+                    Boolean(runtimeCaps?.features.persistent_sessions_enabled),
+                    enterpriseGovernanceEnabled,
+                  );
+                  navigateRoute(dest ? navDestinationToView(dest) : "contexts");
+                }}
+                aria-label="OVPT · AI-Guard"
+                data-testid="header-brand-btn"
+                className="inline-flex items-center shrink-0 cursor-pointer rounded-lg"
+              >
+                <BrandMark compact />
+              </button>
+            ) : (
+              <div
+                data-testid="header-brand-static"
+                aria-label="OVPT · AI-Guard"
+                className="inline-flex items-center shrink-0"
+              >
+                <BrandMark compact />
+              </div>
+            )}
 
             {/* Inline Primary Navigation (Desktop >= lg, single row, ZERO horizontal scroll trap) */}
             {context && allNavItems.length > 0 ? (
@@ -1578,7 +1782,7 @@ function WorkspaceApp() {
                       data-testid={`nav-${item.id}`}
                       onClick={() => navigateRoute(item.view)}
                       className={cn(
-                        "inline-flex items-center gap-1 xl:gap-1.5 rounded-lg px-2 xl:px-2.5 py-1.5 min-h-8 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
+                        "inline-flex items-center gap-1 xl:gap-1.5 rounded-lg px-2 xl:px-2.5 py-2 min-h-[44px] text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
                         active
                           ? "bg-[var(--ovpt-accent-subtle)] text-[var(--ovpt-accent-subtle-ink)] font-semibold"
                           : "text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)]",
@@ -1606,7 +1810,7 @@ function WorkspaceApp() {
                         disabled={ssoRenewing}
                         data-testid="nav-admin-menu"
                         className={cn(
-                          "inline-flex items-center gap-1 xl:gap-1.5 rounded-lg px-2 xl:px-2.5 py-1.5 min-h-8 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
+                          "inline-flex items-center gap-1 xl:gap-1.5 rounded-lg px-2 xl:px-2.5 py-2 min-h-[44px] text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
                           activeInAdminDropdown
                             ? "bg-[var(--ovpt-accent-subtle)] text-[var(--ovpt-accent-subtle-ink)] font-semibold"
                             : "text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)]",
@@ -1642,6 +1846,16 @@ function WorkspaceApp() {
                             <span>{item.label}</span>
                           </DropdownMenu.Item>
                         ))}
+                        {isAdminContext && !enterpriseGovernanceEnabled ? (
+                          <div
+                            data-testid="nav-admin-storage-note"
+                            className="mt-1 border-t border-[var(--ovpt-border)] px-3 py-2 text-[11px] text-[var(--ovpt-text-secondary)]"
+                          >
+                            {locale === "fr"
+                              ? "Fournisseurs & Politiques : requiert stockage SQLite (profil MySQL actif)."
+                              : "Providers & Policies: requires SQLite storage (MySQL profile active)."}
+                          </div>
+                        ) : null}
                       </DropdownMenu.Content>
                     </DropdownMenu.Portal>
                   </DropdownMenu.Root>
@@ -1663,7 +1877,8 @@ function WorkspaceApp() {
               />
             ) : null}
 
-            {context ? (
+            {/* AUI-3227 / AUI-4846: Hide global Refresh during live workspace_launch polling; >= 44px target */}
+            {showGlobalRefresh ? (
               <Button
                 variant="ghost"
                 size="icon"
@@ -1671,7 +1886,7 @@ function WorkspaceApp() {
                 data-testid="nav-refresh-btn"
                 aria-label={t("refresh")}
                 onClick={handleGlobalRefresh}
-                className="h-8 w-8"
+                className="min-h-[44px] min-w-[44px] h-11 w-11"
               >
                 <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
               </Button>
@@ -1681,12 +1896,15 @@ function WorkspaceApp() {
               type="button"
               disabled={ssoRenewing}
               onClick={() => setPaletteOpen(true)}
-              aria-label={t("searchShortcut")}
+              aria-label={t("commandPaletteTitle")}
               data-testid="header-palette-btn"
-              className="hidden md:inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2 text-xs text-[var(--ovpt-text-secondary)] hover:border-[var(--ovpt-control-border-hover)] hover:text-[var(--ovpt-text-primary)] cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
+              className={cn(
+                "h-8 items-center gap-1.5 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2 text-xs text-[var(--ovpt-text-secondary)] hover:border-[var(--ovpt-control-border-hover)] hover:text-[var(--ovpt-text-primary)] cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed",
+                context ? "hidden md:inline-flex" : "inline-flex",
+              )}
             >
               <Search className="h-3.5 w-3.5" aria-hidden="true" />
-              <kbd className="hidden xl:inline rounded border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface-elevated)] px-1 text-[10px] font-sans">
+              <kbd className="hidden xl:inline rounded border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface-elevated)] px-1 text-[10px] font-sans font-medium text-[var(--ovpt-text-primary)]">
                 ⌘K
               </kbd>
             </button>
@@ -1695,12 +1913,12 @@ function WorkspaceApp() {
               variant="ghost"
               size="sm"
               onClick={toggleLocale}
-              aria-label={t("switchLanguage")}
+              aria-label={`${t("switchLanguage")} (${targetLangCode})`}
               data-testid="header-lang-toggle"
               className={cn("h-8 min-w-8 px-1.5 shrink-0", context ? "hidden sm:inline-flex" : "inline-flex")}
             >
               <Globe className="hidden sm:inline h-3.5 w-3.5" aria-hidden="true" />
-              <span className="uppercase">{locale}</span>
+              <span className="uppercase">{targetLangCode}</span>
             </Button>
 
             <Button
@@ -1721,12 +1939,20 @@ function WorkspaceApp() {
                   type="button"
                   disabled={ssoRenewing}
                   data-testid="header-identity-trigger"
-                  className="inline-flex h-8 items-center gap-1 sm:gap-1.5 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-1.5 sm:px-2 text-xs font-medium text-[var(--ovpt-text-primary)] hover:border-[var(--ovpt-control-border-hover)] cursor-pointer max-w-[82px] sm:max-w-[110px] xl:max-w-[155px] shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2 text-xs font-medium text-[var(--ovpt-text-primary)] hover:border-[var(--ovpt-control-border-hover)] cursor-pointer max-w-[130px] sm:max-w-[200px] lg:max-w-[260px] xl:max-w-[320px] shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  <ContextTtlDot expiresAt={context?.expires_at ?? null} />
-                  <span className="truncate font-semibold" title={identity.display_name}>
+                  <ContextTtlDot expiresAt={context?.expires_at ?? null} locale={locale} />
+                  <span className="min-w-0 truncate font-semibold" title={identity.display_name}>
                     {identity.display_name}
                   </span>
+                  {context ? (
+                    <span
+                      data-testid="header-context-mode"
+                      className="hidden xl:inline-flex shrink-0 rounded-md bg-[var(--ovpt-surface-elevated)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ovpt-text-secondary)]"
+                    >
+                      {context.mode === "administration" ? t("adminMode") : t("personalMode")}
+                    </span>
+                  ) : null}
                   <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--ovpt-text-secondary)]" aria-hidden="true" />
                 </button>
               </DropdownMenu.Trigger>
@@ -1810,7 +2036,7 @@ function WorkspaceApp() {
                   setMobileMenuOpen(false);
                 }}
                 className={cn(
-                  "flex w-full items-center justify-between gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors cursor-pointer disabled:opacity-50",
+                  "flex min-h-[44px] w-full items-center justify-between gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors cursor-pointer disabled:opacity-50",
                   active
                     ? "bg-[var(--ovpt-accent-subtle)] text-[var(--ovpt-accent-subtle-ink)] font-semibold"
                     : "text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)]",
@@ -1850,7 +2076,7 @@ function WorkspaceApp() {
                       setMobileMenuOpen(false);
                     }}
                     className={cn(
-                      "flex w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors cursor-pointer disabled:opacity-50",
+                      "flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors cursor-pointer disabled:opacity-50",
                       active
                         ? "bg-[var(--ovpt-accent-subtle)] text-[var(--ovpt-accent-subtle-ink)] font-semibold"
                         : "text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)]",
@@ -1861,22 +2087,45 @@ function WorkspaceApp() {
                   </button>
                 );
               })}
+              {isAdminContext && !enterpriseGovernanceEnabled ? (
+                <p className="px-3.5 py-1.5 text-[11px] text-[var(--ovpt-text-secondary)]">
+                  {locale === "fr"
+                    ? "Fournisseurs & Politiques : requiert stockage SQLite."
+                    : "Providers & Policies: SQLite storage required."}
+                </p>
+              ) : null}
             </div>
           ) : null}
 
           <div className="pt-3 mt-3 border-t border-[var(--ovpt-border)] space-y-1">
+            {/* AUI-4722: Explicit touch trigger for Command Palette at <= 390px */}
             <button
               type="button"
               disabled={ssoRenewing}
+              data-testid="mobile-palette-btn"
               onClick={() => {
-                handleGlobalRefresh();
                 setMobileMenuOpen(false);
+                setPaletteOpen(true);
               }}
-              className="flex w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)] cursor-pointer disabled:opacity-50"
+              className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)] cursor-pointer disabled:opacity-50"
             >
-              <RefreshCw className="h-4 w-4" aria-hidden="true" />
-              <span>{t("refresh")}</span>
+              <Search className="h-4 w-4" aria-hidden="true" />
+              <span>{t("commandPaletteTitle")}</span>
             </button>
+            {showGlobalRefresh ? (
+              <button
+                type="button"
+                disabled={ssoRenewing}
+                onClick={() => {
+                  handleGlobalRefresh();
+                  setMobileMenuOpen(false);
+                }}
+                className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)] cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                <span>{t("refresh")}</span>
+              </button>
+            ) : null}
             <button
               type="button"
               onClick={() => {
@@ -1884,7 +2133,7 @@ function WorkspaceApp() {
                 setMobileMenuOpen(false);
               }}
               data-testid="mobile-lang-toggle"
-              className="flex w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)] cursor-pointer"
+              className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)] cursor-pointer"
             >
               <Globe className="h-4 w-4" aria-hidden="true" />
               <span>
@@ -1897,7 +2146,7 @@ function WorkspaceApp() {
                 handleToggleTheme();
                 setMobileMenuOpen(false);
               }}
-              className="flex w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)] cursor-pointer"
+              className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)] cursor-pointer"
             >
               {dark ? <Sun className="h-4 w-4" aria-hidden="true" /> : <Moon className="h-4 w-4" aria-hidden="true" />}
               <span>{dark ? t("lightTheme") : t("darkTheme")}</span>
@@ -1957,7 +2206,11 @@ function WorkspaceApp() {
           className={cn(ssoRenewing && "pointer-events-none opacity-60")}
           {...(ssoRenewing ? { inert: "" as unknown as boolean } : {})}
         >
-        <ViewErrorBoundary resetKey={`${view}:${context?.id ?? ""}`} locale={locale}>
+        <ViewErrorBoundary
+          resetKey={`${view}:${context?.id ?? ""}`}
+          locale={locale}
+          onRetry={() => setLazyRetryGen((n) => n + 1)}
+        >
         <Suspense fallback={<ViewFallback />}>
           {!context || view === "contexts" ? (
             <ContextsView
@@ -1969,6 +2222,86 @@ function WorkspaceApp() {
               onSelect={handleSelectContext}
               onRefreshIdentity={() => void refreshIdentity()}
             />
+          ) : view === "not_found" ? (
+            <section
+              data-testid="route-not-found"
+              className="mx-auto max-w-xl rounded-2xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] p-6 text-center space-y-4 shadow-[var(--shadow-sm)]"
+            >
+              <h1 className="text-xl font-semibold text-[var(--ovpt-text-primary)]">
+                {locale === "fr" ? "Page introuvable" : "Page not found"}
+              </h1>
+              <p className="text-sm text-[var(--ovpt-text-secondary)]">
+                {locale === "fr"
+                  ? "L’adresse demandée ne correspond à aucune destination reconnue dans cet espace."
+                  : "The requested address does not match any recognized view in this workspace."}
+              </p>
+              {route.unknownPath ? (
+                <p className="rounded-lg border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3 py-1.5 font-mono text-xs text-[var(--ovpt-text-secondary)] break-all">
+                  {route.unknownPath}
+                </p>
+              ) : null}
+              <div className="pt-1">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  data-testid="route-not-found-home"
+                  onClick={() => {
+                    const dest = defaultViewForContext(
+                      context,
+                      Boolean(runtimeCaps?.features.persistent_sessions_enabled),
+                      enterpriseGovernanceEnabled,
+                    );
+                    navigateRoute(dest ? navDestinationToView(dest) : "contexts", { pushHistory: true });
+                  }}
+                >
+                  {locale === "fr" ? "Retourner à l’accueil autorisé" : "Return to authorized home"}
+                </Button>
+              </div>
+            </section>
+          ) : (view === "providers" || view === "policies") && isAdminContext && !enterpriseGovernanceEnabled ? (
+            <section
+              data-testid="enterprise-governance-storage-unavailable"
+              role="status"
+              className="mx-auto max-w-xl rounded-2xl border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] p-6 space-y-3 text-sm text-[var(--ovpt-warn-ink)]"
+            >
+              <h1 className="text-lg font-semibold">
+                {view === "providers"
+                  ? locale === "fr"
+                    ? "Fournisseurs IA & modèles indisponibles sur MySQL"
+                    : "AI Providers & Models unavailable on MySQL"
+                  : locale === "fr"
+                    ? "Politique Espaces & PVC indisponible sur MySQL"
+                    : "Workspaces & PVC Policy unavailable on MySQL"}
+              </h1>
+              <p className="text-xs leading-relaxed">
+                {locale === "fr"
+                  ? "Cet espace utilise un profil de stockage MySQL. Les écrans de gouvernance des fournisseurs IA et des politiques d’espaces persistants requièrent actuellement un stockage SQLite local."
+                  : "This workspace runs on a MySQL storage profile. AI provider and persistent workspace policy management currently requires a local SQLite store."}
+              </p>
+              <div className="flex flex-wrap gap-2 pt-1">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => navigateRoute("configuration", { pushHistory: true })}
+                >
+                  {t("navConfig")}
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => {
+                    const dest = defaultViewForContext(
+                      context,
+                      Boolean(runtimeCaps?.features.persistent_sessions_enabled),
+                      enterpriseGovernanceEnabled,
+                    );
+                    navigateRoute(dest ? navDestinationToView(dest) : "contexts", { pushHistory: true });
+                  }}
+                >
+                  {locale === "fr" ? "Retour à la synthèse" : "Return to overview"}
+                </Button>
+              </div>
+            </section>
           ) : view === "workspace_launch" && route.workspaceId ? (
             <WorkspaceLaunchView
               key={JSON.stringify([context.id, context.authorization_version])}
@@ -1982,6 +2315,8 @@ function WorkspaceApp() {
               api={api}
               context={context}
               capabilities={runtimeCaps}
+              aifmMode2Enabled={runtimeCaps?.features.aifm_mode2_enabled}
+              routeQuery={route.query}
               principal={identity.principal}
               refreshSignal={refreshSignal}
               selectedWorkspaceId={view === "workspace_detail" ? route.workspaceId : undefined}
@@ -2002,7 +2337,15 @@ function WorkspaceApp() {
               versionsMatched={versionsMatched}
               hasSimulatedAction={simulatedContextIds.has(context.id)}
               onboardingDismissed={onboardingDismissed}
-              onDismissOnboarding={() => setOnboardingDismissed(true)}
+              hideBudgetBanner={readBudgetStopped}
+              onDismissOnboarding={() => {
+                if (!onboardingScopeKey) return;
+                setDismissedOnboardingKeys((prev) => {
+                  const next = new Set(prev);
+                  next.add(onboardingScopeKey);
+                  return next;
+                });
+              }}
               onOpenSimulator={() => navigateRoute("simulator")}
               onOpenHealth={() => setHealthOpen(true)}
               onOpenEgressWizard={() => {
@@ -2072,6 +2415,9 @@ function WorkspaceApp() {
               }
               onClearAutoOpenDraft={() => {
                 setEgressAutoDraft(null);
+              }}
+              onWizardClose={() => {
+                setEgressAutoDraft(null);
                 if (view === "egress_new") navigateRoute("egress", { pushHistory: false });
               }}
             />
@@ -2097,6 +2443,7 @@ function WorkspaceApp() {
               context={context}
               principal={identity.principal}
               refreshSignal={refreshSignal}
+              onBudgetRecovered={() => setReadBudgetStopped(false)}
               onNavigate={(v) => navigateByName(v)}
             />
           ) : (view === "journal" || view === "journal_event") && isAdminContext ? (
@@ -2136,45 +2483,61 @@ function WorkspaceApp() {
         </div>
       </main>
 
-      {/* Subtle Footer — BuildIdentityPill shown ONLY to Administration roles (UX-20 / UX-25) */}
+      {/* Subtle Footer — BuildIdentityPill shown ONLY to Administration roles (UX-20 / UX-25 / AUI-3203 / AUI-4411) */}
       <footer className="border-t border-[var(--ovpt-border)] bg-[var(--ovpt-canvas)]">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          {isAdminContext ? <BuildIdentityPill /> : <span className="text-xs text-[var(--ovpt-text-secondary)]">OVPT · AI-Guard</span>}
+          {isAdminContext ? <BuildIdentityPill announce={false} /> : null}
           <span className="text-xs text-[var(--ovpt-text-secondary)]">OVPT · AI-Guard</span>
         </div>
       </footer>
 
       {paletteOpen ? (
-        <Suspense fallback={null}>
-          <CommandPaletteModal open={paletteOpen} onClose={() => setPaletteOpen(false)} actions={paletteActions} />
-        </Suspense>
+        <ViewErrorBoundary
+          resetKey={`palette:${lazyRetryGen}`}
+          locale={locale}
+          compact
+          onRetry={() => setLazyRetryGen((n) => n + 1)}
+          onDismiss={() => setPaletteOpen(false)}
+        >
+          <Suspense fallback={null}>
+            <CommandPaletteModal open={paletteOpen} onClose={() => setPaletteOpen(false)} actions={paletteActions} />
+          </Suspense>
+        </ViewErrorBoundary>
       ) : null}
 
       {context && isAdminContext && simulatorOpen ? (
-        <Suspense fallback={null}>
-          <ActionSimulatorModal
-            key={JSON.stringify([context.id, context.authorization_version])}
-            open={simulatorOpen}
-            onClose={() => setSimulatorOpen(false)}
-            api={api}
-            capabilities={runtimeCaps}
-            onSimulated={() =>
-              setSimulatedContextIds((prev) => {
-                const next = new Set(prev);
-                next.add(context.id);
-                return next;
-              })
-            }
-            onOpenEgressWithHosts={
-              can(context, "egress_grant_approve")
-                ? (hosts) => {
-                    setEgressAutoDraft({ selector: "tenant", destinations: hosts, ttlHours: 24 });
-                    navigateRoute("egress_new");
-                  }
-                : undefined
-            }
-          />
-        </Suspense>
+        <ViewErrorBoundary
+          resetKey={`simulator:${context.id}:${lazyRetryGen}`}
+          locale={locale}
+          compact
+          onRetry={() => setLazyRetryGen((n) => n + 1)}
+          onDismiss={() => setSimulatorOpen(false)}
+        >
+          <Suspense fallback={null}>
+            <ActionSimulatorModal
+              key={JSON.stringify([context.id, context.authorization_version])}
+              open={simulatorOpen}
+              onClose={() => setSimulatorOpen(false)}
+              api={api}
+              capabilities={runtimeCaps}
+              onSimulated={() =>
+                setSimulatedContextIds((prev) => {
+                  const next = new Set(prev);
+                  next.add(context.id);
+                  return next;
+                })
+              }
+              onOpenEgressWithHosts={
+                can(context, "egress_grant_approve")
+                  ? (hosts) => {
+                      setEgressAutoDraft({ selector: "tenant", destinations: hosts, ttlHours: 24 });
+                      navigateRoute("egress_new");
+                    }
+                  : undefined
+              }
+            />
+          </Suspense>
+        </ViewErrorBoundary>
       ) : null}
     </div>
   );

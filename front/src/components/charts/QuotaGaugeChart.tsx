@@ -27,11 +27,15 @@ function displayedPct(held: bigint, max: bigint, pct: number, locale: "fr" | "en
   return pct.toLocaleString(locale === "fr" ? "fr-FR" : "en-US") + "%";
 }
 
-function formatVcpuFromMillis(millis: string | number, locale: "fr" | "en"): string {
+export function formatVcpuFromMillis(millis: string | number, locale: "fr" | "en"): string {
   const num = Number(millis);
   if (!Number.isFinite(num)) return `${millis} vCPU`;
   const vcpu = num / 1000;
-  return `${vcpu.toLocaleString(locale === "fr" ? "fr-FR" : "en-US", { maximumFractionDigits: 2 })} vCPU`;
+  // AUI-3207: Never round positive reservations (1..4 mCPU) down to "0 vCPU".
+  const maxDigits = num > 0 && num < 10 ? 3 : 2;
+  return `${vcpu.toLocaleString(locale === "fr" ? "fr-FR" : "en-US", {
+    maximumFractionDigits: maxDigits,
+  })} vCPU`;
 }
 
 export const QuotaGaugeChart = memo(function QuotaGaugeChart({ quota }: { quota: SummaryQuota }) {
@@ -130,18 +134,28 @@ export const QuotaGaugeChart = memo(function QuotaGaugeChart({ quota }: { quota:
             </div>
             <p className="mt-1 text-xs font-semibold text-[var(--ovpt-text-primary)]">{m.label}</p>
             <p
-              className="mt-0.5 text-[11px] text-[var(--ovpt-text-secondary)] tabular-nums"
+              className="mt-0.5 flex flex-wrap items-baseline justify-center gap-x-1 text-[11px] text-[var(--ovpt-text-secondary)] tabular-nums"
               title={m.exactTitle ?? undefined}
             >
-              {m.heldText} / {m.maxText}
+              <span className="whitespace-nowrap">{m.heldText}</span>
+              <span aria-hidden="true">/</span>
+              <span className="whitespace-nowrap">{m.maxText}</span>
             </p>
             {m.key === "memory" && m.exactTitle ? (
-              <p
-                className="mt-0.5 max-w-full truncate font-mono text-[10px] text-[var(--ovpt-text-secondary)] tabular-nums"
-                title={m.exactTitle}
-              >
-                {m.exactTitle}
-              </p>
+              <details className="mt-1 max-w-full text-[10px] text-[var(--ovpt-text-secondary)]">
+                <summary
+                  data-testid="quota-memory-exact-toggle"
+                  className="inline-flex min-h-[24px] cursor-pointer items-center justify-center rounded px-1.5 font-medium hover:text-[var(--ovpt-text-primary)]"
+                >
+                  {locale === "fr" ? "Détail en octets" : "Exact bytes"}
+                </summary>
+                <p
+                  data-testid="quota-memory-exact-bytes"
+                  className="mt-0.5 break-all font-mono text-[10px] text-[var(--ovpt-text-secondary)] tabular-nums"
+                >
+                  {m.exactTitle}
+                </p>
+              </details>
             ) : null}
           </div>
         );

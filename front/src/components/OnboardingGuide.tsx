@@ -70,9 +70,13 @@ export function OnboardingGuide({
             ? "État des politiques réseau non vérifié depuis cette synthèse. Consultez la vue Réseau pour contrôler vos règles."
             : "Network policy status could not be verified from this overview. Open Egress to inspect active rules."
           : resolvedEgressStatus === "none"
-            ? locale === "fr"
-              ? "Refus par défaut actif sans règle explicite détectée. Choisissez un profil (Strict, Équilibré ou Local) si besoin."
-              : "Default-deny is active with no explicit policy rules detected. Pick a preset (Strict, Balanced, or Local only) if needed."
+            ? canManageEgress
+              ? locale === "fr"
+                ? "Refus par défaut actif sans règle explicite détectée. Choisissez un profil (Strict, Équilibré ou Local) si besoin."
+                : "Default-deny is active with no explicit policy rules detected. Pick a preset (Strict, Balanced, or Local only) if needed."
+              : locale === "fr"
+                ? "Refus par défaut actif sans règle explicite détectée. Consultez les règles actives et adressez toute demande d’ouverture à un administrateur."
+                : "Default-deny is active with no explicit policy rules detected. Review active rules and contact an administrator to request changes."
             : locale === "fr"
               ? "Au moins une politique réseau explicite est active pour cet espace."
               : "At least one explicit network policy is active for this workspace.",
@@ -111,8 +115,8 @@ export function OnboardingGuide({
       className="border-[var(--ovpt-border-strong)] bg-[var(--ovpt-surface)] p-5 space-y-4"
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--ovpt-accent)] text-[var(--ovpt-accent-ink)]">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--ovpt-accent)] text-[var(--ovpt-accent-ink)]">
             <Sparkles className="h-4 w-4" aria-hidden="true" />
           </span>
           <div>

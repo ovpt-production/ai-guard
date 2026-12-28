@@ -122,6 +122,7 @@ pub(super) struct CapabilitiesFeaturesV1 {
     pub kubernetes_enabled: bool,
     pub ai_assistant_enabled: bool,
     pub ai_assistant_provider_label: Option<String>,
+    pub enterprise_governance_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -856,6 +857,7 @@ pub(super) async fn capabilities(
             .as_ref()
             .ok_or_else(human_sources::unavailable)?;
         let index = owned_context_source(&state, &proof, &tenant)?;
+        let enterprise_governance_enabled = tenant.store.sqlite_api().is_ok();
         let (is_admin, caller_capabilities, tenant_id, tenant_label, read_receipt, redactor) =
             match tenant.store.sqlite_api() {
                 Ok(store) => {
@@ -949,6 +951,7 @@ pub(super) async fn capabilities(
                     .ai_assistant
                     .as_ref()
                     .map(|client| client.provider_label()),
+                enterprise_governance_enabled,
             },
             decision_engine: build_decision_engine_descriptor(&state),
             catalog: CapabilitiesCatalogV1 {

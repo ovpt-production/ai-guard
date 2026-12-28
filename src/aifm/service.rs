@@ -2544,6 +2544,7 @@ impl AifmService {
         kill_switch: &KillSwitchCoordinator,
     ) -> std::result::Result<PersistentWorkspaceReadinessV1, AifmServiceError> {
         let now = self.clock.now_unix();
+        let expired = record.expires_at <= now;
         let tenant_str = record.tenant_id.to_string();
         let revoked = record.state == PersistentWorkspaceStateV1::Killed
             || record.kill_reason.is_some()
@@ -2574,13 +2575,15 @@ impl AifmService {
                 state: PersistentWorkspaceStateV1::Killed,
                 ready: false,
                 stage: "pod_starting".to_owned(),
+                expired,
+                transition_active: false,
             });
         }
-        let transitioning = self
+        let transition_active = self
             .workspace_transitions
             .lock()
             .is_ok_and(|active| active.contains_key(&record.workspace_id));
-        if transitioning && record.state != PersistentWorkspaceStateV1::Running {
+        if transition_active && record.state != PersistentWorkspaceStateV1::Running {
             let stage = if record.generation > 0 {
                 "workspace_mounting"
             } else {
@@ -2590,27 +2593,35 @@ impl AifmService {
                 state: PersistentWorkspaceStateV1::Provisioning,
                 ready: false,
                 stage: stage.to_owned(),
+                expired,
+                transition_active: true,
             });
         }
         match record.state {
             PersistentWorkspaceStateV1::Running => {
-                if now >= record.expires_at {
+                if expired {
                     Ok(PersistentWorkspaceReadinessV1 {
                         state: PersistentWorkspaceStateV1::Stopped,
                         ready: false,
                         stage: "pod_starting".to_owned(),
+                        expired: true,
+                        transition_active,
                     })
                 } else if record.internal_ui_endpoint.is_some() {
                     Ok(PersistentWorkspaceReadinessV1 {
                         state: PersistentWorkspaceStateV1::Running,
                         ready: true,
                         stage: "ready".to_owned(),
+                        expired: false,
+                        transition_active,
                     })
                 } else {
                     Ok(PersistentWorkspaceReadinessV1 {
                         state: PersistentWorkspaceStateV1::Running,
                         ready: false,
                         stage: "ui_booting".to_owned(),
+                        expired: false,
+                        transition_active,
                     })
                 }
             }
@@ -2622,11 +2633,15 @@ impl AifmService {
                 } else {
                     "pod_starting".to_owned()
                 },
+                expired,
+                transition_active,
             }),
             other => Ok(PersistentWorkspaceReadinessV1 {
                 state: other,
                 ready: false,
                 stage: "pod_starting".to_owned(),
+                expired,
+                transition_active,
             }),
         }
     }

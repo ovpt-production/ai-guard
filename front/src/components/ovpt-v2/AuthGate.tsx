@@ -9,6 +9,7 @@ export interface AuthGateProps {
   locale: Locale;
   title?: string;
   message?: string;
+  loadingLabel?: string;
   errorMessage?: string;
   noticeTone?: "error" | "info";
   ctaLabel?: string;
@@ -82,6 +83,7 @@ export function AuthGate({
   locale,
   title,
   message,
+  loadingLabel,
   errorMessage,
   noticeTone = "error",
   ctaLabel,
@@ -94,6 +96,7 @@ export function AuthGate({
   const defaults = DEFAULT_COPY[locale][state];
   const resolvedTitle = title ?? defaults.title;
   const resolvedMessage = message ?? defaults.message;
+  const resolvedLoadingLabel = loadingLabel ?? defaults.loadingLabel;
   const resolvedCta = ctaLabel ?? defaults.cta;
   const defaultFooter =
     locale === "fr"
@@ -132,7 +135,7 @@ export function AuthGate({
             {state === "loading" ? (
               <div className="ovpt-auth-gate__loading" role="status" aria-live="polite">
                 <span className="ovpt-auth-gate__spinner" aria-hidden="true" />
-                <span>{defaults.loadingLabel}</span>
+                <span>{resolvedLoadingLabel}</span>
               </div>
             ) : null}
 

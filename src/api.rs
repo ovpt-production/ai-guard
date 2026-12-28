@@ -1495,7 +1495,7 @@ async fn gateway_security_headers(
     let launch_navigation = is_ui_proxy
         && request.method() == "GET"
         && ui_proxy::is_launch_page_path(request.uri().path())
-        && request.uri().query().is_none()
+        && ui_proxy::is_allowed_launch_query(request.uri().query())
         && request.headers().get(header::ORIGIN).is_none()
         && request.headers().get("sec-fetch-site").is_none_or(|site| {
             site != "cross-site"
@@ -1596,6 +1596,10 @@ fn apply_security_headers(mut response: Response) -> Response {
     );
     headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
     headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::STRICT_TRANSPORT_SECURITY,
+        HeaderValue::from_static("max-age=31536000; includeSubDomains"),
+    );
     headers.insert(
         header::CACHE_CONTROL,
         if use_spa_no_cache {
@@ -5300,6 +5304,10 @@ mod dashboard_proxy_bounds_tests {
             assert_eq!(headers.get("x-content-type-options").unwrap(), "nosniff");
             assert_eq!(headers.get("referrer-policy").unwrap(), "no-referrer");
             assert_eq!(headers.get("x-frame-options").unwrap(), "DENY");
+            assert_eq!(
+                headers.get(header::STRICT_TRANSPORT_SECURITY).unwrap(),
+                "max-age=31536000; includeSubDomains"
+            );
             assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
             assert!(
                 headers

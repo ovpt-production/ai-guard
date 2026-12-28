@@ -11,7 +11,7 @@ form{display:flex;flex-direction:column;gap:12px}
 .relative{position:relative}.absolute{position:absolute}.top-full{top:100%}.z-40{z-index:40}
 .left-0{left:0}.right-0{right:0}.max-h-60{max-height:15rem}.overflow-y-auto{overflow-y:auto}
 .w-full{width:100%}ul,li,p{margin:0;padding:0;list-style-type:none}
-[role=option] button{height:44px;background:white}[role=listbox]{background:white}
+[role=option]{height:44px;background:white}[role=listbox]{background:white}
 </style><main></main>"""
 BUNDLE = r"""const {buildSync}=require("esbuild");
 const source=String.raw`
@@ -56,7 +56,7 @@ def scenario(page, lang):
         item=search.evaluate("""s=>{
           const option=document.getElementById(s.getAttribute('aria-activedescendant'));
           const box=option.parentElement.getBoundingClientRect(), r=option.getBoundingClientRect();
-          return {id:option.firstElementChild.dataset.testid,focus:document.activeElement===s,
+          return {id:option.dataset.testid,focus:document.activeElement===s,
             top:r.top-box.top,bottom:r.bottom-box.top,viewport:box.height};
         }""")
         assert item["id"]==last and item["focus"],item
@@ -85,7 +85,7 @@ def scenario(page, lang):
     paint(page)
     page.get_by_test_id("city-option-d1").hover()
     paint(page)
-    assert search.evaluate("s=>document.getElementById(s.getAttribute('aria-activedescendant')).firstElementChild.dataset.testid")=="city-option-d1"
+    assert search.evaluate("s=>document.getElementById(s.getAttribute('aria-activedescendant')).dataset.testid")=="city-option-d1"
     step("End","city-option-d23")
     paint(page)
     page.keyboard.press("Enter")
