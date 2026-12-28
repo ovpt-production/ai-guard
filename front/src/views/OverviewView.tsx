@@ -23,7 +23,9 @@ import type { JournalTrends, TrendWindow } from "../journal-trends-model.ts";
 import { isTelemetrySectionObserved, type GuardTelemetry, type GuardTelemetryWindow } from "../guard-telemetry-model.ts";
 import {
   formatCount,
+  formatGibSeconds,
   formatGroupedInteger,
+  formatLatencyThresholdValue,
   formatPerSecond,
   formatVcpuSeconds,
   humanAttentionKind,
@@ -51,6 +53,25 @@ import { readOverviewPref, writeOverviewPref } from "../router.ts";
 import { cn } from "../ui/cn.ts";
 
 export type OverviewPeriod = "1h" | "24h" | "7d" | "30d";
+
+const ACTIVE_REGISTRY_WORKER_STATES = [
+  "reserved",
+  "preparing",
+  "created",
+  "start_issued",
+  "running",
+  "stopping",
+] as const;
+
+function joinLocalizedList(items: readonly string[], locale: "fr" | "en"): string {
+  if (items.length <= 1) return items[0] ?? "";
+  if (items.length === 2) {
+    return locale === "fr" ? `${items[0]} et ${items[1]}` : `${items[0]} and ${items[1]}`;
+  }
+  const head = items.slice(0, -1).join(", ");
+  const tail = items[items.length - 1];
+  return locale === "fr" ? `${head} et ${tail}` : `${head}, and ${tail}`;
+}
 
 const PERIOD_TO_SUMMARY: Record<OverviewPeriod, SummaryWindow> = {
   "1h": "24h",
@@ -447,6 +468,7 @@ export function OverviewView({
 
   const verdictsObserved = isTelemetrySectionObserved(telemetry, "verdicts");
   const egressObserved = isTelemetrySectionObserved(telemetry, "egress");
+  const egressGrantsObserved = egressObserved && isTelemetrySectionObserved(telemetry, "egress_grants");
   const killSwitchesObserved = isTelemetrySectionObserved(telemetry, "kill_switches");
   const egressOrKillSwitchesObserved = Boolean(telemetry && (egressObserved || killSwitchesObserved));
   const verdictsFromTelemetry = Boolean(telemetry && telemetry.window === period && verdictsObserved);
@@ -455,13 +477,32 @@ export function OverviewView({
   const egressDecisionsTruncated = Boolean(egressObserved && telemetry?.coverage?.egress?.truncated);
   const egressDecisionsSampleLimit = telemetry?.coverage?.egress?.sample_limit ?? 2000;
   const egressGrantsTruncated = Boolean(
-    egressObserved &&
-      telemetry?.coverage?.egress_grants?.status !== "unavailable" &&
-      telemetry?.coverage?.egress_grants?.truncated,
+    egressGrantsObserved && telemetry?.coverage?.egress_grants?.truncated,
   );
   const egressGrantsSampleLimit = telemetry?.coverage?.egress_grants?.sample_limit ?? 4096;
-  const telemetrySectionsUnavailable =
-    telemetry !== null && (!verdictsObserved || !egressObserved || !killSwitchesObserved);
+  const missingTelemetryCategories: string[] = [];
+  if (telemetry !== null) {
+    if (!verdictsObserved) {
+      missingTelemetryCategories.push(
+        locale === "fr" ? "décisions et latences de télémétrie" : "telemetry decisions and latencies",
+      );
+    }
+    if (!egressObserved) {
+      missingTelemetryCategories.push(
+        locale === "fr" ? "sorties réseau et autorisations temporaires" : "network egress and temporary grants",
+      );
+    } else if (!egressGrantsObserved) {
+      missingTelemetryCategories.push(
+        locale === "fr" ? "autorisations réseau temporaires" : "temporary network grants",
+      );
+    }
+    if (!killSwitchesObserved) {
+      missingTelemetryCategories.push(
+        locale === "fr" ? "arrêts d’urgence" : "emergency stops",
+      );
+    }
+  }
+  const telemetrySectionsUnavailable = missingTelemetryCategories.length > 0;
 
   const verdictData = overviewVerdicts(period, summary, telemetry);
   const totalVerdicts = verdictData
@@ -613,7 +654,7 @@ export function OverviewView({
 
   const activeWorkersCount = useMemo(() => {
     if (!workersSec) return null;
-    return ["reserved", "preparing", "created", "start_issued", "running", "stopping"].reduce(
+    return ACTIVE_REGISTRY_WORKER_STATES.reduce(
       (acc, k) => acc + BigInt(workersSec.by_state[k] ?? "0"),
       0n,
     );
@@ -719,23 +760,11 @@ export function OverviewView({
         </div>
       </div>
 
-      {/* First-Run Onboarding Guide (shown cleanly on fresh/empty workspaces when zero is genuinely observed) */}
-      {!onboardingDismissed && !loading && verdictData !== null && totalVerdicts === 0 && onDismissOnboarding && onOpenHealth && onOpenSimulator && onOpenEgressWizard ? (
-        <OnboardingGuide
-          versionsMatched={versionsMatched}
-          egressPolicyStatus={egressPolicyStatus}
-          canManageEgress={can(context, "egress_grant_approve")}
-          hasSimulatedAction={hasSimulatedAction}
-          onOpenHealth={onOpenHealth}
-          onOpenEgressWizard={onOpenEgressWizard}
-          onOpenSimulator={onOpenSimulator}
-          onOpenSessions={() => onNavigate("sessions")}
-          onDismiss={onDismissOnboarding}
-        />
-      ) : null}
-
       {/* Freshness / Authority / Provenance Status Strip (zero raw UUIDs!) */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 text-xs">
+      <div
+        data-testid="overview-freshness-strip"
+        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 text-xs"
+      >
         <div className="flex flex-wrap items-center gap-3">
           {summary ? (
             <Badge tone={error || unavailableSections.length > 0 ? "amber" : "emerald"} dot>
@@ -850,9 +879,28 @@ export function OverviewView({
           data-testid="overview-telemetry-partial"
           className="rounded-xl border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] px-4 py-2.5 text-xs text-[var(--ovpt-warn-ink)]"
         >
-          {locale === "fr"
-            ? "Certains compteurs de télémétrie ne sont pas observés sur ce périmètre ou ce moteur de stockage. Aucun zéro non mesuré n’est affiché ; les autres lectures disponibles restent présentées."
-            : "Some telemetry counters are not observed for this scope or storage backend. Unmeasured counters are omitted rather than shown as zero; other available reads remain visible."}
+          {(() => {
+            const missingList = joinLocalizedList(missingTelemetryCategories, locale);
+            const hasJournalDecisionsFallback = !verdictsObserved && verdictData !== null;
+            const hasJournalTrendsFallback = !verdictsObserved && Boolean(trends && trends.buckets.length > 0);
+            const fallbackNote =
+              hasJournalDecisionsFallback && hasJournalTrendsFallback
+                ? locale === "fr"
+                  ? " Source de remplacement active : le journal vérifié alimente la répartition et les tendances de décisions (sans mesure de latence)."
+                  : " Active fallback source: the verified journal supplies decision counts and activity trends (without latency measurements)."
+                : hasJournalDecisionsFallback
+                  ? locale === "fr"
+                    ? " Source de remplacement active : le journal vérifié alimente les totaux et la répartition des décisions (sans mesure de latence)."
+                    : " Active fallback source: the verified journal supplies decision totals and distribution (without latency measurements)."
+                  : hasJournalTrendsFallback
+                    ? locale === "fr"
+                      ? " Source de remplacement active : les tendances du journal alimentent le graphique d’activité (sans mesure de latence)."
+                      : " Active fallback source: journal trends supply the activity chart (without latency measurements)."
+                    : "";
+            return locale === "fr"
+              ? `Couverture télémétrie partielle — catégories non mesurées sur ce périmètre : ${missingList}. Ces compteurs restent indiqués comme non mesurés ; les autres indicateurs restent actifs.${fallbackNote}`
+              : `Partial telemetry coverage — categories not measured for this scope: ${missingList}. Those counters remain marked as not measured; other available indicators remain active.${fallbackNote}`;
+          })()}
         </p>
       ) : null}
 
@@ -874,6 +922,21 @@ export function OverviewView({
             ? "Télémétrie indisponible. Le graphique présente les événements du journal sans mesure de latence."
             : "Telemetry unavailable. The chart shows journal events without latency measurements."}
         </p>
+      ) : null}
+
+      {/* First-Run Onboarding Guide (placed after freshness & read limits so mobile keeps status on first screen) */}
+      {!onboardingDismissed && !loading && verdictData !== null && totalVerdicts === 0 && onDismissOnboarding && onOpenHealth && onOpenSimulator && onOpenEgressWizard ? (
+        <OnboardingGuide
+          versionsMatched={versionsMatched}
+          egressPolicyStatus={egressPolicyStatus}
+          canManageEgress={can(context, "egress_grant_approve")}
+          hasSimulatedAction={hasSimulatedAction}
+          onOpenHealth={onOpenHealth}
+          onOpenEgressWizard={onOpenEgressWizard}
+          onOpenSimulator={onOpenSimulator}
+          onOpenSessions={() => onNavigate("sessions")}
+          onDismiss={onDismissOnboarding}
+        />
       ) : null}
 
       {/* Smart KPI Row — Disciplined 4-card max symmetrical row (zero orphan gaps!) */}
@@ -936,19 +999,25 @@ export function OverviewView({
               );
             }
             if (verdictsObserved && telemetry?.latency_ms.p95 != null) {
+              const p95 = telemetry.latency_ms.p95;
               const samplesText = formatCount(telemetry.latency_ms.samples, locale, {
                 fr: ["mesure", "mesures"],
                 en: ["sample", "samples"],
               });
-              // AUI-4663: State the 250 ms threshold comparison explicitly in text (not color-only).
+              // AUI-4663 / AUI-5163: State the 250 ms threshold comparison explicitly in text (not color-only),
+              // with inclusive wording at equality and adaptive precision near the 250 ms boundary.
               const thresholdText =
-                telemetry.latency_ms.p95 > 250
+                p95 > 250
                   ? locale === "fr"
                     ? "Au-dessus du seuil de 250 ms"
                     : "Above 250 ms threshold"
-                  : locale === "fr"
-                    ? "Sous le seuil de 250 ms (≤ 250 ms)"
-                    : "Within 250 ms threshold (≤ 250 ms)";
+                  : p95 === 250
+                    ? locale === "fr"
+                      ? "Au seuil de 250 ms (≤ 250 ms)"
+                      : "At 250 ms threshold (≤ 250 ms)"
+                    : locale === "fr"
+                      ? "Sous le seuil de 250 ms (≤ 250 ms)"
+                      : "Within 250 ms threshold (≤ 250 ms)";
               const p50Part =
                 telemetry.latency_ms.p50 != null
                   ? `p50 ${telemetry.latency_ms.p50.toLocaleString(numTag, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} ms · `
@@ -957,10 +1026,10 @@ export function OverviewView({
                 <KpiCard
                   key="latency"
                   label={`${t("latencyP95")} · ${windowLabel(telemetry.window)}`}
-                  value={`${telemetry.latency_ms.p95.toLocaleString(numTag, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} ms`}
+                  value={formatLatencyThresholdValue(p95, locale)}
                   sublabel={`${thresholdText} · ${p50Part}${samplesText}`}
                   icon={<Gauge className="h-4 w-4" />}
-                  tone={telemetry.latency_ms.p95 > 250 ? "amber" : "emerald"}
+                  tone={p95 > 250 ? "amber" : "emerald"}
                 />,
               );
             }
@@ -1045,19 +1114,27 @@ export function OverviewView({
                       en: ["active broker", "active brokers"],
                     })
                   : formatCount(BigInt(workersSec.quota_held), locale, {
-                      fr: ["réservation active", "réservations actives"],
-                      en: ["active reservation", "active reservations"],
+                      fr: ["réservation de quota", "réservations de quota"],
+                      en: ["quota reservation", "quota reservations"],
                     });
+              const includedStatesLabel = ACTIVE_REGISTRY_WORKER_STATES.map((state) =>
+                humanWorkerState(state, locale),
+              ).join(", ");
+              const workerScopeParts = [
+                workerSub,
+                ...(workersSec.runtime_inventory === "unknown"
+                  ? [locale === "fr" ? "inventaire connecté inconnu" : "connected inventory unknown"]
+                  : []),
+                locale === "fr"
+                  ? `6 états inclus (${includedStatesLabel}), distinct des réservations de quota`
+                  : `6 states included (${includedStatesLabel}), distinct from quota reservations`,
+              ];
               cards.push(
                 <KpiCard
                   key="workers"
-                  label={t("workers")}
+                  label={locale === "fr" ? "Workers du registre" : "Registry workers"}
                   value={formatGroupedInteger(activeWorkersCount.toString(), locale)}
-                  sublabel={
-                    workersSec.runtime_inventory === "unknown"
-                      ? `${workerSub} · ${locale === "fr" ? "registre (inventaire connecté inconnu)" : "registry (connected inventory unknown)"}`
-                      : workerSub
-                  }
+                  sublabel={workerScopeParts.join(" · ")}
                   icon={<Cpu className="h-4 w-4" />}
                   onClick={canSupervision ? () => onNavigate("supervision") : undefined}
                 />,
@@ -1219,7 +1296,8 @@ export function OverviewView({
                           en: ["allocation", "allocations"],
                         })}{" "}
                         · {t("durationColumn")} {formatPerSecond(usage.data.duration_ns, locale)} s ·{" "}
-                        {formatVcpuSeconds(usage.data.cpu_millicore_nanoseconds, locale)}
+                        {formatVcpuSeconds(usage.data.cpu_millicore_nanoseconds, locale)} ·{" "}
+                        {formatGibSeconds(usage.data.memory_byte_nanoseconds, locale)}
                       </>
                     ) : (
                       <>

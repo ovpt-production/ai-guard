@@ -112,6 +112,57 @@ function createLazyViews() {
 
 const INITIAL_USAGE_NAVIGATION: UsageNavigationState = { limit: 50, cursors: [null] };
 
+// AUI-5027: Detect Apple platforms so the header shortcut chip matches OS conventions while Ctrl+K & Cmd+K both work.
+export function isApplePlatform(
+  nav:
+    | (Partial<Pick<Navigator, "platform" | "userAgent">> & { userAgentData?: { platform?: string } })
+    | null
+    | undefined = typeof navigator !== "undefined"
+    ? (navigator as Navigator & { userAgentData?: { platform?: string } })
+    : null,
+): boolean {
+  if (!nav) return false;
+  const candidate = nav.userAgentData?.platform || nav.platform || nav.userAgent || "";
+  return /mac|iphone|ipad|ipod/i.test(candidate);
+}
+
+export function commandPaletteShortcutLabel(
+  nav?: (Partial<Pick<Navigator, "platform" | "userAgent">> & { userAgentData?: { platform?: string } }) | null,
+): string {
+  return isApplePlatform(nav) ? "⌘K" : "Ctrl+K";
+}
+
+// AUI-5181: Compute storage-unavailable recovery buttons strictly from actually offered destinations.
+export function resolveStorageUnavailableActions({
+  allNavItems,
+  defaultDest,
+  locale,
+  configLabel,
+}: {
+  allNavItems: ReadonlyArray<{ id: NavDestination; label: string }>;
+  defaultDest: NavDestination | null;
+  locale: Locale;
+  configLabel: string;
+}): {
+  showConfiguration: boolean;
+  configLabel: string;
+  returnView: AppViewId;
+  returnLabel: string;
+} {
+  const showConfiguration = allNavItems.some((item) => item.id === "configuration");
+  const returnView: AppViewId = defaultDest ? navDestinationToView(defaultDest) : "contexts";
+  const matchedItem = defaultDest ? allNavItems.find((item) => item.id === defaultDest) : undefined;
+  let returnLabel: string;
+  if (defaultDest === "overview") {
+    returnLabel = locale === "fr" ? "Retour à la synthèse" : "Return to overview";
+  } else if (matchedItem) {
+    returnLabel = locale === "fr" ? `Retour à : ${matchedItem.label}` : `Return to: ${matchedItem.label}`;
+  } else {
+    returnLabel = locale === "fr" ? "Retourner à l’accueil autorisé" : "Return to authorized home";
+  }
+  return { showConfiguration, configLabel, returnView, returnLabel };
+}
+
 // AUI-1649: StrictMode-safe deduplication for one-time OIDC callback redemption (`/auth/oidc/complete`).
 interface SharedOidcCallback {
   key: string;
@@ -733,9 +784,6 @@ function WorkspaceApp() {
         pendingFocusTransferRef.current = true;
       }
       setRoute(next);
-      if (next.view === "egress_new") {
-        setEgressAutoDraft({ selector: "tenant", destinations: [], ttlHours: 24 });
-      }
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
@@ -1698,6 +1746,7 @@ function WorkspaceApp() {
   const onboardingDismissed = Boolean(onboardingScopeKey && dismissedOnboardingKeys.has(onboardingScopeKey));
   const targetLangCode = locale === "fr" ? "EN" : "FR";
   const showGlobalRefresh = Boolean(context && view !== "workspace_launch");
+  const paletteShortcutLabel = commandPaletteShortcutLabel();
 
   return (
     <div className="min-h-dvh flex flex-col bg-[var(--ovpt-canvas)] text-[var(--ovpt-text-primary)]">
@@ -1718,10 +1767,10 @@ function WorkspaceApp() {
         {t("skipToMain")}
       </a>
 
-      {/* UX-08 / AUI-2659 / AUI-4650: Compact Mono-Bar OVPT v2 Header aligned with main & footer (max-w-7xl) */}
+      {/* UX-08 / AUI-2659 / AUI-4650 / AUI-5032: Compact Mono-Bar OVPT v2 Header aligned with main & footer (max-w-7xl) */}
       <header className="sticky top-0 z-30 h-14 max-h-16 border-b border-[var(--ovpt-border)] bg-[var(--ovpt-surface)]">
         <div className="mx-auto flex h-full max-w-7xl items-center justify-between gap-1 sm:gap-2 px-4 sm:px-6">
-          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
             {context ? (
               <button
                 type="button"
@@ -1729,13 +1778,13 @@ function WorkspaceApp() {
                 disabled={ssoRenewing}
                 aria-label={t("menuOpen")}
                 data-testid="mobile-menu-open"
-                className="flex lg:hidden shrink-0 h-9 w-9 items-center justify-center rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] text-[var(--ovpt-text-primary)] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                className="flex lg:hidden shrink-0 min-h-[44px] min-w-[44px] h-11 w-11 items-center justify-center rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] text-[var(--ovpt-text-primary)] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <Menu className="h-4 w-4" aria-hidden="true" />
               </button>
             ) : null}
 
-            {/* AUI-3202: Static brand mark when no context is active so keyboard users never activate a no-op button */}
+            {/* AUI-3202 / AUI-5028: Static brand mark without context; >= 44px active hit area without scaling logo */}
             {context ? (
               <button
                 type="button"
@@ -1750,7 +1799,7 @@ function WorkspaceApp() {
                 }}
                 aria-label="OVPT · AI-Guard"
                 data-testid="header-brand-btn"
-                className="inline-flex items-center shrink-0 cursor-pointer rounded-lg"
+                className="inline-flex min-h-[44px] items-center py-1.5 px-1 shrink-0 cursor-pointer rounded-lg"
               >
                 <BrandMark compact />
               </button>
@@ -1769,7 +1818,7 @@ function WorkspaceApp() {
               <nav
                 aria-label={t("mainNavigation")}
                 data-testid="primary-nav"
-                className="hidden lg:flex items-center gap-0.5 xl:gap-1 min-w-0 shrink-0 pl-2 border-l border-[var(--ovpt-border)]"
+                className="hidden lg:flex items-center gap-0.5 2xl:gap-1 min-w-0 pl-2 border-l border-[var(--ovpt-border)]"
               >
                 {primaryNavItems.map((item) => {
                   const active = activeDest === item.id;
@@ -1782,13 +1831,13 @@ function WorkspaceApp() {
                       data-testid={`nav-${item.id}`}
                       onClick={() => navigateRoute(item.view)}
                       className={cn(
-                        "inline-flex items-center gap-1 xl:gap-1.5 rounded-lg px-2 xl:px-2.5 py-2 min-h-[44px] text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
+                        "relative inline-flex items-center gap-1 2xl:gap-1.5 rounded-lg border px-2 2xl:px-2.5 py-2 min-h-[44px] text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
                         active
-                          ? "bg-[var(--ovpt-accent-subtle)] text-[var(--ovpt-accent-subtle-ink)] font-semibold"
-                          : "text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)]",
+                          ? "border-[var(--ovpt-accent)] bg-[var(--ovpt-accent-subtle)] text-[var(--ovpt-accent-subtle-ink)] font-semibold after:absolute after:inset-x-2 after:bottom-1 after:h-0.5 after:rounded-full after:bg-[var(--ovpt-accent)]"
+                          : "border-transparent text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)]",
                       )}
                     >
-                      <span className="hidden xl:inline-flex shrink-0">{item.icon}</span>
+                      <span className="hidden 2xl:inline-flex shrink-0">{item.icon}</span>
                       <span>{item.shortLabel ?? item.label}</span>
                       {item.badge ? (
                         <span
@@ -1810,13 +1859,13 @@ function WorkspaceApp() {
                         disabled={ssoRenewing}
                         data-testid="nav-admin-menu"
                         className={cn(
-                          "inline-flex items-center gap-1 xl:gap-1.5 rounded-lg px-2 xl:px-2.5 py-2 min-h-[44px] text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
+                          "relative inline-flex items-center gap-1 2xl:gap-1.5 rounded-lg border px-2 2xl:px-2.5 py-2 min-h-[44px] text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
                           activeInAdminDropdown
-                            ? "bg-[var(--ovpt-accent-subtle)] text-[var(--ovpt-accent-subtle-ink)] font-semibold"
-                            : "text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)]",
+                            ? "border-[var(--ovpt-accent)] bg-[var(--ovpt-accent-subtle)] text-[var(--ovpt-accent-subtle-ink)] font-semibold after:absolute after:inset-x-2 after:bottom-1 after:h-0.5 after:rounded-full after:bg-[var(--ovpt-accent)]"
+                            : "border-transparent text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)]",
                         )}
                       >
-                        <Shield className="hidden xl:inline-flex h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <Shield className="hidden 2xl:inline-flex h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                         <span>{locale === "fr" ? "Plus" : "More"}</span>
                         <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                       </button>
@@ -1896,7 +1945,8 @@ function WorkspaceApp() {
               type="button"
               disabled={ssoRenewing}
               onClick={() => setPaletteOpen(true)}
-              aria-label={t("commandPaletteTitle")}
+              aria-label={`${t("commandPaletteTitle")} (${paletteShortcutLabel})`}
+              title={`${t("commandPaletteTitle")} (${paletteShortcutLabel})`}
               data-testid="header-palette-btn"
               className={cn(
                 "h-8 items-center gap-1.5 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2 text-xs text-[var(--ovpt-text-secondary)] hover:border-[var(--ovpt-control-border-hover)] hover:text-[var(--ovpt-text-primary)] cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed",
@@ -1904,8 +1954,11 @@ function WorkspaceApp() {
               )}
             >
               <Search className="h-3.5 w-3.5" aria-hidden="true" />
-              <kbd className="hidden xl:inline rounded border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface-elevated)] px-1 text-[10px] font-sans font-medium text-[var(--ovpt-text-primary)]">
-                ⌘K
+              <kbd
+                data-testid="header-palette-shortcut"
+                className="hidden xl:inline rounded border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface-elevated)] px-1 text-[10px] font-sans font-medium text-[var(--ovpt-text-primary)] whitespace-nowrap"
+              >
+                {paletteShortcutLabel}
               </kbd>
             </button>
 
@@ -1939,7 +1992,7 @@ function WorkspaceApp() {
                   type="button"
                   disabled={ssoRenewing}
                   data-testid="header-identity-trigger"
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2 text-xs font-medium text-[var(--ovpt-text-primary)] hover:border-[var(--ovpt-control-border-hover)] cursor-pointer max-w-[130px] sm:max-w-[200px] lg:max-w-[260px] xl:max-w-[320px] shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2 text-xs font-medium text-[var(--ovpt-text-primary)] hover:border-[var(--ovpt-control-border-hover)] cursor-pointer max-w-[130px] sm:max-w-[180px] lg:max-w-[180px] xl:max-w-[180px] 2xl:max-w-[260px] shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <ContextTtlDot expiresAt={context?.expires_at ?? null} locale={locale} />
                   <span className="min-w-0 truncate font-semibold" title={identity.display_name}>
@@ -1948,7 +2001,7 @@ function WorkspaceApp() {
                   {context ? (
                     <span
                       data-testid="header-context-mode"
-                      className="hidden xl:inline-flex shrink-0 rounded-md bg-[var(--ovpt-surface-elevated)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ovpt-text-secondary)]"
+                      className="hidden 2xl:inline-flex shrink-0 rounded-md bg-[var(--ovpt-surface-elevated)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ovpt-text-secondary)]"
                     >
                       {context.mode === "administration" ? t("adminMode") : t("personalMode")}
                     </span>
@@ -2003,11 +2056,12 @@ function WorkspaceApp() {
               size="sm"
               onClick={() => void handleSignOut()}
               aria-label={t("signOut")}
+              title={t("signOut")}
               data-testid="header-signout-btn"
-              className="h-8 w-8 px-0 xl:w-auto xl:px-2.5 shrink-0"
+              className="min-h-[44px] min-w-[44px] h-11 w-11 px-0 2xl:w-auto 2xl:px-2.5 shrink-0"
             >
               <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-              <span className="hidden xl:inline">{t("signOut")}</span>
+              <span className="hidden 2xl:inline">{t("signOut")}</span>
             </Button>
           </div>
         </div>
@@ -2259,49 +2313,61 @@ function WorkspaceApp() {
               </div>
             </section>
           ) : (view === "providers" || view === "policies") && isAdminContext && !enterpriseGovernanceEnabled ? (
-            <section
-              data-testid="enterprise-governance-storage-unavailable"
-              role="status"
-              className="mx-auto max-w-xl rounded-2xl border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] p-6 space-y-3 text-sm text-[var(--ovpt-warn-ink)]"
-            >
-              <h1 className="text-lg font-semibold">
-                {view === "providers"
-                  ? locale === "fr"
-                    ? "Fournisseurs IA & modèles indisponibles sur MySQL"
-                    : "AI Providers & Models unavailable on MySQL"
-                  : locale === "fr"
-                    ? "Politique Espaces & PVC indisponible sur MySQL"
-                    : "Workspaces & PVC Policy unavailable on MySQL"}
-              </h1>
-              <p className="text-xs leading-relaxed">
-                {locale === "fr"
-                  ? "Cet espace utilise un profil de stockage MySQL. Les écrans de gouvernance des fournisseurs IA et des politiques d’espaces persistants requièrent actuellement un stockage SQLite local."
-                  : "This workspace runs on a MySQL storage profile. AI provider and persistent workspace policy management currently requires a local SQLite store."}
-              </p>
-              <div className="flex flex-wrap gap-2 pt-1">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => navigateRoute("configuration", { pushHistory: true })}
+            (() => {
+              const defaultDest = defaultViewForContext(
+                context,
+                Boolean(runtimeCaps?.features.persistent_sessions_enabled),
+                enterpriseGovernanceEnabled,
+              );
+              const storageActions = resolveStorageUnavailableActions({
+                allNavItems,
+                defaultDest,
+                locale,
+                configLabel: t("navConfig"),
+              });
+              return (
+                <section
+                  data-testid="enterprise-governance-storage-unavailable"
+                  role="status"
+                  className="mx-auto max-w-xl rounded-2xl border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] p-6 space-y-3 text-sm text-[var(--ovpt-warn-ink)]"
                 >
-                  {t("navConfig")}
-                </Button>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  onClick={() => {
-                    const dest = defaultViewForContext(
-                      context,
-                      Boolean(runtimeCaps?.features.persistent_sessions_enabled),
-                      enterpriseGovernanceEnabled,
-                    );
-                    navigateRoute(dest ? navDestinationToView(dest) : "contexts", { pushHistory: true });
-                  }}
-                >
-                  {locale === "fr" ? "Retour à la synthèse" : "Return to overview"}
-                </Button>
-              </div>
-            </section>
+                  <h1 className="text-lg font-semibold">
+                    {view === "providers"
+                      ? locale === "fr"
+                        ? "Fournisseurs IA & modèles indisponibles sur MySQL"
+                        : "AI Providers & Models unavailable on MySQL"
+                      : locale === "fr"
+                        ? "Politique Espaces & PVC indisponible sur MySQL"
+                        : "Workspaces & PVC Policy unavailable on MySQL"}
+                  </h1>
+                  <p className="text-xs leading-relaxed">
+                    {locale === "fr"
+                      ? "Cet espace utilise un profil de stockage MySQL. Les écrans de gouvernance des fournisseurs IA et des politiques d’espaces persistants requièrent actuellement un stockage SQLite local."
+                      : "This workspace runs on a MySQL storage profile. AI provider and persistent workspace policy management currently requires a local SQLite store."}
+                  </p>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {storageActions.showConfiguration ? (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        data-testid="storage-unavailable-config-btn"
+                        onClick={() => navigateRoute("configuration", { pushHistory: true })}
+                      >
+                        {storageActions.configLabel}
+                      </Button>
+                    ) : null}
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      data-testid="storage-unavailable-return-btn"
+                      onClick={() => navigateRoute(storageActions.returnView, { pushHistory: true })}
+                    >
+                      {storageActions.returnLabel}
+                    </Button>
+                  </div>
+                </section>
+              );
+            })()
           ) : view === "workspace_launch" && route.workspaceId ? (
             <WorkspaceLaunchView
               key={JSON.stringify([context.id, context.authorization_version])}
@@ -2407,12 +2473,8 @@ function WorkspaceApp() {
               context={context}
               capabilities={runtimeCaps}
               refreshSignal={refreshSignal}
-              autoOpenDraft={
-                egressAutoDraft ??
-                (view === "egress_new" && can(context, "egress_grant_approve")
-                  ? { selector: "tenant", destinations: [], ttlHours: 24 }
-                  : null)
-              }
+              autoOpenDraft={egressAutoDraft}
+              autoOpenNew={view === "egress_new" && can(context, "egress_grant_approve")}
               onClearAutoOpenDraft={() => {
                 setEgressAutoDraft(null);
               }}

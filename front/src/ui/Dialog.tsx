@@ -11,6 +11,7 @@ export interface NativeDialogProps {
   subtitle?: ReactNode;
   variant?: "modal" | "drawer" | "drawer-left";
   busy?: boolean;
+  guardClose?: boolean;
   children: ReactNode;
   footer?: ReactNode;
   className?: string;
@@ -29,6 +30,7 @@ export function NativeDialog({
   subtitle,
   variant = "modal",
   busy = false,
+  guardClose = false,
   children,
   footer,
   className,
@@ -38,6 +40,8 @@ export function NativeDialog({
   const programmaticCloseRef = useRef(false);
   const busyRef = useRef(busy);
   busyRef.current = busy;
+  const guardCloseRef = useRef(guardClose);
+  guardCloseRef.current = guardClose;
   const titleId = useId();
   const { t } = useI18n();
 
@@ -67,6 +71,11 @@ export function NativeDialog({
     const handleCancel = (e: Event) => {
       if (busyRef.current) {
         e.preventDefault();
+        return;
+      }
+      if (guardCloseRef.current) {
+        e.preventDefault();
+        onClose();
       }
     };
     const handleClose = () => {
@@ -83,6 +92,15 @@ export function NativeDialog({
         }
         return;
       }
+      if (guardCloseRef.current) {
+        try {
+          if (!el.open) el.showModal();
+        } catch {
+          el.setAttribute("open", "");
+        }
+        onClose();
+        return;
+      }
       onClose();
     };
     // UX-50: Light-dismiss ONLY when clicking directly on the dialog backdrop (`e.target === el`),
@@ -93,7 +111,13 @@ export function NativeDialog({
       pressedBackdrop = !busyRef.current && e.target === el;
     };
     const onPointerUp = (e: PointerEvent) => {
-      if (!busyRef.current && pressedBackdrop && e.target === el) el.close();
+      if (!busyRef.current && pressedBackdrop && e.target === el) {
+        if (guardCloseRef.current) {
+          onClose();
+        } else {
+          el.close();
+        }
+      }
       pressedBackdrop = false;
     };
     el.addEventListener("cancel", handleCancel);
@@ -122,7 +146,7 @@ export function NativeDialog({
       aria-busy={busy || undefined}
       data-testid={dataTestId}
       className={cn(variantClass, className)}
-      {...({ closedby: busy ? "none" : "any" } as Record<string, string>)}
+      {...({ closedby: busy ? "none" : guardClose ? "closerequest" : "any" } as Record<string, string>)}
     >
       {open ? (
         <div className="flex flex-col min-h-0 flex-1 w-full max-h-full">
@@ -151,6 +175,10 @@ export function NativeDialog({
               type="button"
               onClick={() => {
                 if (busy) return;
+                if (guardClose) {
+                  onClose();
+                  return;
+                }
                 ref.current?.close();
               }}
               aria-label={t("close")}
@@ -186,6 +214,7 @@ export function ConfirmDialog({
   confirmLabel,
   confirmVariant = "primary",
   loading = false,
+  confirmDisabled = false,
   dataTestId,
   children,
 }: {
@@ -197,6 +226,7 @@ export function ConfirmDialog({
   confirmLabel: string;
   confirmVariant?: "primary" | "accent" | "danger";
   loading?: boolean;
+  confirmDisabled?: boolean;
   dataTestId?: string;
   children?: ReactNode;
 }) {
@@ -224,6 +254,7 @@ export function ConfirmDialog({
             variant={confirmVariant}
             onClick={onConfirm}
             loading={loading}
+            disabled={loading || confirmDisabled}
             data-testid={dataTestId ? `${dataTestId}-confirm` : undefined}
           >
             {confirmLabel}

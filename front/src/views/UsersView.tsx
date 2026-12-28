@@ -483,13 +483,15 @@ export function UsersView({
   const showInvalidQueryHint = trimmedSearch.length > 0 && !searchQueryValid;
   const editingProblems = editing ? membershipProblems(context, editing.member, editing.draft) : [];
   const editingDiff = editing ? membershipDiff(editing.member, editing.draft) : null;
+  // AUI-5170: Gate step-2 full-access-removal state on an active diff that still removes all access.
+  const confirmingRemoveAll = Boolean(confirmRemoveAll && editingDiff?.removesAllAccess);
   const editingKey = editing ? membershipChangeKey(editing.member, editing.draft) : null;
   const currentDraftMatchesUncertain = Boolean(uncertainOp && editingKey && uncertainOp.key === editingKey);
   const isMultiPage = Boolean(nextCursor || position.cursors.length > 1);
 
   const handlePrimarySaveClick = () => {
     if (!editing || !editingDiff || editingProblems.length > 0 || saving || editorConflict !== null) return;
-    if (editingDiff.removesAllAccess && !confirmRemoveAll) {
+    if (editingDiff.removesAllAccess && !confirmingRemoveAll) {
       setConfirmRemoveAll(true);
       return;
     }
@@ -548,7 +550,9 @@ export function UsersView({
               data-testid="users-server-search-btn"
               disabled={loading || !searchQueryValid}
               aria-label={
-                locale === "fr" ? "Rechercher dans tout le registre" : "Search across the entire registry"
+                locale === "fr"
+                  ? "Rechercher sur le contrôle (tout le registre)"
+                  : "Search on server (entire registry)"
               }
               aria-describedby={showInvalidQueryHint ? "users-search-hint users-search-constraints" : "users-search-constraints"}
               title={
@@ -956,36 +960,39 @@ export function UsersView({
                         </Badge>
                       </td>
                       <td data-label={t("permissionsColumn")}>
-                        {member.capabilities.length > 0 ? (
-                          <details className="group" data-testid="users-caps-details">
-                            <summary
-                              aria-label={
-                                locale === "fr"
-                                  ? `Consulter les ${member.capabilities.length} capacités de ${member.display_name}`
-                                  : `Inspect ${member.capabilities.length} capabilities for ${member.display_name}`
-                              }
-                              className="inline-flex min-h-[36px] sm:min-h-8 items-center gap-1.5 cursor-pointer list-none select-none rounded-lg focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]"
-                            >
-                              <Badge tone="neutral">
-                                <Shield className="h-3 w-3" aria-hidden="true" />
-                                <span>
-                                  {formatCount(member.capabilities.length, locale, {
-                                    fr: ["capacité", "capacités"],
-                                    en: ["capability", "capabilities"],
-                                  })}
-                                </span>
-                              </Badge>
-                            </summary>
-                            <ul
-                              data-testid="users-caps-list"
-                              className="mt-2 space-y-1 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3 py-2 text-xs text-[var(--ovpt-text-primary)]"
-                            >
-                              {member.capabilities.map((cap) => (
-                                <li key={cap}>{humanCapabilityLabel(cap, locale)}</li>
-                              ))}
-                            </ul>
-                          </details>
-                        ) : (
+                        {member.capabilities.length > 0 ? (() => {
+                          const capCountLabel = formatCount(member.capabilities.length, locale, {
+                            fr: ["capacité", "capacités"],
+                            en: ["capability", "capabilities"],
+                          });
+                          return (
+                            <details className="group" data-testid="users-caps-details">
+                              <summary
+                                aria-label={
+                                  locale === "fr"
+                                    ? member.capabilities.length === 1
+                                      ? `Consulter ${capCountLabel} de ${member.display_name}`
+                                      : `Consulter les ${capCountLabel} de ${member.display_name}`
+                                    : `Inspect ${capCountLabel} for ${member.display_name}`
+                                }
+                                className="inline-flex min-h-[36px] sm:min-h-8 items-center gap-1.5 cursor-pointer list-none select-none rounded-lg focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]"
+                              >
+                                <Badge tone="neutral">
+                                  <Shield className="h-3 w-3" aria-hidden="true" />
+                                  <span>{capCountLabel}</span>
+                                </Badge>
+                              </summary>
+                              <ul
+                                data-testid="users-caps-list"
+                                className="mt-2 space-y-1 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3 py-2 text-xs text-[var(--ovpt-text-primary)]"
+                              >
+                                {member.capabilities.map((cap) => (
+                                  <li key={cap}>{humanCapabilityLabel(cap, locale)}</li>
+                                ))}
+                              </ul>
+                            </details>
+                          );
+                        })() : (
                           <Badge tone="neutral" data-testid="users-caps-empty">
                             <Shield className="h-3 w-3" aria-hidden="true" />
                             <span>
@@ -1036,7 +1043,7 @@ export function UsersView({
         onClose={() => closeEditor(true)}
         title={editing ? `${t("editMembership")} · ${editing.member.display_name}` : ""}
         footer={
-          confirmRemoveAll ? (
+          confirmingRemoveAll ? (
             <>
               <Button
                 variant="secondary"
@@ -1147,6 +1154,7 @@ export function UsersView({
                         onClick={() => {
                           const latest = editorConflict.latestMember;
                           setEditing((prev) => (prev ? { member: latest, draft: prev.draft } : null));
+                          setConfirmRemoveAll(false);
                           setEditorConflict(null);
                           setSaveError(null);
                         }}
@@ -1162,6 +1170,7 @@ export function UsersView({
                         onClick={() => {
                           const latest = editorConflict.latestMember;
                           setEditing({ member: latest, draft: membershipDraft(latest) });
+                          setConfirmRemoveAll(false);
                           setEditorConflict(null);
                           setSaveError(null);
                         }}
@@ -1262,7 +1271,7 @@ export function UsersView({
               </div>
             ) : null}
 
-            {confirmRemoveAll && editingDiff ? (
+            {confirmingRemoveAll ? (
               <div
                 data-testid="users-confirm-remove-all-panel"
                 className="rounded-xl border border-[var(--rose-border)] bg-[var(--ovpt-surface)] p-4 text-xs space-y-2"
@@ -1284,9 +1293,9 @@ export function UsersView({
               <span className="text-sm font-medium text-[var(--ovpt-text-primary)]">{t("active")}</span>
               <ToggleSwitch
                 checked={editing.draft.active}
-                disabled={saving || confirmRemoveAll}
+                disabled={saving || confirmingRemoveAll}
                 onCheckedChange={(checked) => {
-                  if (saving || confirmRemoveAll) return;
+                  if (saving || confirmingRemoveAll) return;
                   setConfirmRemoveAll(false);
                   setEditing((prev) => (prev ? { ...prev, draft: { ...prev.draft, active: checked } } : null));
                 }}
@@ -1302,7 +1311,7 @@ export function UsersView({
                   const checked = selectedSet.has(choice.capability);
                   const canRestoreCurrent = choice.current && !reactivating;
                   const ruleDisabled = !checked && !choice.addable && !canRestoreCurrent;
-                  const disabled = saving || confirmRemoveAll || ruleDisabled;
+                  const disabled = saving || confirmingRemoveAll || ruleDisabled;
                   const blocksReactivation = reactivating && checked && !choice.addable && choice.reason !== null;
                   const removedRestorable = !checked && !choice.addable && canRestoreCurrent;
                   const reasonText = blocksReactivation && choice.reason
@@ -1356,7 +1365,7 @@ export function UsersView({
                         checked={checked}
                         disabled={disabled}
                         onChange={(e) => {
-                          if (saving || confirmRemoveAll || ruleDisabled) return;
+                          if (saving || confirmingRemoveAll || ruleDisabled) return;
                           setConfirmRemoveAll(false);
                           setEditing((prev) =>
                             prev

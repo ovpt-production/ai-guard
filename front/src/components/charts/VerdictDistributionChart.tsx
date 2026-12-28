@@ -26,12 +26,17 @@ export const VerdictDistributionChart = memo(function VerdictDistributionChart({
     return fmt(raw);
   };
 
+  // AUI-5030: Align the intermediate `review` category color with ActivityLatencyChart (amber)
+  // whenever `require_approval` is not concurrently shown; keep indigo only to separate both slices.
+  const hasRequireApprovalSlice = data.review == null || data.requireApproval > 0;
+  const reviewColor = hasRequireApprovalSlice ? "var(--indigo-solid)" : "var(--amber-solid)";
+  const reviewDotClass = hasRequireApprovalSlice ? "bg-[var(--indigo-solid)]" : "bg-[var(--amber-solid)]";
   const slices = [
     { key: "allow", name: t("allow"), value: data.allow, color: "var(--emerald-solid)", dotClass: "bg-[var(--emerald-solid)]" },
-    ...(data.review == null || data.requireApproval > 0
+    ...(hasRequireApprovalSlice
       ? [{ key: "require_approval", name: t("requireApproval"), value: data.requireApproval, color: "var(--amber-solid)", dotClass: "bg-[var(--amber-solid)]" }]
       : []),
-    ...(data.review != null ? [{ key: "review", name: t("review"), value: data.review, color: "var(--indigo-solid)", dotClass: "bg-[var(--indigo-solid)]" }] : []),
+    ...(data.review != null ? [{ key: "review", name: t("review"), value: data.review, color: reviewColor, dotClass: reviewDotClass }] : []),
     { key: "deny", name: t("deny"), value: data.deny, color: "var(--rose-solid)", dotClass: "bg-[var(--rose-solid)]" },
   ];
 

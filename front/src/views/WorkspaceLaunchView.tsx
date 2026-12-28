@@ -445,11 +445,29 @@ export function WorkspaceLaunchView({
               const done = idx < reachedIdx;
               const failed = isFailureState && idx === reachedIdx;
               const active = !isFailureState && idx === reachedIdx;
+              const stepState = done ? "done" : failed ? "failed" : active ? "active" : "pending";
+              const srStateLabel =
+                locale === "fr"
+                  ? done
+                    ? " — Terminée"
+                    : failed
+                      ? " — En échec"
+                      : active
+                        ? " — En cours"
+                        : " — À venir"
+                  : done
+                    ? " — Completed"
+                    : failed
+                      ? " — Failed"
+                      : active
+                        ? " — In progress"
+                        : " — Pending";
               return (
                 <li
                   key={item.id}
+                  aria-current={active ? "step" : undefined}
                   data-testid={`workspace-launch-step-${item.id}`}
-                  data-step-state={done ? "done" : failed ? "failed" : active ? "active" : "pending"}
+                  data-step-state={stepState}
                   className={cn(
                     "flex items-center gap-3 rounded-xl border px-4 py-3 text-sm",
                     done
@@ -470,7 +488,10 @@ export function WorkspaceLaunchView({
                   ) : (
                     <span className="h-2.5 w-2.5 rounded-full bg-[var(--ovpt-border-control)] shrink-0 ml-0.5" aria-hidden="true" />
                   )}
-                  <span>{item.label}</span>
+                  <span>
+                    {item.label}
+                    <span className="sr-only">{srStateLabel}</span>
+                  </span>
                 </li>
               );
             })}
