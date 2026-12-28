@@ -110,35 +110,37 @@ export function HealthStatusPill({
           {announcement}
         </span>
       ) : null}
-      <button
-        type="button"
-        onClick={() => setOpen(true)}
-        data-testid="header-health-pill"
-        aria-label={`${t("serviceVersions")} · ${modeLabel} · ${result}`}
-        title={`${t("serviceVersions")} · ${modeLabel} · ${result}`}
-        className="hidden md:inline-flex min-h-8 h-8 items-center gap-1.5 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2 text-xs font-medium text-[var(--ovpt-text-secondary)] shadow-[var(--ovpt-shadow-sm)] hover:border-[var(--ovpt-control-border-hover)] hover:text-[var(--ovpt-text-primary)] transition-colors cursor-pointer shrink-0"
-      >
-        <span
-          aria-hidden="true"
-          className={cn(
-            "h-2 w-2 rounded-full shrink-0",
-            loading
-              ? "bg-[var(--ovpt-text-muted)] ag-pulse"
-              : versionsMatch
-                ? "bg-[var(--ovpt-ok-solid)]"
-                : "bg-[var(--ovpt-warn-solid)]",
-          )}
-        />
-        <span className="font-semibold text-[var(--ovpt-text-primary)] truncate max-w-[78px] xl:max-w-[110px]">
-          {modeLabel}
-        </span>
-        <span className="2xl:hidden text-[11px] text-[var(--ovpt-text-secondary)]">
-          · {compactResult}
-        </span>
-        <span className="hidden 2xl:inline text-[var(--ovpt-text-secondary)]">
-          · {result}
-        </span>
-      </button>
+      <div className="hidden xl:inline-flex shrink-0">
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          data-testid="header-health-pill"
+          aria-label={`${t("serviceVersions")} · ${modeLabel} · ${result}`}
+          title={`${t("serviceVersions")} · ${modeLabel} · ${result}`}
+          className="inline-flex min-h-8 h-8 items-center gap-1.5 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2 text-xs font-medium text-[var(--ovpt-text-secondary)] shadow-[var(--ovpt-shadow-sm)] hover:border-[var(--ovpt-control-border-hover)] hover:text-[var(--ovpt-text-primary)] transition-colors cursor-pointer shrink-0"
+        >
+          <span
+            aria-hidden="true"
+            className={cn(
+              "h-2 w-2 rounded-full shrink-0",
+              loading
+                ? "bg-[var(--ovpt-text-muted)] ag-pulse"
+                : versionsMatch
+                  ? "bg-[var(--ovpt-ok-solid)]"
+                  : "bg-[var(--ovpt-warn-solid)]",
+            )}
+          />
+          <span className="font-semibold text-[var(--ovpt-text-primary)] truncate max-w-[78px] xl:max-w-[110px]">
+            {modeLabel}
+          </span>
+          <span className="2xl:hidden text-[11px] text-[var(--ovpt-text-secondary)]">
+            · {compactResult}
+          </span>
+          <span className="hidden 2xl:inline text-[var(--ovpt-text-secondary)]">
+            · {result}
+          </span>
+        </button>
+      </div>
 
       <NativeDialog
         open={open}

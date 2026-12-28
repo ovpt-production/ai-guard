@@ -119,8 +119,8 @@ export function OnboardingGuide({
       data-testid="onboarding-guide"
       className="border-[var(--ovpt-border-strong)] bg-[var(--ovpt-surface)] p-4 md:p-5 space-y-3 md:space-y-4"
     >
-      <div className="flex flex-wrap items-start justify-between gap-2.5 md:gap-3">
-        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+      <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-3">
+        <div className="flex items-center gap-2.5 w-full md:w-auto md:flex-1 min-w-0">
           <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--ovpt-accent)] text-[var(--ovpt-accent-ink)]">
             <Sparkles className="h-4 w-4" aria-hidden="true" />
           </span>
@@ -141,7 +141,7 @@ export function OnboardingGuide({
             </p>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+        <div className="w-full md:w-auto flex flex-wrap items-center gap-2 shrink-0">
           <Button
             variant="secondary"
             size="sm"

@@ -686,7 +686,7 @@ export function OverviewView({
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--ink)]">
+            <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--ink)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]">
               {isAdmin ? t("overviewAdminTitle") : t("overviewPersonalTitle")}
             </h1>
             <Badge tone={isAdmin ? "indigo" : "neutral"}>{tenantLabel}</Badge>

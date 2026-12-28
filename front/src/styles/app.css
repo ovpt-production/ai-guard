@@ -159,6 +159,16 @@ body {
   outline-offset: 2px;
 }
 
+/* Programmatic route heading focus: zero outline on initial/mouse focus, crisp keyboard :focus-visible ring */
+#main-content h1[tabindex="-1"]:focus {
+  outline: none;
+}
+
+#main-content h1[tabindex="-1"]:focus-visible {
+  outline: 2px solid var(--ovpt-focus);
+  outline-offset: 2px;
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
