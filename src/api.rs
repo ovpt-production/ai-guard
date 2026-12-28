@@ -2952,7 +2952,11 @@ fn dashboard_router_with_bounds(
             )
             .route(HUMAN_EPHEMERAL_SANDBOXES_PATH, get(dashboard_proxy))
             .route(HUMAN_EPHEMERAL_SANDBOX_KILL_ROUTE, post(dashboard_proxy))
-            .route(HUMAN_PERSISTENT_WORKSPACES_PATH, get(dashboard_proxy))
+            .route(HUMAN_PERSONAL_CONTEXT_PATH, post(dashboard_proxy))
+            .route(
+                HUMAN_PERSISTENT_WORKSPACES_PATH,
+                get(dashboard_proxy).post(dashboard_proxy),
+            )
             .route(
                 HUMAN_PERSISTENT_WORKSPACE_READINESS_ROUTE,
                 get(dashboard_proxy),
@@ -3600,6 +3604,7 @@ const HUMAN_EPHEMERAL_SANDBOXES_PATH: &str = "/api/v1/human/ephemeral-sandboxes"
 const HUMAN_EPHEMERAL_SANDBOX_KILL_ROUTE: &str =
     "/api/v1/human/ephemeral-sandboxes/{operation_id}/kill";
 const HUMAN_PERSISTENT_WORKSPACES_PATH: &str = "/api/v1/human/persistent-workspaces";
+const HUMAN_PERSONAL_CONTEXT_PATH: &str = "/api/v1/human/contexts/personal";
 const HUMAN_PERSISTENT_WORKSPACE_READINESS_ROUTE: &str =
     "/api/v1/human/persistent-workspaces/{workspace_id}/readiness";
 const HUMAN_PERSISTENT_WORKSPACE_START_ROUTE: &str =
@@ -3709,6 +3714,7 @@ enum DashboardHumanChange<'a> {
     PolicyExplain,
     PersistentSession(DashboardPersistentSessionChange),
     PersistentWorkspaceControl,
+    PersonalContextBootstrap,
     EnterpriseGovernance,
 }
 
@@ -3784,13 +3790,19 @@ async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> A
                     return Err(human::persistent_sessions::invalid_persistent_session_request());
                 }
                 DashboardHumanChange::PersistentSession(ps_change)
-            } else if path
-                .strip_prefix("/api/v1/human/ephemeral-sandboxes/")
-                .and_then(|tail| tail.split_once('/'))
-                .is_some_and(|(id, action)| {
-                    uuid::Uuid::parse_str(id).is_ok_and(|u| !u.is_nil() && u.to_string() == id)
-                        && action == "kill"
-                })
+            } else if path == HUMAN_PERSONAL_CONTEXT_PATH {
+                if request.uri().query().is_some() {
+                    return Err(human::invalid_request());
+                }
+                DashboardHumanChange::PersonalContextBootstrap
+            } else if path == HUMAN_PERSISTENT_WORKSPACES_PATH
+                || path
+                    .strip_prefix("/api/v1/human/ephemeral-sandboxes/")
+                    .and_then(|tail| tail.split_once('/'))
+                    .is_some_and(|(id, action)| {
+                        uuid::Uuid::parse_str(id).is_ok_and(|u| !u.is_nil() && u.to_string() == id)
+                            && action == "kill"
+                    })
                 || path
                     .strip_prefix("/api/v1/human/persistent-workspaces/")
                     .and_then(|tail| tail.split_once('/'))
@@ -3991,6 +4003,7 @@ async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> A
             | DashboardHumanChange::PolicyExplain
             | DashboardHumanChange::PersistentSession(_)
             | DashboardHumanChange::PersistentWorkspaceControl
+            | DashboardHumanChange::PersonalContextBootstrap
             | DashboardHumanChange::EnterpriseGovernance,
         ) => {
             // The exact admitted path; a query was refused before admission.
@@ -4027,13 +4040,15 @@ async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> A
             s.proxy.unary_timeout
         });
     if human_path {
+        let requires_context =
+            human_change && !matches!(change, Some(DashboardHumanChange::PersonalContextBootstrap));
         let mut contexts = request.headers().get_all("x-aiguard-context").iter();
         if let Some(context) = contexts.next() {
             if contexts.next().is_some()
                 || context.as_bytes().len() > 4096
-                || human_change && context.to_str().ok().is_none_or(str::is_empty)
+                || requires_context && context.to_str().ok().is_none_or(str::is_empty)
             {
-                if human_change {
+                if requires_context {
                     return Err(human::failure(
                         StatusCode::FORBIDDEN,
                         "context_invalid",
@@ -4049,7 +4064,7 @@ async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> A
                 ));
             }
             call = call.header("x-aiguard-context", context);
-        } else if human_change {
+        } else if requires_context {
             return Err(human::failure(
                 StatusCode::FORBIDDEN,
                 "context_required",
@@ -4160,7 +4175,8 @@ async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> A
                     (axum::body::Bytes::new(), json)
                 }
             },
-            DashboardHumanChange::PersistentWorkspaceControl => {
+            DashboardHumanChange::PersistentWorkspaceControl
+            | DashboardHumanChange::PersonalContextBootstrap => {
                 let has_ct = request.headers().contains_key(header::CONTENT_TYPE);
                 if has_ct {
                     dashboard_json_change_body(request, 4 * 1024, human::invalid_request).await?

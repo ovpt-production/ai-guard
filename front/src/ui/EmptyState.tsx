@@ -17,7 +17,7 @@ export function EmptyState({
   return (
     <div
       className={cn(
-        "flex flex-col items-center justify-center rounded-2xl border border-dashed border-[var(--ovpt-border-strong)] bg-[var(--ovpt-surface-elevated)] px-6 py-12 text-center",
+        "flex w-full flex-col items-center justify-center rounded-2xl border border-dashed border-[var(--ovpt-border-strong)] bg-[var(--ovpt-surface-elevated)] px-6 py-12 text-center",
         className,
       )}
     >
@@ -25,7 +25,7 @@ export function EmptyState({
         {icon}
       </div>
       <h3 className="mt-4 text-sm font-semibold text-[var(--ovpt-text-primary)]">{title}</h3>
-      <p className="mt-1 max-w-md text-xs text-[var(--ovpt-text-secondary)] leading-relaxed">{description}</p>
+      <p className="mt-1 max-w-xl text-xs text-[var(--ovpt-text-secondary)] leading-relaxed">{description}</p>
       {action ? <div className="mt-4">{action}</div> : null}
     </div>
   );

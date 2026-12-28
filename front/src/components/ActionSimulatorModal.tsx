@@ -822,12 +822,12 @@ export function PolicySimulatorWorkspace({
   return (
     <div className="space-y-6" data-testid="policy-simulator-workspace">
       <div className="space-y-1">
-        <h1 className="text-2xl font-semibold tracking-tight text-[var(--ovpt-text-primary)]">
+        <h1 className="text-2xl font-semibold tracking-tight text-[var(--ovpt-text-primary)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]">
           {t("simulateActionTitle")}
         </h1>
         <p className="text-sm text-[var(--ovpt-text-secondary)]">{t("simulateActionSub")}</p>
       </div>
-      <Card className="p-5 sm:p-6 max-w-3xl">{formContent}</Card>
+      <Card className="w-full p-5 sm:p-6">{formContent}</Card>
     </div>
   );
 }

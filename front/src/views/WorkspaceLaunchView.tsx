@@ -10,9 +10,11 @@ import { useI18n } from "../i18n/index.tsx";
 import { isLoopbackHostname } from "../router.ts";
 import { cn } from "../ui/cn.ts";
 
-type LaunchStep = "prepare" | "ticket" | "redirect";
+type LaunchStep = "resolve" | "prepare" | "ticket" | "redirect";
 type LaunchOutcome = "in_progress" | "timeout" | "killed" | "expired" | "error";
 type LaunchDetailCode =
+  | "resolving_personal"
+  | "provisioning_personal"
   | "checking"
   | "waking"
   | "first_starting"
@@ -78,6 +80,11 @@ function formatFailureClock(iso: string | null, locale: "fr" | "en"): string {
 }
 
 function stepShortLabel(step: LaunchStep, locale: "fr" | "en"): string {
+  if (step === "resolve") {
+    return locale === "fr"
+      ? "étape 0 (préparation de votre espace personnel)"
+      : "step 0 (preparing your personal workspace)";
+  }
   if (step === "prepare") {
     return locale === "fr"
       ? "étape 1 (vérification et démarrage)"
@@ -103,6 +110,14 @@ function translateDetailStatus(
   const atSuffix = clock ? (locale === "fr" ? ` à ${clock}` : ` at ${clock}`) : "";
   const stepText = stepShortLabel(step, locale);
   switch (code) {
+    case "resolving_personal":
+      return locale === "fr"
+        ? "Recherche de votre espace personnel confiné…"
+        : "Locating your confined personal workspace…";
+    case "provisioning_personal":
+      return locale === "fr"
+        ? "Création de votre espace personnel Unleash…"
+        : "Provisioning your personal Unleash workspace…";
     case "checking":
       return locale === "fr"
         ? "Vérification et réveil de votre espace…"
@@ -217,22 +232,28 @@ function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
 export function WorkspaceLaunchView({
   api,
   workspaceId,
+  directUnleash = false,
   onBack,
   maxWaitMs = 60_000,
   initialPollDelayMs = 750,
   onRedirect,
 }: {
   api: HumanApiClient;
-  workspaceId: string;
+  workspaceId?: string;
+  directUnleash?: boolean;
   onBack: () => void;
   maxWaitMs?: number;
   initialPollDelayMs?: number;
   onRedirect?: (targetUrl: string) => void;
 }) {
   const { locale, t } = useI18n();
-  const [step, setStep] = useState<LaunchStep>("prepare");
+  const autoResolveMode = !workspaceId;
+  const isConfinedDirectHandoff = directUnleash || autoResolveMode;
+  const [step, setStep] = useState<LaunchStep>(autoResolveMode ? "resolve" : "prepare");
   const [outcome, setOutcome] = useState<LaunchOutcome>("in_progress");
-  const [detailCode, setDetailCode] = useState<LaunchDetailCode>("checking");
+  const [detailCode, setDetailCode] = useState<LaunchDetailCode>(
+    autoResolveMode ? "resolving_personal" : "checking",
+  );
   const [errorInfo, setErrorInfo] = useState<LaunchErrorInfo | null>(null);
   const [failedAtIso, setFailedAtIso] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -246,21 +267,34 @@ export function WorkspaceLaunchView({
     const { signal } = controller;
 
     async function launchSequence() {
-      setStep("prepare");
+      setStep(workspaceId ? "prepare" : "resolve");
       setOutcome("in_progress");
-      setDetailCode("checking");
+      setDetailCode(workspaceId ? "checking" : "resolving_personal");
       setErrorInfo(null);
       setFailedAtIso(null);
 
-      let startRequested = false;
-      let observedReady = false;
-      const startedAt = Date.now();
-      let pollDelayMs = Math.max(1, initialPollDelayMs);
-
       try {
+        let resolvedId = workspaceId;
+        if (!resolvedId) {
+          // Always resolve/provision strictly server-side for the caller's own principal_id
+          // (`POST /api/v1/human/persistent-workspaces` is idempotent 200/201 and never returns
+          // another tenant member's workspace, even if invoked under an administration context).
+          setDetailCode("resolving_personal");
+          const personal = await api.ensurePersonalWorkspace(undefined, signal);
+          if (signal.aborted) return;
+          resolvedId = personal.workspace_id;
+          setStep("prepare");
+          setDetailCode("checking");
+        }
+
+        let startRequested = false;
+        let observedReady = false;
+        const startedAt = Date.now();
+        let pollDelayMs = Math.max(1, initialPollDelayMs);
+
         while (Date.now() - startedAt < maxWaitMs) {
           if (signal.aborted) return;
-          const readiness = await api.persistentWorkspaceReadiness(workspaceId, signal);
+          const readiness = await api.persistentWorkspaceReadiness(resolvedId, signal);
           if (signal.aborted) return;
 
           if (readiness.state === "KILLED") {
@@ -295,7 +329,7 @@ export function WorkspaceLaunchView({
               startRequested = true;
               setDetailCode("first_starting");
               await api.startPersistentWorkspace(
-                workspaceId,
+                resolvedId,
                 "dashboard_interstitial_first_start",
                 signal,
               );
@@ -311,7 +345,7 @@ export function WorkspaceLaunchView({
             startRequested = true;
             setDetailCode("waking");
             await api.startPersistentWorkspace(
-              workspaceId,
+              resolvedId,
               "dashboard_interstitial_launch",
               signal,
             );
@@ -339,14 +373,14 @@ export function WorkspaceLaunchView({
         setStep("ticket");
         setDetailCode("issuing_ticket");
 
-        const ticketRes = await api.issuePersistentWorkspaceUiTicket(workspaceId, signal);
+        const ticketRes = await api.issuePersistentWorkspaceUiTicket(resolvedId, signal);
         if (signal.aborted) return;
 
         const targetOrigin = validateWorkspaceOrigin(ticketRes.ui_origin);
         const launchPath =
           ticketRes.launch_path && ticketRes.launch_path.startsWith("/ui-proxy/workspaces/")
             ? ticketRes.launch_path
-            : `/ui-proxy/workspaces/${encodeURIComponent(workspaceId)}/_auth/launch`;
+            : `/ui-proxy/workspaces/${encodeURIComponent(resolvedId)}/_auth/launch`;
 
         const fragmentParts = [`ticket=${encodeURIComponent(ticketRes.ticket)}`];
         if (ticketRes.data_workspace_id) {
@@ -379,6 +413,17 @@ export function WorkspaceLaunchView({
   }, [api, workspaceId, attempt, maxWaitMs, initialPollDelayMs]);
 
   const steps: { id: LaunchStep; label: string }[] = [
+    ...(autoResolveMode
+      ? [
+          {
+            id: "resolve" as const,
+            label:
+              locale === "fr"
+                ? "0. Préparation de votre espace personnel"
+                : "0. Preparing your personal workspace",
+          },
+        ]
+      : []),
     {
       id: "prepare",
       label:
@@ -403,7 +448,10 @@ export function WorkspaceLaunchView({
   ];
 
   // AUI-3212: Preserve reached step on failure/timeout/terminal state instead of resetting to -1.
-  const reachedIdx = step === "prepare" ? 0 : step === "ticket" ? 1 : 2;
+  const reachedIdx = Math.max(
+    0,
+    steps.findIndex((item) => item.id === step),
+  );
   const isFailureState = outcome !== "in_progress";
   const detailText = translateDetailStatus(detailCode, step, failedAtIso, locale);
   const errorMsg = translateErrorInfo(errorInfo, locale, t("unavailable"));
@@ -412,17 +460,21 @@ export function WorkspaceLaunchView({
 
   return (
     <div
-      className="mx-auto flex min-h-[65vh] max-w-xl items-center justify-center py-8"
+      className="mx-auto flex min-h-[65vh] max-w-2xl w-full items-center justify-center py-8"
       data-testid="workspace-launch-view"
       data-launch-outcome={outcome}
       data-launch-step={step}
     >
       <Card className="w-full overflow-hidden border-[var(--ovpt-border-control)] shadow-[var(--ovpt-shadow-lg)]">
-        <div className="h-1.5 w-full bg-[var(--ovpt-accent)]" aria-hidden="true" />
+        <div className="h-1.5 w-full bg-[var(--ovpt-volt)]" aria-hidden="true" />
         <div className="flex flex-col items-center text-center space-y-3 border-b border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface-elevated)] px-6 py-6 sm:px-8">
           <BrandMark size="md" />
           <h1 className="text-xl font-semibold tracking-tight text-[var(--ovpt-text-primary)]">
-            {locale === "fr" ? "Ouverture de votre espace Unleash" : "Opening your Unleash space"}
+            {isConfinedDirectHandoff
+              ? t("openingConfinedUnleash")
+              : locale === "fr"
+                ? "Ouverture de votre espace Unleash"
+                : "Opening your Unleash space"}
           </h1>
           <p
             className={cn(

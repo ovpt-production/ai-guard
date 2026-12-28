@@ -25,15 +25,16 @@ use crate::{
             DEFAULT_UI_TICKET_TTL_SECS, IssueUiTicketRequestV1, KillPersistentWorkspaceRequestV1,
             MAX_UI_TICKET_TTL_SECS, MAX_WORKSPACE_SNAPSHOT_BYTES, MIN_UI_TICKET_TTL_SECS,
             PERSISTENT_WORKSPACE_SCHEMA_V1, PersistentWorkspaceActionRequestV1,
-            PersistentWorkspaceBackend, PersistentWorkspaceCheckpointResponseV1,
-            PersistentWorkspaceDeleteResponseV1, PersistentWorkspaceListResponseV1,
-            PersistentWorkspaceReadinessV1, PersistentWorkspaceRecordV1,
-            PersistentWorkspaceSkillsSyncResponseV1, PersistentWorkspaceStateV1,
-            UI_PROXY_PATH_PREFIX, UiProxyAccessError, UiTicketResponseV1, VerifiedUiProxySessionV1,
-            confine_checkpoint_path, derive_aifm_internal_urls, generate_proxy_hmac_key,
-            is_valid_workspace_pvc_access_mode, validate_checkpoint_archive_name,
-            validate_principal_id, workspace_checkpoint_target, workspace_volume_name,
-            workspace_workload_name,
+            PersistentWorkspaceBackend, PersistentWorkspaceC14RelayConfigV1,
+            PersistentWorkspaceCheckpointResponseV1, PersistentWorkspaceDeleteResponseV1,
+            PersistentWorkspaceListResponseV1, PersistentWorkspaceReadinessV1,
+            PersistentWorkspaceRecordV1, PersistentWorkspaceResourcesV1,
+            PersistentWorkspaceRuntimeKindV1, PersistentWorkspaceSkillsSyncResponseV1,
+            PersistentWorkspaceStateV1, UI_PROXY_PATH_PREFIX, UiProxyAccessError,
+            UiTicketResponseV1, VerifiedUiProxySessionV1, confine_checkpoint_path,
+            derive_aifm_internal_urls, generate_proxy_hmac_key, is_valid_workspace_pvc_access_mode,
+            validate_checkpoint_archive_name, validate_principal_id, workspace_checkpoint_target,
+            workspace_volume_name, workspace_workload_name,
         },
         store::{
             ActivatePolicyOutcome, AifmStore, AifmStoreError, BeginJobCreateOutcome,
@@ -920,6 +921,9 @@ pub struct AifmServiceRuntimeOptions {
     pub allowed_images: Vec<AifmAllowedImageV1>,
 }
 
+const PERSONAL_WORKSPACE_PROVISION_LOCK_STRIPES: usize = 64;
+type PersonalWorkspaceProvisionLocks = [Mutex<()>; PERSONAL_WORKSPACE_PROVISION_LOCK_STRIPES];
+
 pub struct AifmService {
     tenant_id: Uuid,
     allowed_tenant_ids: Vec<Uuid>,
@@ -955,7 +959,10 @@ pub struct AifmService {
     checkpoint_budget: std::sync::OnceLock<u64>,
     checkpoint_reserved: Mutex<u64>,
     max_total_workspace_storage_gib: std::sync::OnceLock<u32>,
+    peer_gateway_namespace: std::sync::OnceLock<String>,
+    peer_aifm_namespace: std::sync::OnceLock<String>,
     persistent_workspace_backend: std::sync::OnceLock<Arc<dyn PersistentWorkspaceBackend>>,
+    personal_workspace_provision_locks: PersonalWorkspaceProvisionLocks,
     workspace_transitions: Mutex<HashMap<Uuid, bool>>,
     workspace_ui_revocations: tokio::sync::broadcast::Sender<(Uuid, u64)>,
 }
@@ -1111,6 +1118,10 @@ impl AifmService {
             .and_then(|ep| kubernetes_service_namespace(&ep.host))
             .unwrap_or("ovpt-aifm")
             .to_owned();
+        let _ = service
+            .peer_gateway_namespace
+            .set(peer_gateway_namespace.clone());
+        let _ = service.peer_aifm_namespace.set(peer_aifm_namespace.clone());
         service.attach_egress_policy(config.egress_policy)?;
         if let Some(pw_cfg) = config.persistent_workspaces {
             let pw_backend: Arc<dyn PersistentWorkspaceBackend> = match pw_cfg {
@@ -1416,7 +1427,10 @@ impl AifmService {
             checkpoint_budget: std::sync::OnceLock::new(),
             checkpoint_reserved: Mutex::new(0),
             max_total_workspace_storage_gib: std::sync::OnceLock::new(),
+            peer_gateway_namespace: std::sync::OnceLock::new(),
+            peer_aifm_namespace: std::sync::OnceLock::new(),
             persistent_workspace_backend: std::sync::OnceLock::new(),
+            personal_workspace_provision_locks: std::array::from_fn(|_| Mutex::new(())),
             workspace_transitions: Mutex::new(HashMap::new()),
             workspace_ui_revocations: tokio::sync::broadcast::channel(256).0,
         });
@@ -2504,6 +2518,239 @@ impl AifmService {
     }
 
     // --- Dashboard Human API helpers (strict tenant_id binding) ---
+
+    fn select_personal_workspace_image(
+        &self,
+    ) -> std::result::Result<(String, String), AifmServiceError> {
+        let mut entries: Vec<(&String, &String)> = self.allowed_images.iter().collect();
+        if entries.is_empty() {
+            return Err(AifmServiceError::new(AifmErrorCodeV1::ServiceUnavailable));
+        }
+        entries.sort_by_key(|(a_digest, _)| *a_digest);
+        if let Some((digest, image_ref)) = entries
+            .iter()
+            .find(|(_, image_ref)| image_ref.to_ascii_lowercase().contains("unleash"))
+        {
+            return Ok(((*digest).clone(), (*image_ref).clone()));
+        }
+        let (digest, image_ref) = entries[0];
+        Ok((digest.clone(), image_ref.clone()))
+    }
+
+    fn derive_personal_c14_relay_config(
+        &self,
+        runtime_kind: PersistentWorkspaceRuntimeKindV1,
+    ) -> PersistentWorkspaceC14RelayConfigV1 {
+        let gw_ns = self
+            .peer_gateway_namespace
+            .get()
+            .map(String::as_str)
+            .unwrap_or("ai-guard");
+        let aifm_ns = self
+            .peer_aifm_namespace
+            .get()
+            .map(String::as_str)
+            .unwrap_or("ovpt-aifm");
+        let (guardport_url, relay_url) = match runtime_kind {
+            PersistentWorkspaceRuntimeKindV1::Kubernetes => (
+                format!("https://gateway-mtls.{gw_ns}.svc.cluster.local:8443"),
+                format!("https://engine-v1.{aifm_ns}.svc.cluster.local:8447"),
+            ),
+            PersistentWorkspaceRuntimeKindV1::Docker => {
+                let c12_url = self
+                    .egress_policy
+                    .get()
+                    .and_then(|p| p.c12_control_endpoint.as_ref())
+                    .map(|ep| format!("https://{}:{}", ep.host, ep.port));
+                let relay = c12_url.clone().unwrap_or_else(|| {
+                    format!("https://engine-v1.{aifm_ns}.svc.cluster.local:8447")
+                });
+                let guardport = c12_url.unwrap_or_else(|| {
+                    format!("https://gateway-mtls.{gw_ns}.svc.cluster.local:8443")
+                });
+                (guardport, relay)
+            }
+        };
+        PersistentWorkspaceC14RelayConfigV1 {
+            relay_url,
+            model_profile_id: "sovereign-default".to_owned(),
+            mtls_secret_name: self.worker_mtls_secret_name.clone(),
+            guardport_url,
+            return_url: None,
+            internal_ui_port: crate::aifm::persistent_workspaces::DEFAULT_UNLEASH_WEB_PORT,
+        }
+    }
+
+    /// Idempotently ensure one personal Mode 2 persistent Unleash workspace for an authenticated
+    /// human caller (`M311`). Strictly derives tenant, owner, runtime, image, relay, and compact
+    /// resource bounds server-side, serialized per `(tenant_id, owner_principal_id)` against
+    /// concurrent double-clicks, with durable audit-before-effect storage persistence.
+    ///
+    /// Returns `(record, created)` where `created == false` indicates an existing live workspace
+    /// was returned (`200 OK`) and `created == true` indicates a fresh workspace was provisioned
+    /// (`201 Created`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn ensure_personal_persistent_workspace_for_human(
+        &self,
+        tenant_id: Uuid,
+        owner_principal_id: &str,
+        owner_display_name: Option<&str>,
+        label: Option<&str>,
+        kill_switch: &KillSwitchCoordinator,
+        data_workspace_allowed: &(dyn Fn(Option<Uuid>, Option<&str>) -> bool + Sync),
+        single_authorized_data_workspace: Option<(Uuid, Option<String>)>,
+    ) -> std::result::Result<(PersistentWorkspaceRecordV1, bool), AifmServiceError> {
+        if !self.is_allowed_tenant(tenant_id) {
+            return Err(AifmServiceError::new(AifmErrorCodeV1::Forbidden));
+        }
+        validate_principal_id(owner_principal_id)
+            .map_err(|_| AifmServiceError::new(AifmErrorCodeV1::InvalidRequest))?;
+        let effective_label = match label {
+            Some(raw) => {
+                crate::aifm::persistent_workspaces::validate_display_text(raw, "label", 128)
+                    .map_err(|_| AifmServiceError::new(AifmErrorCodeV1::InvalidRequest))?;
+                raw.trim().to_owned()
+            }
+            None => "Mon espace Unleash".to_owned(),
+        };
+        let backend = self.require_persistent_workspace_backend()?;
+        let stripe_idx = {
+            let mut hasher = Sha256::new();
+            hasher.update(tenant_id.as_bytes());
+            hasher.update(b":");
+            hasher.update(owner_principal_id.as_bytes());
+            let digest = hasher.finalize();
+            usize::from(digest[0]) & (PERSONAL_WORKSPACE_PROVISION_LOCK_STRIPES - 1)
+        };
+        let _guard = self.personal_workspace_provision_locks[stripe_idx]
+            .lock()
+            .map_err(|_| AifmServiceError::new(AifmErrorCodeV1::ServiceUnavailable))?;
+
+        let tenant_str = tenant_id.to_string();
+        if self.store.is_tenant_revoked(tenant_id)?
+            || kill_switch.is_tenant_revoked(&tenant_str).is_some()
+        {
+            return Err(AifmServiceError::new(AifmErrorCodeV1::Conflict));
+        }
+
+        let existing_items = self.store.list_persistent_workspaces(
+            self.installation_id,
+            tenant_id,
+            Some(owner_principal_id),
+            None,
+        )?;
+        let now = self.clock.now_unix();
+        if let Some(existing) = existing_items.into_iter().find(|ws| {
+            ws.state != PersistentWorkspaceStateV1::Killed
+                && ws.kill_reason.is_none()
+                && ws.expires_at > now
+                && data_workspace_allowed(ws.data_workspace_id, ws.data_workspace_slug.as_deref())
+        }) {
+            return Ok((existing, false));
+        }
+
+        let (data_workspace_id, data_workspace_slug) =
+            if self.require_data_workspace() || !data_workspace_allowed(None, None) {
+                match single_authorized_data_workspace {
+                    Some((id, slug)) if data_workspace_allowed(Some(id), slug.as_deref()) => {
+                        (Some(id), slug)
+                    }
+                    _ => return Err(AifmServiceError::new(AifmErrorCodeV1::Forbidden)),
+                }
+            } else {
+                (None, None)
+            };
+        if let Some(dws_id) = data_workspace_id
+            && (self.store.is_data_workspace_revoked(tenant_id, dws_id)?
+                || kill_switch
+                    .is_data_workspace_revoked(&tenant_str, dws_id)
+                    .is_some())
+        {
+            return Err(AifmServiceError::new(AifmErrorCodeV1::Conflict));
+        }
+
+        let runtime_kind = backend.runtime_kind();
+        let (image_digest, image_ref) = self.select_personal_workspace_image()?;
+        let c14_relay_config = self.derive_personal_c14_relay_config(runtime_kind);
+        c14_relay_config
+            .validate()
+            .map_err(|_| AifmServiceError::new(AifmErrorCodeV1::ServiceUnavailable))?;
+
+        let resources = PersistentWorkspaceResourcesV1 {
+            cpu_millicores: 1_000,
+            memory_mib: 1_024,
+            storage_gib: 1,
+            storage_mib: Some(crate::aifm::persistent_workspaces::DEFAULT_WORKSPACE_STORAGE_MIB),
+            pids_limit: 256,
+        };
+        resources
+            .validate()
+            .map_err(|_| AifmServiceError::new(AifmErrorCodeV1::ServiceUnavailable))?;
+
+        let safe_display_name = owner_display_name
+            .and_then(|raw| {
+                crate::aifm::persistent_workspaces::validate_display_text(
+                    raw,
+                    "owner_display_name",
+                    128,
+                )
+                .ok()
+                .map(|()| raw.trim().to_owned())
+            })
+            .unwrap_or_else(|| "Utilisateur".to_owned());
+
+        let workspace_id = Uuid::new_v4();
+        let ttl_secs: u64 = 7 * 24 * 3600;
+        let idle_sleep_secs: u64 = 1_800;
+        let proxy_hmac_key = generate_proxy_hmac_key()
+            .map_err(|_| AifmServiceError::new(AifmErrorCodeV1::ServiceUnavailable))?;
+        let dws_quota = self.max_persistent_workspaces_for_data_workspace(data_workspace_id);
+        let record = PersistentWorkspaceRecordV1 {
+            schema_version: PERSISTENT_WORKSPACE_SCHEMA_V1.to_owned(),
+            workspace_id,
+            installation_id: self.installation_id,
+            tenant_id,
+            owner_principal_id: owner_principal_id.to_owned(),
+            owner_display_name: safe_display_name,
+            label: effective_label,
+            state: PersistentWorkspaceStateV1::Provisioning,
+            generation: 1,
+            runtime_kind,
+            image_digest,
+            image_ref,
+            volume_name: workspace_volume_name(tenant_id, workspace_id),
+            workload_name: workspace_workload_name(workspace_id),
+            internal_ui_endpoint: None,
+            ui_base_path: format!("{UI_PROXY_PATH_PREFIX}/{workspace_id}"),
+            resources,
+            idle_sleep_secs,
+            ttl_secs,
+            c14_relay_config,
+            latest_checkpoint_sha256: None,
+            latest_checkpoint_bytes: None,
+            storage_bytes_used: 0,
+            created_at: now,
+            updated_at: now,
+            last_active_at: now,
+            expires_at: now.saturating_add(i64::try_from(ttl_secs).unwrap_or(604_800)),
+            killed_at: None,
+            kill_reason: None,
+            data_workspace_id,
+            data_workspace_slug,
+        };
+        let created = self
+            .store
+            .create_persistent_workspace_with_storage_budget(
+                &record,
+                &proxy_hmac_key,
+                owner_principal_id,
+                dws_quota,
+                self.max_total_workspace_storage_gib(),
+                now,
+            )
+            .map_err(AifmServiceError::from)?;
+        Ok((created, true))
+    }
 
     pub fn list_persistent_workspaces_for_human(
         &self,

@@ -1,6 +1,8 @@
-/* OVPT v2 Interstitial Launch Screen — AI-Guard Persistent Workspace Handoff
- * Palette: Light (#F8FAFC / #FFFFFF / #0F172A / #2563EB) & Dark (#0B0F14 / #11161D / #F3F6FA / #60A5FA)
- * Zero olive/lime tones; all foreground/background pairs meet WCAG 2.2 AA (>= 4.5:1 text, >= 3:1 UI).
+/* OVPT Design System v2.1 (Direction 1: Encre Noire + Volt #E2FA66)
+ * Interstitial Launch Screen — AI-Guard Persistent Workspace Handoff
+ * Light: #F8FAFC / #FFFFFF / #0F172A / #E2FA66 (Volt signature)
+ * Dark:  #0B0F14 / #131A24 / #F8FAFC / #E2FA66 (Volt primary accent)
+ * All foreground/background pairs meet WCAG 2.2 AAA/AA (>= 4.5:1 text, >= 3:1 UI).
  */
 
 :root,
@@ -9,17 +11,23 @@
   --ovpt-bg: #F8FAFC;
   --ovpt-surface: #FFFFFF;
   --ovpt-surface-subtle: #F1F5F9;
-  --ovpt-border: #CBD5E1;
+  --ovpt-border: #E2E8F0;
   --ovpt-border-control: #64748B;
   --ovpt-text: #0F172A;
   --ovpt-text-muted: #475569;
-  --ovpt-accent: #2563EB;
-  --ovpt-accent-hover: #1D4ED8;
+  --ovpt-volt: #E2FA66;
+  --ovpt-volt-deep: #C5DE3B;
+  --ovpt-accent: #0F172A;
+  --ovpt-accent-hover: #1E293B;
   --ovpt-accent-fg: #FFFFFF;
+  --ovpt-focus-ring: rgba(226, 250, 102, 0.55);
+  --ovpt-pill-bg: #E2FA66;
+  --ovpt-pill-fg: #0F172A;
+  --ovpt-pill-border: #C5DE3B;
   --ovpt-track: #E2E8F0;
-  --ovpt-success: #047857;
+  --ovpt-success: #166534;
   --ovpt-success-bg: #ECFDF5;
-  --ovpt-success-border: #A7F3D0;
+  --ovpt-success-border: #16A34A;
   --ovpt-danger: #B91C1C;
   --ovpt-danger-bg: #FEF2F2;
   --ovpt-danger-border: #DC2626;
@@ -35,21 +43,28 @@
   :root:not([data-theme]) {
     color-scheme: dark;
     --ovpt-bg: #0B0F14;
-    --ovpt-surface: #11161D;
-    --ovpt-surface-subtle: #18202B;
-    --ovpt-border: #263244;
+    --ovpt-surface: #131A24;
+    --ovpt-surface-subtle: #192231;
+    --ovpt-border: #253244;
+    /* AUI-3557 / WCAG 2.2 SC 1.4.11: >= 3.0:1 UI control border contrast on #131A24 (4.35:1) */
     --ovpt-border-control: #6B7E96;
-    --ovpt-text: #F3F6FA;
+    --ovpt-text: #F8FAFC;
     --ovpt-text-muted: #94A3B8;
-    --ovpt-accent: #60A5FA;
-    --ovpt-accent-hover: #93C5FD;
-    --ovpt-accent-fg: #0B0F14;
-    --ovpt-track: #1E293B;
-    --ovpt-success: #34D399;
-    --ovpt-success-bg: #0B251E;
-    --ovpt-success-border: #065F46;
+    --ovpt-volt: #E2FA66;
+    --ovpt-volt-deep: #C5DE3B;
+    --ovpt-accent: #E2FA66;
+    --ovpt-accent-hover: #C5DE3B;
+    --ovpt-accent-fg: #090D16;
+    --ovpt-focus-ring: rgba(226, 250, 102, 0.34);
+    --ovpt-pill-bg: rgba(226, 250, 102, 0.14);
+    --ovpt-pill-fg: #E2FA66;
+    --ovpt-pill-border: rgba(226, 250, 102, 0.34);
+    --ovpt-track: #1F2A3B;
+    --ovpt-success: #86EFAC;
+    --ovpt-success-bg: #0B291E;
+    --ovpt-success-border: #4ADE80;
     --ovpt-danger: #FCA5A5;
-    --ovpt-danger-bg: #2A1215;
+    --ovpt-danger-bg: #35121B;
     --ovpt-danger-border: #F87171;
     --ovpt-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
   }
@@ -58,21 +73,28 @@
 [data-theme="dark"] {
   color-scheme: dark;
   --ovpt-bg: #0B0F14;
-  --ovpt-surface: #11161D;
-  --ovpt-surface-subtle: #18202B;
-  --ovpt-border: #263244;
+  --ovpt-surface: #131A24;
+  --ovpt-surface-subtle: #192231;
+  --ovpt-border: #253244;
+  /* AUI-3557 / WCAG 2.2 SC 1.4.11: >= 3.0:1 UI control border contrast on #131A24 (4.35:1) */
   --ovpt-border-control: #6B7E96;
-  --ovpt-text: #F3F6FA;
+  --ovpt-text: #F8FAFC;
   --ovpt-text-muted: #94A3B8;
-  --ovpt-accent: #60A5FA;
-  --ovpt-accent-hover: #93C5FD;
-  --ovpt-accent-fg: #0B0F14;
-  --ovpt-track: #1E293B;
-  --ovpt-success: #34D399;
-  --ovpt-success-bg: #0B251E;
-  --ovpt-success-border: #065F46;
+  --ovpt-volt: #E2FA66;
+  --ovpt-volt-deep: #C5DE3B;
+  --ovpt-accent: #E2FA66;
+  --ovpt-accent-hover: #C5DE3B;
+  --ovpt-accent-fg: #090D16;
+  --ovpt-focus-ring: rgba(226, 250, 102, 0.34);
+  --ovpt-pill-bg: rgba(226, 250, 102, 0.14);
+  --ovpt-pill-fg: #E2FA66;
+  --ovpt-pill-border: rgba(226, 250, 102, 0.34);
+  --ovpt-track: #1F2A3B;
+  --ovpt-success: #86EFAC;
+  --ovpt-success-bg: #0B291E;
+  --ovpt-success-border: #4ADE80;
   --ovpt-danger: #FCA5A5;
-  --ovpt-danger-bg: #2A1215;
+  --ovpt-danger-bg: #35121B;
   --ovpt-danger-border: #F87171;
   --ovpt-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
 }
@@ -90,7 +112,7 @@ body {
   min-height: 100%;
   background-color: var(--ovpt-bg);
   color: var(--ovpt-text);
-  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
 }
@@ -123,6 +145,16 @@ body {
   border-radius: 14px;
   box-shadow: var(--ovpt-shadow);
   padding: 32px 28px;
+  overflow: hidden;
+}
+
+.launch-card::before {
+  content: "";
+  display: block;
+  height: 4px;
+  width: calc(100% + 56px);
+  margin: -32px -28px 24px -28px;
+  background-color: var(--ovpt-volt);
 }
 
 .launch-brand {
@@ -184,9 +216,9 @@ body {
   font-weight: 600;
   padding: 4px 10px;
   border-radius: 999px;
-  background-color: var(--ovpt-surface-subtle);
-  color: var(--ovpt-text-muted);
-  border: 1px solid var(--ovpt-border);
+  background-color: var(--ovpt-pill-bg);
+  color: var(--ovpt-pill-fg);
+  border: 1px solid var(--ovpt-pill-border);
 }
 
 .launch-title {
@@ -414,7 +446,7 @@ body {
   text-decoration: none;
   cursor: pointer;
   border: 1px solid transparent;
-  transition: background-color 150ms ease, border-color 150ms ease;
+  transition: background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
 }
 
 .launch-btn-primary {
@@ -422,7 +454,11 @@ body {
   color: var(--ovpt-accent-fg);
 }
 
-.launch-btn-primary:hover,
+.launch-btn-primary:hover {
+  background-color: var(--ovpt-accent-hover);
+  box-shadow: 0 0 0 2px var(--ovpt-volt);
+}
+
 .launch-btn-primary:focus-visible {
   background-color: var(--ovpt-accent-hover);
 }
@@ -442,6 +478,7 @@ body {
 .launch-details > summary:focus-visible {
   outline: 2px solid var(--ovpt-accent);
   outline-offset: 2px;
+  box-shadow: 0 0 0 4px var(--ovpt-focus-ring);
 }
 
 .launch-details {
@@ -486,6 +523,11 @@ body {
 @media (max-width: 420px) {
   .launch-card {
     padding: 24px 18px;
+  }
+
+  .launch-card::before {
+    width: calc(100% + 36px);
+    margin: -24px -18px 20px -18px;
   }
 
   .launch-brand-img {

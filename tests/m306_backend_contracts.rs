@@ -754,10 +754,22 @@ async fn ux23_interstitial_launch_handoff_preserves_piste_guard_04_and_human_rou
         .unwrap();
     assert_eq!(css_resp.status(), StatusCode::OK);
     let css_body = css_resp.text().await.unwrap();
-    assert!(css_body.contains("#F8FAFC") && css_body.contains("#2563EB"));
-    assert!(css_body.contains("#0B0F14") && css_body.contains("#60A5FA"));
-    assert!(!css_body.to_ascii_lowercase().contains("#e2f471"));
-    assert!(!css_body.to_ascii_lowercase().contains("#151713"));
+    assert!(
+        css_body.contains("#F8FAFC")
+            && css_body.contains("#0F172A")
+            && css_body.contains("#E2FA66")
+    );
+    assert!(css_body.contains("#0B0F14") && css_body.contains("#131A24"));
+    let css_lower = css_body.to_ascii_lowercase();
+    for forbidden in [
+        "#2563eb", "#3b82f6", "#1d4ed8", "#60a5fa", "#151713", "#161714", "#1c1f19", "#272b23",
+        "#e2f471", "#d6ea56", "#c8de44", "#efffa1", "#171b07",
+    ] {
+        assert!(
+            !css_lower.contains(forbidden),
+            "launch.css must not contain forbidden color {forbidden}"
+        );
+    }
 
     // 6. GET /_auth/readiness returns safe minimal JSON without secrets/IPs/identities.
     let readiness_resp = http

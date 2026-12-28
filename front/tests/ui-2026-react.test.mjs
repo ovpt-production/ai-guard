@@ -388,19 +388,70 @@ test("UX-18/19 (M74): localized FR modal control errors (audit_unavailable) & ca
   const mainSrc = readFileSync(join(frontRoot, "src", "main.tsx"), "utf8");
   const cssSrc = readFileSync(join(frontRoot, "src", "styles", "app.css"), "utf8");
   const tokensSrc = readFileSync(join(frontRoot, "src", "styles", "ovpt-v2", "tokens.css"), "utf8");
-  // OVPT Design System v2 canonical tokens (Light #F8FAFC/#FFFFFF/#0F172A/#2563EB + Slate Dark #0B0F14/#11161D/#18202A/#1C2532/#F3F6FA)
+  const componentsSrc = readFileSync(join(frontRoot, "src", "styles", "ovpt-v2", "components.css"), "utf8");
+  const authGateSrc = readFileSync(join(frontRoot, "src", "styles", "ovpt-v2", "auth-gate.css"), "utf8");
+  // OVPT Design System v2.1 Direction 1 canonical tokens (Encre Noire #0F172A + Volt #E2FA66 Light; Ardoise #0B0F14/#131A24/#192231/#1F2A3B + Volt #E2FA66 Dark)
   assert.match(mainSrc, /import\s+"\.\/styles\/ovpt-v2\/tokens\.css";/);
   assert.match(mainSrc, /import\s+"\.\/styles\/ovpt-v2\/components\.css";/);
   assert.match(mainSrc, /import\s+"\.\/styles\/ovpt-v2\/auth-gate\.css";/);
   assert.match(cssSrc, /--bg:\s*var\(--ovpt-canvas/);
   assert.match(cssSrc, /--surface:\s*var\(--ovpt-surface/);
   assert.match(cssSrc, /--accent:\s*var\(--ovpt-accent/);
-  assert.doesNotMatch(cssSrc, /#151713|#161714|#1c1f19|#272b23|#e2f471/i, "zero legacy olive/lime hex in app.css");
+  assert.match(cssSrc, /--volt:\s*var\(--ovpt-volt,\s*#E2FA66\);/i);
+  assert.match(tokensSrc, /--ovpt-volt:\s*#E2FA66;/i);
+  assert.match(tokensSrc, /--ovpt-accent:\s*#0F172A;/i);
+  assert.match(tokensSrc, /--ovpt-accent:\s*#E2FA66;/i);
   assert.match(tokensSrc, /--ovpt-canvas:\s*#F8FAFC;/i);
   assert.match(tokensSrc, /--ovpt-canvas:\s*#0B0F14;/i);
-  assert.match(tokensSrc, /--ovpt-surface:\s*#11161D;/i);
-  assert.match(tokensSrc, /--ovpt-popover:\s*#1C2532;/i);
-  assert.match(tokensSrc, /--ovpt-text-primary:\s*#F3F6FA;/i);
+  assert.match(tokensSrc, /--ovpt-surface:\s*#131A24;/i);
+  assert.match(tokensSrc, /--ovpt-surface-elevated:\s*#192231;/i);
+  assert.match(tokensSrc, /--ovpt-popover:\s*#1F2A3B;/i);
+  assert.match(tokensSrc, /--ovpt-text-primary:\s*#F8FAFC;/i);
+  assert.match(authGateSrc, /\.ovpt-auth-gate__card::before[\s\S]*?background-color:\s*var\(--ovpt-volt\);/);
+
+  const stylesheets = [
+    ["tokens.css", tokensSrc],
+    ["app.css", cssSrc],
+    ["auth-gate.css", authGateSrc],
+    ["components.css", componentsSrc],
+  ];
+  const bannedCobaltRx = /#2563EB|#3B82F6|#1D4ED8|#60A5FA|#1E40AF|#93C5FD|#BFDBFE|#EFF6FF|#172554|#13223D/i;
+  const bannedV1HexRx = /#151713|#161714|#1C1F19|#272B23|#E2F471|#D6EA56|#C8DE44|#EFFFA1|#171B07/i;
+  for (const [name, content] of stylesheets) {
+    assert.doesNotMatch(content, bannedCobaltRx, `zero residual cobalt/blue hex in ${name}`);
+    assert.doesNotMatch(content, bannedV1HexRx, `zero banned v1 olive/lime hex in ${name}`);
+  }
+
+  // Light Mode must NEVER use Volt (#E2FA66/#D4F33D/#C5DE3B) as text, link, or ink color
+  const tokensRootLight = tokensSrc.split("@media (prefers-color-scheme: dark)")[0] ?? "";
+  const tokensExplicitLight =
+    tokensSrc.split("/* ── Explicit Light Mode")[1]?.split("@supports")[0] ?? "";
+  const appLight = cssSrc.split('[data-theme="dark"]')[0] ?? "";
+  assert.ok(tokensRootLight.includes("--ovpt-accent: #0F172A;"), "tokens.css :root Light block captured");
+  assert.ok(tokensExplicitLight.includes("--ovpt-accent: #0F172A;"), "tokens.css explicit Light block captured");
+  assert.ok(appLight.includes("--accent: var(--ovpt-accent, #0F172A);"), "app.css Light block captured");
+  assert.match(tokensSrc, /--ovpt-container-max:\s*102\.5rem;/);
+
+  const lightVoltTextRx = /--(?:ovpt-text-[a-z-]+|ovpt-link(?:-hover)?|ovpt-accent-(?:subtle-)?ink|ovpt-volt-ink|ovpt-brand-volt-ink|ink(?:-[a-z-]+)?|link(?:-hover)?|accent-ink|primary-ink)\s*:[^;]*(?:#E2FA66|#D4F33D|#C5DE3B)/i;
+  for (const [label, block] of [
+    ["tokens.css :root Light", tokensRootLight],
+    ["tokens.css [data-theme=light]", tokensExplicitLight],
+    ["app.css Light", appLight],
+  ]) {
+    assert.doesNotMatch(block, lightVoltTextRx, `${label} must never use Volt as text/link/ink color`);
+  }
+
+  // M311 Chantier D: full-width layout guards (zero orphan columns, zero standalone max-w-3xl cap, w-full EmptyState)
+  const overviewSrc = readFileSync(join(frontRoot, "src", "views", "OverviewView.tsx"), "utf8");
+  assert.match(
+    overviewSrc,
+    /egressOrKillSwitchesObserved \? "lg:col-span-6" : attentionSec \? "lg:col-span-7" : "lg:col-span-12"/,
+    "OverviewView quotaSec must expand to lg:col-span-12 when alone (zero orphan columns)",
+  );
+  const simSrc = readFileSync(join(frontRoot, "src", "components", "ActionSimulatorModal.tsx"), "utf8");
+  assert.doesNotMatch(simSrc, /max-w-3xl/, "ActionSimulatorModal standalone view must use full width");
+  const emptySrc = readFileSync(join(frontRoot, "src", "ui", "EmptyState.tsx"), "utf8");
+  assert.match(emptySrc, /\bw-full\b/, "EmptyState must stretch full width inside its container");
 });
 
 test("P2-CONC-01 (M159): App.tsx clears stale context cards immediately on invalidation and cleanly reloads identity without auto-select", () => {

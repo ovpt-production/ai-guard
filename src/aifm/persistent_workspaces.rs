@@ -370,10 +370,11 @@ pub fn validate_principal_id(raw: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_display_text(raw: &str, field: &str, max_len: usize) -> Result<(), String> {
+pub(crate) fn validate_display_text(raw: &str, field: &str, max_len: usize) -> Result<(), String> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed.len() > max_len
+        || trimmed.chars().count() > max_len
         || trimmed
             .chars()
             .any(|c| c.is_control() || crate::guard_v1::wire::is_forbidden_bidi_char(c))
@@ -381,6 +382,24 @@ fn validate_display_text(raw: &str, field: &str, max_len: usize) -> Result<(), S
         return Err(format!("invalid {field}"));
     }
     Ok(())
+}
+
+/// Closed optional request body for `POST /api/v1/human/persistent-workspaces`.
+/// Strictly rejects any tenant, principal, role, capability, image, resource, or relay override.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnsurePersonalWorkspaceRequestV1 {
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+impl EnsurePersonalWorkspaceRequestV1 {
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(label) = &self.label {
+            validate_display_text(label, "label", 128)?;
+        }
+        Ok(())
+    }
 }
 
 /// Canonical persistent Unleash workspace view (`aifm.persistent-workspace.v1`).
@@ -1801,6 +1820,11 @@ impl K8sOrphanResourcesReport {
 /// Runtime driver abstraction supporting Docker (local/Compose), Kubernetes (DEV/QA),
 /// and deterministic in-process integration harnesses.
 pub trait PersistentWorkspaceBackend: Send + Sync {
+    /// Authoritative runtime kind served by this backend (`docker` or `kubernetes`).
+    fn runtime_kind(&self) -> PersistentWorkspaceRuntimeKindV1 {
+        PersistentWorkspaceRuntimeKindV1::Docker
+    }
+
     /// Ensure persistent volume/PVC exists and launch the confined Unleash worker container/Pod.
     /// Returns the internal-only `http://<ip>:<port>` UI endpoint reachable ONLY by AI-Guard's proxy.
     fn start_workspace(
@@ -1967,6 +1991,10 @@ impl DockerPersistentWorkspaceBackend {
 }
 
 impl PersistentWorkspaceBackend for DockerPersistentWorkspaceBackend {
+    fn runtime_kind(&self) -> PersistentWorkspaceRuntimeKindV1 {
+        PersistentWorkspaceRuntimeKindV1::Docker
+    }
+
     fn start_workspace(
         &self,
         record: &PersistentWorkspaceRecordV1,
@@ -2882,6 +2910,10 @@ fn map_k8s_backend_err(op: &str, err: KubernetesError) -> PersistentWorkspaceBac
 }
 
 impl PersistentWorkspaceBackend for KubernetesPersistentWorkspaceBackend {
+    fn runtime_kind(&self) -> PersistentWorkspaceRuntimeKindV1 {
+        PersistentWorkspaceRuntimeKindV1::Kubernetes
+    }
+
     fn start_workspace(
         &self,
         record: &PersistentWorkspaceRecordV1,

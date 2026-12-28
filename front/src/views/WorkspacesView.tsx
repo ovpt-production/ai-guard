@@ -5,12 +5,16 @@ import {
   ChevronLeft,
   ChevronRight,
   ExternalLink,
+  FileCheck2,
   FolderKanban,
+  GlobeLock,
   HardDrive,
   Info,
+  Lock,
   Pause,
   RefreshCw,
   Search,
+  ShieldCheck,
   Sparkles,
   Terminal,
 } from "lucide-react";
@@ -343,6 +347,8 @@ export function WorkspacesView({
   const [busyActionById, setBusyActionById] = useState<Record<string, WorkspaceBusyAction>>({});
   const [syncReceiptById, setSyncReceiptById] = useState<Record<string, SyncReceiptEntry>>({});
   const [pauseTarget, setPauseTarget] = useState<WorkspaceWithStorageMib | null>(null);
+  const [creatingPersonal, setCreatingPersonal] = useState(false);
+  const creatingPersonalRef = useRef(false);
   const [otherLoadMoreActivated, setOtherLoadMoreActivated] = useState(false);
   const otherCardRefs = useRef<Array<HTMLDivElement | null>>([]);
   const pendingFocusOtherIndexRef = useRef<number | null>(null);
@@ -562,6 +568,29 @@ export function WorkspacesView({
     [filteredWorkspaces, fleetSliceStart],
   );
 
+  const handleCreateAndOpenUnleash = useCallback(async () => {
+    if (creatingPersonalRef.current) return;
+    creatingPersonalRef.current = true;
+    setCreatingPersonal(true);
+    try {
+      const ws = await api.ensurePersonalWorkspace();
+      setWorkspaces((prev) =>
+        prev.some((item) => item.workspace_id === ws.workspace_id)
+          ? prev.map((item) => (item.workspace_id === ws.workspace_id ? { ...item, ...ws } : item))
+          : [ws, ...prev],
+      );
+      setHasLoaded(true);
+      onOpenWorkspaceLaunch(ws.workspace_id);
+    } catch (err) {
+      if (!(err instanceof HumanSuperseded)) {
+        toast.error(err instanceof Error ? err.message : t("unavailable"));
+      }
+    } finally {
+      creatingPersonalRef.current = false;
+      setCreatingPersonal(false);
+    }
+  }, [api, onOpenWorkspaceLaunch, t, toast]);
+
   const clearSearchFilter = useCallback(() => {
     setSearch("");
     setFleetPage(1);
@@ -736,7 +765,7 @@ export function WorkspacesView({
                     : "No personal workspace is ready to open yet. Check the status below or refresh.";
 
     return (
-      <div className="mx-auto max-w-3xl space-y-6" data-testid="user-workspaces-view">
+      <div className="w-full space-y-6" data-testid="user-workspaces-view">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-1">
             {selectedWorkspaceId && !showPersonalSessionsTab ? (
@@ -854,240 +883,381 @@ export function WorkspacesView({
                   locale,
                 );
                 return (
-                  <Card
-                    className="overflow-hidden border-[var(--ovpt-border-control)] shadow-[var(--ovpt-shadow-lg)]"
-                    data-testid="user-workspace-hero"
-                  >
-                    <div className="h-1.5 w-full bg-[var(--ovpt-accent)]" aria-hidden="true" />
-                    <div className="p-6 sm:p-8 space-y-6">
-                      <div className="flex flex-wrap items-start justify-between gap-4">
-                        <div className="space-y-2 min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <Badge tone={badge.tone} dot={badge.dot} pulse={badge.pulse}>
-                              {badge.label}
-                            </Badge>
-                            <Badge
-                              tone={skillsInfo.badgeTone}
-                              data-testid="workspace-skills-status-badge"
-                            >
-                              <Sparkles className="h-3 w-3" aria-hidden="true" />
-                              <span>{skillsInfo.badgeLabel}</span>
-                            </Badge>
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                    <Card
+                      className="lg:col-span-8 overflow-hidden border-[var(--ovpt-border-control)] shadow-[var(--ovpt-shadow-lg)]"
+                      data-testid="user-workspace-hero"
+                    >
+                      <div className="h-1.5 w-full bg-[var(--ovpt-volt)]" aria-hidden="true" />
+                      <div className="p-6 sm:p-8 space-y-6">
+                        <div className="flex flex-wrap items-start justify-between gap-4">
+                          <div className="space-y-2 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Badge tone={badge.tone} dot={badge.dot} pulse={badge.pulse}>
+                                {badge.label}
+                              </Badge>
+                              <Badge
+                                tone={skillsInfo.badgeTone}
+                                data-testid="workspace-skills-status-badge"
+                              >
+                                <Sparkles className="h-3 w-3" aria-hidden="true" />
+                                <span>{skillsInfo.badgeLabel}</span>
+                              </Badge>
+                            </div>
+                            <h2 className="text-xl font-semibold tracking-tight text-[var(--ovpt-text-primary)] break-words">
+                              {stripBidiControls(
+                                primaryWs.label ||
+                                  (locale === "fr"
+                                    ? "Espace Unleash personnel"
+                                    : "Personal Unleash Space"),
+                              )}
+                            </h2>
+                            <div className="text-xs text-[var(--ovpt-text-secondary)]">
+                              {locale === "fr" ? "Dernière activité : " : "Last active: "}
+                              <RelativeTime
+                                iso={new Date(primaryWs.last_active_at * 1000).toISOString()}
+                              />
+                            </div>
                           </div>
-                          <h2 className="text-xl font-semibold tracking-tight text-[var(--ovpt-text-primary)] break-words">
-                            {stripBidiControls(
-                              primaryWs.label ||
-                                (locale === "fr"
-                                  ? "Espace Unleash personnel"
-                                  : "Personal Unleash Space"),
-                            )}
-                          </h2>
-                          <p className="text-xs text-[var(--ovpt-text-secondary)]">
-                            {locale === "fr" ? "Dernière activité : " : "Last active: "}
-                            <RelativeTime
-                              iso={new Date(primaryWs.last_active_at * 1000).toISOString()}
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-4 flex items-start gap-3">
+                            <HardDrive
+                              className="h-5 w-5 text-[var(--ovpt-accent)] shrink-0 mt-0.5"
+                              aria-hidden="true"
                             />
+                            <div>
+                              <p className="text-xs font-semibold text-[var(--ovpt-text-primary)]">
+                                {locale === "fr" ? "Volume persistant" : "Persistent storage"}
+                              </p>
+                              <p className="mt-0.5 text-sm font-medium text-[var(--ovpt-text-primary)] tabular-nums">
+                                {formatUsedBytes(primaryWs.storage_bytes_used, locale)} /{" "}
+                                {formatPvcCapacity(primaryWs, locale)}
+                              </p>
+                              <p className="mt-0.5 text-xs text-[var(--ovpt-text-secondary)]">
+                                {locale === "fr"
+                                  ? "Conservé au redémarrage"
+                                  : "Preserved across restarts"}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-4 flex items-start gap-3">
+                            <FolderKanban
+                              className="h-5 w-5 text-[var(--ovpt-accent)] shrink-0 mt-0.5"
+                              aria-hidden="true"
+                            />
+                            <div>
+                              <p className="text-xs font-semibold text-[var(--ovpt-text-primary)]">
+                                {locale === "fr" ? "Dossier de travail" : "Working folder"}
+                              </p>
+                              <p className="mt-0.5 text-sm font-mono text-[var(--ovpt-text-primary)]">
+                                /workspace/work
+                              </p>
+                              <p className="mt-0.5 text-xs text-[var(--ovpt-text-secondary)]">
+                                {locale === "fr" ? "Monté automatiquement" : "Automatically mounted"}
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+
+                        {openInfo.expired ? (
+                          <div
+                            role="status"
+                            data-testid="workspace-expired-notice"
+                            className="rounded-xl border border-[var(--ovpt-danger-border)] bg-[var(--ovpt-danger-bg)] px-4 py-3 text-xs text-[var(--ovpt-danger-ink)]"
+                          >
+                            {openInfo.disabledReason}
+                          </div>
+                        ) : null}
+
+                        {primaryBusyAction ? (
+                          <p
+                            role="status"
+                            aria-live="polite"
+                            data-testid="workspace-busy-notice"
+                            className="text-xs font-medium text-[var(--ovpt-text-secondary)]"
+                          >
+                            {busyActionNotice(primaryBusyAction, locale)}
                           </p>
-                        </div>
-                      </div>
+                        ) : null}
 
-                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                        <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-4 flex items-start gap-3">
-                          <HardDrive
-                            className="h-5 w-5 text-[var(--ovpt-accent)] shrink-0 mt-0.5"
-                            aria-hidden="true"
-                          />
-                          <div>
-                            <p className="text-xs font-semibold text-[var(--ovpt-text-primary)]">
-                              {locale === "fr" ? "Volume persistant" : "Persistent storage"}
-                            </p>
-                            <p className="mt-0.5 text-sm font-medium text-[var(--ovpt-text-primary)] tabular-nums">
-                              {formatUsedBytes(primaryWs.storage_bytes_used, locale)} /{" "}
-                              {formatPvcCapacity(primaryWs, locale)}
-                            </p>
-                            <p className="mt-0.5 text-xs text-[var(--ovpt-text-secondary)]">
-                              {locale === "fr"
-                                ? "Conservé au redémarrage"
-                                : "Preserved across restarts"}
-                            </p>
-                          </div>
-                        </div>
-
-                        <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-4 flex items-start gap-3">
-                          <FolderKanban
-                            className="h-5 w-5 text-[var(--ovpt-accent)] shrink-0 mt-0.5"
-                            aria-hidden="true"
-                          />
-                          <div>
-                            <p className="text-xs font-semibold text-[var(--ovpt-text-primary)]">
-                              {locale === "fr" ? "Dossier de travail" : "Working folder"}
-                            </p>
-                            <p className="mt-0.5 text-sm font-mono text-[var(--ovpt-text-primary)]">
-                              /workspace/work
-                            </p>
-                            <p className="mt-0.5 text-xs text-[var(--ovpt-text-secondary)]">
-                              {locale === "fr" ? "Monté automatiquement" : "Automatically mounted"}
-                            </p>
-                          </div>
-                        </div>
-                      </div>
-
-                      {openInfo.expired ? (
-                        <div
-                          role="status"
-                          data-testid="workspace-expired-notice"
-                          className="rounded-xl border border-[var(--ovpt-danger-border)] bg-[var(--ovpt-danger-bg)] px-4 py-3 text-xs text-[var(--ovpt-danger-ink)]"
-                        >
-                          {openInfo.disabledReason}
-                        </div>
-                      ) : null}
-
-                      {primaryBusyAction ? (
-                        <p
-                          role="status"
-                          aria-live="polite"
-                          data-testid="workspace-busy-notice"
-                          className="text-xs font-medium text-[var(--ovpt-text-secondary)]"
-                        >
-                          {busyActionNotice(primaryBusyAction, locale)}
-                        </p>
-                      ) : null}
-
-                      <div className="flex flex-wrap items-center gap-3 pt-1">
-                        <Button
-                          variant="primary"
-                          size="lg"
-                          disabled={openInfo.disabled}
-                          title={openInfo.disabledReason ?? undefined}
-                          aria-label={openInfo.ariaLabel}
-                          onClick={() => onOpenWorkspaceLaunch(primaryWs.workspace_id)}
-                          data-testid="workspace-open-unleash-btn"
-                          className="min-h-11 px-6"
-                        >
-                          <ExternalLink className="h-4 w-4" aria-hidden="true" />
-                          <span>{openInfo.label}</span>
-                        </Button>
-
-                        {primaryWs.state === "RUNNING" && !openInfo.expired && canPause ? (
+                        <div className="flex flex-wrap items-center gap-3 pt-1">
                           <Button
-                            variant="secondary"
+                            variant="primary"
                             size="lg"
-                            loading={primaryBusyAction === "pause"}
-                            disabled={primaryBusy}
-                            onClick={() => setPauseTarget(primaryWs)}
-                            data-testid="workspace-pause-btn"
+                            disabled={openInfo.disabled}
+                            title={openInfo.disabledReason ?? undefined}
+                            aria-label={openInfo.ariaLabel}
+                            onClick={() => onOpenWorkspaceLaunch(primaryWs.workspace_id)}
+                            data-testid="workspace-open-unleash-btn"
+                            className="min-h-11 px-6"
                           >
-                            <Pause className="h-4 w-4" aria-hidden="true" />
-                            <span>{locale === "fr" ? "Mettre en veille" : "Put to sleep"}</span>
+                            <ExternalLink className="h-4 w-4" aria-hidden="true" />
+                            <span>{openInfo.label}</span>
                           </Button>
-                        ) : null}
 
-                        {!selectedWorkspaceId ? (
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => onOpenWorkspaceDetail(primaryWs.workspace_id)}
-                          >
-                            {locale === "fr" ? "Voir les détails" : "View details"}
-                          </Button>
-                        ) : null}
+                          {primaryWs.state === "RUNNING" && !openInfo.expired && canPause ? (
+                            <Button
+                              variant="secondary"
+                              size="lg"
+                              loading={primaryBusyAction === "pause"}
+                              disabled={primaryBusy}
+                              onClick={() => setPauseTarget(primaryWs)}
+                              data-testid="workspace-pause-btn"
+                            >
+                              <Pause className="h-4 w-4" aria-hidden="true" />
+                              <span>{locale === "fr" ? "Mettre en veille" : "Put to sleep"}</span>
+                            </Button>
+                          ) : null}
+
+                          {!selectedWorkspaceId ? (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => onOpenWorkspaceDetail(primaryWs.workspace_id)}
+                            >
+                              {locale === "fr" ? "Voir les détails" : "View details"}
+                            </Button>
+                          ) : null}
+                        </div>
                       </div>
-                    </div>
-                  </Card>
+                    </Card>
+
+                    <Card className="lg:col-span-4 p-6 space-y-4">
+                      <div className="flex items-center gap-2.5">
+                        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--ovpt-volt)] text-[var(--ovpt-volt-ink)] border border-[var(--ovpt-volt-deep)]">
+                          <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                        </span>
+                        <h2 className="text-sm font-semibold text-[var(--ovpt-text-primary)]">
+                          {locale === "fr"
+                            ? "Garanties d’isolation actives"
+                            : "Active isolation guarantees"}
+                        </h2>
+                      </div>
+                      <ul className="space-y-3 text-xs text-[var(--ovpt-text-secondary)]">
+                        <li className="flex items-start gap-2.5">
+                          <HardDrive className="h-4 w-4 shrink-0 mt-0.5 text-[var(--ovpt-text-primary)]" aria-hidden="true" />
+                          <span>
+                            {locale === "fr"
+                              ? "Volume persistant dédié sur /workspace/work, conservé entre les mises en veille."
+                              : "Dedicated persistent volume on /workspace/work preserved across sleep cycles."}
+                          </span>
+                        </li>
+                        <li className="flex items-start gap-2.5">
+                          <Lock className="h-4 w-4 shrink-0 mt-0.5 text-[var(--ovpt-text-primary)]" aria-hidden="true" />
+                          <span>
+                            {locale === "fr"
+                              ? "Zéro secret LLM dans le worker : les appels modèles transitent par le relais chiffré."
+                              : "Zero LLM secrets inside the worker: model calls traverse the encrypted relay."}
+                          </span>
+                        </li>
+                        <li className="flex items-start gap-2.5">
+                          <GlobeLock className="h-4 w-4 shrink-0 mt-0.5 text-[var(--ovpt-text-primary)]" aria-hidden="true" />
+                          <span>
+                            {locale === "fr"
+                              ? "Sorties réseau refusées par défaut hors destinations approuvées par votre organisation."
+                              : "Outbound network denied by default outside organization-approved destinations."}
+                          </span>
+                        </li>
+                        <li className="flex items-start gap-2.5">
+                          <FileCheck2 className="h-4 w-4 shrink-0 mt-0.5 text-[var(--ovpt-text-primary)]" aria-hidden="true" />
+                          <span>
+                            {locale === "fr"
+                              ? "Accès protégé par jeton à usage unique et journal d’audit durable avant effet."
+                              : "Protected by single-use access tickets and durable audit-before-effect logging."}
+                          </span>
+                        </li>
+                      </ul>
+                    </Card>
+                  </div>
                 );
               })()
             ) : effectiveAifmMode2Enabled === false ? (
               <Card
-                className="mx-auto max-w-xl overflow-hidden border-[var(--ovpt-border-control)] shadow-[var(--ovpt-shadow-lg)]"
+                className="w-full overflow-hidden border-[var(--ovpt-border-control)] shadow-[var(--ovpt-shadow-lg)]"
                 data-testid="workspace-service-unavailable"
               >
                 <div className="h-1.5 w-full bg-[var(--ovpt-border-control)]" aria-hidden="true" />
-                <div className="flex items-center gap-4 border-b border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface-elevated)] px-6 py-5">
-                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--ovpt-surface)] border border-[var(--ovpt-border)] text-[var(--ovpt-text-secondary)]">
-                    <Info className="h-5 w-5" aria-hidden="true" />
-                  </div>
-                  <div className="min-w-0">
-                    <h2 className="text-base font-semibold text-[var(--ovpt-text-primary)]">
-                      {locale === "fr"
-                        ? "Service d’espaces Unleash non activé"
-                        : "Unleash workspaces service unavailable"}
-                    </h2>
-                    <p className="text-xs font-medium text-[var(--ovpt-text-secondary)]">
-                      {locale === "fr"
-                        ? "Mode 2 désactivé sur cette installation"
-                        : "Mode 2 disabled on this installation"}
-                    </p>
-                  </div>
-                </div>
-                <div className="px-6 py-6 space-y-5">
-                  <p className="text-sm text-[var(--ovpt-text-secondary)] leading-relaxed">
-                    {locale === "fr"
-                      ? "Cette installation n’active pas les espaces persistants Unleash. L’actualisation ne créera pas d’espace ; utilisez vos sessions disponibles ou contactez votre opérateur."
-                      : "This installation does not enable persistent Unleash workspaces. Refreshing will not provision a workspace; use available sessions or contact your operator."}
-                  </p>
-                  <div className="flex flex-wrap items-center gap-3">
+                <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[var(--ovpt-border)]">
+                  <div className="lg:col-span-7 p-6 sm:p-8 flex flex-col justify-between gap-5">
+                    <div className="flex items-start gap-4">
+                      <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--ovpt-surface-elevated)] border border-[var(--ovpt-border)] text-[var(--ovpt-text-secondary)]">
+                        <Info className="h-5 w-5" aria-hidden="true" />
+                      </div>
+                      <div className="min-w-0 space-y-1.5">
+                        <h2 className="text-lg font-semibold text-[var(--ovpt-text-primary)]">
+                          {locale === "fr"
+                            ? "Service d’espaces Unleash non activé"
+                            : "Unleash workspaces service unavailable"}
+                        </h2>
+                        <p className="text-xs font-medium text-[var(--ovpt-text-secondary)]">
+                          {locale === "fr"
+                            ? "Mode 2 désactivé sur cette installation"
+                            : "Mode 2 disabled on this installation"}
+                        </p>
+                        <p className="pt-1 text-sm text-[var(--ovpt-text-secondary)] leading-relaxed">
+                          {locale === "fr"
+                            ? "Cette installation n’active pas les espaces persistants Unleash. L’actualisation ne créera pas d’espace ; utilisez vos sessions disponibles ou contactez votre opérateur."
+                            : "This installation does not enable persistent Unleash workspaces. Refreshing will not provision a workspace; use available sessions or contact your operator."}
+                        </p>
+                      </div>
+                    </div>
                     {personalSessions.hasAnySessionAccess ? (
-                      <Button
-                        variant="primary"
-                        size="md"
-                        onClick={() => {
-                          setActiveTab("sessions");
-                          updateUrlParam("tab", "sessions");
-                        }}
-                      >
-                        <Terminal className="h-4 w-4" aria-hidden="true" />
-                        <span>{locale === "fr" ? "Ouvrir mes sessions IA" : "Open my AI sessions"}</span>
-                      </Button>
+                      <div className="flex flex-wrap items-center gap-3">
+                        <Button
+                          variant="primary"
+                          size="md"
+                          onClick={() => {
+                            setActiveTab("sessions");
+                            updateUrlParam("tab", "sessions");
+                          }}
+                        >
+                          <Terminal className="h-4 w-4" aria-hidden="true" />
+                          <span>{locale === "fr" ? "Ouvrir mes sessions IA" : "Open my AI sessions"}</span>
+                        </Button>
+                      </div>
                     ) : null}
+                  </div>
+                  <div className="lg:col-span-5 bg-[var(--ovpt-surface-elevated)] p-6 sm:p-8 space-y-3 text-xs text-[var(--ovpt-text-secondary)]">
+                    <h3 className="text-sm font-semibold text-[var(--ovpt-text-primary)]">
+                      {locale === "fr" ? "Que faire ensuite ?" : "What can you do next?"}
+                    </h3>
+                    <p className="leading-relaxed">
+                      {locale === "fr"
+                        ? "Demandez à votre administrateur d’activer le backend d’espaces persistants (Mode 2) sur cette passerelle pour disposer d’un atelier Unleash dédié."
+                        : "Ask your administrator to enable the Mode 2 persistent workspaces backend on this gateway to unlock a dedicated Unleash workspace."}
+                    </p>
                   </div>
                 </div>
               </Card>
             ) : (
               <Card
-                className="mx-auto max-w-xl overflow-hidden border-[var(--ovpt-border-control)] shadow-[var(--ovpt-shadow-lg)]"
+                className="w-full overflow-hidden border-[var(--ovpt-border-control)] shadow-[var(--ovpt-shadow-lg)]"
                 data-testid="user-workspace-empty"
               >
-                <div className="h-1.5 w-full bg-[var(--ovpt-accent)]" aria-hidden="true" />
-                <div className="flex items-center gap-4 border-b border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface-elevated)] px-6 py-5">
-                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--ovpt-accent)] text-[var(--ovpt-accent-ink)] shadow-[var(--ovpt-shadow-sm)]">
-                    <FolderKanban className="h-5 w-5" aria-hidden="true" />
+                <div className="h-1.5 w-full bg-[var(--ovpt-volt)]" aria-hidden="true" />
+                <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[var(--ovpt-border)]">
+                  <div className="lg:col-span-7 p-6 sm:p-8 flex flex-col justify-between gap-6">
+                    <div className="space-y-4">
+                      <div className="flex items-start gap-4">
+                        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--ovpt-volt)] text-[var(--ovpt-volt-ink)] border border-[var(--ovpt-volt-deep)]">
+                          <FolderKanban className="h-5 w-5" aria-hidden="true" />
+                        </div>
+                        <div className="min-w-0 space-y-1">
+                          <h2 className="text-lg font-semibold text-[var(--ovpt-text-primary)]">
+                            {effectiveAifmMode2Enabled === undefined
+                              ? locale === "fr"
+                                ? "Aucun espace Unleash retourné"
+                                : "No Unleash workspace returned"
+                              : locale === "fr"
+                                ? "Créez votre espace Unleash personnel"
+                                : "Create your personal Unleash space"}
+                          </h2>
+                          <p className="text-xs font-medium text-[var(--ovpt-text-secondary)]">
+                            {effectiveAifmMode2Enabled === undefined
+                              ? locale === "fr"
+                                ? "Disponibilité du service Mode 2 non confirmée"
+                                : "Mode 2 service availability unconfirmed"
+                              : locale === "fr"
+                                ? "Stockage persistant 512 Mio · modèles gouvernés par votre organisation"
+                                : "512 MiB persistent storage · organization-governed models"}
+                          </p>
+                        </div>
+                      </div>
+                      <p className="text-sm text-[var(--ovpt-text-secondary)] leading-relaxed max-w-2xl">
+                        {effectiveAifmMode2Enabled === undefined
+                          ? locale === "fr"
+                            ? "Aucun espace n’est encore rattaché à votre compte. Lancez le provisionnement sécurisé ci-dessous ou actualisez si un espace est déjà en préparation."
+                            : "No workspace is attached to your account yet. Start secure provisioning below or refresh if one is already being prepared."
+                          : locale === "fr"
+                            ? "Votre espace personnel Unleash n’est pas encore créé. Initialisez-le maintenant : AI-Guard provisionne votre volume isolé puis ouvre Unleash automatiquement."
+                            : "Your personal Unleash workspace has not been created yet. Initialize it now: AI-Guard provisions your isolated volume and opens Unleash automatically."}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-3">
+                      <Button
+                        variant="primary"
+                        size="lg"
+                        loading={creatingPersonal}
+                        disabled={creatingPersonal || loading}
+                        onClick={() => void handleCreateAndOpenUnleash()}
+                        data-testid="workspace-create-open-unleash-btn"
+                        className="min-h-11 px-6"
+                      >
+                        <ExternalLink className="h-4 w-4" aria-hidden="true" />
+                        <span>{t("createSpaceOpenUnleash")}</span>
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="lg"
+                        disabled={creatingPersonal}
+                        loading={loading}
+                        onClick={() => void loadWorkspaces()}
+                        className="min-h-11"
+                      >
+                        <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                        <span>{t("refresh")}</span>
+                      </Button>
+                    </div>
                   </div>
-                  <div className="min-w-0">
-                    <h2 className="text-base font-semibold text-[var(--ovpt-text-primary)]">
-                      {effectiveAifmMode2Enabled === undefined
-                        ? locale === "fr"
-                          ? "Aucun espace Unleash retourné"
-                          : "No Unleash workspace returned"
-                        : locale === "fr"
-                          ? "Aucun espace Unleash attribué"
-                          : "No Unleash workspace assigned yet"}
-                    </h2>
-                    <p className="text-xs font-medium text-[var(--ovpt-text-secondary)]">
-                      {effectiveAifmMode2Enabled === undefined
-                        ? locale === "fr"
-                          ? "Disponibilité du service Mode 2 non confirmée"
-                          : "Mode 2 service availability unconfirmed"
-                        : locale === "fr"
-                          ? "Provisionnement géré par votre organisation"
-                          : "Provisioning managed by your organization"}
-                    </p>
-                  </div>
-                </div>
-                <div className="px-6 py-6 space-y-5">
-                  <p className="text-sm text-[var(--ovpt-text-secondary)] leading-relaxed">
-                    {effectiveAifmMode2Enabled === undefined
-                      ? locale === "fr"
-                        ? "Aucun espace n’est rattaché à votre compte pour le moment et l’activation du service d’espaces n’est pas encore confirmée par le contrôle."
-                        : "No workspace is attached to your account yet, and workspace service activation has not yet been confirmed by the control plane."
-                      : locale === "fr"
-                        ? "Votre espace personnel n’est pas encore provisionné. Contactez votre administrateur ou actualisez dans quelques instants."
-                        : "Your personal workspace has not been provisioned yet. Contact your administrator or refresh shortly."}
-                  </p>
-                  <div className="flex flex-wrap items-center gap-3">
-                    <Button variant="primary" size="md" onClick={() => void loadWorkspaces()}>
-                      <RefreshCw className="h-4 w-4" aria-hidden="true" />
-                      <span>{t("refresh")}</span>
-                    </Button>
+
+                  <div className="lg:col-span-5 bg-[var(--ovpt-surface-elevated)] p-6 sm:p-8 space-y-4">
+                    <h3 className="text-sm font-semibold text-[var(--ovpt-text-primary)]">
+                      {locale === "fr"
+                        ? "Capacités de votre espace confiné"
+                        : "Confined workspace capabilities"}
+                    </h3>
+                    <ul className="space-y-3 text-xs text-[var(--ovpt-text-secondary)]">
+                      <li className="flex items-start gap-2.5">
+                        <HardDrive className="h-4 w-4 shrink-0 mt-0.5 text-[var(--ovpt-text-primary)]" aria-hidden="true" />
+                        <span>
+                          <strong className="text-[var(--ovpt-text-primary)]">/workspace/work</strong>
+                          {" — "}
+                          {locale === "fr"
+                            ? "volume persistant dédié conservé entre les mises en veille."
+                            : "dedicated persistent volume preserved across sleep cycles."}
+                        </span>
+                      </li>
+                      <li className="flex items-start gap-2.5">
+                        <Lock className="h-4 w-4 shrink-0 mt-0.5 text-[var(--ovpt-text-primary)]" aria-hidden="true" />
+                        <span>
+                          <strong className="text-[var(--ovpt-text-primary)]">
+                            {locale === "fr" ? "Zéro secret LLM dans le worker" : "Zero LLM secrets in worker"}
+                          </strong>
+                          {" — "}
+                          {locale === "fr"
+                            ? "inférence relayée uniquement via le contrôle authentifié."
+                            : "inference mediated exclusively through the authenticated control relay."}
+                        </span>
+                      </li>
+                      <li className="flex items-start gap-2.5">
+                        <GlobeLock className="h-4 w-4 shrink-0 mt-0.5 text-[var(--ovpt-text-primary)]" aria-hidden="true" />
+                        <span>
+                          <strong className="text-[var(--ovpt-text-primary)]">
+                            {locale === "fr" ? "Sorties réseau refusées par défaut" : "Default-deny outbound network"}
+                          </strong>
+                          {" — "}
+                          {locale === "fr"
+                            ? "aucun trafic direct non autorisé vers Internet ou d’autres tenants."
+                            : "no unauthorized direct traffic to the Internet or sibling tenants."}
+                        </span>
+                      </li>
+                      <li className="flex items-start gap-2.5">
+                        <FileCheck2 className="h-4 w-4 shrink-0 mt-0.5 text-[var(--ovpt-text-primary)]" aria-hidden="true" />
+                        <span>
+                          <strong className="text-[var(--ovpt-text-primary)]">
+                            {locale === "fr" ? "Journal d’audit durable" : "Durable audit trail"}
+                          </strong>
+                          {" — "}
+                          {locale === "fr"
+                            ? "création, réveil et ouverture tracés avant chaque effet."
+                            : "provisioning, wake, and launch recorded durably before effect."}
+                        </span>
+                      </li>
+                    </ul>
                   </div>
                 </div>
               </Card>
@@ -1100,7 +1270,7 @@ export function WorkspacesView({
                     ? `Autres espaces personnels (${otherWorkspaces.length})`
                     : `Other personal spaces (${otherWorkspaces.length})`}
                 </h2>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
                   {visibleOtherWorkspaces.map((ws, idx) => {
                     const wsBusyAction = busyActionById[ws.workspace_id];
                     const openInfo = describeOpenAction(ws, {

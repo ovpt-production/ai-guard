@@ -4757,3 +4757,65 @@ async fn p2_conc_01_write_epoch_contention_never_retires_oidc_contexts_and_real_
     );
     Ok(())
 }
+
+/// M311 P0-1: On a single-tenant owned gateway, an OIDC session whose admitted
+/// `registry_tenants` do not contain that tenant MUST fail closed with 403
+/// `permission_denied` on `POST /api/v1/human/contexts/personal` and MUST NOT
+/// mutate `tenants[0]`.
+#[tokio::test]
+async fn m311_bootstrap_personal_context_fails_closed_for_unadmitted_oidc_on_single_tenant_gateway()
+-> anyhow::Result<()> {
+    let files = owned_tempdir()?;
+    let root = files.path().join("native-single-tenant");
+    let (issuer, client) = prepare_with(&root, 16, false, |manifest, _| {
+        let single_tenant = manifest["tenants"][0].clone();
+        manifest["tenants"] = json!([single_tenant]);
+        let single_plan = manifest["capacity_plan"]["tenants"][0].clone();
+        manifest["capacity_plan"]["tenants"] = json!([single_plan]);
+    })?;
+    let (state, oidc, public, native) = owned_routers(&root).await?;
+    assert_eq!(
+        state.tenants.len(),
+        1,
+        "test requires a single-tenant gateway"
+    );
+
+    let token = reader_token(&issuer, &client, "m311-unadmitted-single-tenant");
+    admit_native_session(&public, &native, &token).await?;
+
+    // Clear admitted registry_tenants for this OIDC session so owned_identity_candidates() is empty.
+    {
+        let mut reg = oidc.registry.lock().unwrap();
+        let session = reg
+            .sessions
+            .values_mut()
+            .find(|s| s.proof.digest == raw_digest(&token))
+            .expect("admitted OIDC session");
+        session
+            .registry_tenants
+            .as_mut()
+            .expect("owned registry_tenants")
+            .clear_for_test();
+    }
+
+    let (before_seq, _) = tenant_a_audit(&root)?;
+    let (status, body) = call(
+        &public,
+        "/api/v1/human/contexts/personal",
+        Some(&token),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "unadmitted OIDC user on single-tenant gateway must fail closed with 403: {body}"
+    );
+    assert_eq!(body["error"]["code"], "permission_denied");
+    let (after_seq, _) = tenant_a_audit(&root)?;
+    assert_eq!(
+        after_seq, before_seq,
+        "unadmitted OIDC user must not write any membership/audit event into tenants[0]"
+    );
+    Ok(())
+}

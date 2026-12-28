@@ -5,7 +5,7 @@
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
 }
 
-/* Canonical AI-Guard alias mapping to OVPT Design System v2 tokens (imported in main.tsx;
+/* Canonical AI-Guard alias mapping to OVPT Design System v2.1 Direction 1 tokens (imported in main.tsx;
  * fallback values keep standalone Tailwind R6 offline test harnesses 100% self-contained). */
 :root,
 [data-theme="light"] {
@@ -29,13 +29,17 @@
   --nav-muted: var(--ovpt-text-secondary, #475569);
   --nav-border: var(--ovpt-border, #E2E8F0);
 
-  --accent: var(--ovpt-accent, #2563EB);
-  --accent-hover: var(--ovpt-accent-hover, #1D4ED8);
+  --volt: var(--ovpt-volt, #E2FA66);
+  --volt-ink: var(--ovpt-volt-ink, #0F172A);
+  --accent: var(--ovpt-accent, #0F172A);
+  --accent-hover: var(--ovpt-accent-hover, #1E293B);
   --accent-ink: var(--ovpt-accent-ink, #FFFFFF);
-  --primary: var(--ovpt-accent, #2563EB);
-  --primary-hover: var(--ovpt-accent-hover, #1D4ED8);
+  --primary: var(--ovpt-accent, #0F172A);
+  --primary-hover: var(--ovpt-accent-hover, #1E293B);
   --primary-ink: var(--ovpt-accent-ink, #FFFFFF);
-  --focus-ring: var(--ovpt-focus, #1D4ED8);
+  --link: var(--ovpt-link, #4D5E00);
+  --link-hover: var(--ovpt-link-hover, #3A4700);
+  --focus-ring: var(--ovpt-focus, #0F172A);
 
   --emerald-bg: var(--ovpt-ok-bg, #ECFDF5);
   --emerald-ink: var(--ovpt-ok-ink, #166534);
@@ -52,10 +56,10 @@
   --amber-border: var(--ovpt-warn-border, #D97706);
   --amber-solid: var(--ovpt-warn-solid, #B45309);
 
-  --indigo-bg: var(--ovpt-info-bg, #EFF6FF);
-  --indigo-ink: var(--ovpt-info-ink, #1E40AF);
-  --indigo-border: var(--ovpt-info-border, #2563EB);
-  --indigo-solid: var(--ovpt-info-solid, #2563EB);
+  --indigo-bg: var(--ovpt-info-bg, #F1F5F9);
+  --indigo-ink: var(--ovpt-info-ink, #334155);
+  --indigo-border: var(--ovpt-info-border, #64748B);
+  --indigo-solid: var(--ovpt-info-solid, #334155);
 
   --shadow-xs: var(--ovpt-shadow-sm, 0 1px 2px rgba(15, 23, 42, 0.05));
   --shadow-sm: var(--ovpt-shadow-sm, 0 1px 2px rgba(15, 23, 42, 0.05));
@@ -65,37 +69,41 @@
 
 [data-theme="dark"] {
   --bg: var(--ovpt-canvas, #0B0F14);
-  --bg-subtle: var(--ovpt-surface-elevated, #18202A);
-  --surface: var(--ovpt-surface, #11161D);
-  --surface-raised: var(--ovpt-popover, #1C2532);
-  --surface-hover: var(--ovpt-surface-elevated, #18202A);
-  --ink: var(--ovpt-text-primary, #F3F6FA);
-  --ink-secondary: var(--ovpt-text-secondary, #A7B4C6);
-  --ink-muted: var(--ovpt-text-muted-on-elevated, #8EA0B8);
-  --border: var(--ovpt-border, #283445);
-  --border-strong: var(--ovpt-border-strong, #39485F);
+  --bg-subtle: var(--ovpt-surface-elevated, #192231);
+  --surface: var(--ovpt-surface, #131A24);
+  --surface-raised: var(--ovpt-popover, #1F2A3B);
+  --surface-hover: var(--ovpt-surface-elevated, #192231);
+  --ink: var(--ovpt-text-primary, #F8FAFC);
+  --ink-secondary: var(--ovpt-text-secondary, #94A3B8);
+  --ink-muted: var(--ovpt-text-muted-on-elevated, #94A3B8);
+  --border: var(--ovpt-border, #253244);
+  --border-strong: var(--ovpt-border-strong, #334155);
   --ovpt-border-control: #6B7E96;
   --ovpt-control-border: var(--ovpt-border-control);
-  --ovpt-surface-muted: #18202A;
+  --ovpt-surface-muted: #192231;
 
-  --nav-bg: var(--ovpt-surface, #11161D);
-  --nav-surface: var(--ovpt-surface-elevated, #18202A);
-  --nav-ink: var(--ovpt-text-primary, #F3F6FA);
-  --nav-muted: var(--ovpt-text-secondary, #A7B4C6);
-  --nav-border: var(--ovpt-border, #283445);
+  --nav-bg: var(--ovpt-surface, #131A24);
+  --nav-surface: var(--ovpt-surface-elevated, #192231);
+  --nav-ink: var(--ovpt-text-primary, #F8FAFC);
+  --nav-muted: var(--ovpt-text-secondary, #94A3B8);
+  --nav-border: var(--ovpt-border, #253244);
 
-  --accent: var(--ovpt-accent, #60A5FA);
-  --accent-hover: var(--ovpt-accent-hover, #93C5FD);
-  --accent-ink: var(--ovpt-accent-ink, #0B0F14);
-  --primary: var(--ovpt-accent, #60A5FA);
-  --primary-hover: var(--ovpt-accent-hover, #93C5FD);
-  --primary-ink: var(--ovpt-accent-ink, #0B0F14);
-  --focus-ring: var(--ovpt-focus, #60A5FA);
+  --volt: var(--ovpt-volt, #E2FA66);
+  --volt-ink: var(--ovpt-volt-ink, #090D16);
+  --accent: var(--ovpt-accent, #E2FA66);
+  --accent-hover: var(--ovpt-accent-hover, #C5DE3B);
+  --accent-ink: var(--ovpt-accent-ink, #090D16);
+  --primary: var(--ovpt-accent, #E2FA66);
+  --primary-hover: var(--ovpt-accent-hover, #C5DE3B);
+  --primary-ink: var(--ovpt-accent-ink, #090D16);
+  --link: var(--ovpt-link, #E2FA66);
+  --link-hover: var(--ovpt-link-hover, #F0FF9E);
+  --focus-ring: var(--ovpt-focus, #E2FA66);
 
   --emerald-bg: var(--ovpt-ok-bg, #0B291E);
-  --emerald-ink: var(--ovpt-ok-ink, #6EE7B7);
-  --emerald-border: var(--ovpt-ok-border, #34D399);
-  --emerald-solid: var(--ovpt-ok-solid, #34D399);
+  --emerald-ink: var(--ovpt-ok-ink, #86EFAC);
+  --emerald-border: var(--ovpt-ok-border, #4ADE80);
+  --emerald-solid: var(--ovpt-ok-solid, #4ADE80);
 
   --rose-bg: var(--ovpt-danger-bg, #35121B);
   --rose-ink: var(--ovpt-danger-ink, #FCA5A5);
@@ -107,10 +115,10 @@
   --amber-border: var(--ovpt-warn-border, #FBBF24);
   --amber-solid: var(--ovpt-warn-solid, #FBBF24);
 
-  --indigo-bg: var(--ovpt-info-bg, #13223D);
-  --indigo-ink: var(--ovpt-info-ink, #93C5FD);
-  --indigo-border: var(--ovpt-info-border, #60A5FA);
-  --indigo-solid: var(--ovpt-info-solid, #60A5FA);
+  --indigo-bg: var(--ovpt-info-bg, #192231);
+  --indigo-ink: var(--ovpt-info-ink, #CBD5E1);
+  --indigo-border: var(--ovpt-info-border, #64748B);
+  --indigo-solid: var(--ovpt-info-solid, #94A3B8);
 
   --shadow-xs: var(--ovpt-shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.32));
   --shadow-sm: var(--ovpt-shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.32));
@@ -153,10 +161,16 @@ body {
   display: inline-flex;
 }
 
-/* Focus rings visible & WCAG 2.2 AA compliant */
+::selection {
+  background-color: var(--ovpt-accent-subtle);
+  color: var(--ovpt-text-primary);
+}
+
+/* Focus rings visible & WCAG 2.2 AA/AAA compliant (Encre Noire + Volt halo) */
 :focus-visible {
   outline: 2px solid var(--ovpt-focus);
   outline-offset: 2px;
+  box-shadow: 0 0 0 4px var(--ovpt-focus-ring);
 }
 
 /* Programmatic route heading focus: zero outline on initial/mouse focus, crisp keyboard :focus-visible ring */

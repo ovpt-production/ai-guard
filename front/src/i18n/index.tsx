@@ -71,6 +71,9 @@ const MESSAGES = {
     rereadAccess: "Relire mes accès",
     noContextsTitle: "Aucun espace autorisé",
     noContextsDesc: "Ce compte ne dispose d’aucun contexte actif pour le moment. Contactez votre administrateur.",
+    createSpaceOpenUnleash: "Créer mon espace et ouvrir Unleash",
+    openInUnleash: "Ouvrir dans Unleash",
+    openingConfinedUnleash: "Ouverture de votre atelier Unleash confiné…",
 
     // Overview & Charts
     overviewAdminTitle: "Vue d’ensemble",
@@ -478,6 +481,9 @@ const MESSAGES = {
     rereadAccess: "Refresh access",
     noContextsTitle: "No authorized workspace",
     noContextsDesc: "This account currently holds no active scope. Contact your administrator.",
+    createSpaceOpenUnleash: "Create my space & open Unleash",
+    openInUnleash: "Open in Unleash",
+    openingConfinedUnleash: "Opening your confined Unleash workspace…",
 
     overviewAdminTitle: "Overview",
     overviewPersonalTitle: "My Space",

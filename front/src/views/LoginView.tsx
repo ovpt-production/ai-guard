@@ -219,6 +219,17 @@ export function LoginView({
     e.preventDefault();
     const trimmed = token.trim();
     if (completingSso || !trimmed || localBusy || ssoBusy) return;
+    if (typeof window !== "undefined") {
+      const parsed = parseRoute(
+        window.location.pathname,
+        window.location.search,
+        window.location.hash,
+      );
+      if (parsed.view !== "root" && parsed.view !== "login" && parsed.view !== "oidc_complete") {
+        const qs = new URLSearchParams(parsed.query).toString();
+        saveReturnTo(`${parsed.pathname}${qs ? `?${qs}` : ""}`);
+      }
+    }
     setLocalBusy(true);
     setLoginError({ kind: "none" });
     // Immediately clear the input field so the secret does not linger in DOM state

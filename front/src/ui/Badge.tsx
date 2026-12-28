@@ -9,7 +9,7 @@ const TONE_STYLES: Record<BadgeTone, string> = {
   rose: "bg-[var(--rose-bg)] text-[var(--rose-ink)] border-[var(--rose-border)]",
   amber: "bg-[var(--amber-bg)] text-[var(--amber-ink)] border-[var(--amber-border)]",
   indigo: "bg-[var(--indigo-bg)] text-[var(--indigo-ink)] border-[var(--indigo-border)]",
-  accent: "bg-[var(--accent)] text-[var(--accent-ink)] border-transparent font-semibold",
+  accent: "bg-[var(--ovpt-volt)] text-[var(--ovpt-volt-ink)] border-[var(--ovpt-volt-deep)] font-semibold",
 };
 
 export function Badge({
@@ -38,7 +38,9 @@ export function Badge({
           ? "bg-[var(--amber-solid)]"
           : tone === "indigo"
             ? "bg-[var(--indigo-solid)]"
-            : "bg-[var(--ink-muted)]";
+            : tone === "accent"
+              ? "bg-[var(--ovpt-volt-ink)]"
+              : "bg-[var(--ink-muted)]";
 
   return (
     <span
