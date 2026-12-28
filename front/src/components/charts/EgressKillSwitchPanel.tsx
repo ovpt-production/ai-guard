@@ -27,6 +27,7 @@ export const EgressKillSwitchPanel = memo(function EgressKillSwitchPanel({
   const recentListId = useId();
   const numTag = locale === "fr" ? "fr-FR" : "en-US";
   const egressObserved = isTelemetrySectionObserved(telemetry, "egress");
+  const egressGrantsObserved = egressObserved && isTelemetrySectionObserved(telemetry, "egress_grants");
   const killSwitchesObserved = isTelemetrySectionObserved(telemetry, "kill_switches");
   const recentItems = killSwitchesObserved ? telemetry.kill_switches.recent : [];
   const visibleRecent = showAllRecent ? recentItems : recentItems.slice(0, RECENT_PREVIEW_LIMIT);
@@ -51,15 +52,18 @@ export const EgressKillSwitchPanel = memo(function EgressKillSwitchPanel({
   ];
 
   return (
-    <div className="space-y-4">
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+    <div className="@container space-y-4">
+      <div
+        data-testid="egress-panel-tiles-grid"
+        className="grid grid-cols-2 gap-3 @[540px]:grid-cols-4"
+      >
         <div
           data-testid="egress-panel-blocked-tile"
-          className="flex flex-col justify-between gap-1.5 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3"
+          className="flex min-w-0 flex-col justify-between gap-2 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3"
         >
           <div className="flex items-start gap-1.5 text-[11px] font-medium leading-snug text-[var(--ovpt-text-secondary)]">
             <GlobeLock className="mt-0.5 h-3.5 w-3.5 text-[var(--rose-solid)] shrink-0" aria-hidden="true" />
-            <span className="break-words">{t("egressBlocked")}</span>
+            <span className="min-w-0 break-words">{t("egressBlocked")}</span>
           </div>
           <div>
             <p className="text-xl font-semibold text-[var(--ovpt-text-primary)] tabular-nums">
@@ -72,11 +76,11 @@ export const EgressKillSwitchPanel = memo(function EgressKillSwitchPanel({
         </div>
         <div
           data-testid="egress-panel-allowed-tile"
-          className="flex flex-col justify-between gap-1.5 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3"
+          className="flex min-w-0 flex-col justify-between gap-2 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3"
         >
           <div className="flex items-start gap-1.5 text-[11px] font-medium leading-snug text-[var(--ovpt-text-secondary)]">
             <ShieldAlert className="mt-0.5 h-3.5 w-3.5 text-[var(--emerald-solid)] shrink-0" aria-hidden="true" />
-            <span className="break-words">{t("egressAllowed")}</span>
+            <span className="min-w-0 break-words">{t("egressAllowed")}</span>
           </div>
           <div>
             <p className="text-xl font-semibold text-[var(--ovpt-text-primary)] tabular-nums">
@@ -89,11 +93,11 @@ export const EgressKillSwitchPanel = memo(function EgressKillSwitchPanel({
         </div>
         <div
           data-testid="egress-panel-killswitch-tile"
-          className="flex flex-col justify-between gap-1.5 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3"
+          className="flex min-w-0 flex-col justify-between gap-2 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3"
         >
           <div className="flex items-start gap-1.5 text-[11px] font-medium leading-snug text-[var(--ovpt-text-secondary)]">
             <ShieldOff className="mt-0.5 h-3.5 w-3.5 text-[var(--amber-solid)] shrink-0" aria-hidden="true" />
-            <span className="break-words">{t("activeKillSwitches")}</span>
+            <span className="min-w-0 break-words">{t("activeKillSwitches")}</span>
           </div>
           <div>
             <p
@@ -122,24 +126,32 @@ export const EgressKillSwitchPanel = memo(function EgressKillSwitchPanel({
         </div>
         <div
           data-testid="egress-panel-grants-tile"
-          className="flex flex-col justify-between gap-1.5 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3"
+          className="flex min-w-0 flex-col justify-between gap-2 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3"
         >
           <div className="flex items-start gap-1.5 text-[11px] font-medium leading-snug text-[var(--ovpt-text-secondary)]">
             <KeyRound className="mt-0.5 h-3.5 w-3.5 text-[var(--indigo-solid)] shrink-0" aria-hidden="true" />
-            <span className="break-words">{t("activeEgressGrants")}</span>
+            <span className="min-w-0 break-words">{t("activeEgressGrants")}</span>
           </div>
           <div>
-            <p className="text-xl font-semibold text-[var(--ovpt-text-primary)] tabular-nums">
-              {egressObserved ? telemetry.egress.active_grants.toLocaleString(numTag) : "—"}
+            <p
+              data-testid="egress-panel-grants-value"
+              className="text-xl font-semibold text-[var(--ovpt-text-primary)] tabular-nums"
+            >
+              {egressGrantsObserved ? telemetry.egress.active_grants.toLocaleString(numTag) : "—"}
             </p>
-            {!egressObserved ? (
-              <p className="mt-0.5 text-[11px] text-[var(--ovpt-text-secondary)]">{notMeasuredLabel}</p>
+            {!egressGrantsObserved ? (
+              <p
+                data-testid="egress-panel-grants-unavailable"
+                className="mt-0.5 text-[11px] text-[var(--ovpt-text-secondary)]"
+              >
+                {notMeasuredLabel}
+              </p>
             ) : null}
           </div>
         </div>
       </div>
 
-      {!killSwitchesObserved || !egressObserved ? (
+      {!killSwitchesObserved || !egressObserved || !egressGrantsObserved ? (
         <p
           role="status"
           data-testid="egress-panel-coverage-notice"
@@ -147,15 +159,23 @@ export const EgressKillSwitchPanel = memo(function EgressKillSwitchPanel({
         >
           {!killSwitchesObserved && !egressObserved
             ? locale === "fr"
-              ? "Les compteurs réseau et d’arrêts d’urgence ne sont pas mesurés sur ce périmètre : aucune valeur zéro n’est affichée."
-              : "Network and kill-switch counters are not measured for this scope: no synthetic zero is displayed."
-            : !killSwitchesObserved
+              ? "Les compteurs réseau, d’autorisations temporaires et d’arrêts d’urgence ne sont pas mesurés sur ce périmètre."
+              : "Network egress, temporary grant, and kill-switch counters are not measured for this scope."
+            : !egressObserved
               ? locale === "fr"
-                ? "Les arrêts d’urgence ne sont pas mesurés sur ce périmètre (vue organisation requise) : cette série est exclue du graphique."
-                : "Kill-switches are not measured for this scope (organization view required): this series is omitted from the chart."
-              : locale === "fr"
-                ? "Les compteurs de sorties réseau ne sont pas mesurés sur ce périmètre : ces séries sont exclues du graphique."
-                : "Network egress counters are not measured for this scope: those series are omitted from the chart."}
+                ? "Les compteurs de sorties réseau et d’autorisations temporaires ne sont pas mesurés sur ce périmètre : ces séries sont exclues du graphique."
+                : "Network egress and temporary grant counters are not measured for this scope: those series are omitted from the chart."
+              : !killSwitchesObserved && !egressGrantsObserved
+                ? locale === "fr"
+                  ? "Les arrêts d’urgence (vue organisation requise, exclus du graphique) et les autorisations temporaires ne sont pas mesurés sur ce périmètre."
+                  : "Kill-switches (organization view required, omitted from the chart) and temporary grants are not measured for this scope."
+                : !killSwitchesObserved
+                  ? locale === "fr"
+                    ? "Les arrêts d’urgence ne sont pas mesurés sur ce périmètre (vue organisation requise) : cette série est exclue du graphique."
+                    : "Kill-switches are not measured for this scope (organization view required): this series is omitted from the chart."
+                  : locale === "fr"
+                    ? "Les autorisations réseau temporaires ne sont pas mesurées sur ce périmètre ; les autres compteurs et le graphique restent actifs."
+                    : "Temporary network grants are not measured for this scope; other counters and the chart remain active."}
         </p>
       ) : null}
 

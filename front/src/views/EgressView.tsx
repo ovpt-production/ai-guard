@@ -130,6 +130,8 @@ interface RevokeTarget {
   destinationCount: number;
   destinationsSummary: string;
   refreshedDestinationsState?: "loaded" | "unavailable" | null;
+  reloadAttemptCount?: number;
+  lastReloadFailedAt?: string | null;
   refreshedInspection?: {
     revision: number;
     epoch: number;
@@ -339,6 +341,7 @@ export function EgressView({
   capabilities,
   refreshSignal,
   autoOpenDraft,
+  autoOpenNew = false,
   onClearAutoOpenDraft,
   onWizardClose,
 }: {
@@ -347,6 +350,7 @@ export function EgressView({
   capabilities: HumanCapabilitiesV1 | null;
   refreshSignal: number;
   autoOpenDraft?: EgressWizardInitialDraft | null;
+  autoOpenNew?: boolean;
   onClearAutoOpenDraft?: () => void;
   onWizardClose?: () => void;
 }) {
@@ -427,6 +431,10 @@ export function EgressView({
   const [pendingInspectRef, setPendingInspectRef] = useState<string | null>(initialUrl.inspectRef);
   const [mutating, setMutating] = useState(false);
   const mutatingRef = useRef(false);
+  // AUI-5159: Separate read-only destination reload progress from revocation confirmation mutation.
+  const [reloadingRevokeDestinations, setReloadingRevokeDestinations] = useState(false);
+  const reloadingRevokeDestinationsRef = useRef(false);
+  const revokeDialogSeqRef = useRef(0);
   // AUI-1746: Key operation_id strictly by exact target + revision + epoch intent (never leaked across targets).
   const revokeOpMapRef = useRef<Map<string, { operationId: string; uncertain: boolean }>>(new Map());
   // AUD-P5-AIGUARD-021 / AUI-1736: Synchronous ref guard + rendered busy/error states per pending attempt.
@@ -436,6 +444,11 @@ export function EgressView({
 
   const [wizardOpen, setWizardOpen] = useState(() => initialUrl.openNew && canApproveEgress);
   const [wizardDraft, setWizardDraft] = useState<EgressWizardInitialDraft | null>(null);
+  // AUI-5182: Track origin of currently open wizard draft so discarding a new rule B never wipes retained draft A.
+  const [wizardDraftOrigin, setWizardDraftOrigin] = useState<"fresh" | "resumed" | "external">("fresh");
+  // AUI-5158: Ensure `autoOpenNew` opens a clean draft only once per navigation cycle and each `autoOpenDraft` is consumed once.
+  const autoOpenConsumedRef = useRef(initialUrl.openNew && canApproveEgress);
+  const lastConsumedAutoDraftRef = useRef<EgressWizardInitialDraft | null>(null);
   // AUI-1782: Context-scoped in-memory draft preservation on accidental close (cleared on context switch / 403 / commit).
   const [savedWizardDraft, setSavedWizardDraft] = useState<EgressWizardInitialDraft | null>(null);
   const [destSearch, setDestSearch] = useState(initialUrl.q);
@@ -587,21 +600,30 @@ export function EgressView({
     protoFilter,
   ]);
 
-  // AUI-4425: Explicitly separate clean rule creation (`null`) from resuming a saved draft.
-  const openWizardModal = useCallback((draft: EgressWizardInitialDraft | null) => {
-    setWizardDraft(draft);
-    setWizardOpen(true);
-    if (typeof window !== "undefined" && window.location.protocol !== "about:" && window.location.pathname === "/egress") {
-      try {
-        window.history.pushState(window.history.state, "", `/egress/new${window.location.search}`);
-      } catch {
-        // Ignore
+  // AUI-4425 / AUI-5182: Explicitly separate clean rule creation (`null`) from resuming a saved draft (`"resumed"`).
+  const openWizardModal = useCallback(
+    (
+      draft: EgressWizardInitialDraft | null,
+      origin: "fresh" | "resumed" | "external" = draft === null ? "fresh" : "external",
+    ) => {
+      setWizardDraft(draft);
+      setWizardDraftOrigin(origin);
+      setWizardOpen(true);
+      if (typeof window !== "undefined" && window.location.protocol !== "about:" && window.location.pathname === "/egress") {
+        try {
+          window.history.pushState(window.history.state, "", `/egress/new${window.location.search}`);
+        } catch {
+          // Ignore
+        }
       }
-    }
-  }, []);
+    },
+    [],
+  );
 
   const closeWizardModal = useCallback(() => {
     setWizardOpen(false);
+    setWizardDraft(null);
+    setWizardDraftOrigin("fresh");
     if (typeof window !== "undefined" && window.location.protocol !== "about:" && window.location.pathname === "/egress/new") {
       try {
         window.history.replaceState(window.history.state, "", `/egress${window.location.search}`);
@@ -626,7 +648,12 @@ export function EgressView({
       setPendingSearch(next.pq);
       setDeniedSearch(next.dq);
       setGrantsStatusFilter(next.grantStatus);
-      setWizardOpen(next.openNew && canApproveEgress);
+      const shouldOpenWizard = next.openNew && canApproveEgress;
+      setWizardOpen(shouldOpenWizard);
+      if (!shouldOpenWizard) {
+        setWizardDraft(null);
+        setWizardDraftOrigin("fresh");
+      }
       if (!next.inspectRef) {
         setInspectDetail(null);
         setPendingInspectRef(null);
@@ -725,6 +752,9 @@ export function EgressView({
     sessionsLoadedAtRef.current = null;
     setSessionsLoadingMore(false);
     setSessionsStatus(canResources ? "idle" : "unavailable");
+    revokeDialogSeqRef.current += 1;
+    reloadingRevokeDestinationsRef.current = false;
+    setReloadingRevokeDestinations(false);
     setRevokeTarget(null);
     setRevokeError(null);
     setRevokeUncertain(false);
@@ -736,6 +766,9 @@ export function EgressView({
     setPendingInspectRef(null);
     setWizardOpen(false);
     setWizardDraft(null);
+    setWizardDraftOrigin("fresh");
+    autoOpenConsumedRef.current = false;
+    lastConsumedAutoDraftRef.current = null;
     setSavedWizardDraft(null);
     setTabErrors({});
     setLoadingMoreAttempts(false);
@@ -766,13 +799,39 @@ export function EgressView({
     }
   }, [clearAllEgressData, contextKey, defaultTab]);
 
+  // AUI-5158: Consume simulator/external draft once without ever overwriting it with an empty default,
+  // and open a fresh blank wizard once when `autoOpenNew` is active.
   useEffect(() => {
-    if (autoOpenDraft && canApproveEgress) {
+    if (!canApproveEgress) return;
+    if (autoOpenDraft) {
+      if (autoOpenDraft === lastConsumedAutoDraftRef.current) return;
+      lastConsumedAutoDraftRef.current = autoOpenDraft;
+      if (wizardOpen && autoOpenDraft.destinations.length === 0) {
+        autoOpenConsumedRef.current = true;
+        onClearAutoOpenDraft?.();
+        return;
+      }
       setWizardDraft(autoOpenDraft);
+      setWizardDraftOrigin("external");
       setWizardOpen(true);
+      autoOpenConsumedRef.current = true;
       onClearAutoOpenDraft?.();
+      return;
     }
-  }, [autoOpenDraft, canApproveEgress, onClearAutoOpenDraft]);
+    lastConsumedAutoDraftRef.current = null;
+    if (autoOpenNew) {
+      if (wizardOpen) {
+        autoOpenConsumedRef.current = true;
+      } else if (!autoOpenConsumedRef.current) {
+        setWizardDraft(null);
+        setWizardDraftOrigin("fresh");
+        setWizardOpen(true);
+        autoOpenConsumedRef.current = true;
+      }
+    } else {
+      autoOpenConsumedRef.current = false;
+    }
+  }, [autoOpenDraft, autoOpenNew, canApproveEgress, onClearAutoOpenDraft, wizardOpen]);
 
   // AUI-1750 & AUI-1751: Single shared summary loader with monotonic publication sequence & explicit failure state.
   const loadSummary = useCallback(async () => {
@@ -1131,6 +1190,9 @@ export function EgressView({
 
   const openRevokeForPolicy = (policy: EgressPolicyItem) => {
     const selector = egressSelectorFromSessionId(policy.session_id);
+    revokeDialogSeqRef.current += 1;
+    reloadingRevokeDestinationsRef.current = false;
+    setReloadingRevokeDestinations(false);
     setRevokeError(null);
     setRevokeUncertain(hasUncertainRevokeFor(selector, policy.revision));
     setRevokeTarget({
@@ -1148,6 +1210,8 @@ export function EgressView({
               .join(", ") +
             (policy.destinations.length > 4 ? ` (+${policy.destinations.length - 4})` : "")
           : t("defaultDenyBadge"),
+      reloadAttemptCount: 0,
+      lastReloadFailedAt: null,
       refreshedInspection: null,
     });
   };
@@ -1197,15 +1261,25 @@ export function EgressView({
     [api, canGrantsRead, canPoliciesRead, t],
   );
 
+  // AUI-5159: Read-only destination reload tracks its own busy state (distinct from revocation confirmation `mutating`)
+  // and records a dated retry notice when the revision's destinations remain unavailable.
   const handleReloadRevokeDestinations = async () => {
-    if (!revokeTarget?.refreshedInspection || mutating || mutatingRef.current) return;
-    mutatingRef.current = true;
-    setMutating(true);
+    if (
+      !revokeTarget?.refreshedInspection ||
+      mutating ||
+      mutatingRef.current ||
+      reloadingRevokeDestinations ||
+      reloadingRevokeDestinationsRef.current
+    ) {
+      return;
+    }
+    const capturedSeq = revokeDialogSeqRef.current;
+    const expectedRevision = revokeTarget.refreshedInspection.revision;
+    reloadingRevokeDestinationsRef.current = true;
+    setReloadingRevokeDestinations(true);
     try {
-      const refreshed = await fetchRefreshedDestinations(
-        revokeTarget.selector,
-        revokeTarget.refreshedInspection.revision,
-      );
+      const refreshed = await fetchRefreshedDestinations(revokeTarget.selector, expectedRevision);
+      if (capturedSeq !== revokeDialogSeqRef.current) return;
       if (refreshed) {
         setRevokeTarget((prev) =>
           prev
@@ -1214,19 +1288,54 @@ export function EgressView({
                 destinationCount: refreshed.count,
                 destinationsSummary: refreshed.summary,
                 refreshedDestinationsState: "loaded",
+                lastReloadFailedAt: null,
+              }
+            : prev,
+        );
+      } else {
+        const failedAt = new Date().toISOString();
+        setRevokeTarget((prev) =>
+          prev
+            ? {
+                ...prev,
+                reloadAttemptCount: (prev.reloadAttemptCount ?? 0) + 1,
+                lastReloadFailedAt: failedAt,
               }
             : prev,
         );
       }
+    } catch {
+      if (capturedSeq !== revokeDialogSeqRef.current) return;
+      const failedAt = new Date().toISOString();
+      setRevokeTarget((prev) =>
+        prev
+          ? {
+              ...prev,
+              reloadAttemptCount: (prev.reloadAttemptCount ?? 0) + 1,
+              lastReloadFailedAt: failedAt,
+            }
+          : prev,
+      );
     } finally {
-      mutatingRef.current = false;
-      setMutating(false);
+      if (capturedSeq === revokeDialogSeqRef.current) {
+        reloadingRevokeDestinationsRef.current = false;
+        setReloadingRevokeDestinations(false);
+      }
     }
   };
 
   // AUI-1744 / AUI-1745 / AUI-1746 / AUI-4422: Revision-checked revocation with fresh destination reload on drift.
   const handleRevoke = async () => {
-    if (!revokeTarget || mutating || mutatingRef.current || !canRevokeEgress) return;
+    if (
+      !revokeTarget ||
+      mutating ||
+      mutatingRef.current ||
+      reloadingRevokeDestinations ||
+      reloadingRevokeDestinationsRef.current ||
+      !canRevokeEgress
+    ) {
+      return;
+    }
     mutatingRef.current = true;
     setMutating(true);
     setRevokeError(null);
@@ -1274,6 +1383,8 @@ export function EgressView({
               ? `Détail des destinations indisponible pour ${formatRevision(inspection.head.revision, "fr")} (la liste locale n’a pas encore renvoyé cette révision).`
               : `Destination details unavailable for ${formatRevision(inspection.head.revision, "en")} (local list has not yet returned this revision).`,
           refreshedDestinationsState: refreshed ? "loaded" : "unavailable",
+          reloadAttemptCount: 0,
+          lastReloadFailedAt: null,
           refreshedInspection: {
             revision: inspection.head.revision,
             epoch: inspection.head.epoch,
@@ -1433,6 +1544,9 @@ export function EgressView({
         : { kind: "tenant" };
     const key = revokeIntentKey(selector, grant.revision, grant.epoch);
     const prior = revokeOpMapRef.current.get(key);
+    revokeDialogSeqRef.current += 1;
+    reloadingRevokeDestinationsRef.current = false;
+    setReloadingRevokeDestinations(false);
     setRevokeError(null);
     setRevokeUncertain(Boolean(prior?.uncertain));
     setRevokeTarget({
@@ -1450,6 +1564,8 @@ export function EgressView({
               .join(", ") +
             (grant.destinations.length > 4 ? ` (+${grant.destinations.length - 4})` : "")
           : t("defaultDenyBadge"),
+      reloadAttemptCount: 0,
+      lastReloadFailedAt: null,
       refreshedInspection: null,
     });
   };
@@ -1940,7 +2056,7 @@ export function EgressView({
               variant="primary"
               size="sm"
               data-testid="egress-wizard-resume-draft-btn"
-              onClick={() => openWizardModal(savedWizardDraft)}
+              onClick={() => openWizardModal(savedWizardDraft, "resumed")}
             >
               {locale === "fr" ? "Reprendre le brouillon" : "Resume draft"}
             </Button>
@@ -1989,10 +2105,11 @@ export function EgressView({
         </div>
       ) : null}
 
-      {/* Compact Top Summary KPI Strip (clicking a KPI card jumps straight to its tab) */}
+      {/* Compact Top Summary KPI Strip (clicking a KPI card jumps straight to its tab when available) */}
       {!loading && !endpointPending && !error && summary ? (
         <EgressSummaryKpiStrip
           summary={summary}
+          availableTabs={enabledTabIds}
           onJumpTab={(tab) => selectTab(tab)}
           onJumpActiveGrants={() => selectTab("grants", "active")}
         />
@@ -2642,12 +2759,16 @@ export function EgressView({
       <ConfirmDialog
         open={revokeTarget !== null}
         onClose={() => {
+          revokeDialogSeqRef.current += 1;
+          reloadingRevokeDestinationsRef.current = false;
+          setReloadingRevokeDestinations(false);
           setRevokeError(null);
           setRevokeUncertain(false);
           setRevokeTarget(null);
         }}
         onConfirm={() => void handleRevoke()}
         loading={mutating}
+        confirmDisabled={reloadingRevokeDestinations}
         dataTestId="egress-revoke-dialog"
         title={t("confirmRevokeTitle")}
         body={revokeDialogBody}
@@ -2712,22 +2833,39 @@ export function EgressView({
                 {revokeTarget.refreshedDestinationsState === "unavailable" ? (
                   <div
                     data-testid="egress-revoke-destinations-unavailable"
-                    className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--amber-border)] pt-2"
+                    className="space-y-2 border-t border-[var(--amber-border)] pt-2"
                   >
-                    <span>
-                      {locale === "fr"
-                        ? "Les destinations effectives de cette nouvelle révision n’ont pas pu être relues."
-                        : "Effective destinations for this new revision could not be reloaded."}
-                    </span>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      disabled={mutating}
-                      data-testid="egress-revoke-reload-destinations-btn"
-                      onClick={() => void handleReloadRevokeDestinations()}
-                    >
-                      {locale === "fr" ? "Recharger les destinations" : "Reload destinations"}
-                    </Button>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        {locale === "fr"
+                          ? "Les destinations effectives de cette nouvelle révision n’ont pas pu être relues."
+                          : "Effective destinations for this new revision could not be reloaded."}
+                      </span>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        loading={reloadingRevokeDestinations}
+                        disabled={mutating || reloadingRevokeDestinations}
+                        data-testid="egress-revoke-reload-destinations-btn"
+                        onClick={() => void handleReloadRevokeDestinations()}
+                      >
+                        {locale === "fr" ? "Recharger les destinations" : "Reload destinations"}
+                      </Button>
+                    </div>
+                    {revokeTarget.lastReloadFailedAt ? (
+                      <p
+                        role="status"
+                        aria-live="polite"
+                        data-testid="egress-revoke-reload-failed-status"
+                        className="text-[11px] font-medium text-[var(--amber-ink)]"
+                      >
+                        {locale === "fr"
+                          ? `Nouvelle tentative de relecture (${revokeTarget.reloadAttemptCount ?? 1}) : les destinations de ${formatRevision(revokeTarget.refreshedInspection.revision, "fr")} n’ont toujours pas été retrouvées (`
+                          : `Reload retry (${revokeTarget.reloadAttemptCount ?? 1}): destinations for ${formatRevision(revokeTarget.refreshedInspection.revision, "en")} could still not be retrieved (`}
+                        <RelativeTime iso={revokeTarget.lastReloadFailedAt} />
+                        {")."}
+                      </p>
+                    ) : null}
                   </div>
                 ) : null}
               </div>
@@ -2764,6 +2902,7 @@ export function EgressView({
         onSaveDraftOnClose={(draft) => setSavedWizardDraft(draft)}
         onDiscardDraft={() => setSavedWizardDraft(null)}
         hasSavedDraft={Boolean(savedWizardDraft)}
+        editingSavedDraft={wizardDraftOrigin === "resumed"}
         api={api}
         capabilities={capabilities}
         existingPolicies={items}

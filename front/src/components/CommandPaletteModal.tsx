@@ -1,8 +1,11 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import { CornerDownLeft, Search } from "lucide-react";
+import { ChevronDown, CornerDownLeft, Search } from "lucide-react";
+import { formatCount } from "../human-display.ts";
 import { NativeDialog } from "../ui/Dialog.tsx";
 import { cn } from "../ui/cn.ts";
 import { useI18n } from "../i18n/index.tsx";
+
+const PALETTE_VISIBLE_THRESHOLD = 6;
 
 export interface PaletteAction {
   id: string;
@@ -24,6 +27,7 @@ export function CommandPaletteModal({
 }) {
   const [query, setQuery] = useState("");
   const [cursor, setCursor] = useState<{ index: number; id: string; query: string } | null>(null);
+  const [scrollRemaining, setScrollRemaining] = useState<number | null>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const listId = useId();
   const fieldRef = useRef<HTMLInputElement>(null);
@@ -35,6 +39,7 @@ export function CommandPaletteModal({
     if (open) {
       setQuery("");
       setCursor(null);
+      setScrollRemaining(null);
     }
   }, [open]);
 
@@ -69,9 +74,33 @@ export function CommandPaletteModal({
     if (cursor?.index !== activeIndex || cursor.id !== active.id || cursor.query !== query) {
       setCursor({ index: activeIndex, id: active.id, query });
     }
-    const row = listRef.current?.children[activeIndex];
-    row?.scrollIntoView({ block: "nearest" });
+    const row = listRef.current?.children?.[activeIndex];
+    row?.scrollIntoView?.({ block: "nearest" });
   }, [open, query, activeIndex, active, cursor]);
+
+  const updateScrollCue = () => {
+    const el = listRef.current;
+    if (!el || filtered.length === 0) {
+      setScrollRemaining(0);
+      return;
+    }
+    if (el.scrollHeight > 0 && el.clientHeight > 0) {
+      if (el.scrollHeight <= el.clientHeight + 2 || el.scrollTop + el.clientHeight >= el.scrollHeight - 2) {
+        setScrollRemaining(0);
+        return;
+      }
+      const avgRowHeight = el.scrollHeight / filtered.length;
+      const visibleEnd = Math.min(filtered.length, Math.max(1, Math.floor((el.scrollTop + el.clientHeight) / Math.max(1, avgRowHeight))));
+      setScrollRemaining(Math.max(1, filtered.length - visibleEnd));
+      return;
+    }
+    setScrollRemaining(null);
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    updateScrollCue();
+  }, [open, filtered.length, activeIndex]);
 
   const runSelected = (item: PaletteAction | undefined) => {
     if (!item) return;
@@ -89,6 +118,20 @@ export function CommandPaletteModal({
         ? `${filtered.length} commande${filtered.length > 1 ? "s" : ""} disponible${filtered.length > 1 ? "s" : ""}`
         : `${filtered.length} command${filtered.length > 1 ? "s" : ""} available`
       : "";
+  const visibleCountLabel = query.trim()
+    ? locale === "fr"
+      ? `${filtered.length} sur ${formatCount(actions.length, "fr", { fr: ["commande", "commandes"], en: ["command", "commands"] })}`
+      : `${filtered.length} of ${formatCount(actions.length, "en", { fr: ["commande", "commandes"], en: ["command", "commands"] })}`
+    : formatCount(filtered.length, locale, {
+        fr: ["commande", "commandes"],
+        en: ["command", "commands"],
+      });
+  const fallbackRemaining =
+    filtered.length > PALETTE_VISIBLE_THRESHOLD
+      ? Math.max(0, filtered.length - Math.max(PALETTE_VISIBLE_THRESHOLD, activeIndex + 1))
+      : 0;
+  const remainingBelow = scrollRemaining !== null ? scrollRemaining : fallbackRemaining;
+  const showMoreIndicator = !isEmpty && remainingBelow > 0;
 
   return (
     <NativeDialog open={open} onClose={onClose} title={t("commandPaletteTitle")} className="max-w-lg" dataTestId="command-palette-modal">
@@ -139,9 +182,20 @@ export function CommandPaletteModal({
           {statusAnnouncement}
         </p>
 
+        {!isEmpty ? (
+          <div
+            data-testid="palette-count-bar"
+            className="flex items-center justify-between gap-2 px-1 text-xs text-[var(--ovpt-text-secondary)] tabular-nums"
+          >
+            <span>{visibleCountLabel}</span>
+            <span>{locale === "fr" ? "↑↓ naviguer · Entrée ouvrir" : "↑↓ navigate · Enter open"}</span>
+          </div>
+        ) : null}
+
         <ul
           id={listId}
           ref={listRef}
+          onScroll={updateScrollCue}
           className={cn("max-h-[296px] overflow-y-auto space-y-1 p-1.5", isEmpty && "hidden")}
           role="listbox"
           aria-label={t("commandPaletteListLabel")}
@@ -206,6 +260,20 @@ export function CommandPaletteModal({
             );
           })}
         </ul>
+
+        {showMoreIndicator ? (
+          <div
+            data-testid="palette-more-indicator"
+            className="flex items-center justify-center gap-1.5 rounded-lg border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--ovpt-text-secondary)] tabular-nums"
+          >
+            <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>
+              {locale === "fr"
+                ? `Défilez ou utilisez ↓ pour voir la suite (${formatCount(remainingBelow, "fr", { fr: ["autre", "autres"], en: ["more", "more"] })})`
+                : `Scroll or press ↓ to see more (${remainingBelow} more)`}
+            </span>
+          </div>
+        ) : null}
       </div>
     </NativeDialog>
   );

@@ -3,13 +3,17 @@ import { formatRelativeTime, type relativeTimeFormats } from "../human-display.t
 import { useI18n } from "../i18n/index.tsx";
 import { cn } from "./cn.ts";
 
-// AUI-4388: Shared adaptive clock across mounted RelativeTime nodes so future expiries
-// cross over to the past without forcing parent re-renders or creating N timers.
+// AUI-4388 & AUI-5157: Shared adaptive clock across mounted RelativeTime nodes so future expiries
+// cross over to the past without forcing parent re-renders, creating N timers, or scanning O(N²)
+// during bulk mount/unmount passes (batched via microtask; immediate stop when empty).
 type ClockListener = () => void;
 const clockEntries = new Map<ClockListener, number>();
 let sharedTimer: ReturnType<typeof setTimeout> | null = null;
+let rescheduleQueued = false;
+let clockEvalCount = 0;
 
 function nextDelayForTimestamp(targetMs: number, nowMs: number): number {
+  clockEvalCount += 1;
   const diffMs = targetMs - nowMs;
   const absMs = Math.abs(diffMs);
   if (diffMs > 0 && diffMs <= 90_000) return Math.max(500, Math.min(1_000, diffMs + 50));
@@ -18,11 +22,15 @@ function nextDelayForTimestamp(targetMs: number, nowMs: number): number {
   return 60_000;
 }
 
-function scheduleSharedClock() {
+function clearSharedTimer() {
   if (sharedTimer !== null) {
     clearTimeout(sharedTimer);
     sharedTimer = null;
   }
+}
+
+function scheduleSharedClock() {
+  clearSharedTimer();
   if (clockEntries.size === 0) return;
   const nowMs = Date.now();
   let minDelay = 60_000;
@@ -43,13 +51,39 @@ function scheduleSharedClock() {
   }, minDelay);
 }
 
-function subscribeRelativeClock(targetMs: number, listener: ClockListener): () => void {
+function requestScheduleSharedClock() {
+  if (clockEntries.size === 0) {
+    clearSharedTimer();
+    return;
+  }
+  if (rescheduleQueued) return;
+  rescheduleQueued = true;
+  queueMicrotask(() => {
+    rescheduleQueued = false;
+    scheduleSharedClock();
+  });
+}
+
+export function subscribeRelativeClock(targetMs: number, listener: ClockListener): () => void {
   clockEntries.set(listener, targetMs);
-  scheduleSharedClock();
+  requestScheduleSharedClock();
   return () => {
     clockEntries.delete(listener);
-    scheduleSharedClock();
+    requestScheduleSharedClock();
   };
+}
+
+export function getRelativeClockStats() {
+  return {
+    subscriberCount: clockEntries.size,
+    hasActiveTimer: sharedTimer !== null,
+    rescheduleQueued,
+    evalCount: clockEvalCount,
+  };
+}
+
+export function resetRelativeClockEvalCount() {
+  clockEvalCount = 0;
 }
 
 export function RelativeTime({

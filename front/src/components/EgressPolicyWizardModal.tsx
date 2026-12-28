@@ -89,6 +89,18 @@ function serializeDraftSnapshot(
   });
 }
 
+function serializeInitialDraftKey(draft: EgressWizardInitialDraft | null | undefined): string {
+  if (!draft) return "null";
+  return JSON.stringify({
+    selector: draft.selector,
+    sessionId: draft.sessionId?.trim().toLowerCase() ?? "",
+    ttlHours: draft.ttlHours > 0 ? draft.ttlHours : 24,
+    intent: draft.intent ?? "policy_rule",
+    presetId: draft.presetId ?? null,
+    destinations: draft.destinations.map((d) => `${d.host.trim().toLowerCase()}:${d.port}:${d.protocol}`),
+  });
+}
+
 function headSignature(head: EgressPolicyInspectionV1["head"]): string {
   if (head.presence === "absent") return "absent";
   return `present:${head.revision}:${head.epoch}:${head.state}`;
@@ -155,6 +167,7 @@ export function EgressPolicyWizardModal({
   onSaveDraftOnClose,
   onDiscardDraft,
   hasSavedDraft = false,
+  editingSavedDraft = false,
   api,
   capabilities,
   existingPolicies,
@@ -175,6 +188,7 @@ export function EgressPolicyWizardModal({
   onSaveDraftOnClose?: (draft: EgressWizardInitialDraft) => void;
   onDiscardDraft?: () => void;
   hasSavedDraft?: boolean;
+  editingSavedDraft?: boolean;
   api: HumanApiClient;
   capabilities: HumanCapabilitiesV1 | null;
   existingPolicies: EgressPolicyItem[];
@@ -238,6 +252,8 @@ export function EgressPolicyWizardModal({
   const explainRequestSeqRef = useRef(0);
   const activeAbortRef = useRef<AbortController | null>(null);
   const initialSnapshotRef = useRef<string>("");
+  const prevOpenRef = useRef(false);
+  const appliedInitialDraftRef = useRef<EgressWizardInitialDraft | null | undefined>(undefined);
 
   const sessionFieldRef = useRef<HTMLDivElement>(null);
   const hostFieldRef = useRef<HTMLDivElement>(null);
@@ -260,25 +276,61 @@ export function EgressPolicyWizardModal({
   };
 
   useEffect(() => {
+    if (!open) {
+      prevOpenRef.current = false;
+      appliedInitialDraftRef.current = undefined;
+      openEpochRef.current += 1;
+      activeAbortRef.current?.abort();
+      activeAbortRef.current = null;
+      simulatingRef.current = false;
+      explainingRef.current = false;
+      inspectingRef.current = false;
+      // AUI-4416: Always reset committing guards on every open/close cycle so reopening
+      // during a slow parent refresh can never inherit a locked wizard.
+      committingRef.current = false;
+      setSimulating(false);
+      setExplaining(false);
+      setInspectingStep3(false);
+      setCommitting(false);
+      setDiscardPromptOpen(false);
+      writeWizardStepUrlParam(null);
+      return;
+    }
+
+    const isOpeningTransition = !prevOpenRef.current;
+    prevOpenRef.current = true;
+
+    // AUI-5158: Only initialize local wizard state on an open transition (`!prevOpen && open`)
+    // or when `initialDraft` changes to a genuinely distinct explicit non-null draft (never wipe
+    // local edits or a loaded proposal when a parent re-renders or clears `initialDraft` to null/empty).
+    if (!isOpeningTransition) {
+      if (initialDraft == null) return;
+      const prevApplied = appliedInitialDraftRef.current;
+      if (
+        prevApplied &&
+        prevApplied.destinations.length > 0 &&
+        initialDraft.destinations.length === 0
+      ) {
+        return;
+      }
+      if (serializeInitialDraftKey(initialDraft) === serializeInitialDraftKey(prevApplied)) {
+        return;
+      }
+    }
+
+    appliedInitialDraftRef.current = initialDraft ?? null;
     openEpochRef.current += 1;
     activeAbortRef.current?.abort();
     activeAbortRef.current = null;
     simulatingRef.current = false;
     explainingRef.current = false;
     inspectingRef.current = false;
-    // AUI-4416: Always reset committing guards on every open/close cycle so reopening
-    // during a slow parent refresh can never inherit a locked wizard.
     committingRef.current = false;
     setSimulating(false);
     setExplaining(false);
     setInspectingStep3(false);
     setCommitting(false);
     setDiscardPromptOpen(false);
-
-    if (!open) {
-      writeWizardStepUrlParam(null);
-      return;
-    }
 
     draftVersionRef.current += 1;
     setStep(1);
@@ -345,8 +397,10 @@ export function EgressPolicyWizardModal({
       step > 1);
 
   const isBusy = simulating || committing || explaining || inspectingStep3;
-  // AUI-4417: Lock controls while any async operation OR the inline discard/exit prompt is active.
-  const controlsLocked = simulating || committing || inspectingStep3 || discardPromptOpen;
+  // AUI-4417 / AUI-5183: Lock controls while any async operation OR the inline discard/exit prompt is active.
+  const controlsLocked = isBusy || discardPromptOpen;
+  // AUI-5182: True when a separate retained draft A exists in memory while the user is editing a distinct draft B.
+  const hasDistinctSavedDraft = hasSavedDraft && !editingSavedDraft;
 
   const ttlOptions = useMemo(() => {
     const vals = new Set<number>(STANDARD_TTL_HOURS);
@@ -544,12 +598,14 @@ function compactSessionRef(id: string): string {
     }
     if (fresh.length === 0) {
       if (rejected.length > 0) {
+        setBulkPendingIssues(rejected.map(splitRejectedEntry));
         setModalError(
           locale === "fr"
             ? `${formatCount(rejected.length, "fr", { fr: ["destination refusée", "destinations refusées"], en: ["destination rejected", "destinations rejected"] })} : ${rejected.slice(0, 3).join(" · ")}`
             : `${formatCount(rejected.length, "en", { fr: ["destination refusée", "destinations refusées"], en: ["destination rejected", "destinations rejected"] })}: ${rejected.slice(0, 3).join(" · ")}`,
         );
       } else {
+        setBulkPendingIssues([]);
         setModalError(null);
         toast.info(
           locale === "fr"
@@ -734,7 +790,19 @@ function compactSessionRef(id: string): string {
   };
 
   const runOptInAiExplain = async () => {
-    if (explaining || explainingRef.current || simulating || committing || discardPromptOpen) return;
+    if (
+      explaining ||
+      explainingRef.current ||
+      simulating ||
+      simulatingRef.current ||
+      committing ||
+      committingRef.current ||
+      inspectingStep3 ||
+      inspectingRef.current ||
+      discardPromptOpen
+    ) {
+      return;
+    }
     explainingRef.current = true;
     const epoch = openEpochRef.current;
     const capturedDraftVersion = draftVersionRef.current;
@@ -793,7 +861,21 @@ function compactSessionRef(id: string): string {
   };
 
   const applyAiProposal = async () => {
-    if (!explanation || !explanation.server_validation.valid || simulating || simulatingRef.current || committing) return;
+    if (
+      !explanation ||
+      !explanation.server_validation.valid ||
+      simulating ||
+      simulatingRef.current ||
+      committing ||
+      committingRef.current ||
+      explaining ||
+      explainingRef.current ||
+      inspectingStep3 ||
+      inspectingRef.current ||
+      discardPromptOpen
+    ) {
+      return;
+    }
     const nextDests = explanation.proposed_destinations.map((d) => ({ ...d }));
     const nextTtl = explanation.proposed_patch?.recommended_ttl_hours ?? ttlHours;
 
@@ -908,7 +990,11 @@ function compactSessionRef(id: string): string {
       inspectingRef.current ||
       inspectingStep3 ||
       simulating ||
+      simulatingRef.current ||
+      explaining ||
+      explainingRef.current ||
       committing ||
+      committingRef.current ||
       discardPromptOpen ||
       simulation === null ||
       simulatedDraftVersion !== draftVersionRef.current
@@ -1073,7 +1159,7 @@ function compactSessionRef(id: string): string {
         // AUI-4416: Release commit tracking BEFORE closing & firing asynchronous parent refresh.
         committingRef.current = false;
         setCommitting(false);
-        onDiscardDraft?.();
+        if (!hasDistinctSavedDraft) onDiscardDraft?.();
         onClose();
         void Promise.resolve(onCommitted()).catch(() => {});
         return;
@@ -1140,7 +1226,7 @@ function compactSessionRef(id: string): string {
       // AUI-4416: Release commit tracking BEFORE closing & firing asynchronous parent refresh.
       committingRef.current = false;
       setCommitting(false);
-      onDiscardDraft?.();
+      if (!hasDistinctSavedDraft) onDiscardDraft?.();
       onClose();
       void Promise.resolve(onCommitted()).catch(() => {});
     } catch (err) {
@@ -1247,10 +1333,18 @@ function compactSessionRef(id: string): string {
     presetId: selectedPresetId,
   });
 
-  // AUI-1782 / AUI-4417: Native close (Escape/X/backdrop) preserves dirty draft in context-scoped memory;
-  // Cancel button asks explicitly whether to continue, keep draft in memory, or discard.
+  // AUI-1782 / AUI-4417 / AUI-5182:
+  // - When editing a distinct draft B while another draft A is retained in memory (`hasDistinctSavedDraft`),
+  //   native close (Escape/X/backdrop) on a dirty B MUST NOT silently overwrite A: open the explicit choice prompt.
+  // - When resuming A (`editingSavedDraft`) or when no separate draft A exists, native close saves dirty draft cleanly.
+  const guardNativeClose = isDirty && hasDistinctSavedDraft;
+
   const handleDialogClose = () => {
     if (isBusy || committingRef.current || simulatingRef.current || explainingRef.current || inspectingRef.current) return;
+    if (isDirty && hasDistinctSavedDraft) {
+      setDiscardPromptOpen(true);
+      return;
+    }
     if (isDirty && onSaveDraftOnClose) {
       onSaveDraftOnClose(currentDraftForSave());
     }
@@ -1282,6 +1376,7 @@ function compactSessionRef(id: string): string {
       open={open}
       onClose={handleDialogClose}
       busy={isBusy}
+      guardClose={guardNativeClose}
       title={modalTitle}
       subtitle={modalSubtitle}
       className="max-w-2xl"
@@ -1316,9 +1411,18 @@ function compactSessionRef(id: string): string {
             {step > 1 ? (
               <Button
                 variant="secondary"
-                disabled={committing || simulating || inspectingStep3 || discardPromptOpen}
+                disabled={isBusy || discardPromptOpen}
                 onClick={() => {
-                  if (discardPromptOpen || isBusy) return;
+                  if (
+                    discardPromptOpen ||
+                    isBusy ||
+                    committingRef.current ||
+                    simulatingRef.current ||
+                    explainingRef.current ||
+                    inspectingRef.current
+                  ) {
+                    return;
+                  }
                   setModalError(null);
                   setRevisionDriftNotice(null);
                   setStep((s) => (s === 3 ? 2 : 1));
@@ -1345,7 +1449,7 @@ function compactSessionRef(id: string): string {
               <Button
                 variant="primary"
                 loading={inspectingStep3}
-                disabled={hasErrors || simulating || !simulationFresh || inspectingStep3 || discardPromptOpen}
+                disabled={hasErrors || isBusy || !simulationFresh || discardPromptOpen}
                 onClick={() => void enterStep3()}
                 data-testid="egress-wizard-next-btn"
               >
@@ -1426,11 +1530,17 @@ function compactSessionRef(id: string): string {
                 ? "Des modifications locales ne sont pas encore enregistrées."
                 : "You have unsaved local draft changes."}
             </p>
-            {hasSavedDraft ? (
-              <p className="text-[11px]">
+            {hasDistinctSavedDraft ? (
+              <p className="text-[11px]" data-testid="egress-wizard-discard-distinct-notice">
                 {locale === "fr"
-                  ? "Conserver ce brouillon remplacera le brouillon précédent gardé en mémoire."
-                  : "Keeping this draft will replace the previously retained draft in memory."}
+                  ? "Conserver ce brouillon remplacera le brouillon précédent gardé en mémoire. Abandonner ce brouillon laissera le brouillon précédent intact."
+                  : "Keeping this draft will replace the previously retained draft in memory. Discarding this draft will leave the previously retained draft intact."}
+              </p>
+            ) : editingSavedDraft && hasSavedDraft ? (
+              <p className="text-[11px]" data-testid="egress-wizard-discard-resumed-notice">
+                {locale === "fr"
+                  ? "Abandonner ce brouillon supprimera le brouillon gardé en mémoire."
+                  : "Discarding this draft will remove the retained draft from memory."}
               </p>
             ) : null}
             <div className="flex flex-wrap items-center gap-2">
@@ -1459,7 +1569,7 @@ function compactSessionRef(id: string): string {
                     onClose();
                   }}
                 >
-                  {hasSavedDraft
+                  {hasDistinctSavedDraft
                     ? locale === "fr"
                       ? "Fermer et remplacer le brouillon conservé"
                       : "Close & replace retained draft"
@@ -1476,11 +1586,20 @@ function compactSessionRef(id: string): string {
                 onClick={() => {
                   if (isBusy || committingRef.current || simulatingRef.current || explainingRef.current || inspectingRef.current) return;
                   setDiscardPromptOpen(false);
-                  onDiscardDraft?.();
+                  // AUI-5182: Only clear the retained draft in memory when editing that retained draft (or when none exists).
+                  if (!hasDistinctSavedDraft) {
+                    onDiscardDraft?.();
+                  }
                   onClose();
                 }}
               >
-                {locale === "fr" ? "Abandonner le brouillon" : "Discard draft"}
+                {hasDistinctSavedDraft
+                  ? locale === "fr"
+                    ? "Abandonner ce brouillon (garder le précédent)"
+                    : "Discard this draft (keep previous)"
+                  : locale === "fr"
+                    ? "Abandonner le brouillon"
+                    : "Discard draft"}
               </Button>
             </div>
           </div>
@@ -1844,7 +1963,14 @@ function compactSessionRef(id: string): string {
                     rows={4}
                     value={bulkText}
                     disabled={controlsLocked}
-                    onChange={(e) => setBulkText(e.target.value)}
+                    onChange={(e) => {
+                      const nextText = e.target.value;
+                      setBulkText(nextText);
+                      // AUI-5184: Invalidate stale rejected/overflow issue reminders as soon as bulkText is edited or cleared.
+                      if (bulkPendingIssues.length > 0) {
+                        setBulkPendingIssues([]);
+                      }
+                    }}
                     onKeyDown={(e) => {
                       if (e.key === "Escape") {
                         e.preventDefault();
@@ -2278,7 +2404,7 @@ function compactSessionRef(id: string): string {
                     variant="secondary"
                     size="sm"
                     loading={explaining}
-                    disabled={simulating || committing}
+                    disabled={simulating || committing || inspectingStep3 || discardPromptOpen}
                     onClick={() => void runOptInAiExplain()}
                     data-testid="egress-wizard-ai-explain-btn"
                   >
@@ -2368,7 +2494,7 @@ function compactSessionRef(id: string): string {
                       <Button
                         variant="primary"
                         size="sm"
-                        disabled={!explanation.server_validation.valid || simulating}
+                        disabled={!explanation.server_validation.valid || isBusy || discardPromptOpen}
                         onClick={() => void applyAiProposal()}
                         data-testid="egress-wizard-apply-ai-btn"
                       >

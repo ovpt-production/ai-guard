@@ -1429,7 +1429,7 @@ test("AUI-3200, AUI-3391, AUI-4320, AUI-4640, AUI-4641, AUI-4860, AUI-4861 (P2/P
     const searchGroup = ui.get("users-search-group");
     assert.ok(searchGroup, "AUI-4641: input and server search button grouped together");
     assert.equal(ui.get("users-search-input")["aria-label"], "Filtrer les noms sur cette page");
-    assert.equal(ui.get("users-server-search-btn")["aria-label"], "Rechercher dans tout le registre");
+    assert.equal(ui.get("users-server-search-btn")["aria-label"], "Rechercher sur le contrôle (tout le registre)");
 
     // AUI-3200: Local typing writes ?filter= (NOT ?q=), so reopening does NOT convert local filter to server query!
     ui.get("users-search-input").onChange({ target: { value: "Alice" } });

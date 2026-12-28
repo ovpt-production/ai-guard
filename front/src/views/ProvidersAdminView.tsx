@@ -464,7 +464,8 @@ export function ProvidersAdminView({
   const [formValues, setFormValues] = useState<ProviderFormValues>(emptyCreateFormValues);
   const [initialFormValues, setInitialFormValues] = useState<ProviderFormValues>(emptyCreateFormValues);
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<ProviderFieldKey, string>>>({});
-  const [formError, setFormError] = useState<string | null>(null);
+  // AUI-5166: Keep server-side save errors strictly distinct from client validation summary (derived from fieldErrors).
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [deepLinkNotice, setDeepLinkNotice] = useState<string | null>(null);
 
   // Pending states (AUI-3245 / AUI-3246)
@@ -473,8 +474,13 @@ export function ProvidersAdminView({
   const [confirmDisableTarget, setConfirmDisableTarget] =
     useState<EnterpriseProviderRecordV1 | null>(null);
 
-  // Dirty-discard confirmation for editor close / browser Back (AUI-3250)
+  // Dirty-discard confirmation for editor close / browser Back (AUI-3250 / AUI-5164 / AUI-5165)
   const [discardPromptReason, setDiscardPromptReason] = useState<"close" | "popstate" | null>(null);
+  const discardPromptReasonRef = useRef<"close" | "popstate" | null>(null);
+  discardPromptReasonRef.current = discardPromptReason;
+  const openedFromListRef = useRef(false);
+  const closingViaHistoryBackRef = useRef(false);
+  const pendingPopTargetRef = useRef<ProviderEditorUrlTarget>(null);
 
   const savingRef = useRef(false);
   const togglingRef = useRef(false);
@@ -503,8 +509,20 @@ export function ProvidersAdminView({
   const providersDataRef = useRef<EnterpriseProvidersListResponseV1 | null>(null);
   providersDataRef.current = providersData;
 
+  const readHistoryFromListFlag = useCallback((): boolean | undefined => {
+    if (typeof window === "undefined" || !window.history || !("state" in window.history)) {
+      return undefined;
+    }
+    const raw = window.history.state as { agProviderEditorFromList?: unknown } | null;
+    return Boolean(raw?.agProviderEditorFromList);
+  }, []);
+
   const syncHistoryUrl = useCallback(
-    (target: ProviderEditorUrlTarget, mode: "push" | "replace") => {
+    (
+      target: ProviderEditorUrlTarget,
+      mode: "push" | "replace",
+      options?: { fromList?: boolean },
+    ) => {
       if (typeof window === "undefined" || !window.history || !window.location) return;
       try {
         const nextUrl = buildProviderEditorUrl(
@@ -514,9 +532,21 @@ export function ProvidersAdminView({
         );
         const currentUrl = `${window.location.pathname || "/providers"}${window.location.search || ""}`;
         if (nextUrl === currentUrl) return;
+        const baseState =
+          window.history.state && typeof window.history.state === "object"
+            ? { ...(window.history.state as Record<string, unknown>) }
+            : {};
+        delete baseState.providerEditor;
+        delete baseState.providerId;
+        delete baseState.agProviderEditorFromList;
         const state = target
-          ? { providerEditor: target.mode, ...(target.mode === "edit" ? { providerId: target.providerId } : {}) }
-          : { view: "providers" };
+          ? {
+              ...baseState,
+              providerEditor: target.mode,
+              ...(target.mode === "edit" ? { providerId: target.providerId } : {}),
+              ...(options?.fromList ? { agProviderEditorFromList: true } : {}),
+            }
+          : { ...baseState, view: "providers" };
         if (mode === "push") {
           window.history.pushState(state, "", nextUrl);
         } else {
@@ -596,59 +626,135 @@ export function ProvidersAdminView({
   const anyLoading = providersLoading || modelsLoading;
 
   const openCreateModal = useCallback(
-    (historyMode: "push" | "none" = "push") => {
+    (historyMode: "push" | "none" = "push", fromListOverride?: boolean) => {
       const fresh = emptyCreateFormValues();
+      closingViaHistoryBackRef.current = false;
+      pendingPopTargetRef.current = null;
+      discardPromptReasonRef.current = null;
+      editingRef.current = null;
+      modalOpenRef.current = true;
+      isEditorDirtyRef.current = false;
+      openedFromListRef.current = historyMode === "push" ? true : Boolean(fromListOverride);
+      setDiscardPromptReason(null);
       setEditing(null);
       setFormValues(fresh);
       setInitialFormValues(fresh);
       setFieldErrors({});
-      setFormError(null);
+      setSaveError(null);
       setDeepLinkNotice(null);
       setModalOpen(true);
       if (historyMode === "push") {
-        syncHistoryUrl({ mode: "create" }, "push");
+        syncHistoryUrl({ mode: "create" }, "push", { fromList: true });
       }
     },
     [syncHistoryUrl],
   );
 
   const openEditModal = useCallback(
-    (rec: EnterpriseProviderRecordV1, historyMode: "push" | "none" = "push") => {
+    (
+      rec: EnterpriseProviderRecordV1,
+      historyMode: "push" | "none" = "push",
+      fromListOverride?: boolean,
+    ) => {
       const values = recordToFormValues(rec);
+      closingViaHistoryBackRef.current = false;
+      pendingPopTargetRef.current = null;
+      discardPromptReasonRef.current = null;
+      editingRef.current = rec;
+      modalOpenRef.current = true;
+      isEditorDirtyRef.current = false;
+      openedFromListRef.current = historyMode === "push" ? true : Boolean(fromListOverride);
+      setDiscardPromptReason(null);
       setEditing(rec);
       setFormValues(values);
       setInitialFormValues(values);
       setFieldErrors({});
-      setFormError(null);
+      setSaveError(null);
       setDeepLinkNotice(null);
       setModalOpen(true);
       if (historyMode === "push") {
-        syncHistoryUrl({ mode: "edit", providerId: rec.id }, "push");
+        syncHistoryUrl({ mode: "edit", providerId: rec.id }, "push", { fromList: true });
       }
     },
     [syncHistoryUrl],
   );
 
+  const applyPopTarget = useCallback(
+    (target: ProviderEditorUrlTarget) => {
+      if (!target) return;
+      const data = providersDataRef.current;
+      if (!data?.can_manage) {
+        syncHistoryUrl(null, "replace");
+        return;
+      }
+      const fromListFlag = readHistoryFromListFlag() === true;
+      if (target.mode === "create") {
+        openCreateModal("none", fromListFlag);
+        return;
+      }
+      const found = data.items.find((item) => item.id === target.providerId);
+      if (found) {
+        openEditModal(found, "none", fromListFlag);
+      } else {
+        setDeepLinkNotice(
+          localeRef.current === "fr"
+            ? `Le fournisseur demandé (« ${target.providerId} ») est introuvable dans cet inventaire.`
+            : `The requested provider (“${target.providerId}”) was not found in this inventory.`,
+        );
+        syncHistoryUrl(null, "replace");
+      }
+    },
+    [openCreateModal, openEditModal, readHistoryFromListFlag, syncHistoryUrl],
+  );
+
   const closeEditorImmediately = useCallback(
     (updateUrl: boolean) => {
+      // AUI-5164: Return via history.back() when opened locally from the list so we never leave two identical list entries.
+      const wasOpenedFromList = openedFromListRef.current;
+      const stateFlag = readHistoryFromListFlag();
+      const isMarkedFromList = stateFlag !== undefined ? stateFlag : true;
+      openedFromListRef.current = false;
+      pendingPopTargetRef.current = null;
+      discardPromptReasonRef.current = null;
+      modalOpenRef.current = false;
+      isEditorDirtyRef.current = false;
+      editingRef.current = null;
       setDiscardPromptReason(null);
       setModalOpen(false);
       setEditing(null);
       setFieldErrors({});
-      setFormError(null);
+      setSaveError(null);
       setFormValues(emptyCreateFormValues());
       setInitialFormValues(emptyCreateFormValues());
       if (updateUrl) {
-        syncHistoryUrl(null, "replace");
+        const canGoBack =
+          wasOpenedFromList &&
+          isMarkedFromList &&
+          typeof window !== "undefined" &&
+          typeof window.history?.back === "function" &&
+          (window.history.length === undefined || window.history.length > 1);
+        if (canGoBack) {
+          closingViaHistoryBackRef.current = true;
+          try {
+            window.history.back();
+          } catch {
+            closingViaHistoryBackRef.current = false;
+            syncHistoryUrl(null, "replace");
+          }
+        } else {
+          syncHistoryUrl(null, "replace");
+        }
       }
     },
-    [syncHistoryUrl],
+    [readHistoryFromListFlag, syncHistoryUrl],
   );
 
   const requestCloseEditor = useCallback(() => {
     if (saving || savingRef.current) return;
     if (isEditorDirtyRef.current) {
+      modalOpenRef.current = false;
       setModalOpen(false);
+      discardPromptReasonRef.current = "close";
       setDiscardPromptReason("close");
       return;
     }
@@ -667,12 +773,12 @@ export function ProvidersAdminView({
       return;
     }
     if (target.mode === "create") {
-      openCreateModal("none");
+      openCreateModal("none", false);
       return;
     }
     const found = providersData.items.find((item) => item.id === target.providerId);
     if (found) {
-      openEditModal(found, "none");
+      openEditModal(found, "none", false);
     } else {
       setDeepLinkNotice(
         localeRef.current === "fr"
@@ -683,33 +789,61 @@ export function ProvidersAdminView({
     }
   }, [openCreateModal, openEditModal, providersData, syncHistoryUrl]);
 
-  // AUI-3250: Sync browser Back / Forward (`popstate`) with editor open/closed state
+  // AUI-3250 / AUI-5164 / AUI-5165: Sync browser Back / Forward (`popstate`) while preserving dirty drafts under arbitration
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.addEventListener !== "function") return;
+    const isSameTarget = (
+      currentEditing: EnterpriseProviderRecordV1 | null,
+      target: ProviderEditorUrlTarget,
+    ): boolean => {
+      if (!target) return false;
+      if (target.mode === "create") return currentEditing === null;
+      return currentEditing !== null && currentEditing.id === target.providerId;
+    };
     const onPopState = () => {
       if (savingRef.current) return;
       const target = parseProviderEditorUrl(window.location?.search || "");
+      if (closingViaHistoryBackRef.current) {
+        closingViaHistoryBackRef.current = false;
+        if (!target) return;
+      }
+
+      const hasActiveDiscardPrompt = discardPromptReasonRef.current !== null;
+      const hasDirtyDraft =
+        hasActiveDiscardPrompt || (modalOpenRef.current && isEditorDirtyRef.current);
+
+      if (hasDirtyDraft) {
+        if (isSameTarget(editingRef.current, target)) {
+          // AUI-5165: Returning to the exact same editor during discard arbitration restores the draft without resetting.
+          if (hasActiveDiscardPrompt) {
+            pendingPopTargetRef.current = null;
+            discardPromptReasonRef.current = null;
+            setDiscardPromptReason(null);
+            const stateFlag = readHistoryFromListFlag();
+            if (stateFlag !== undefined) {
+              openedFromListRef.current = stateFlag;
+            }
+            modalOpenRef.current = true;
+            setModalOpen(true);
+          }
+          return;
+        }
+        // Record pending target without overwriting the active draft until the user confirms discard.
+        pendingPopTargetRef.current = target;
+        modalOpenRef.current = false;
+        setModalOpen(false);
+        discardPromptReasonRef.current = "popstate";
+        setDiscardPromptReason("popstate");
+        return;
+      }
+
       if (!target) {
         if (modalOpenRef.current) {
-          if (isEditorDirtyRef.current) {
-            setModalOpen(false);
-            setDiscardPromptReason("popstate");
-          } else {
-            closeEditorImmediately(false);
-          }
+          closeEditorImmediately(false);
         }
         return;
       }
-      const data = providersDataRef.current;
-      if (!data?.can_manage) return;
-      if (target.mode === "create") {
-        openCreateModal("none");
-      } else {
-        const found = data.items.find((item) => item.id === target.providerId);
-        if (found) {
-          openEditModal(found, "none");
-        }
-      }
+      applyPopTarget(target);
     };
     window.addEventListener("popstate", onPopState);
     return () => {
@@ -717,7 +851,7 @@ export function ProvidersAdminView({
         window.removeEventListener("popstate", onPopState);
       }
     };
-  }, [closeEditorImmediately, openCreateModal, openEditModal]);
+  }, [applyPopTarget, closeEditorImmediately, readHistoryFromListFlag]);
 
   const updateField = <K extends keyof ProviderFormValues>(
     key: K,
@@ -749,7 +883,7 @@ export function ProvidersAdminView({
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
     if (saving || savingRef.current || togglingRef.current || !canManage) return;
-    setFormError(null);
+    setSaveError(null);
 
     const { errors, firstInvalidField } = validateProviderFormFields(formValues, {
       editing: Boolean(editing),
@@ -757,11 +891,6 @@ export function ProvidersAdminView({
     });
     setFieldErrors(errors);
     if (firstInvalidField) {
-      setFormError(
-        localeRef.current === "fr"
-          ? "Corrigez les champs signalés avant d’enregistrer le fournisseur."
-          : "Fix the highlighted fields before saving the provider.",
-      );
       focusField(firstInvalidField);
       return;
     }
@@ -810,7 +939,7 @@ export function ProvidersAdminView({
       );
       await loadAll();
     } catch (err) {
-      setFormError(
+      setSaveError(
         localeRef.current === "fr"
           ? translateControlError(err)
           : err instanceof Error
@@ -889,6 +1018,13 @@ export function ProvidersAdminView({
 
   const nameByteLength = utf8ByteLength(formValues.name.trim());
   const idCleanLength = formValues.id.trim().length;
+  // AUI-5166: Derive client validation summary dynamically from remaining per-field errors.
+  const validationSummary =
+    Object.keys(fieldErrors).length > 0
+      ? locale === "fr"
+        ? "Corrigez les champs signalés avant d’enregistrer le fournisseur."
+        : "Fix the highlighted fields before saving the provider."
+      : null;
 
   return (
     <div className="space-y-6" data-testid="providers-admin-view">
@@ -914,7 +1050,7 @@ export function ProvidersAdminView({
             data-testid="providers-refresh-btn"
           >
             <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{t("refresh")}</span>
+            <span>{locale === "fr" ? "Actualiser tout" : "Refresh all"}</span>
           </Button>
           {canManage ? (
             <Button
@@ -994,7 +1130,7 @@ export function ProvidersAdminView({
                 data-testid="models-retry-btn"
               >
                 <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{locale === "fr" ? "Actualiser" : "Reload"}</span>
+                <span>{locale === "fr" ? "Actualiser les modèles" : "Refresh models"}</span>
               </Button>
             </div>
           }
@@ -1234,7 +1370,7 @@ export function ProvidersAdminView({
               data-testid="providers-retry-btn"
             >
               <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{locale === "fr" ? "Actualiser" : "Reload"}</span>
+              <span>{locale === "fr" ? "Actualiser les fournisseurs" : "Refresh providers"}</span>
             </Button>
           }
         />
@@ -1491,13 +1627,23 @@ export function ProvidersAdminView({
           className="space-y-4"
           noValidate
         >
-          {formError ? (
+          {validationSummary ? (
+            <div
+              role="alert"
+              data-testid="provider-validation-summary"
+              className="rounded-xl border border-[var(--ovpt-danger-border)] bg-[var(--ovpt-danger-bg)] px-3.5 py-2.5 text-xs text-[var(--ovpt-danger-ink)]"
+            >
+              {validationSummary}
+            </div>
+          ) : null}
+
+          {saveError ? (
             <div
               role="alert"
               data-testid="provider-form-error"
               className="rounded-xl border border-[var(--ovpt-danger-border)] bg-[var(--ovpt-danger-bg)] px-3.5 py-2.5 text-xs text-[var(--ovpt-danger-ink)]"
             >
-              {formError}
+              {saveError}
             </div>
           ) : null}
 
@@ -1846,24 +1992,42 @@ export function ProvidersAdminView({
         dataTestId="provider-disable-confirm"
       />
 
-      {/* Confirm abandoning unsaved editor changes (AUI-3250) */}
+      {/* Confirm abandoning unsaved editor changes (AUI-3250 / AUI-5164 / AUI-5165) */}
       <ConfirmDialog
         open={discardPromptReason !== null}
         onClose={() => {
-          const reason = discardPromptReason;
+          const reason = discardPromptReasonRef.current ?? discardPromptReason;
+          const currentEditing = editingRef.current;
+          pendingPopTargetRef.current = null;
+          discardPromptReasonRef.current = null;
           setDiscardPromptReason(null);
+          modalOpenRef.current = true;
           setModalOpen(true);
           if (reason === "popstate") {
-            const currentEditing = editingRef.current;
+            const currentUrlTarget =
+              typeof window !== "undefined" && window.location
+                ? parseProviderEditorUrl(window.location.search || "")
+                : null;
+            const fromList = currentUrlTarget === null;
+            openedFromListRef.current = fromList;
             syncHistoryUrl(
               currentEditing ? { mode: "edit", providerId: currentEditing.id } : { mode: "create" },
               "push",
+              { fromList },
             );
           }
         }}
         onConfirm={() => {
-          const reason = discardPromptReason;
-          closeEditorImmediately(reason === "close");
+          const reason = discardPromptReasonRef.current ?? discardPromptReason;
+          const pendingTarget = pendingPopTargetRef.current;
+          if (reason === "close") {
+            closeEditorImmediately(true);
+            return;
+          }
+          closeEditorImmediately(false);
+          if (pendingTarget) {
+            applyPopTarget(pendingTarget);
+          }
         }}
         title={
           locale === "fr"

@@ -187,15 +187,19 @@ export const ActivityLatencyChart = memo(function ActivityLatencyChart({
 
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-[var(--ovpt-text-secondary)]">
         <span className="inline-flex items-center gap-1.5">
-          <span className="h-2.5 w-2.5 rounded-sm bg-[var(--emerald-solid)]" aria-hidden="true" />
+          <span className="h-2.5 w-2.5 rounded-sm bg-[var(--emerald-solid)]" data-tone="allow" aria-hidden="true" />
           {t("allow")}
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="h-2.5 w-2.5 rounded-sm bg-[var(--amber-solid)]" aria-hidden="true" />
+          <span
+            className="h-2.5 w-2.5 rounded-sm bg-[var(--amber-solid)]"
+            data-tone={showLatency ? "require_approval" : "review"}
+            aria-hidden="true"
+          />
           {showLatency ? t("requireApproval") : t("review")}
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="h-2.5 w-2.5 rounded-sm bg-[var(--rose-solid)]" aria-hidden="true" />
+          <span className="h-2.5 w-2.5 rounded-sm bg-[var(--rose-solid)]" data-tone="deny" aria-hidden="true" />
           {t("deny")}
         </span>
         {hasLatency ? (
