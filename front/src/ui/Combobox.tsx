@@ -70,6 +70,29 @@ export function Combobox({
     [options, value],
   );
 
+  // AUI-4318: Detect homonymous options (same label, hint, and badge) and derive a stable short disambiguator.
+  const duplicateSignatureKeys = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const opt of options) {
+      const sig = `${comparable(opt.label)}|${comparable(opt.hint ?? "")}|${comparable(opt.badge ?? "")}`;
+      counts.set(sig, (counts.get(sig) ?? 0) + 1);
+    }
+    const dups = new Set<string>();
+    for (const [sig, count] of counts) {
+      if (count > 1) dups.add(sig);
+    }
+    return dups;
+  }, [options]);
+
+  const disambiguatorFor = (opt: ComboboxOption): string | null => {
+    const sig = `${comparable(opt.label)}|${comparable(opt.hint ?? "")}|${comparable(opt.badge ?? "")}`;
+    if (!duplicateSignatureKeys.has(sig)) return null;
+    const raw = opt.value.trim();
+    if (!raw) return null;
+    const shortRef = raw.length > 12 ? `${raw.slice(0, 8)}…${raw.slice(-4)}` : raw;
+    return `#${shortRef}`;
+  };
+
   const filtered = useMemo(() => {
     const term = comparable(query.trim());
     if (!term) return options;
@@ -89,7 +112,14 @@ export function Combobox({
   const totalCount = filtered.length + (canUseCustom ? 1 : 0);
   const lastIndex = Math.max(0, totalCount - 1);
   const requestedIndex = useMemo(() => {
-    if (!cursor || cursor.query !== query) return 0;
+    if (!cursor || cursor.query !== query) {
+      // AUI-4644: On open without filter, highlight the currently selected option instead of jumping to index 0.
+      if (!query.trim() && value) {
+        const currentIdx = filtered.findIndex((opt) => opt.value === value);
+        if (currentIdx >= 0) return currentIdx;
+      }
+      return 0;
+    }
     if (cursor.value === undefined && canUseCustom) return filtered.length;
     if (cursor.value !== undefined && filtered[cursor.index]?.value === cursor.value) return cursor.index;
     const requested = cursor.value ?? trimmedQuery;
@@ -101,7 +131,7 @@ export function Combobox({
     const candidate = trimmedQuery.normalize("NFC").toLowerCase();
     const match = filtered.findIndex((opt) => opt.value.normalize("NFC").toLowerCase() === candidate);
     return match < 0 ? cursor.index : match;
-  }, [cursor, query, filtered, canUseCustom, trimmedQuery]);
+  }, [cursor, query, filtered, canUseCustom, trimmedQuery, value]);
   const activeIndex = Math.max(0, Math.min(requestedIndex, lastIndex));
   const setActiveIndex = (index: number) => setCursor({ index, value: filtered[index]?.value, query });
 
@@ -191,7 +221,12 @@ export function Combobox({
     else if (item.bottom > box.bottom) list.scrollTop += item.bottom - box.bottom;
   }, [activeDescendantId, query]);
 
-  const displayedValue = selectedOption ? selectedOption.label : value || placeholder;
+  const selectedDisambiguator = selectedOption ? disambiguatorFor(selectedOption) : null;
+  const displayedValue = selectedOption
+    ? selectedDisambiguator
+      ? `${selectedOption.label} (${selectedDisambiguator})`
+      : selectedOption.label
+    : value || placeholder;
   const trimmedAriaLabel = ariaLabel.trim();
   const describeChoice = Boolean(
     trimmedAriaLabel &&
@@ -199,6 +234,12 @@ export function Combobox({
       trimmedAriaLabel !== displayedValue &&
       !trimmedAriaLabel.endsWith(" " + displayedValue),
   );
+  // AUI-3195: Keep a single role="combobox" (the search input when open); the trigger is a distinct disclosure button.
+  const triggerAriaLabel = open
+    ? locale === "fr"
+      ? `${ariaLabel} — fermer la liste`
+      : `${ariaLabel} — close list`
+    : ariaLabel;
 
   return (
     <div
@@ -211,18 +252,17 @@ export function Combobox({
       <button
         id={id}
         type="button"
-        role="combobox"
         ref={triggerRef}
         aria-expanded={open}
         aria-controls={listboxId}
         aria-haspopup="listbox"
-        aria-label={ariaLabel}
+        aria-label={triggerAriaLabel}
         aria-describedby={describeChoice ? valueId : undefined}
         disabled={disabled}
         data-testid={dataTestId}
         onClick={() => (open ? setOpen(false) : openPanel())}
         className={cn(
-          "ag-combobox-trigger flex h-10 w-full items-center justify-between gap-2 rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-3 text-left text-sm text-[var(--ovpt-text-primary)] shadow-[var(--ovpt-shadow-sm)] transition-colors hover:bg-[var(--ovpt-surface-elevated)] hover:border-[var(--ovpt-control-border-hover)] cursor-pointer disabled:cursor-not-allowed disabled:opacity-100 disabled:bg-[var(--ovpt-surface-muted)] disabled:text-[var(--ovpt-text-secondary)]",
+          "ag-combobox-trigger flex min-h-[44px] h-11 w-full items-center justify-between gap-2 rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-3 text-left text-sm text-[var(--ovpt-text-primary)] shadow-[var(--ovpt-shadow-sm)] transition-colors hover:bg-[var(--ovpt-surface-elevated)] hover:border-[var(--ovpt-control-border-hover)] cursor-pointer disabled:cursor-not-allowed disabled:opacity-100 disabled:bg-[var(--ovpt-surface-muted)] disabled:text-[var(--ovpt-text-secondary)]",
         )}
       >
         <span className="flex min-w-0 flex-1 items-center gap-2">
@@ -336,49 +376,51 @@ export function Combobox({
             {filtered.map((opt, idx) => {
               const selected = opt.value === value;
               const active = idx === activeIndex;
+              const disambiguator = disambiguatorFor(opt);
               return (
                 <li
                   key={opt.value}
                   id={`${listboxId}-opt-${idx}`}
                   role="option"
+                  tabIndex={-1}
                   aria-selected={selected}
+                  onMouseMove={() => { if (!active) setActiveIndex(idx); }}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => commitOption(opt)}
+                  data-testid={dataTestId ? `${dataTestId}-option-${opt.value}` : undefined}
+                  className={cn(
+                    "flex w-full items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition-colors cursor-pointer select-none",
+                    active
+                      ? "bg-[var(--ovpt-accent-subtle)] text-[var(--ovpt-accent-subtle-ink)] font-medium"
+                      : "text-[var(--ovpt-text-primary)] hover:bg-[var(--ovpt-surface-elevated)]",
+                  )}
                 >
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    onMouseMove={() => { if (!active) setActiveIndex(idx); }}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => commitOption(opt)}
-                    data-testid={dataTestId ? `${dataTestId}-option-${opt.value}` : undefined}
-                    className={cn(
-                      "flex w-full items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition-colors cursor-pointer",
-                      active
-                        ? "bg-[var(--ovpt-accent-subtle)] text-[var(--ovpt-accent-subtle-ink)] font-medium"
-                        : "text-[var(--ovpt-text-primary)] hover:bg-[var(--ovpt-surface-elevated)]",
-                    )}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <span className={cn("truncate", selected && "font-semibold")}>{opt.label}</span>
-                        {opt.badge ? (
-                          <span className="shrink-0 rounded-md border border-[var(--ovpt-border-strong)] bg-[var(--ovpt-surface)] px-1.5 py-0.5 text-[10px] text-[var(--ovpt-text-secondary)]">
-                            {opt.badge}
-                          </span>
-                        ) : null}
-                      </div>
-                      {opt.hint ? (
-                        <p
-                          className={cn(
-                            "mt-0.5 truncate text-[11px]",
-                            active ? "text-[var(--ovpt-accent-subtle-ink)]" : "text-[var(--ovpt-text-secondary)]",
-                          )}
-                        >
-                          {opt.hint}
-                        </p>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className={cn("truncate", selected && "font-semibold")}>{opt.label}</span>
+                      {disambiguator ? (
+                        <span className="shrink-0 font-mono text-[10px] text-[var(--ovpt-text-secondary)]">
+                          {disambiguator}
+                        </span>
+                      ) : null}
+                      {opt.badge ? (
+                        <span className="shrink-0 rounded-md border border-[var(--ovpt-border-strong)] bg-[var(--ovpt-surface)] px-1.5 py-0.5 text-[10px] text-[var(--ovpt-text-secondary)]">
+                          {opt.badge}
+                        </span>
                       ) : null}
                     </div>
-                    {selected ? <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> : null}
-                  </button>
+                    {opt.hint ? (
+                      <p
+                        className={cn(
+                          "mt-0.5 truncate text-[11px]",
+                          active ? "text-[var(--ovpt-accent-subtle-ink)]" : "text-[var(--ovpt-text-secondary)]",
+                        )}
+                      >
+                        {opt.hint}
+                      </p>
+                    ) : null}
+                  </div>
+                  {selected ? <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> : null}
                 </li>
               );
             })}
@@ -387,31 +429,27 @@ export function Combobox({
               <li
                 id={`${listboxId}-opt-${filtered.length}`}
                 role="option"
+                tabIndex={-1}
                 aria-selected={false}
+                onMouseMove={() => { if (activeIndex !== filtered.length) setActiveIndex(filtered.length); }}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={commitCustom}
+                data-testid={dataTestId ? `${dataTestId}-custom` : undefined}
+                className={cn(
+                  "flex w-full items-center gap-2 rounded-lg border-t border-[var(--ovpt-border)] px-2.5 py-2 text-left text-xs font-medium cursor-pointer select-none",
+                  activeIndex === filtered.length
+                    ? "bg-[var(--ovpt-accent-subtle)] text-[var(--ovpt-accent-subtle-ink)]"
+                    : "text-[var(--ovpt-text-primary)] hover:bg-[var(--ovpt-surface-elevated)]",
+                )}
               >
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  onMouseMove={() => { if (activeIndex !== filtered.length) setActiveIndex(filtered.length); }}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={commitCustom}
-                  data-testid={dataTestId ? `${dataTestId}-custom` : undefined}
-                  className={cn(
-                    "flex w-full items-center gap-2 rounded-lg border-t border-[var(--ovpt-border)] px-2.5 py-2 text-left text-xs font-medium cursor-pointer",
-                    activeIndex === filtered.length
-                      ? "bg-[var(--ovpt-accent-subtle)] text-[var(--ovpt-accent-subtle-ink)]"
-                      : "text-[var(--ovpt-text-primary)] hover:bg-[var(--ovpt-surface-elevated)]",
-                  )}
-                >
-                  <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span className="truncate">
-                    {customOptionLabel
-                      ? customOptionLabel(trimmedQuery)
-                      : locale === "fr"
-                        ? `Saisie personnalisée : ${trimmedQuery}`
-                        : `Custom entry: ${trimmedQuery}`}
-                  </span>
-                </button>
+                <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span className="truncate">
+                  {customOptionLabel
+                    ? customOptionLabel(trimmedQuery)
+                    : locale === "fr"
+                      ? `Saisie personnalisée : ${trimmedQuery}`
+                      : `Custom entry: ${trimmedQuery}`}
+                </span>
               </li>
             ) : null}
           </ul>

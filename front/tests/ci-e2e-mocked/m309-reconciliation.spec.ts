@@ -108,3 +108,48 @@ test("@ci-hermetic M309 P1/P2 browser proofs: AUI-1662/1663 path routing, AUI-15
   expect(serverErrors, "Zero 5xx responses").toEqual([]);
   expect(consoleErrors, "Zero console errors").toEqual([]);
 });
+
+test("@ci-hermetic M310-C05 & AUI-3550 browser proofs: manual Light/Dark persists across F5 on AuthGate & shell, unknown path renders not_found", async ({ page }) => {
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  page.on("console", (msg) => {
+    if (msg.type() === "error") consoleErrors.push(msg.text());
+  });
+  page.on("pageerror", (err) => pageErrors.push(String(err)));
+
+  // 1. M310-C05 on Login / AuthGate: manual toggle Light -> Dark persists across F5 reload
+  await page.goto(`${server.baseUrl}/`, { waitUntil: "domcontentloaded" });
+  await expect(page.getByTestId("login-theme-toggle")).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+
+  await page.getByTestId("login-theme-toggle").click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  expect(await page.evaluate(() => document.cookie)).toContain("ovpt_theme=dark");
+
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(page.getByTestId("login-theme-toggle")).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+
+  // Toggle Dark -> Light on AuthGate and verify F5 persistence back to Light
+  await page.getByTestId("login-theme-toggle").click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+
+  // 2. Authenticate, verify AUI-3550 unknown path renders explicit not_found screen, and verify shell theme toggle survives F5
+  await page.goto(`${server.baseUrl}/unknown-m309v2-path`, { waitUntil: "domcontentloaded" });
+  await page.getByTestId("login-token-input").fill(server.validToken);
+  await page.getByTestId("login-token-submit").click();
+  await expect(page.getByTestId("context-enter-administration")).toBeVisible();
+  await page.getByTestId("context-enter-administration").click();
+  await expect(page.getByTestId("route-not-found")).toBeVisible();
+
+  await page.getByTestId("header-theme-toggle").click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  expect(await page.evaluate(() => document.cookie)).toContain("ovpt_theme=dark");
+
+  expect(pageErrors, "Zero uncaught page errors").toEqual([]);
+  expect(consoleErrors, "Zero console errors").toEqual([]);
+});

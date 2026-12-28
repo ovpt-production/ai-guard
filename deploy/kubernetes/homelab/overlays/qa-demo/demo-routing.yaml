@@ -45,6 +45,8 @@ spec:
   routes:
     - kind: Rule
       match: Host(`ai-guard.cloud.demo.ovpt.ai`)
+      middlewares:
+        - name: ai-guard-hsts
       services:
         - name: ingress
           port: 4000

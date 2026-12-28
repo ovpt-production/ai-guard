@@ -309,18 +309,28 @@ async fn ingress_livez() -> Response {
         Json(json!({"status": "ok", "liveness": true, "service": "ai-guard-ingress"})),
     )
         .into_response();
-    response.headers_mut().insert(
+    let headers = response.headers_mut();
+    headers.insert(
         header::CACHE_CONTROL,
         axum::http::HeaderValue::from_static("no-store"),
+    );
+    headers.insert(
+        header::STRICT_TRANSPORT_SECURITY,
+        axum::http::HeaderValue::from_static("max-age=31536000; includeSubDomains"),
     );
     response
 }
 
 fn failure(status: StatusCode, message: &'static str) -> Response {
     let mut response = (status, Json(json!({"error":message}))).into_response();
-    response.headers_mut().insert(
+    let headers = response.headers_mut();
+    headers.insert(
         header::CACHE_CONTROL,
         axum::http::HeaderValue::from_static("no-store"),
+    );
+    headers.insert(
+        header::STRICT_TRANSPORT_SECURITY,
+        axum::http::HeaderValue::from_static("max-age=31536000; includeSubDomains"),
     );
     response
 }
@@ -859,6 +869,12 @@ async fn forward(State(state): State<Ingress>, request: Request) -> Response {
     let mut response = Response::new(Body::from_stream(output));
     *response.status_mut() = status;
     *response.headers_mut() = headers;
+    response
+        .headers_mut()
+        .entry(header::STRICT_TRANSPORT_SECURITY)
+        .or_insert_with(|| {
+            axum::http::HeaderValue::from_static("max-age=31536000; includeSubDomains")
+        });
     response
 }
 
@@ -1840,11 +1856,64 @@ mod tests {
             .header(header::CONTENT_LENGTH, (MAX_BODY + 1).to_string())
             .body(Body::empty())
             .unwrap();
+        let big_cl_resp = router.clone().oneshot(big_cl).await.unwrap();
+        assert_eq!(big_cl_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
         assert_eq!(
-            router.clone().oneshot(big_cl).await.unwrap().status(),
-            StatusCode::PAYLOAD_TOO_LARGE
+            big_cl_resp
+                .headers()
+                .get(header::STRICT_TRANSPORT_SECURITY)
+                .unwrap(),
+            "max-age=31536000; includeSubDomains"
         );
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn m310_06_ingress_livez_and_forwarded_responses_include_hsts() {
+        use tower::ServiceExt;
+        let upstream = serve(Router::new().route(
+            "/healthz",
+            axum::routing::get(|| async { (StatusCode::OK, "ok") }),
+        ))
+        .await;
+        let router = router(&upstream.url, fast_timeouts()).unwrap();
+
+        let livez = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/livez")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(livez.status(), StatusCode::OK);
+        assert_eq!(
+            livez
+                .headers()
+                .get(header::STRICT_TRANSPORT_SECURITY)
+                .unwrap(),
+            "max-age=31536000; includeSubDomains"
+        );
+
+        let forwarded = router
+            .oneshot(
+                Request::builder()
+                    .uri("/healthz")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(forwarded.status(), StatusCode::OK);
+        assert_eq!(
+            forwarded
+                .headers()
+                .get(header::STRICT_TRANSPORT_SECURITY)
+                .unwrap(),
+            "max-age=31536000; includeSubDomains"
+        );
     }
 }
 

@@ -5,7 +5,12 @@ import {
   isTelemetrySectionObserved,
   type GuardTelemetry,
 } from "../../guard-telemetry-model.ts";
-import { formatCount, humanGuardScopeLabel, stripBidiControls } from "../../human-display.ts";
+import {
+  formatCount,
+  humanGuardRevocationSubject,
+  humanGuardScopeLabel,
+  stripBidiControls,
+} from "../../human-display.ts";
 import { useI18n } from "../../i18n/index.tsx";
 import { RelativeTime } from "../../ui/RelativeTime.tsx";
 import { Badge } from "../../ui/Badge.tsx";
@@ -27,12 +32,17 @@ export const EgressKillSwitchPanel = memo(function EgressKillSwitchPanel({
   const visibleRecent = showAllRecent ? recentItems : recentItems.slice(0, RECENT_PREVIEW_LIMIT);
   const hiddenRecentCount = Math.max(0, recentItems.length - visibleRecent.length);
   const totalCount = telemetry.kill_switches.total_count;
+  const killSwitchesTruncated = Boolean(
+    killSwitchesObserved && telemetry.coverage?.kill_switches?.truncated,
+  );
+  const killSwitchesSampleLimit = telemetry.coverage?.kill_switches?.sample_limit ?? 500;
   const notMeasuredLabel = locale === "fr" ? "Non mesuré" : "Not measured";
+  // AUI-4648: Keep chart series in the exact same reading order as the summary tiles above.
   const chartData = [
     ...(egressObserved
       ? [
-          { name: t("egressAllowed"), value: telemetry.egress.allowed_count, fill: "var(--emerald-solid)" },
           { name: t("egressBlocked"), value: telemetry.egress.blocked_count, fill: "var(--rose-solid)" },
+          { name: t("egressAllowed"), value: telemetry.egress.allowed_count, fill: "var(--emerald-solid)" },
         ]
       : []),
     ...(killSwitchesObserved
@@ -45,71 +55,87 @@ export const EgressKillSwitchPanel = memo(function EgressKillSwitchPanel({
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <div
           data-testid="egress-panel-blocked-tile"
-          className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3"
+          className="flex flex-col justify-between gap-1.5 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3"
         >
-          <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
-            <GlobeLock className="h-3.5 w-3.5 text-[var(--rose-solid)] shrink-0" aria-hidden="true" />
-            <span className="truncate" title={t("egressBlocked")}>{t("egressBlocked")}</span>
+          <div className="flex items-start gap-1.5 text-[11px] font-medium leading-snug text-[var(--ovpt-text-secondary)]">
+            <GlobeLock className="mt-0.5 h-3.5 w-3.5 text-[var(--rose-solid)] shrink-0" aria-hidden="true" />
+            <span className="break-words">{t("egressBlocked")}</span>
           </div>
-          <p className="mt-1.5 text-xl font-semibold text-[var(--ovpt-text-primary)] tabular-nums">
-            {egressObserved ? telemetry.egress.blocked_count.toLocaleString(numTag) : "—"}
-          </p>
-          {!egressObserved ? (
-            <p className="mt-0.5 text-[11px] text-[var(--ovpt-text-secondary)]">{notMeasuredLabel}</p>
-          ) : null}
+          <div>
+            <p className="text-xl font-semibold text-[var(--ovpt-text-primary)] tabular-nums">
+              {egressObserved ? telemetry.egress.blocked_count.toLocaleString(numTag) : "—"}
+            </p>
+            {!egressObserved ? (
+              <p className="mt-0.5 text-[11px] text-[var(--ovpt-text-secondary)]">{notMeasuredLabel}</p>
+            ) : null}
+          </div>
         </div>
         <div
           data-testid="egress-panel-allowed-tile"
-          className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3"
+          className="flex flex-col justify-between gap-1.5 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3"
         >
-          <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
-            <ShieldAlert className="h-3.5 w-3.5 text-[var(--emerald-solid)] shrink-0" aria-hidden="true" />
-            <span className="truncate" title={t("egressAllowed")}>{t("egressAllowed")}</span>
+          <div className="flex items-start gap-1.5 text-[11px] font-medium leading-snug text-[var(--ovpt-text-secondary)]">
+            <ShieldAlert className="mt-0.5 h-3.5 w-3.5 text-[var(--emerald-solid)] shrink-0" aria-hidden="true" />
+            <span className="break-words">{t("egressAllowed")}</span>
           </div>
-          <p className="mt-1.5 text-xl font-semibold text-[var(--ovpt-text-primary)] tabular-nums">
-            {egressObserved ? telemetry.egress.allowed_count.toLocaleString(numTag) : "—"}
-          </p>
-          {!egressObserved ? (
-            <p className="mt-0.5 text-[11px] text-[var(--ovpt-text-secondary)]">{notMeasuredLabel}</p>
-          ) : null}
+          <div>
+            <p className="text-xl font-semibold text-[var(--ovpt-text-primary)] tabular-nums">
+              {egressObserved ? telemetry.egress.allowed_count.toLocaleString(numTag) : "—"}
+            </p>
+            {!egressObserved ? (
+              <p className="mt-0.5 text-[11px] text-[var(--ovpt-text-secondary)]">{notMeasuredLabel}</p>
+            ) : null}
+          </div>
         </div>
         <div
           data-testid="egress-panel-killswitch-tile"
-          className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3"
+          className="flex flex-col justify-between gap-1.5 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3"
         >
-          <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
-            <ShieldOff className="h-3.5 w-3.5 text-[var(--amber-solid)] shrink-0" aria-hidden="true" />
-            <span className="truncate" title={t("activeKillSwitches")}>{t("activeKillSwitches")}</span>
+          <div className="flex items-start gap-1.5 text-[11px] font-medium leading-snug text-[var(--ovpt-text-secondary)]">
+            <ShieldOff className="mt-0.5 h-3.5 w-3.5 text-[var(--amber-solid)] shrink-0" aria-hidden="true" />
+            <span className="break-words">{t("activeKillSwitches")}</span>
           </div>
-          <p
-            data-testid="egress-panel-killswitch-value"
-            className="mt-1.5 text-xl font-semibold text-[var(--ovpt-text-primary)] tabular-nums"
-          >
-            {killSwitchesObserved ? telemetry.kill_switches.active_count.toLocaleString(numTag) : "—"}
-          </p>
-          {!killSwitchesObserved ? (
+          <div>
             <p
-              data-testid="egress-panel-killswitch-unavailable"
-              className="mt-0.5 text-[11px] text-[var(--ovpt-text-secondary)]"
+              data-testid="egress-panel-killswitch-value"
+              className="text-xl font-semibold text-[var(--ovpt-text-primary)] tabular-nums"
             >
-              {notMeasuredLabel}
+              {killSwitchesObserved
+                ? `${telemetry.kill_switches.active_count.toLocaleString(numTag)}${killSwitchesTruncated ? "+" : ""}`
+                : "—"}
             </p>
-          ) : null}
+            {!killSwitchesObserved ? (
+              <p
+                data-testid="egress-panel-killswitch-unavailable"
+                className="mt-0.5 text-[11px] text-[var(--ovpt-text-secondary)]"
+              >
+                {notMeasuredLabel}
+              </p>
+            ) : killSwitchesTruncated ? (
+              <p className="mt-0.5 text-[10px] text-[var(--amber-ink)]">
+                {locale === "fr"
+                  ? `Plafonné (${killSwitchesSampleLimit.toLocaleString("fr-FR")})`
+                  : `Capped (${killSwitchesSampleLimit.toLocaleString("en-US")})`}
+              </p>
+            ) : null}
+          </div>
         </div>
         <div
           data-testid="egress-panel-grants-tile"
-          className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3"
+          className="flex flex-col justify-between gap-1.5 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3"
         >
-          <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
-            <KeyRound className="h-3.5 w-3.5 text-[var(--indigo-solid)] shrink-0" aria-hidden="true" />
-            <span className="truncate" title={t("activeEgressGrants")}>{t("activeEgressGrants")}</span>
+          <div className="flex items-start gap-1.5 text-[11px] font-medium leading-snug text-[var(--ovpt-text-secondary)]">
+            <KeyRound className="mt-0.5 h-3.5 w-3.5 text-[var(--indigo-solid)] shrink-0" aria-hidden="true" />
+            <span className="break-words">{t("activeEgressGrants")}</span>
           </div>
-          <p className="mt-1.5 text-xl font-semibold text-[var(--ovpt-text-primary)] tabular-nums">
-            {egressObserved ? telemetry.egress.active_grants.toLocaleString(numTag) : "—"}
-          </p>
-          {!egressObserved ? (
-            <p className="mt-0.5 text-[11px] text-[var(--ovpt-text-secondary)]">{notMeasuredLabel}</p>
-          ) : null}
+          <div>
+            <p className="text-xl font-semibold text-[var(--ovpt-text-primary)] tabular-nums">
+              {egressObserved ? telemetry.egress.active_grants.toLocaleString(numTag) : "—"}
+            </p>
+            {!egressObserved ? (
+              <p className="mt-0.5 text-[11px] text-[var(--ovpt-text-secondary)]">{notMeasuredLabel}</p>
+            ) : null}
+          </div>
         </div>
       </div>
 
@@ -134,7 +160,16 @@ export const EgressKillSwitchPanel = memo(function EgressKillSwitchPanel({
       ) : null}
 
       {chartData.length > 0 ? (
-        <div className="h-36 w-full text-[var(--ovpt-text-primary)]" role="img" aria-label={t("egressKillSwitchTitle")}>
+        <div className="space-y-1.5">
+          <p
+            data-testid="egress-panel-chart-caption"
+            className="text-[11px] text-[var(--ovpt-text-secondary)]"
+          >
+            {locale === "fr"
+              ? `Comparaison : ${chartData.map((d) => d.name).join(", ")}. Les autorisations temporaires restent comptées séparément ci-dessus.`
+              : `Comparison: ${chartData.map((d) => d.name).join(", ")}. Active temporary grants are tracked separately above.`}
+          </p>
+          <div className="h-36 w-full text-[var(--ovpt-text-primary)]" role="img" aria-label={t("egressKillSwitchTitle")}>
           <ResponsiveContainer width="100%" height="100%">
             <BarChart data={chartData} layout="vertical" margin={{ top: 0, right: 16, left: 4, bottom: 0 }}>
               <XAxis type="number" allowDecimals={false} hide />
@@ -184,6 +219,7 @@ export const EgressKillSwitchPanel = memo(function EgressKillSwitchPanel({
             </BarChart>
           </ResponsiveContainer>
         </div>
+        </div>
       ) : null}
 
       {recentItems.length > 0 ? (
@@ -193,11 +229,15 @@ export const EgressKillSwitchPanel = memo(function EgressKillSwitchPanel({
               {locale === "fr"
                 ? `Arrêts récents affichés : ${visibleRecent.length} sur ${recentItems.length}`
                 : `Recent stops shown: ${visibleRecent.length} of ${recentItems.length}`}
-              {totalCount > recentItems.length
+              {killSwitchesTruncated
                 ? locale === "fr"
-                  ? ` (${totalCount.toLocaleString(numTag)} au total)`
-                  : ` (${totalCount.toLocaleString(numTag)} total)`
-                : ""}
+                  ? ` (au moins ${totalCount.toLocaleString(numTag)} sur relevé plafonné à ${killSwitchesSampleLimit.toLocaleString("fr-FR")})`
+                  : ` (at least ${totalCount.toLocaleString(numTag)} in sample capped at ${killSwitchesSampleLimit.toLocaleString("en-US")})`
+                : totalCount > recentItems.length
+                  ? locale === "fr"
+                    ? ` (${totalCount.toLocaleString(numTag)} au total)`
+                    : ` (${totalCount.toLocaleString(numTag)} total)`
+                  : ""}
             </p>
             {recentItems.length > RECENT_PREVIEW_LIMIT ? (
               <button
@@ -236,7 +276,7 @@ export const EgressKillSwitchPanel = memo(function EgressKillSwitchPanel({
             className="divide-y divide-[var(--ovpt-border)] rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)]"
           >
             {visibleRecent.map((rev) => {
-              const subjectLabel = humanGuardScopeLabel(rev.subject_label, locale);
+              const subjectLabel = humanGuardRevocationSubject(rev.subject_kind, rev.subject_label, locale);
               const reasonClean = stripBidiControls(rev.reason);
               const actorLabel = humanGuardScopeLabel(rev.actor_display_name, locale);
               return (

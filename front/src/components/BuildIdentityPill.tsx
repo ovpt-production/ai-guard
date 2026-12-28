@@ -3,6 +3,7 @@ import { RefreshCw } from "lucide-react";
 import {
   acquireSharedBuildIdentityStore,
   BuildIdentityAnnouncements,
+  identityRowDiverges,
   identityRows,
   identitySummary,
   type BuildIdentityStore,
@@ -29,32 +30,8 @@ function dotTone(frontend: FrontendIdentity, reading: IdentityReading): "match" 
   return frontend.build.id && reading.identity.build.id ? "match" : "unknown";
 }
 
-function rowDiverges(
-  frontend: FrontendIdentity,
-  rows: ReturnType<typeof identityRows>,
-  row: ReturnType<typeof identityRows>[number],
-): boolean {
-  if (row.version === null) return false;
-  if (row.version !== frontend.version) return true;
-  if (frontend.build.id && row.build?.id && row.build.id !== frontend.build.id) return true;
-  if (
-    frontend.build.revision &&
-    row.build?.revision &&
-    row.build.revision.toLowerCase() !== frontend.build.revision.toLowerCase()
-  ) {
-    return true;
-  }
-  const peerIds = new Set(rows.flatMap((r) => (r.build?.id ? [r.build.id] : [])));
-  const peerRevs = new Set(rows.flatMap((r) => (r.build?.revision ? [r.build.revision.toLowerCase()] : [])));
-  if (row.component !== "frontend") {
-    if (peerIds.size > 1 && row.build?.id && !frontend.build.id) return true;
-    if (peerRevs.size > 1 && row.build?.revision && !frontend.build.revision) return true;
-  }
-  return false;
-}
-
 /** UX-20: Admin-only build identity trigger with accessible label and >= 24px target size. */
-export function BuildIdentityPill() {
+export function BuildIdentityPill({ announce = true }: { announce?: boolean } = {}) {
   const { t, locale } = useI18n();
   const storeRef = useRef<BuildIdentityStore | null>(null);
   const announcementsRef = useRef<BuildIdentityAnnouncements | null>(null);
@@ -62,6 +39,7 @@ export function BuildIdentityPill() {
   const [state, setState] = useState<ServiceIdentities>({
     dashboard: { kind: "loading" },
     gateway: { kind: "loading" },
+    checkedAt: null,
   });
   const [open, setOpen] = useState(false);
 
@@ -76,11 +54,12 @@ export function BuildIdentityPill() {
   }, []);
 
   useEffect(() => {
+    if (!announce) return;
     if (!announcementsRef.current) {
       announcementsRef.current = new BuildIdentityAnnouncements(FRONTEND_IDENTITY, setAnnouncement);
     }
     announcementsRef.current.update(state, locale);
-  }, [state, locale]);
+  }, [state, locale, announce]);
 
   const summary = identitySummary(FRONTEND_IDENTITY, state, locale);
   const rows = identityRows(FRONTEND_IDENTITY, state, locale);
@@ -100,15 +79,17 @@ export function BuildIdentityPill() {
 
   return (
     <>
-      <span
-        className="sr-only"
-        role="status"
-        aria-live="polite"
-        aria-atomic="true"
-        data-testid="build-identity-announcement"
-      >
-        {announcement}
-      </span>
+      {announce ? (
+        <span
+          className="sr-only"
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          data-testid="build-identity-announcement"
+        >
+          {announcement}
+        </span>
+      ) : null}
       <button
         type="button"
         onClick={() => setOpen(true)}
@@ -149,21 +130,35 @@ export function BuildIdentityPill() {
         }
       >
         <div className="space-y-3">
+          {state.checkedAt ? (
+            <p className="text-[11px] text-[var(--ovpt-text-secondary)] tabular-nums">
+              {locale === "fr" ? "Dernière vérification : " : "Last checked: "}
+              <time dateTime={state.checkedAt}>
+                {new Intl.DateTimeFormat(locale === "fr" ? "fr-FR" : "en-US", {
+                  day: "2-digit",
+                  month: "2-digit",
+                  hour: "2-digit",
+                  minute: "2-digit",
+                  second: "2-digit",
+                }).format(new Date(state.checkedAt))}
+              </time>
+            </p>
+          ) : null}
           {rows.map((row) => {
-            const divergent = rowDiverges(FRONTEND_IDENTITY, rows, row);
+            const divergent = identityRowDiverges(FRONTEND_IDENTITY, rows, row);
             return (
               <div
                 key={row.component}
                 data-component={row.component}
                 data-divergent={divergent ? "true" : "false"}
                 className={cn(
-                  "rounded-xl border px-4 py-3 flex items-start justify-between gap-3",
+                  "rounded-xl border px-4 py-3 flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between",
                   divergent
                     ? "border-[var(--rose-border)] bg-[var(--rose-bg)]"
                     : "border-[var(--ovpt-border)] bg-[var(--ovpt-surface)]",
                 )}
               >
-                <div className="min-w-0">
+                <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <p className="text-sm font-semibold text-[var(--ovpt-text-primary)]">{row.label}</p>
                     {divergent ? (
@@ -182,10 +177,10 @@ export function BuildIdentityPill() {
                     </p>
                   ) : null}
                 </div>
-                <div className="text-right tabular-nums shrink-0">
+                <div className="min-w-0 sm:max-w-[45%] sm:text-right tabular-nums">
                   <p className="text-xs font-semibold text-[var(--ovpt-text-primary)]">{row.version ?? "—"}</p>
                   {row.build?.id ? (
-                    <p className="mt-0.5 text-[11px] font-mono text-[var(--ovpt-text-secondary)]">{row.build.id}</p>
+                    <p className="mt-0.5 text-[11px] font-mono text-[var(--ovpt-text-secondary)] break-all">{row.build.id}</p>
                   ) : row.version !== null ? (
                     <p className="mt-0.5 text-[11px] text-[var(--ovpt-text-secondary)]">
                       {locale === "fr" ? "Build inconnu" : "Unknown build"}

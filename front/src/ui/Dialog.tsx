@@ -156,7 +156,7 @@ export function NativeDialog({
               aria-label={t("close")}
               aria-disabled={busy || undefined}
               className={cn(
-                "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--ovpt-text-secondary)] transition-colors",
+                "flex h-11 w-11 min-h-[44px] min-w-[44px] -mr-2 -my-1.5 shrink-0 items-center justify-center rounded-lg text-[var(--ovpt-text-secondary)] transition-colors",
                 busy
                   ? "opacity-50 cursor-not-allowed"
                   : "hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)] cursor-pointer",

@@ -98,6 +98,7 @@ export interface GuardTelemetrySectionCoverage {
 export interface GuardTelemetryCoverage {
   verdicts: GuardTelemetrySectionCoverage;
   egress: GuardTelemetrySectionCoverage;
+  egress_grants?: GuardTelemetrySectionCoverage;
   kill_switches: GuardTelemetrySectionCoverage;
 }
 
@@ -272,10 +273,13 @@ export function parseGuardTelemetry(value: unknown, expectedWindow: GuardTelemet
 
   let coverage: GuardTelemetryCoverage | undefined;
   if (value.coverage !== undefined) {
-    closed(value.coverage, ["verdicts", "egress", "kill_switches"]);
+    closed(value.coverage, ["verdicts", "egress", "kill_switches"], ["egress_grants"]);
     coverage = {
       verdicts: parseSectionCoverage(value.coverage.verdicts),
       egress: parseSectionCoverage(value.coverage.egress),
+      ...(value.coverage.egress_grants !== undefined
+        ? { egress_grants: parseSectionCoverage(value.coverage.egress_grants) }
+        : {}),
       kill_switches: parseSectionCoverage(value.coverage.kill_switches),
     };
   }

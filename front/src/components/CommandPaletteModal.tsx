@@ -91,7 +91,7 @@ export function CommandPaletteModal({
       : "";
 
   return (
-    <NativeDialog open={open} onClose={onClose} title={t("searchShortcut")} className="max-w-lg" dataTestId="command-palette-modal">
+    <NativeDialog open={open} onClose={onClose} title={t("commandPaletteTitle")} className="max-w-lg" dataTestId="command-palette-modal">
       <div className="space-y-3">
         <div className="relative">
           <Search
@@ -120,12 +120,12 @@ export function CommandPaletteModal({
                 runSelected(filtered[activeIndex]);
               }
             }}
-            placeholder={t("searchShortcut")}
-            aria-label={t("searchShortcut")}
+            placeholder={t("commandPalettePlaceholder")}
+            aria-label={t("commandPalettePlaceholder")}
             ref={fieldRef}
             aria-controls={listId}
             aria-activedescendant={activeOptionId}
-            className="h-10 w-full rounded-xl border border-[var(--ovpt-control-border)] bg-[var(--ovpt-surface)] pl-9 pr-3 text-sm text-[var(--ovpt-text-primary)] placeholder:text-[var(--ovpt-text-muted)]"
+            className="h-11 min-h-[44px] w-full rounded-xl border border-[var(--ovpt-control-border)] bg-[var(--ovpt-surface)] pl-9 pr-3 text-sm text-[var(--ovpt-text-primary)] placeholder:text-[var(--ovpt-text-muted)]"
           />
         </div>
 
@@ -142,9 +142,9 @@ export function CommandPaletteModal({
         <ul
           id={listId}
           ref={listRef}
-          className={cn("max-h-72 overflow-y-auto space-y-1 p-1.5", isEmpty && "hidden")}
+          className={cn("max-h-[296px] overflow-y-auto space-y-1 p-1.5", isEmpty && "hidden")}
           role="listbox"
-          aria-label={t("searchShortcut")}
+          aria-label={t("commandPaletteListLabel")}
         >
           {filtered.map((item, idx) => {
             const isActive = idx === activeIndex;
@@ -181,14 +181,16 @@ export function CommandPaletteModal({
                   }
                 }}
                 className={cn(
-                  "flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-left text-sm transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-[var(--focus-ring)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]",
+                  "flex min-h-[44px] w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-[var(--focus-ring)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]",
                   isActive
                     ? "bg-[var(--ovpt-accent-subtle)] text-[var(--ovpt-accent-subtle-ink)] font-semibold border border-[var(--ovpt-accent)]"
                     : "text-[var(--ovpt-text-primary)] border border-transparent hover:bg-[var(--ovpt-surface-elevated)]",
                 )}
               >
                 <span className="flex items-center gap-2.5 min-w-0">
-                  {item.icon ? <span className="shrink-0">{item.icon}</span> : null}
+                  <span className="flex h-4 w-4 shrink-0 items-center justify-center" aria-hidden="true">
+                    {item.icon ?? null}
+                  </span>
                   <span className="truncate">{item.label}</span>
                 </span>
                 <span

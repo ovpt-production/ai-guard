@@ -114,9 +114,9 @@ function formatSupervisionVcpu(cpuMillis: number, locale: "fr" | "en"): string {
   return `${vcpu.toLocaleString(locale === "fr" ? "fr-FR" : "en-US", { maximumFractionDigits: 2 })} vCPU`;
 }
 
-function readSupervisionUrlState(): { tab: string | null; q: string; detail: DetailUrlRef | null } {
+function readSupervisionUrlState(): { tab: string | null; q: string; hasQ: boolean; detail: DetailUrlRef | null } {
   if (typeof window === "undefined" || window.location.protocol === "about:") {
-    return { tab: null, q: "", detail: null };
+    return { tab: null, q: "", hasQ: false, detail: null };
   }
   const params = new URLSearchParams(window.location.search);
   const rawTab = params.get("tab");
@@ -127,7 +127,7 @@ function readSupervisionUrlState(): { tab: string | null; q: string; detail: Det
     (dk === "worker" || dk === "broker" || dk === "resource") && di && di.trim()
       ? { kind: dk, id: di }
       : null;
-  return { tab, q: params.get("q") ?? "", detail };
+  return { tab, q: params.get("q") ?? "", hasQ: params.has("q"), detail };
 }
 
 function writeSupervisionUrlState(
@@ -141,7 +141,6 @@ function writeSupervisionUrlState(
     const params = new URLSearchParams(window.location.search);
     if (tab && tab !== defaultTab) params.set("tab", tab);
     else params.delete("tab");
-    params.delete("q");
     if (detail) {
       const id =
         detail.kind === "worker"
@@ -181,6 +180,7 @@ export function SupervisionView({
   initialSearch = "",
   onSearchChange,
   onNavigate,
+  onBudgetRecovered,
 }: {
   api: HumanApiClient;
   context: HumanContext;
@@ -190,6 +190,7 @@ export function SupervisionView({
   onSearchChange?: (term: string) => void;
   initialTarget?: AttentionTarget;
   onNavigate?: (view: string) => void;
+  onBudgetRecovered?: () => void;
 }) {
   const { t, locale } = useI18n();
   const canWorkers = can(context, "workers_read");
@@ -215,8 +216,14 @@ export function SupervisionView({
   const viewRef = useRef<HTMLDivElement>(null);
   const retryBtnRef = useRef<HTMLButtonElement>(null);
   const workersEnd = useRef<HTMLDivElement>(null);
+  const brokersEnd = useRef<HTMLDivElement>(null);
   const resourcesEnd = useRef<HTMLDivElement>(null);
-  const [search, setSearch] = useState(() => initialSearch || initialUrl.q);
+  // AUI-3199: Explicit URL `q` takes priority over remembered cross-view initialSearch.
+  const [search, setSearch] = useState(() => (initialUrl.hasQ ? initialUrl.q : initialSearch));
+  const onSearchChangeRef = useRef(onSearchChange);
+  onSearchChangeRef.current = onSearchChange;
+  const onBudgetRecoveredRef = useRef(onBudgetRecovered);
+  onBudgetRecoveredRef.current = onBudgetRecovered;
   const prevDefaultTabRef = useRef(defaultTab);
   const [pages, setPages] = useState<{
     workers: RegistryWindow<HumanWorker> | null;
@@ -234,14 +241,21 @@ export function SupervisionView({
   const [pendingTarget, setPendingTarget] = useState(initialTarget);
   const [targetMissing, setTargetMissing] = useState(false);
   const [cadence, setCadence] = useState<number>(0);
+  const cadenceRef = useRef(cadence);
+  cadenceRef.current = cadence;
+  const [docHidden, setDocHidden] = useState(
+    () => typeof document !== "undefined" && document.visibilityState === "hidden",
+  );
   const [autoPaused, setAutoPaused] = useState<"" | "hidden" | "window" | "budget">("");
   const abortRef = useRef<AbortController | null>(null);
+  const fleetCadenceAbortRef = useRef<AbortController | null>(null);
   const windowRef = useRef(pages);
   const manualRefreshPendingRef = useRef(false);
   const [manualRefreshEpoch, setManualRefreshEpoch] = useState(0);
   type PageSource = "workers" | "brokers" | "resources";
   type MoreStatus = ReadFailure | true | null;
   const pending = useRef(new Set<PageSource>());
+  const moreAbortRefs = useRef<Partial<Record<PageSource, AbortController>>>({});
   const [moreBySource, setMoreBySource] = useState<Partial<Record<PageSource, MoreStatus>>>({});
   const activeStatus = tab === "workers" || tab === "brokers" || tab === "resources" ? moreBySource[tab] : null;
   const readWorkers = useCallback((signal: AbortSignal, append = false) => readWindow(
@@ -275,6 +289,13 @@ export function SupervisionView({
   }, [tab, defaultTab]);
 
   useEffect(() => {
+    if (initialUrl.hasQ && initialUrl.q !== initialSearch) {
+      onSearchChangeRef.current?.(initialUrl.q);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
     if (typeof window === "undefined" || window.location.protocol === "about:" || typeof window.addEventListener !== "function") {
       return;
     }
@@ -284,6 +305,8 @@ export function SupervisionView({
       else if (next.tab === "brokers" && canBrokers) setTab("brokers");
       else if (next.tab === "resources" && canResources) setTab("resources");
       else setTab(defaultTab);
+      setSearch(next.q);
+      onSearchChangeRef.current?.(next.q);
       if (!next.detail) {
         setDetail(null);
         setPendingUrlDetail(null);
@@ -298,6 +321,11 @@ export function SupervisionView({
   const [publishedSources, setPublishedSources] = useState<Partial<Record<RegistrySource, () => Promise<void>>>>({});
   const load: () => Promise<void> = useCallback(async () => {
     abortRef.current?.abort();
+    fleetCadenceAbortRef.current?.abort();
+    for (const src of ["workers", "brokers", "resources"] as const) {
+      moreAbortRefs.current[src]?.abort();
+      delete moreAbortRefs.current[src];
+    }
     const controller = new AbortController();
     abortRef.current = controller;
     setLoading(true);
@@ -389,8 +417,63 @@ export function SupervisionView({
     }
   }, [canBrokers, canResources, canWorkers, readBrokers, readResources, readWorkers]);
 
+  // AUI-4401: Fleet cadence refresh is isolated on its own AbortController and refreshes only
+  // fleet registries (workers & brokers), never re-reading resources or aborting resource pagination.
+  const loadFleet = useCallback(async () => {
+    if (!canWorkers && !canBrokers) return;
+    fleetCadenceAbortRef.current?.abort();
+    const controller = new AbortController();
+    fleetCadenceAbortRef.current = controller;
+
+    const runFleetSource = async <K extends "workers" | "brokers">(
+      source: K,
+      enabled: boolean,
+      reader: () => Promise<RegistryWindow<K extends "workers" ? HumanWorker : HumanBroker>>,
+    ) => {
+      if (!enabled || pending.current.has(source)) return;
+      try {
+        const value = await reader();
+        if (controller.signal.aborted) return;
+        windowRef.current = { ...windowRef.current, [source]: value };
+        setPages((prev) => ({ ...prev, [source]: value }));
+        setErrorsBySource((prev) => {
+          if (!prev[source]) return prev;
+          const next = { ...prev };
+          delete next[source];
+          return next;
+        });
+        setDetail((current): DetailItem | null => {
+          if (!current) return null;
+          if (source === "workers" && current.kind === "worker") {
+            const rows = value.items as HumanWorker[];
+            const index = rows.findIndex((item) => item.worker_id === current.item.worker_id);
+            return index < 0 ? null : { kind: "worker", item: rows[index]!, index };
+          }
+          if (source === "brokers" && current.kind === "broker") {
+            const rows = value.items as HumanBroker[];
+            const index = rows.findIndex((item) => item.broker_id === current.item.broker_id);
+            return index < 0 ? null : { kind: "broker", item: rows[index]!, index };
+          }
+          return current;
+        });
+      } catch (reason) {
+        if (controller.signal.aborted || reason instanceof HumanSuperseded) return;
+        const fail = readFailure(reason);
+        setErrorsBySource((prev) => ({ ...prev, [source]: fail }));
+      }
+    };
+
+    await Promise.all([
+      runFleetSource("workers", canWorkers, () => readWorkers(controller.signal)),
+      runFleetSource("brokers", canBrokers, () => readBrokers(controller.signal)),
+    ]);
+  }, [canBrokers, canWorkers, readBrokers, readWorkers]);
+  const loadFleetRef = useRef(loadFleet);
+  loadFleetRef.current = loadFleet;
+
   const resumeAfterBudget = useCallback(async () => {
     abortRef.current?.abort();
+    fleetCadenceAbortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
     setLoading(true);
@@ -421,6 +504,7 @@ export function SupervisionView({
       setPages((prev) => ({ ...prev, [probeSource]: probed }));
       setPublishedSources((prev) => ({ ...prev, [probeSource]: load }));
       if (!api.readBudgetStopped) {
+        onBudgetRecoveredRef.current?.();
         await load();
         return;
       }
@@ -446,8 +530,35 @@ export function SupervisionView({
 
   useEffect(() => {
     void load();
-    return () => abortRef.current?.abort();
+    return () => {
+      abortRef.current?.abort();
+      fleetCadenceAbortRef.current?.abort();
+      for (const src of ["workers", "brokers", "resources"] as const) {
+        moreAbortRefs.current[src]?.abort();
+        delete moreAbortRefs.current[src];
+      }
+    };
   }, [load, refreshSignal]);
+
+  // AUI-4400: Keep visibilitychange listener mounted independently of pagination page counts
+  // so returning from a hidden tab always re-evaluates and resumes cadence cleanly.
+  useEffect(() => {
+    if (typeof document === "undefined" || typeof document.addEventListener !== "function") return;
+    const onVisibility = () => {
+      const hidden = document.visibilityState === "hidden";
+      setDocHidden(hidden);
+      if (
+        !hidden &&
+        cadenceRef.current > 0 &&
+        !api.readBudgetStopped &&
+        (windowRef.current.workers?.pages ?? 1) <= AUTO_REFRESH_MAX_PAGES
+      ) {
+        void loadFleetRef.current();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, [api]);
 
   useEffect(() => {
     if (cadence === 0) {
@@ -462,7 +573,7 @@ export function SupervisionView({
       setAutoPaused("window");
       return;
     }
-    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+    if (docHidden || (typeof document !== "undefined" && document.visibilityState === "hidden")) {
       setAutoPaused("hidden");
       return;
     }
@@ -473,30 +584,16 @@ export function SupervisionView({
         return;
       }
       if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        setDocHidden(true);
         setAutoPaused("hidden");
         return;
       }
-      void load();
+      void loadFleet();
     }, cadence);
-    const onVisibility = () => {
-      if (typeof document === "undefined") return;
-      if (document.visibilityState === "hidden") {
-        setAutoPaused("hidden");
-      } else if (!api.readBudgetStopped) {
-        setAutoPaused("");
-        void load();
-      }
-    };
-    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
-      document.addEventListener("visibilitychange", onVisibility);
-    }
     return () => {
       clearInterval(timer);
-      if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
-        document.removeEventListener("visibilitychange", onVisibility);
-      }
     };
-  }, [api, cadence, load, pages.workers?.pages]);
+  }, [api, cadence, docHidden, loadFleet, pages.workers?.pages]);
 
   useEffect(() => {
     if (!pendingUrlDetail || loading) return;
@@ -575,8 +672,11 @@ export function SupervisionView({
       );
     }
     const more = async () => {
-      const signal = abortRef.current?.signal;
-      if (!signal || signal.aborted || pending.current.has(source) || window !== windowRef.current[source]) return;
+      if (pending.current.has(source) || window !== windowRef.current[source]) return;
+      moreAbortRefs.current[source]?.abort();
+      const moreController = new AbortController();
+      moreAbortRefs.current[source] = moreController;
+      const signal = moreController.signal;
       pending.current.add(source);
       setMoreStatus(true);
       try {
@@ -589,9 +689,16 @@ export function SupervisionView({
         windowRef.current = { ...windowRef.current, ...next };
         const received = windowRef.current[source];
         if (!received?.next_cursor || received.pages >= cap) {
-          const end = source === "workers" ? workersEnd.current : source === "resources" ? resourcesEnd.current : null;
+          const end =
+            source === "workers"
+              ? workersEnd.current
+              : source === "brokers"
+                ? brokersEnd.current
+                : resourcesEnd.current;
           const active = end?.ownerDocument.activeElement;
-          if (active && end?.contains(active)) end.closest<HTMLElement>('[role="tabpanel"]')?.focus();
+          if (active && end?.contains(active)) {
+            (end.closest<HTMLElement>('[role="tabpanel"]') ?? viewRef.current)?.focus();
+          }
         }
         setPages(windowRef.current);
         // The merge keeps existing positions, but replaces repeated rows with their latest values.
@@ -609,6 +716,7 @@ export function SupervisionView({
         if (!signal.aborted) setMoreStatus(reason instanceof HumanSuperseded ? null :
           readFailure(reason));
       } finally {
+        if (moreAbortRefs.current[source] === moreController) delete moreAbortRefs.current[source];
         if (!signal.aborted) pending.current.delete(source);
       }
     };
@@ -819,6 +927,28 @@ export function SupervisionView({
     );
   };
 
+  const availableRegistryLabels = useMemo(() => {
+    const labels: string[] = [];
+    if (canWorkers) labels.push(supervisionSourceLabel("workers", locale));
+    if (canBrokers) labels.push(supervisionSourceLabel("brokers", locale));
+    if (canResources) labels.push(supervisionSourceLabel("resources", locale));
+    return labels;
+  }, [canBrokers, canResources, canWorkers, locale]);
+
+  const searchAccessibleLabel =
+    locale === "fr"
+      ? `Filtrer les lignes chargées de la flotte (${availableRegistryLabels.join(", ")})`
+      : `Filter loaded fleet rows (${availableRegistryLabels.join(", ")})`;
+
+  const searchScopeText =
+    locale === "fr"
+      ? availableRegistryLabels.length > 1
+        ? `Filtre les ${availableRegistryLabels.length} registres chargés : ${availableRegistryLabels.join(", ")}`
+        : `Filtre les lignes chargées : ${availableRegistryLabels[0] ?? ""}`
+      : availableRegistryLabels.length > 1
+        ? `Filters all ${availableRegistryLabels.length} loaded registries: ${availableRegistryLabels.join(", ")}`
+        : `Filters loaded rows: ${availableRegistryLabels[0] ?? ""}`;
+
   return (
     <div ref={viewRef} tabIndex={-1} className="space-y-6" data-testid="supervision-view">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
@@ -880,23 +1010,35 @@ export function SupervisionView({
             <span>{t("refresh")}</span>
           </Button>
 
-          <div className="relative w-full sm:w-64">
-            <Search
-              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[var(--ink-muted)]"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => {
-                setSearch(e.target.value);
-                onSearchChange?.(e.target.value);
-              }}
-              data-testid="supervision-search-input"
-              placeholder={t("filterPlaceholder")}
-              aria-label={t("filterPlaceholder")}
-              className="h-9 w-full rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] pl-9 pr-3 text-sm text-[var(--ink)] placeholder:text-[var(--ink-muted)]"
-            />
+          <div className="w-full sm:w-72 space-y-1">
+            <div className="relative">
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[var(--ink-muted)]"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  onSearchChange?.(e.target.value);
+                }}
+                data-testid="supervision-search-input"
+                aria-describedby="supervision-search-scope"
+                placeholder={
+                  locale === "fr" ? "Filtrer les lignes chargées de la flotte…" : "Filter loaded fleet rows…"
+                }
+                aria-label={searchAccessibleLabel}
+                className="h-9 w-full rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] pl-9 pr-3 text-sm text-[var(--ink)] placeholder:text-[var(--ink-muted)]"
+              />
+            </div>
+            <p
+              id="supervision-search-scope"
+              data-testid="supervision-search-scope"
+              className="text-[11px] text-[var(--ovpt-text-secondary)]"
+            >
+              {searchScopeText}
+            </p>
           </div>
         </div>
       </div>
@@ -1000,7 +1142,7 @@ export function SupervisionView({
             <Tabs.Trigger
               value="workers"
               data-testid="supervision-tab-workers"
-              className="inline-flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-medium text-[var(--ovpt-text-secondary)] cursor-pointer data-[state=active]:bg-[var(--primary)] data-[state=active]:text-[var(--primary-ink)]"
+              className="inline-flex min-h-[44px] sm:min-h-9 items-center gap-2 rounded-lg px-3.5 py-2 sm:py-1.5 text-xs font-medium text-[var(--ovpt-text-secondary)] cursor-pointer data-[state=active]:bg-[var(--primary)] data-[state=active]:text-[var(--primary-ink)]"
             >
               <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{t("workers")}</span>
@@ -1011,7 +1153,7 @@ export function SupervisionView({
             <Tabs.Trigger
               value="brokers"
               data-testid="supervision-tab-brokers"
-              className="inline-flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-medium text-[var(--ovpt-text-secondary)] cursor-pointer data-[state=active]:bg-[var(--primary)] data-[state=active]:text-[var(--primary-ink)]"
+              className="inline-flex min-h-[44px] sm:min-h-9 items-center gap-2 rounded-lg px-3.5 py-2 sm:py-1.5 text-xs font-medium text-[var(--ovpt-text-secondary)] cursor-pointer data-[state=active]:bg-[var(--primary)] data-[state=active]:text-[var(--primary-ink)]"
             >
               <Server className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{t("brokers")}</span>
@@ -1022,7 +1164,7 @@ export function SupervisionView({
             <Tabs.Trigger
               value="resources"
               data-testid="supervision-tab-resources"
-              className="inline-flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-medium text-[var(--ovpt-text-secondary)] cursor-pointer data-[state=active]:bg-[var(--primary)] data-[state=active]:text-[var(--primary-ink)]"
+              className="inline-flex min-h-[44px] sm:min-h-9 items-center gap-2 rounded-lg px-3.5 py-2 sm:py-1.5 text-xs font-medium text-[var(--ovpt-text-secondary)] cursor-pointer data-[state=active]:bg-[var(--primary)] data-[state=active]:text-[var(--primary-ink)]"
             >
               <Layers className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{t("resources")}</span>
@@ -1056,7 +1198,7 @@ export function SupervisionView({
                         variant="primary"
                         size="sm"
                         data-testid="supervision-goto-sessions"
-                        onClick={() => onNavigate("sessions")}
+                        onClick={() => onNavigate("/workspaces?tab=sessions")}
                       >
                         <span>{locale === "fr" ? "Ouvrir Sessions & Workers" : "Open Sessions & Workers"}</span>
                         <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1254,7 +1396,7 @@ export function SupervisionView({
               </p>
             ) : null}
             {showSource("brokers") ? renderFreshnessBar("brokers") : null}
-            {showSource("brokers") && pages.brokers?.next_cursor ? continuation("brokers", MAX_WORKER_PAGES) : null}
+            <div className="contents" ref={brokersEnd}>{showSource("brokers") ? continuation("brokers", MAX_WORKER_PAGES) : null}</div>
           </Tabs.Content>
         ) : null}
 

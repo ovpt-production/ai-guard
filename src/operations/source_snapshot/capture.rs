@@ -252,7 +252,19 @@ impl Scope {
                             || length == 4
                                 && named(1, "api")
                                 && named(2, "ui_proxy")
-                                && (named(3, "launch.css") || named(3, "launch.js")))
+                                && (named(3, "launch.css") || named(3, "launch.js"))
+                            || length == 5
+                                && named(1, "api")
+                                && named(2, "ui_proxy")
+                                && named(3, "assets")
+                                && (named(4, "ai-guard-light.webp")
+                                    || named(4, "ai-guard-dark.webp")
+                                    || named(4, "ai-guard-light.png")
+                                    || named(4, "ai-guard-dark.png")
+                                    || named(4, "favicon.svg")
+                                    || named(4, "favicon.ico")
+                                    || named(4, "favicon-32x32.png")
+                                    || named(4, "apple-touch-icon.png")))
                         || named(0, "schema") && ends(".sql")
                         || length == 2 && named(0, "policies") && ends(".json")
                         || length == 2

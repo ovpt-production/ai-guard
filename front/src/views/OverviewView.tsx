@@ -25,6 +25,7 @@ import {
   formatCount,
   formatGroupedInteger,
   formatPerSecond,
+  formatVcpuSeconds,
   humanAttentionKind,
   humanBrokerState,
   humanRuntimeLabel,
@@ -139,6 +140,7 @@ export function OverviewView({
   versionsMatched = false,
   hasSimulatedAction = false,
   onboardingDismissed = false,
+  hideBudgetBanner = false,
   onDismissOnboarding,
   onOpenSimulator,
   onOpenHealth,
@@ -155,6 +157,7 @@ export function OverviewView({
   versionsMatched?: boolean;
   hasSimulatedAction?: boolean;
   onboardingDismissed?: boolean;
+  hideBudgetBanner?: boolean;
   onDismissOnboarding?: () => void;
   onOpenSimulator?: () => void;
   onOpenHealth?: () => void;
@@ -192,8 +195,10 @@ export function OverviewView({
   const [pendingCount, setPendingCount] = useState<number | null>(null);
   const [pendingMalformedCount, setPendingMalformedCount] = useState<number>(0);
   const [loading, setLoading] = useState(true);
+  const [operatorRetrying, setOperatorRetrying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const policiesAbortRef = useRef<AbortController | null>(null);
   const reading = useRef(false);
   const hasLoadedRef = useRef(false);
   const onAccessDoubtRef = useRef(onAccessDoubt);
@@ -234,7 +239,6 @@ export function OverviewView({
       trendsRes: PromiseSettledResult<JournalTrends | null>,
       telemetryRes: PromiseSettledResult<GuardTelemetry | null>,
       approvalsRes: PromiseSettledResult<Awaited<ReturnType<HumanApiClient["pendingApprovals"]>> | null>,
-      policiesRes: PromiseSettledResult<Awaited<ReturnType<HumanApiClient["egressPolicies"]>> | null>,
     ) => {
       if (trendsRes.status === "fulfilled") {
         setTrends(trendsRes.value);
@@ -270,16 +274,34 @@ export function OverviewView({
         onPendingApprovalsCountRef.current?.(0);
         onPendingApprovalsStateRef.current?.({ count: 0, malformedCount: 0 });
       }
-
-      if (policiesRes.status === "fulfilled" && policiesRes.value) {
-        const hasActivePolicy = policiesRes.value.items.some((item) => item.status === "active");
-        setEgressPolicyStatus(hasActivePolicy ? "configured" : "none");
-      } else if (policiesRes.status === "rejected" && !(policiesRes.reason instanceof HumanSuperseded)) {
-        setEgressPolicyStatus("unknown");
-      }
     },
     [],
   );
+
+  // AUI-4429: Keep onboarding egress-policy lookup strictly independent from general overview reads
+  // so dismissing the onboarding guide NEVER cancels or re-fetches summary/trends/telemetry/approvals.
+  useEffect(() => {
+    if (onboardingDismissed || !canEgressRead || typeof api.egressPolicies !== "function") {
+      policiesAbortRef.current?.abort();
+      policiesAbortRef.current = null;
+      return;
+    }
+    policiesAbortRef.current?.abort();
+    const controller = new AbortController();
+    policiesAbortRef.current = controller;
+    void api
+      .egressPolicies(controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        const hasActivePolicy = res.items.some((item) => item.status === "active");
+        setEgressPolicyStatus(hasActivePolicy ? "configured" : "none");
+      })
+      .catch((err) => {
+        if (controller.signal.aborted || err instanceof HumanSuperseded) return;
+        setEgressPolicyStatus("unknown");
+      });
+    return () => controller.abort();
+  }, [api, canEgressRead, context.id, onboardingDismissed, refreshSignal]);
 
   const loadData = useCallback(async () => {
     abortRef.current?.abort();
@@ -291,16 +313,12 @@ export function OverviewView({
       setLoading(true);
     }
 
-    const shouldCheckEgressPolicies =
-      !onboardingDismissed && canEgressRead && typeof api.egressPolicies === "function";
-
     // Parallel fetches — eliminates request waterfalls (react-best-practices: async-parallel)
-    const [summaryRes, trendsRes, telemetryRes, approvalsRes, policiesRes] = await Promise.allSettled([
+    const [summaryRes, trendsRes, telemetryRes, approvalsRes] = await Promise.allSettled([
       canSummary ? api.summary(PERIOD_TO_SUMMARY[period], controller.signal) : Promise.resolve(null),
       canTrends ? api.journalTrends(PERIOD_TO_TREND[period], controller.signal) : Promise.resolve(null),
       canSummary ? api.guardTelemetry(PERIOD_TO_GUARD[period], controller.signal) : Promise.resolve(null),
       canApprovals ? api.pendingApprovals(controller.signal) : Promise.resolve(null),
-      shouldCheckEgressPolicies ? api.egressPolicies(controller.signal) : Promise.resolve(null),
     ]);
 
     if (controller.signal.aborted) return;
@@ -327,16 +345,14 @@ export function OverviewView({
       setError((summaryRes.reason instanceof Error && summaryRes.reason.message.trim()) || t("unavailable"));
     }
 
-    applySecondaryResponses(trendsRes, telemetryRes, approvalsRes, policiesRes);
+    applySecondaryResponses(trendsRes, telemetryRes, approvalsRes);
     setLoading(false);
   }, [
     api,
     applySecondaryResponses,
     canApprovals,
-    canEgressRead,
     canSummary,
     canTrends,
-    onboardingDismissed,
     period,
     t,
   ]);
@@ -344,10 +360,12 @@ export function OverviewView({
   // AUI-1723: Operator budget recovery authorizes ONE single read first; only after that probe
   // succeeds (clearing api.readBudgetStopped) are the remaining authorized sources refreshed.
   const handleOperatorRetry = useCallback(async () => {
+    if (operatorRetrying) return;
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
     reading.current = true;
+    setOperatorRetrying(true);
     setError(null);
     setLoading(true);
     api.allowReadAfterOperatorAction();
@@ -376,6 +394,7 @@ export function OverviewView({
     } catch (err) {
       if (controller.signal.aborted) return;
       reading.current = false;
+      setOperatorRetrying(false);
       if (!(err instanceof HumanSuperseded)) {
         if (err instanceof HumanApiError && err.status === 403) {
           onAccessDoubtRef.current();
@@ -387,27 +406,23 @@ export function OverviewView({
       return;
     }
 
-    const shouldCheckEgressPolicies =
-      !onboardingDismissed && canEgressRead && typeof api.egressPolicies === "function";
-
-    const [trendsRes, telemetryRes, approvalsRes, policiesRes] = await Promise.allSettled([
+    const [trendsRes, telemetryRes, approvalsRes] = await Promise.allSettled([
       canTrends && canSummary ? api.journalTrends(PERIOD_TO_TREND[period], controller.signal) : Promise.resolve(null),
       canSummary ? api.guardTelemetry(PERIOD_TO_GUARD[period], controller.signal) : Promise.resolve(null),
       canApprovals && (canSummary || canTrends) ? api.pendingApprovals(controller.signal) : Promise.resolve(null),
-      shouldCheckEgressPolicies ? api.egressPolicies(controller.signal) : Promise.resolve(null),
     ]);
     if (controller.signal.aborted) return;
     reading.current = false;
-    applySecondaryResponses(trendsRes, telemetryRes, approvalsRes, policiesRes);
+    applySecondaryResponses(trendsRes, telemetryRes, approvalsRes);
+    setOperatorRetrying(false);
     setLoading(false);
   }, [
     api,
     applySecondaryResponses,
     canApprovals,
-    canEgressRead,
     canSummary,
     canTrends,
-    onboardingDismissed,
+    operatorRetrying,
     period,
     t,
   ]);
@@ -437,8 +452,14 @@ export function OverviewView({
   const verdictsFromTelemetry = Boolean(telemetry && telemetry.window === period && verdictsObserved);
   const verdictsTruncated = Boolean(verdictsFromTelemetry && telemetry?.coverage?.verdicts?.truncated);
   const verdictsSampleLimit = telemetry?.coverage?.verdicts?.sample_limit ?? 4096;
-  const egressTruncated = Boolean(egressObserved && telemetry?.coverage?.egress?.truncated);
-  const egressSampleLimit = telemetry?.coverage?.egress?.sample_limit ?? 2000;
+  const egressDecisionsTruncated = Boolean(egressObserved && telemetry?.coverage?.egress?.truncated);
+  const egressDecisionsSampleLimit = telemetry?.coverage?.egress?.sample_limit ?? 2000;
+  const egressGrantsTruncated = Boolean(
+    egressObserved &&
+      telemetry?.coverage?.egress_grants?.status !== "unavailable" &&
+      telemetry?.coverage?.egress_grants?.truncated,
+  );
+  const egressGrantsSampleLimit = telemetry?.coverage?.egress_grants?.sample_limit ?? 4096;
   const telemetrySectionsUnavailable =
     telemetry !== null && (!verdictsObserved || !egressObserved || !killSwitchesObserved);
 
@@ -771,12 +792,17 @@ export function OverviewView({
         </div>
       ) : null}
 
-      {api.readBudgetStopped ? (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-5 py-3 text-xs text-[var(--amber-ink)]">
+      {api.readBudgetStopped && !hideBudgetBanner ? (
+        <div
+          role="status"
+          data-testid="overview-budget-banner"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-5 py-3 text-xs text-[var(--amber-ink)]"
+        >
           <span>{t("budgetStopped")}</span>
           <Button
             variant="secondary"
             size="sm"
+            loading={operatorRetrying}
             data-testid="overview-operator-retry-btn"
             onClick={() => void handleOperatorRetry()}
           >
@@ -914,16 +940,25 @@ export function OverviewView({
                 fr: ["mesure", "mesures"],
                 en: ["sample", "samples"],
               });
+              // AUI-4663: State the 250 ms threshold comparison explicitly in text (not color-only).
+              const thresholdText =
+                telemetry.latency_ms.p95 > 250
+                  ? locale === "fr"
+                    ? "Au-dessus du seuil de 250 ms"
+                    : "Above 250 ms threshold"
+                  : locale === "fr"
+                    ? "Sous le seuil de 250 ms (≤ 250 ms)"
+                    : "Within 250 ms threshold (≤ 250 ms)";
+              const p50Part =
+                telemetry.latency_ms.p50 != null
+                  ? `p50 ${telemetry.latency_ms.p50.toLocaleString(numTag, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} ms · `
+                  : "";
               cards.push(
                 <KpiCard
                   key="latency"
                   label={`${t("latencyP95")} · ${windowLabel(telemetry.window)}`}
                   value={`${telemetry.latency_ms.p95.toLocaleString(numTag, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} ms`}
-                  sublabel={
-                    telemetry.latency_ms.p50 != null
-                      ? `p50 ${telemetry.latency_ms.p50.toLocaleString(numTag, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} ms · ${samplesText}`
-                      : samplesText
-                  }
+                  sublabel={`${thresholdText} · ${p50Part}${samplesText}`}
                   icon={<Gauge className="h-4 w-4" />}
                   tone={telemetry.latency_ms.p95 > 250 ? "amber" : "emerald"}
                 />,
@@ -972,11 +1007,11 @@ export function OverviewView({
                     : `${windowLabel(telemetry.window)} max window`,
                 );
               }
-              if (egressTruncated) {
+              if (egressDecisionsTruncated) {
                 egressSubParts.push(
                   locale === "fr"
-                    ? `plafonné à ${egressSampleLimit.toLocaleString("fr-FR")}`
-                    : `capped at ${egressSampleLimit.toLocaleString("en-US")}`,
+                    ? `décisions plafonnées à ${egressDecisionsSampleLimit.toLocaleString("fr-FR")}`
+                    : `decisions capped at ${egressDecisionsSampleLimit.toLocaleString("en-US")}`,
                 );
               }
               cards.push(
@@ -984,7 +1019,7 @@ export function OverviewView({
                   key="egress"
                   label={`${t("egressBlocked")} · ${windowLabel(telemetry.window)}`}
                   value={
-                    egressTruncated
+                    egressDecisionsTruncated
                       ? `${telemetry.egress.blocked_count.toLocaleString(numTag)}+`
                       : telemetry.egress.blocked_count.toLocaleString(numTag)
                   }
@@ -994,7 +1029,7 @@ export function OverviewView({
                     telemetry.egress.blocked_count > 0 ||
                     (killSwitchesObserved && telemetry.kill_switches.active_count > 0)
                       ? "rose"
-                      : egressTruncated
+                      : egressDecisionsTruncated
                         ? "amber"
                         : "neutral"
                   }
@@ -1124,6 +1159,21 @@ export function OverviewView({
                   : "Partial list of groups. Counts above cover the entire registered fleet."}
               </p>
             ) : null}
+            {workersSec.groups.length === 0 ? (
+              <p
+                role="status"
+                data-testid="overview-fleet-empty-groups"
+                className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3.5 py-2.5 text-xs text-[var(--ovpt-text-secondary)]"
+              >
+                {workersSec.groups_complete
+                  ? locale === "fr"
+                    ? "Aucun groupe de lancement actif n’est enregistré dans cette liste complète (distinct du compteur de réservations de quota ci-dessus)."
+                    : "No launch groups are registered in this complete list (distinct from the quota reservations count above)."
+                  : locale === "fr"
+                    ? "Aucun groupe de lancement retourné dans ce relevé partiel."
+                    : "No launch groups returned in this partial list."}
+              </p>
+            ) : (
             <ul className="divide-y divide-[var(--ovpt-border)] rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)]">
               {workersSec.groups.map((group, i) => (
                 <li key={i} className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs">
@@ -1147,6 +1197,7 @@ export function OverviewView({
                 </li>
               ))}
             </ul>
+            )}
           </div>
         </Card>
       ) : null}
@@ -1159,23 +1210,41 @@ export function OverviewView({
                 {locale === "fr" ? "Usage observé" : "Observed usage"} · {windowLabel(period)}
               </h2>
               {usage.status === "ready" ? (
-                <p className="text-xs text-[var(--ovpt-text-secondary)] tabular-nums">
-                  {usage.data.allocations !== "0" ? (
-                    <>
-                      {formatCount(BigInt(usage.data.allocations), locale, {
-                        fr: ["allocation", "allocations"],
-                        en: ["allocation", "allocations"],
-                      })}{" "}
-                      · {t("durationColumn")} {formatPerSecond(usage.data.duration_ns, locale)} s
-                      <span className="sr-only">
-                        {" "}
-                        · {formatPerSecond(usage.data.cpu_millicore_nanoseconds, locale)} mCPU·s
-                      </span>
-                    </>
-                  ) : (
-                    t("noAllocationsTitle")
-                  )}
-                </p>
+                <div className="space-y-1">
+                  <p className="text-xs text-[var(--ovpt-text-secondary)] tabular-nums">
+                    {usage.data.allocations !== "0" ? (
+                      <>
+                        {formatCount(BigInt(usage.data.allocations), locale, {
+                          fr: ["allocation", "allocations"],
+                          en: ["allocation", "allocations"],
+                        })}{" "}
+                        · {t("durationColumn")} {formatPerSecond(usage.data.duration_ns, locale)} s ·{" "}
+                        {formatVcpuSeconds(usage.data.cpu_millicore_nanoseconds, locale)}
+                      </>
+                    ) : (
+                      <>
+                        <span>{t("noAllocationsTitle")}</span>
+                        {" — "}
+                        <span>{t("noAllocationsDesc")}</span>
+                      </>
+                    )}
+                  </p>
+                  {usage.data.method_version != null ? (
+                    <details className="text-[11px] text-[var(--ovpt-text-secondary)]">
+                      <summary
+                        data-testid="overview-usage-method-toggle"
+                        className="inline-flex min-h-[24px] cursor-pointer items-center font-medium hover:text-[var(--ovpt-text-primary)]"
+                      >
+                        {locale === "fr" ? "Détail de la méthode de calcul" : "Calculation method details"}
+                      </summary>
+                      <p className="mt-0.5 text-[11px] text-[var(--ovpt-text-secondary)]">
+                        {locale === "fr"
+                          ? `Méthode d’agrégation v${usage.data.method_version} : somme des allocations terminées (temps d’allocation observé, hors facturation).`
+                          : `Aggregation method v${usage.data.method_version}: sum of completed allocations (observed allocation time, non-billable).`}
+                      </p>
+                    </details>
+                  ) : null}
+                </div>
               ) : (
                 <p className="text-xs text-[var(--ovpt-text-secondary)]">
                   {t("unavailable")} ·{" "}
@@ -1212,8 +1281,13 @@ export function OverviewView({
             icon={<ShieldCheck className="h-4 w-4" />}
             action={
               canJournal ? (
-                <Button variant="ghost" size="sm" onClick={() => onNavigate("journal")}>
-                  <span>{t("openView")}</span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  data-testid="overview-open-journal-btn"
+                  onClick={() => onNavigate("journal")}
+                >
+                  <span>{locale === "fr" ? "Voir le détail dans le journal" : "View details in journal"}</span>
                   <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
                 </Button>
               ) : undefined
@@ -1344,23 +1418,39 @@ export function OverviewView({
               icon={<GlobeLock className="h-4 w-4" />}
               action={
                 canEgressRead ? (
-                  <Button variant="ghost" size="sm" onClick={() => onNavigate("egress")}>
-                    <span>{t("openView")}</span>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    data-testid="overview-open-egress-btn"
+                    onClick={() => onNavigate("egress")}
+                  >
+                    <span>{locale === "fr" ? "Voir le détail des accès réseau" : "View network access details"}</span>
                     <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
                   </Button>
                 ) : undefined
               }
             />
             <div className="px-5 pb-5 space-y-3">
-              {egressTruncated ? (
+              {egressDecisionsTruncated ? (
                 <p
                   role="status"
                   data-testid="overview-egress-truncated"
                   className="rounded-xl border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] px-3.5 py-2 text-xs text-[var(--ovpt-warn-ink)]"
                 >
                   {locale === "fr"
-                    ? `Comptes réseau plafonnés aux ${egressSampleLimit.toLocaleString("fr-FR")} événements les plus récents sur ${windowLabel(telemetry.window)}.`
-                    : `Network counters capped at the ${egressSampleLimit.toLocaleString("en-US")} most recent events in ${windowLabel(telemetry.window)}.`}
+                    ? `Décisions réseau plafonnées aux ${egressDecisionsSampleLimit.toLocaleString("fr-FR")} événements les plus récents sur ${windowLabel(telemetry.window)}.`
+                    : `Network decisions capped at the ${egressDecisionsSampleLimit.toLocaleString("en-US")} most recent events in ${windowLabel(telemetry.window)}.`}
+                </p>
+              ) : null}
+              {egressGrantsTruncated ? (
+                <p
+                  role="status"
+                  data-testid="overview-egress-grants-truncated"
+                  className="rounded-xl border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] px-3.5 py-2 text-xs text-[var(--ovpt-warn-ink)]"
+                >
+                  {locale === "fr"
+                    ? `Historique des autorisations temporaires plafonné aux ${egressGrantsSampleLimit.toLocaleString("fr-FR")} événements les plus anciens : le nombre d’autorisations actives peut être partiel (sans effet sur les compteurs de blocages).`
+                    : `Temporary grant history capped at the ${egressGrantsSampleLimit.toLocaleString("en-US")} oldest events: active grant count may be partial (blocked counts are unaffected).`}
                 </p>
               ) : null}
               <EgressKillSwitchPanel telemetry={telemetry} />

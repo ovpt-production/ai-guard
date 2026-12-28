@@ -149,7 +149,7 @@ export function RadixSelect({
           aria-describedby={describeChoice ? labelId : undefined}
           data-testid={dataTestId}
           className={cn(
-            "inline-flex min-h-9 h-9 items-center justify-between gap-2 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-3 text-sm text-[var(--ovpt-text-primary)] shadow-[var(--ovpt-shadow-sm)] hover:bg-[var(--ovpt-surface-elevated)] hover:border-[var(--ovpt-control-border-hover)] cursor-pointer disabled:opacity-100 disabled:bg-[var(--ovpt-surface-muted)] disabled:text-[var(--ovpt-text-secondary)] disabled:cursor-not-allowed",
+            "inline-flex min-h-[44px] h-11 items-center justify-between gap-2 rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-3 text-sm text-[var(--ovpt-text-primary)] shadow-[var(--ovpt-shadow-sm)] hover:bg-[var(--ovpt-surface-elevated)] hover:border-[var(--ovpt-control-border-hover)] cursor-pointer disabled:opacity-100 disabled:bg-[var(--ovpt-surface-muted)] disabled:text-[var(--ovpt-text-secondary)] disabled:cursor-not-allowed",
             className,
           )}
         >

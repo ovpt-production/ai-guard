@@ -11,7 +11,7 @@ form{display:flex;flex-direction:column;gap:12px}
 .relative{position:relative}.absolute{position:absolute}.top-full{top:100%}.z-40{z-index:40}
 .left-0{left:0}.right-0{right:0}.max-h-60{max-height:15rem}.overflow-y-auto{overflow-y:auto}
 .w-full{width:100%}ul,li,p{margin:0;padding:0;list-style-type:none}
-[role=option] button{height:44px;background:white}[role=listbox]{background:white}
+[role=option]{height:44px;background:white}[role=listbox]{background:white}
 </style><main></main>"""
 BUNDLE = r"""const {buildSync}=require("esbuild");
 const source=String.raw`
@@ -52,7 +52,7 @@ def scenario(page, lang):
     log=[]
     issues=[]
     def active():
-        return search.evaluate("""s=>document.getElementById(s.getAttribute('aria-activedescendant'))?.firstElementChild.dataset.testid??null""")
+        return search.evaluate("""s=>document.getElementById(s.getAttribute('aria-activedescendant'))?.dataset.testid??null""")
     def choose(label,source,changes,key,want,query=""):
         page.evaluate("props=>draw(props)",dict(lang=lang,items=list(source)))
         trigger.focus()
@@ -109,7 +109,7 @@ def scenario(page, lang):
         page.evaluate("items=>update({items})",additions+[previous])
         paint(page)
         second=active()
-        ids=page.locator("[role=option] button").evaluate_all("bs=>bs.map(b=>b.dataset.testid)")
+        ids=page.locator("[role=option]").evaluate_all("opts=>opts.map(o=>o.dataset.testid)")
         page.keyboard.press("Enter")
         paint(page)
         page.locator("button[type=submit]").focus()
