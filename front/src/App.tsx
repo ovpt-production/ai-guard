@@ -730,7 +730,7 @@ function WorkspaceApp() {
       });
       const searchStr = options?.search ?? "";
       const nextUrl = `${pathname}${searchStr}`;
-      if (routeRef.current.pathname !== pathname || routeRef.current.view !== nextView) {
+      if (pushHistory && (routeRef.current.pathname !== pathname || routeRef.current.view !== nextView)) {
         pendingFocusTransferRef.current = true;
       }
       setRoute({
@@ -1831,7 +1831,7 @@ function WorkspaceApp() {
                       data-testid={`nav-${item.id}`}
                       onClick={() => navigateRoute(item.view)}
                       className={cn(
-                        "relative inline-flex items-center gap-1 2xl:gap-1.5 rounded-lg border px-2 2xl:px-2.5 py-2 min-h-[44px] text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
+                        "relative inline-flex items-center gap-1 2xl:gap-1.5 rounded-lg border px-1.5 xl:px-2 2xl:px-2.5 py-2 min-h-[44px] text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
                         active
                           ? "border-[var(--ovpt-accent)] bg-[var(--ovpt-accent-subtle)] text-[var(--ovpt-accent-subtle-ink)] font-semibold after:absolute after:inset-x-2 after:bottom-1 after:h-0.5 after:rounded-full after:bg-[var(--ovpt-accent)]"
                           : "border-transparent text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)]",
@@ -1859,7 +1859,7 @@ function WorkspaceApp() {
                         disabled={ssoRenewing}
                         data-testid="nav-admin-menu"
                         className={cn(
-                          "relative inline-flex items-center gap-1 2xl:gap-1.5 rounded-lg border px-2 2xl:px-2.5 py-2 min-h-[44px] text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
+                          "relative inline-flex items-center gap-1 2xl:gap-1.5 rounded-lg border px-1.5 xl:px-2 2xl:px-2.5 py-2 min-h-[44px] text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
                           activeInAdminDropdown
                             ? "border-[var(--ovpt-accent)] bg-[var(--ovpt-accent-subtle)] text-[var(--ovpt-accent-subtle-ink)] font-semibold after:absolute after:inset-x-2 after:bottom-1 after:h-0.5 after:rounded-full after:bg-[var(--ovpt-accent)]"
                             : "border-transparent text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)]",
@@ -1935,7 +1935,10 @@ function WorkspaceApp() {
                 data-testid="nav-refresh-btn"
                 aria-label={t("refresh")}
                 onClick={handleGlobalRefresh}
-                className="min-h-[44px] min-w-[44px] h-11 w-11"
+                className={cn(
+                  "min-h-[44px] min-w-[44px] h-11 w-11 shrink-0",
+                  context ? "hidden sm:inline-flex" : "inline-flex",
+                )}
               >
                 <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
               </Button>
@@ -1970,7 +1973,7 @@ function WorkspaceApp() {
               data-testid="header-lang-toggle"
               className={cn("h-8 min-w-8 px-1.5 shrink-0", context ? "hidden sm:inline-flex" : "inline-flex")}
             >
-              <Globe className="hidden sm:inline h-3.5 w-3.5" aria-hidden="true" />
+              <Globe className="hidden xl:inline h-3.5 w-3.5" aria-hidden="true" />
               <span className="uppercase">{targetLangCode}</span>
             </Button>
 
@@ -1992,7 +1995,7 @@ function WorkspaceApp() {
                   type="button"
                   disabled={ssoRenewing}
                   data-testid="header-identity-trigger"
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2 text-xs font-medium text-[var(--ovpt-text-primary)] hover:border-[var(--ovpt-control-border-hover)] cursor-pointer max-w-[130px] sm:max-w-[180px] lg:max-w-[180px] xl:max-w-[180px] 2xl:max-w-[260px] shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2 text-xs font-medium text-[var(--ovpt-text-primary)] hover:border-[var(--ovpt-control-border-hover)] cursor-pointer max-w-[130px] sm:max-w-[180px] lg:max-w-[150px] xl:max-w-[180px] 2xl:max-w-[260px] shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <ContextTtlDot expiresAt={context?.expires_at ?? null} locale={locale} />
                   <span className="min-w-0 truncate font-semibold" title={identity.display_name}>
@@ -2166,10 +2169,26 @@ function WorkspaceApp() {
               <Search className="h-4 w-4" aria-hidden="true" />
               <span>{t("commandPaletteTitle")}</span>
             </button>
+            {isAdminContext ? (
+              <button
+                type="button"
+                disabled={ssoRenewing}
+                data-testid="mobile-health-btn"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setHealthOpen(true);
+                }}
+                className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)] cursor-pointer disabled:opacity-50"
+              >
+                <Activity className="h-4 w-4" aria-hidden="true" />
+                <span>{t("serviceVersions")}</span>
+              </button>
+            ) : null}
             {showGlobalRefresh ? (
               <button
                 type="button"
                 disabled={ssoRenewing}
+                data-testid="mobile-refresh-btn"
                 onClick={() => {
                   handleGlobalRefresh();
                   setMobileMenuOpen(false);
@@ -2281,7 +2300,7 @@ function WorkspaceApp() {
               data-testid="route-not-found"
               className="mx-auto max-w-xl rounded-2xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] p-6 text-center space-y-4 shadow-[var(--shadow-sm)]"
             >
-              <h1 className="text-xl font-semibold text-[var(--ovpt-text-primary)]">
+              <h1 className="text-xl font-semibold text-[var(--ovpt-text-primary)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]">
                 {locale === "fr" ? "Page introuvable" : "Page not found"}
               </h1>
               <p className="text-sm text-[var(--ovpt-text-secondary)]">
@@ -2331,7 +2350,7 @@ function WorkspaceApp() {
                   role="status"
                   className="mx-auto max-w-xl rounded-2xl border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] p-6 space-y-3 text-sm text-[var(--ovpt-warn-ink)]"
                 >
-                  <h1 className="text-lg font-semibold">
+                  <h1 className="text-lg font-semibold focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]">
                     {view === "providers"
                       ? locale === "fr"
                         ? "Fournisseurs IA & modèles indisponibles sur MySQL"
