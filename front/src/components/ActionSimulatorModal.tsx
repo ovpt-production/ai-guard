@@ -303,11 +303,13 @@ export function PolicySimulatorWorkspace({
   };
 
   const handleIsolationChange = (nextMode: "strict" | "standard") => {
+    if (nextMode === isolationMode) return;
     setIsolationMode(nextMode);
     invalidateFormState();
   };
 
   const handleTargetChange = (nextTarget: string) => {
+    if (nextTarget === target) return;
     setTarget(nextTarget);
     invalidateFormState();
   };

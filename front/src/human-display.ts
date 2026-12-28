@@ -77,20 +77,43 @@ export function formatVcpuSeconds(cpuMillicoreNs: string, locale: Locale): strin
     const scale = 1_000_000_000_000n;
     const whole = formatGroupedInteger(String(raw / scale), locale);
     const fracFull = String(raw % scale).padStart(12, "0");
-    // Preserve at least 3 significant decimals (or up to 6 for very small non-zero values) without rounding non-zero to 0.
+    // Preserve at least 3 decimals (or up to 6 for values < 0.001) and fall back to the full
+    // trimmed fractional part so sub-millisecond fractions never drop the integer part.
     const trimmed = fracFull.replace(/0+$/, "");
     if (!trimmed) return `${whole} vCPU·s`;
     const kept =
       raw < 1_000_000_000n
         ? trimmed.slice(0, 6).replace(/0+$/, "") || trimmed
-        : trimmed.slice(0, 3).replace(/0+$/, "");
-    if (!kept && raw > 0n) {
-      return locale === "fr" ? "< 0,001 vCPU·s" : "< 0.001 vCPU·s";
-    }
-    return kept ? `${whole}${locale === "fr" ? "," : "."}${kept} vCPU·s` : `${whole} vCPU·s`;
+        : trimmed.slice(0, 3).replace(/0+$/, "") || trimmed;
+    return `${whole}${locale === "fr" ? "," : "."}${kept} vCPU·s`;
   } catch {
     return `${formatPerSecond(cpuMillicoreNs, locale)} mCPU·s`;
   }
+}
+
+/**
+ * Formats a latency value in milliseconds with 1 decimal by default, increasing precision
+ * (up to 3 decimals) or prefixing `>` / `<` whenever rounding would erase a strict comparison
+ * against the given threshold (AUI-5163).
+ */
+export function formatLatencyThresholdValue(ms: number, locale: Locale, threshold = 250): string {
+  const numTag = locale === "fr" ? "fr-FR" : "en-US";
+  const fmt = (digits: number) =>
+    ms.toLocaleString(numTag, { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  const thresholdAt = (digits: number) =>
+    threshold.toLocaleString(numTag, { minimumFractionDigits: digits, maximumFractionDigits: digits });
+
+  if (ms === threshold) {
+    return `${fmt(1)} ms`;
+  }
+  for (const digits of [1, 2, 3]) {
+    const formatted = fmt(digits);
+    if (formatted !== thresholdAt(digits)) {
+      return `${formatted} ms`;
+    }
+  }
+  const sign = ms > threshold ? ">" : "<";
+  return `${sign} ${thresholdAt(1)} ms`;
 }
 
 /** Localized revision tag: `rév. 1` in FR, `rev 1` in EN. */

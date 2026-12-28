@@ -153,3 +153,128 @@ test("@ci-hermetic M310-C05 & AUI-3550 browser proofs: manual Light/Dark persist
   expect(pageErrors, "Zero uncaught page errors").toEqual([]);
   expect(consoleErrors, "Zero console errors").toEqual([]);
 });
+
+test("@ci-hermetic M309 Post-V2 browser proofs: AUI-5182 P1 draft isolation, temoin-guard-choix keyboard preservation, AUI-5032 1280px no-overflow, AUI-5028 44px brand target, AUI-5083 palette count", async ({ page }) => {
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  const serverErrors: string[] = [];
+
+  page.on("console", (msg) => {
+    if (msg.type() === "error") consoleErrors.push(msg.text());
+  });
+  page.on("pageerror", (err) => pageErrors.push(String(err)));
+  page.on("response", (res) => {
+    if (res.status() >= 500) serverErrors.push(`${res.status()} ${res.url()}`);
+  });
+
+  // 1. Authenticate at 1280x720 in French (default) and verify AUI-5032 zero horizontal overflow
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto(`${server.baseUrl}/overview?lang=fr`, { waitUntil: "domcontentloaded" });
+  await page.getByTestId("login-token-input").fill(server.validToken);
+  await page.getByTestId("login-token-submit").click();
+  await expect(page.getByTestId("context-enter-administration")).toBeVisible();
+  await page.getByTestId("context-enter-administration").click();
+  await expect(page.getByTestId("primary-nav")).toBeVisible();
+
+  const metrics1280 = await page.evaluate(() => {
+    const signout = document.querySelector("[data-testid='header-signout-btn']");
+    const rect = signout ? signout.getBoundingClientRect() : null;
+    return {
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+      signoutRight: rect ? rect.right : null,
+      signoutWidth: rect ? rect.width : null,
+    };
+  });
+  expect(metrics1280.scrollWidth, "AUI-5032: 0px horizontal overflow at 1280x720 FR").toBeLessThanOrEqual(metrics1280.innerWidth);
+  expect(metrics1280.signoutRight, "AUI-5032: Sign out button fully inside 1280px viewport").not.toBeNull();
+  expect(metrics1280.signoutRight!).toBeLessThanOrEqual(metrics1280.innerWidth);
+
+  // 2. AUI-5083: Command palette displays visible command count and scroll cue on long admin list
+  await page.getByTestId("header-palette-btn").click();
+  await expect(page.getByTestId("command-palette-modal")).toBeVisible();
+  await expect(page.getByTestId("palette-count-bar")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("command-palette-modal")).toBeHidden();
+
+  // 3. AUI-5182 (P1): Creating & discarding blank draft B preserves saved draft A in memory,
+  // and Escape on dirty draft B asks explicitly instead of silently overwriting A
+  await page.getByTestId("nav-egress").click();
+  await expect(page.getByTestId("egress-open-wizard")).toBeVisible();
+  await page.getByTestId("egress-open-wizard").click();
+  await expect(page.getByTestId("egress-wizard-modal")).toBeVisible();
+
+  // Add a destination to draft A, then cancel -> save draft A in memory
+  await page.getByTestId("egress-wizard-bulk-toggle").click();
+  await page.getByTestId("egress-wizard-bulk-input").fill("api.github.com:443");
+  await page.getByTestId("egress-wizard-bulk-apply").click();
+  await page.getByTestId("egress-wizard-cancel-btn").click();
+  await expect(page.getByTestId("egress-wizard-discard-confirm")).toBeVisible();
+  await page.getByTestId("egress-wizard-save-draft-close").click();
+  await expect(page.getByTestId("egress-wizard-modal")).toBeHidden();
+  await expect(page.getByTestId("egress-wizard-saved-draft-banner")).toBeVisible();
+  await expect(page.getByTestId("egress-wizard-saved-draft-banner")).toContainText("1 destination");
+
+  // Open blank draft B, edit TTL, press Escape -> dialog MUST remain open & show choice (never overwrite A silently)
+  await page.getByTestId("egress-open-wizard").click();
+  await expect(page.getByTestId("egress-wizard-modal")).toBeVisible();
+  await page.getByTestId("egress-wizard-ttl-select").selectOption("168");
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("egress-wizard-modal")).toBeVisible();
+  await expect(page.getByTestId("egress-wizard-discard-confirm")).toBeVisible();
+
+  // Discard B -> saved draft A MUST still be intact with its 1 destination!
+  await page.getByTestId("egress-wizard-discard-confirm-btn").click();
+  await expect(page.getByTestId("egress-wizard-modal")).toBeHidden();
+  await expect(page.getByTestId("egress-wizard-saved-draft-banner")).toBeVisible();
+  await expect(page.getByTestId("egress-wizard-saved-draft-banner")).toContainText("1 destination");
+
+  // 4. temoin-guard-choix: Re-confirming the same action kind via keyboard preserves custom target
+  await page.getByTestId("nav-admin-menu").click();
+  await page.getByTestId("nav-admin-simulator").click();
+  await expect(page.getByTestId("policy-simulator-workspace")).toBeVisible();
+  await page.getByTestId("simulator-action-kind").click();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  if ((await page.getByTestId("simulator-target-input").count()) > 0) {
+    await page.getByTestId("simulator-target-input").fill("/workspace/custom-guard-target.txt");
+    // Re-open action combobox and immediately press Enter -> target must be preserved
+    await page.getByTestId("simulator-action-kind").click();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("simulator-target-input")).toHaveValue("/workspace/custom-guard-target.txt");
+    // Re-open, ArrowDown then ArrowUp then Enter (retour_meme_choix) -> target must STILL be preserved
+    await page.getByTestId("simulator-action-kind").click();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("simulator-target-input")).toHaveValue("/workspace/custom-guard-target.txt");
+  } else {
+    await expect(page.getByTestId("simulator-target-combobox")).toBeVisible();
+  }
+
+  // 5. AUI-5028: Mobile 390x844 personal view brand button >= 44px touch height and 0 horizontal overflow
+  await page.getByTestId("header-identity-trigger").click();
+  await page.getByTestId("switch-context-personal").click();
+  await expect(page).toHaveURL(/\/workspaces(\?|$)/);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const metrics390 = await page.evaluate(() => {
+    const brand = document.querySelector("[data-testid='header-brand-btn']");
+    const menu = document.querySelector("[data-testid='mobile-menu-open']");
+    const bRect = brand ? brand.getBoundingClientRect() : null;
+    const mRect = menu ? menu.getBoundingClientRect() : null;
+    return {
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+      brandHeight: bRect ? bRect.height : null,
+      menuHeight: mRect ? mRect.height : null,
+    };
+  });
+  expect(metrics390.scrollWidth, "AUI-5028: 0px horizontal overflow at 390x844").toBeLessThanOrEqual(metrics390.innerWidth);
+  expect(metrics390.brandHeight, "AUI-5028: mobile brand button height >= 44px").not.toBeNull();
+  expect(metrics390.brandHeight!).toBeGreaterThanOrEqual(44);
+  expect(metrics390.menuHeight!).toBeGreaterThanOrEqual(44);
+
+  expect(pageErrors, "Zero uncaught page errors").toEqual([]);
+  expect(serverErrors, "Zero 5xx responses").toEqual([]);
+  expect(consoleErrors, "Zero console errors").toEqual([]);
+});

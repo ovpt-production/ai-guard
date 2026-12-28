@@ -1,4 +1,5 @@
-import { CheckCircle2, GlobeLock, Play, ShieldCheck, Sparkles, X } from "lucide-react";
+import { useId, useState } from "react";
+import { CheckCircle2, ChevronDown, ChevronUp, GlobeLock, Play, ShieldCheck, Sparkles, X } from "lucide-react";
 import { Card } from "../ui/Card.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Badge } from "../ui/Badge.tsx";
@@ -31,6 +32,8 @@ export function OnboardingGuide({
   onDismiss: () => void;
 }) {
   const { t, locale } = useI18n();
+  const [mobileExpanded, setMobileExpanded] = useState(false);
+  const stepsRegionId = useId();
   const resolvedEgressStatus: OnboardingEgressPolicyStatus =
     egressPolicyStatus ?? (hasEgressRules === undefined ? "unknown" : hasEgressRules ? "configured" : "none");
 
@@ -109,38 +112,79 @@ export function OnboardingGuide({
     },
   ];
 
+  const completedCount = steps.filter((step) => step.done).length;
+
   return (
     <Card
       data-testid="onboarding-guide"
-      className="border-[var(--ovpt-border-strong)] bg-[var(--ovpt-surface)] p-5 space-y-4"
+      className="border-[var(--ovpt-border-strong)] bg-[var(--ovpt-surface)] p-4 md:p-5 space-y-3 md:space-y-4"
     >
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex items-center gap-2.5 min-w-0">
+      <div className="flex flex-wrap items-start justify-between gap-2.5 md:gap-3">
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
           <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--ovpt-accent)] text-[var(--ovpt-accent-ink)]">
             <Sparkles className="h-4 w-4" aria-hidden="true" />
           </span>
-          <div>
-            <h2 className="text-sm font-semibold text-[var(--ovpt-text-primary)]">{t("onboardingTitle")}</h2>
-            <p className="text-xs text-[var(--ovpt-text-secondary)]">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-sm font-semibold text-[var(--ovpt-text-primary)]">{t("onboardingTitle")}</h2>
+              <span
+                data-testid="onboarding-mobile-progress"
+                className="inline-flex md:hidden items-center rounded-full border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--ovpt-text-secondary)] tabular-nums"
+              >
+                {completedCount}/{steps.length}
+              </span>
+            </div>
+            <p className="hidden md:block text-xs text-[var(--ovpt-text-secondary)]">
               {locale === "fr"
                 ? "Parcours guidé rapide pour vérifier et configurer la gouvernance en moins de 2 minutes."
                 : "Quick guided checklist to verify and configure governance in under 2 minutes."}
             </p>
           </div>
         </div>
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={onDismiss}
-          data-testid="onboarding-dismiss"
-          aria-label={t("onboardingDismiss")}
-        >
-          <X className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>{t("onboardingDismiss")}</span>
-        </Button>
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => setMobileExpanded((prev) => !prev)}
+            aria-expanded={mobileExpanded}
+            aria-controls={stepsRegionId}
+            data-testid="onboarding-mobile-toggle"
+            className="md:hidden min-h-[44px]"
+          >
+            {mobileExpanded ? (
+              <>
+                <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{locale === "fr" ? "Replier les étapes" : "Collapse steps"}</span>
+              </>
+            ) : (
+              <>
+                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{locale === "fr" ? "Afficher les 3 étapes" : "Show 3 steps"}</span>
+              </>
+            )}
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={onDismiss}
+            data-testid="onboarding-dismiss"
+            aria-label={t("onboardingDismiss")}
+            className="min-h-[44px] md:min-h-0"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t("onboardingDismiss")}</span>
+          </Button>
+        </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+      <div
+        id={stepsRegionId}
+        data-testid="onboarding-steps-grid"
+        className={cn(
+          mobileExpanded ? "grid grid-cols-1 gap-3" : "hidden md:grid",
+          "md:grid-cols-3 md:gap-3",
+        )}
+      >
         {steps.map((step) => (
           <div
             key={step.id}

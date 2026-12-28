@@ -30,7 +30,7 @@ import {
   type SkillsSyncReceiptKind,
 } from "../persistent-workspaces-model.ts";
 import { workspaceStopAvailable } from "../delegation-model.ts";
-import { stripBidiControls } from "../human-display.ts";
+import { formatCount, stripBidiControls } from "../human-display.ts";
 import { useI18n } from "../i18n/index.tsx";
 import { Card } from "../ui/Card.tsx";
 import { Badge, type BadgeTone } from "../ui/Badge.tsx";
@@ -50,6 +50,18 @@ export const WORKSPACES_PAGE_SIZE = 20;
 export const PERSONAL_OTHER_WORKSPACES_PAGE_SIZE = 6;
 
 type WorkspaceWithStorageMib = PersistentWorkspaceRecordV1 & { storage_mib?: number };
+type WorkspaceBusyAction = "pause" | "sync";
+
+function busyActionNotice(action: WorkspaceBusyAction, locale: "fr" | "en"): string {
+  if (action === "sync") {
+    return locale === "fr"
+      ? "Synchronisation AIFM en cours…"
+      : "AIFM skills sync in progress…";
+  }
+  return locale === "fr"
+    ? "Mise en veille en cours…"
+    : "Putting workspace to sleep…";
+}
 
 interface SyncReceiptEntry {
   kind: SkillsSyncReceiptKind;
@@ -183,7 +195,7 @@ function describeOpenAction(
   opts: {
     isAdmin: boolean;
     canStart: boolean;
-    busy: boolean;
+    busyAction?: WorkspaceBusyAction;
     locale: "fr" | "en";
     variant: "personal" | "detail" | "compact";
   },
@@ -196,7 +208,8 @@ function describeOpenAction(
   blockedByReadOnlyAdmin: boolean;
   disabledReason: string | null;
 } {
-  const { isAdmin, canStart, busy, locale, variant } = opts;
+  const { isAdmin, canStart, busyAction, locale, variant } = opts;
+  const busy = Boolean(busyAction);
   const safeName = stripBidiControls(ws.label) || ws.workspace_id;
   const killed = ws.state === "KILLED";
   const expired = !killed && isPersistentWorkspaceExpired(ws);
@@ -205,13 +218,10 @@ function describeOpenAction(
   const disabled = killed || expired || busy || blockedByReadOnlyAdmin;
 
   let label: string;
-  let ariaVerb: string;
   if (expired) {
     label = locale === "fr" ? "Espace expiré" : "Workspace expired";
-    ariaVerb = locale === "fr" ? "Espace expiré" : "Workspace expired";
   } else if (killed) {
     label = locale === "fr" ? "Fermé" : "Closed";
-    ariaVerb = locale === "fr" ? "Espace fermé" : "Workspace closed";
   } else if (needsWake) {
     if (variant === "personal") {
       label =
@@ -223,7 +233,6 @@ function describeOpenAction(
     } else {
       label = locale === "fr" ? "Réveiller et ouvrir" : "Wake & open";
     }
-    ariaVerb = locale === "fr" ? "Réveiller et ouvrir" : "Wake and open";
   } else {
     if (variant === "personal") {
       label = locale === "fr" ? "Ouvrir mon espace Unleash" : "Open my Unleash space";
@@ -232,7 +241,6 @@ function describeOpenAction(
     } else {
       label = locale === "fr" ? "Ouvrir" : "Open";
     }
-    ariaVerb = locale === "fr" ? "Ouvrir" : "Open";
   }
 
   let disabledReason: string | null = null;
@@ -251,16 +259,14 @@ function describeOpenAction(
       locale === "fr"
         ? "Réveil bloqué en lecture seule : une capacité d’écriture d’administration (ManageMemberships, ManageGrants, StopSession ou SettleExecution) est requise."
         : "Wake blocked in read-only mode: an administration write capability (ManageMemberships, ManageGrants, StopSession, or SettleExecution) is required.";
-  } else if (busy) {
-    disabledReason =
-      locale === "fr"
-        ? "Opération en cours sur cet espace…"
-        : "Operation in progress on this workspace…";
+  } else if (busyAction) {
+    disabledReason = busyActionNotice(busyAction, locale);
   }
 
+  // AUI-5189 (WCAG 2.5.3 Label in Name): Accessible name starts with the exact visible button label.
   return {
     label,
-    ariaLabel: `${ariaVerb} ${safeName}`,
+    ariaLabel: `${label} — ${safeName}`,
     disabled,
     expired,
     needsWake,
@@ -334,9 +340,12 @@ export function WorkspacesView({
   const [lastLoadedAt, setLastLoadedAt] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<{ raw: string | null } | null>(null);
-  const [busyIds, setBusyIds] = useState<Set<string>>(() => new Set());
+  const [busyActionById, setBusyActionById] = useState<Record<string, WorkspaceBusyAction>>({});
   const [syncReceiptById, setSyncReceiptById] = useState<Record<string, SyncReceiptEntry>>({});
   const [pauseTarget, setPauseTarget] = useState<WorkspaceWithStorageMib | null>(null);
+  const [otherLoadMoreActivated, setOtherLoadMoreActivated] = useState(false);
+  const otherCardRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const pendingFocusOtherIndexRef = useRef<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   // AUI-3214: Switch to sessions tab when autoOpenWizard is requested in either admin or authorized personal mode.
@@ -421,18 +430,20 @@ export function WorkspacesView({
     return () => abortRef.current?.abort();
   }, [loadWorkspaces, refreshSignal]);
 
-  const setBusy = (id: string, active: boolean) => {
-    setBusyIds((prev) => {
-      const next = new Set(prev);
-      if (active) next.add(id);
-      else next.delete(id);
-      return next;
+  const setBusyAction = (id: string, action: WorkspaceBusyAction | null) => {
+    setBusyActionById((prev) => {
+      if (action === null) {
+        if (!(id in prev)) return prev;
+        const { [id]: _removed, ...rest } = prev;
+        return rest;
+      }
+      return { ...prev, [id]: action };
     });
   };
 
   const handlePause = async (ws: WorkspaceWithStorageMib) => {
-    if (busyIds.has(ws.workspace_id)) return;
-    setBusy(ws.workspace_id, true);
+    if (busyActionById[ws.workspace_id]) return;
+    setBusyAction(ws.workspace_id, "pause");
     try {
       const updated = await api.pausePersistentWorkspace(ws.workspace_id, "dashboard_pause");
       setWorkspaces((prev) =>
@@ -450,15 +461,15 @@ export function WorkspacesView({
       toast.error(err instanceof Error ? err.message : t("unavailable"));
       void loadWorkspaces();
     } finally {
-      setBusy(ws.workspace_id, false);
+      setBusyAction(ws.workspace_id, null);
       setPauseTarget((prev) => (prev?.workspace_id === ws.workspace_id ? null : prev));
     }
   };
 
   // AUI-3225: Inspect res.status honestly; never claim completion or date a "successful update".
   const handleSyncSkills = async (ws: WorkspaceWithStorageMib) => {
-    if (busyIds.has(ws.workspace_id)) return;
-    setBusy(ws.workspace_id, true);
+    if (busyActionById[ws.workspace_id]) return;
+    setBusyAction(ws.workspace_id, "sync");
     try {
       const res = await api.syncPersistentWorkspaceSkills(ws.workspace_id);
       const kind = classifySkillsSyncStatus(res.status);
@@ -497,7 +508,7 @@ export function WorkspacesView({
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("unavailable"));
     } finally {
-      setBusy(ws.workspace_id, false);
+      setBusyAction(ws.workspace_id, null);
     }
   };
 
@@ -529,6 +540,22 @@ export function WorkspacesView({
 
   const totalFleetPages = Math.max(1, Math.ceil(filteredWorkspaces.length / WORKSPACES_PAGE_SIZE));
   const safeFleetPage = Math.min(fleetPage, totalFleetPages);
+  // AUI-5188: Synchronize stored page when fleet shrinks so Previous/Next operate on the actual visible page.
+  useEffect(() => {
+    if (fleetPage > totalFleetPages) {
+      setFleetPage(totalFleetPages);
+    }
+  }, [fleetPage, totalFleetPages]);
+  // AUI-5191: Transfer focus to the first newly added personal workspace card after "Show more" expands.
+  useEffect(() => {
+    const targetIdx = pendingFocusOtherIndexRef.current;
+    if (targetIdx === null) return;
+    const targetEl = otherCardRefs.current[targetIdx];
+    if (targetEl) {
+      pendingFocusOtherIndexRef.current = null;
+      targetEl.focus();
+    }
+  }, [otherVisibleCount, workspaces.length]);
   const fleetSliceStart = (safeFleetPage - 1) * WORKSPACES_PAGE_SIZE;
   const paginatedFleetWorkspaces = useMemo(
     () => filteredWorkspaces.slice(fleetSliceStart, fleetSliceStart + WORKSPACES_PAGE_SIZE),
@@ -548,7 +575,7 @@ export function WorkspacesView({
       onConfirm={() => {
         if (pauseTarget) void handlePause(pauseTarget);
       }}
-      loading={pauseTarget !== null && busyIds.has(pauseTarget.workspace_id)}
+      loading={pauseTarget !== null && busyActionById[pauseTarget.workspace_id] === "pause"}
       dataTestId="ws-pause-dialog"
       title={
         locale === "fr"
@@ -673,6 +700,40 @@ export function WorkspacesView({
       : workspaces.filter((w) => w.workspace_id !== primaryWs?.workspace_id);
     const visibleOtherWorkspaces = otherWorkspaces.slice(0, otherVisibleCount);
     const showPersonalSessionsTab = personalSessions.hasAnySessionAccess && activeTab === "sessions";
+    const hasOpenableWorkspace = Boolean(
+      primaryWs && primaryWs.state !== "KILLED" && !isPersistentWorkspaceExpired(primaryWs),
+    );
+    const personalIntroText = showPersonalSessionsTab
+      ? locale === "fr"
+        ? "Lancez, suivez ou envoyez une consigne à vos sessions autorisées."
+        : "Launch, inspect, or send instructions to your authorized sessions."
+      : loading && !hasLoaded
+        ? locale === "fr"
+          ? "Chargement de l’état de votre espace personnel…"
+          : "Loading your personal workspace status…"
+        : initialLoadError
+          ? locale === "fr"
+            ? "Impossible de lire l’état de votre espace personnel pour le moment. Vous pouvez relancer la lecture ci-dessous."
+            : "Unable to read your personal workspace status right now. You can retry loading below."
+          : selectedWorkspaceMissing
+            ? locale === "fr"
+              ? "L’espace demandé n’est pas disponible dans ce contexte."
+              : "The requested workspace is not available in this context."
+            : hasOpenableWorkspace
+              ? locale === "fr"
+                ? "Ouvrez votre espace personnel sécurisé. Vos documents restent conservés d’une session à l’autre."
+                : "Open your secure personal workspace. Your documents persist across restarts."
+              : primaryWs
+                ? locale === "fr"
+                  ? "Consultez l’état de votre espace personnel ci-dessous."
+                  : "Inspect your personal workspace status below."
+                : effectiveAifmMode2Enabled === false
+                  ? locale === "fr"
+                    ? "Les espaces persistants Unleash ne sont pas activés sur cette installation."
+                    : "Persistent Unleash workspaces are not enabled on this installation."
+                  : locale === "fr"
+                    ? "Aucun espace personnel n’est encore prêt à être ouvert. Consultez le statut ci-dessous ou actualisez."
+                    : "No personal workspace is ready to open yet. Check the status below or refresh.";
 
     return (
       <div className="mx-auto max-w-3xl space-y-6" data-testid="user-workspaces-view">
@@ -693,14 +754,8 @@ export function WorkspacesView({
                   ? "Mon espace Unleash"
                   : "My Unleash Space"}
             </h1>
-            <p className="text-sm text-[var(--ovpt-text-secondary)]">
-              {showPersonalSessionsTab
-                ? locale === "fr"
-                  ? "Lancez, suivez ou envoyez une consigne à vos sessions autorisées."
-                  : "Launch, inspect, or send instructions to your authorized sessions."
-                : locale === "fr"
-                  ? "Ouvrez votre espace personnel sécurisé. Vos documents restent conservés d’une session à l’autre."
-                  : "Open your secure personal workspace. Your documents persist across restarts."}
+            <p className="text-sm text-[var(--ovpt-text-secondary)]" data-testid="user-workspaces-intro">
+              {personalIntroText}
             </p>
           </div>
 
@@ -784,11 +839,12 @@ export function WorkspacesView({
               <TableSkeleton rows={2} />
             ) : initialLoadError || selectedWorkspaceMissing ? null : primaryWs ? (
               (() => {
-                const primaryBusy = busyIds.has(primaryWs.workspace_id);
+                const primaryBusyAction = busyActionById[primaryWs.workspace_id];
+                const primaryBusy = Boolean(primaryBusyAction);
                 const openInfo = describeOpenAction(primaryWs, {
                   isAdmin: false,
                   canStart,
-                  busy: primaryBusy,
+                  busyAction: primaryBusyAction,
                   locale,
                   variant: "personal",
                 });
@@ -886,16 +942,14 @@ export function WorkspacesView({
                         </div>
                       ) : null}
 
-                      {primaryBusy ? (
+                      {primaryBusyAction ? (
                         <p
                           role="status"
                           aria-live="polite"
                           data-testid="workspace-busy-notice"
                           className="text-xs font-medium text-[var(--ovpt-text-secondary)]"
                         >
-                          {locale === "fr"
-                            ? "Opération en cours sur cet espace…"
-                            : "Operation in progress on this workspace…"}
+                          {busyActionNotice(primaryBusyAction, locale)}
                         </p>
                       ) : null}
 
@@ -918,7 +972,7 @@ export function WorkspacesView({
                           <Button
                             variant="secondary"
                             size="lg"
-                            loading={primaryBusy}
+                            loading={primaryBusyAction === "pause"}
                             disabled={primaryBusy}
                             onClick={() => setPauseTarget(primaryWs)}
                             data-testid="workspace-pause-btn"
@@ -1047,77 +1101,117 @@ export function WorkspacesView({
                     : `Other personal spaces (${otherWorkspaces.length})`}
                 </h2>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  {visibleOtherWorkspaces.map((ws) => {
-                    const wsBusy = busyIds.has(ws.workspace_id);
+                  {visibleOtherWorkspaces.map((ws, idx) => {
+                    const wsBusyAction = busyActionById[ws.workspace_id];
                     const openInfo = describeOpenAction(ws, {
                       isAdmin: false,
                       canStart,
-                      busy: wsBusy,
+                      busyAction: wsBusyAction,
                       locale,
                       variant: "compact",
                     });
                     const st = stateBadge(ws.state, locale, openInfo.expired);
                     const safeLabel = stripBidiControls(ws.label) || ws.workspace_id;
                     return (
-                      <Card key={ws.workspace_id} className="p-4 flex flex-col justify-between gap-3">
-                        <div className="space-y-1.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <span
-                              className="font-semibold text-sm text-[var(--ovpt-text-primary)] truncate"
-                              title={safeLabel}
-                            >
-                              {safeLabel}
-                            </span>
-                            <Badge tone={st.tone} dot={st.dot} pulse={st.pulse}>
-                              {st.label}
-                            </Badge>
+                      <div
+                        key={ws.workspace_id}
+                        ref={(el) => {
+                          otherCardRefs.current[idx] = el;
+                        }}
+                        tabIndex={-1}
+                        data-testid={`personal-other-card-${idx}`}
+                        className="rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ovpt-focus)]"
+                      >
+                        <Card className="p-4 flex flex-col justify-between gap-3 h-full">
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span
+                                className="font-semibold text-sm text-[var(--ovpt-text-primary)] truncate"
+                                title={safeLabel}
+                              >
+                                {safeLabel}
+                              </span>
+                              <Badge tone={st.tone} dot={st.dot} pulse={st.pulse}>
+                                {st.label}
+                              </Badge>
+                            </div>
+                            <p className="text-xs text-[var(--ovpt-text-secondary)]">
+                              {formatPvcCapacity(ws, locale)} · /workspace/work
+                            </p>
                           </div>
-                          <p className="text-xs text-[var(--ovpt-text-secondary)]">
-                            {formatPvcCapacity(ws, locale)} · /workspace/work
-                          </p>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Button
-                            variant="primary"
-                            size="sm"
-                            disabled={openInfo.disabled}
-                            title={openInfo.disabledReason ?? undefined}
-                            aria-label={openInfo.ariaLabel}
-                            onClick={() => onOpenWorkspaceLaunch(ws.workspace_id)}
-                          >
-                            <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>{openInfo.label}</span>
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            aria-label={
-                              locale === "fr"
-                                ? `Voir les détails de ${safeLabel}`
-                                : `View details for ${safeLabel}`
-                            }
-                            onClick={() => onOpenWorkspaceDetail(ws.workspace_id)}
-                          >
-                            {locale === "fr" ? "Détails" : "Details"}
-                          </Button>
-                        </div>
-                      </Card>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Button
+                              variant="primary"
+                              size="sm"
+                              disabled={openInfo.disabled}
+                              title={openInfo.disabledReason ?? undefined}
+                              aria-label={openInfo.ariaLabel}
+                              onClick={() => onOpenWorkspaceLaunch(ws.workspace_id)}
+                            >
+                              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>{openInfo.label}</span>
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              aria-label={
+                                locale === "fr"
+                                  ? `Détails — ${safeLabel}`
+                                  : `Details — ${safeLabel}`
+                              }
+                              onClick={() => onOpenWorkspaceDetail(ws.workspace_id)}
+                            >
+                              {locale === "fr" ? "Détails" : "Details"}
+                            </Button>
+                          </div>
+                        </Card>
+                      </div>
                     );
                   })}
                 </div>
+                <p
+                  role="status"
+                  aria-live="polite"
+                  aria-atomic="true"
+                  data-testid="personal-other-status"
+                  className={cn(
+                    "text-center text-xs text-[var(--ovpt-text-secondary)] tabular-nums",
+                    !otherLoadMoreActivated && "sr-only",
+                  )}
+                >
+                  {otherLoadMoreActivated
+                    ? locale === "fr"
+                      ? `${formatCount(visibleOtherWorkspaces.length, "fr", {
+                          fr: ["espace affiché", "espaces affichés"],
+                          en: ["space shown", "spaces shown"],
+                        })} sur ${otherWorkspaces.length.toLocaleString("fr-FR")}`
+                      : `Showing ${visibleOtherWorkspaces.length.toLocaleString("en-US")} of ${formatCount(otherWorkspaces.length, "en", {
+                          fr: ["espace", "espaces"],
+                          en: ["space", "spaces"],
+                        })}`
+                    : ""}
+                </p>
                 {otherWorkspaces.length > visibleOtherWorkspaces.length ? (
                   <div className="flex justify-center pt-1">
                     <Button
                       variant="secondary"
                       size="sm"
                       data-testid="personal-other-load-more"
-                      onClick={() =>
-                        setOtherVisibleCount((n) => n + PERSONAL_OTHER_WORKSPACES_PAGE_SIZE)
-                      }
+                      onClick={() => {
+                        pendingFocusOtherIndexRef.current = visibleOtherWorkspaces.length;
+                        setOtherLoadMoreActivated(true);
+                        setOtherVisibleCount((n) => n + PERSONAL_OTHER_WORKSPACES_PAGE_SIZE);
+                      }}
                     >
-                      {locale === "fr"
-                        ? `Afficher plus (${otherWorkspaces.length - visibleOtherWorkspaces.length} restant(s))`
-                        : `Show more (${otherWorkspaces.length - visibleOtherWorkspaces.length} remaining)`}
+                      {(() => {
+                        const remaining = otherWorkspaces.length - visibleOtherWorkspaces.length;
+                        return locale === "fr"
+                          ? `Afficher plus (${formatCount(remaining, "fr", {
+                              fr: ["restant", "restants"],
+                              en: ["remaining", "remaining"],
+                            })})`
+                          : `Show more (${remaining.toLocaleString("en-US")} remaining)`;
+                      })()}
                     </Button>
                   </div>
                 ) : null}
@@ -1216,11 +1310,12 @@ export function WorkspacesView({
 
           {selectedWorkspace ? (
             (() => {
-              const detailBusy = busyIds.has(selectedWorkspace.workspace_id);
+              const detailBusyAction = busyActionById[selectedWorkspace.workspace_id];
+              const detailBusy = Boolean(detailBusyAction);
               const detailOpen = describeOpenAction(selectedWorkspace, {
                 isAdmin: true,
                 canStart,
-                busy: detailBusy,
+                busyAction: detailBusyAction,
                 locale,
                 variant: "detail",
               });
@@ -1269,12 +1364,12 @@ export function WorkspacesView({
                         <Button
                           variant="secondary"
                           size="sm"
-                          loading={detailBusy}
+                          loading={detailBusyAction === "sync"}
                           disabled={detailBusy}
                           aria-label={
                             locale === "fr"
-                              ? `Synchroniser les compétences AIFM pour ${safeDetailName}`
-                              : `Sync AIFM skills for ${safeDetailName}`
+                              ? `Synchroniser compétences AIFM — ${safeDetailName}`
+                              : `Sync AIFM skills — ${safeDetailName}`
                           }
                           onClick={() => void handleSyncSkills(selectedWorkspace)}
                           data-testid="workspace-sync-skills-btn"
@@ -1291,12 +1386,12 @@ export function WorkspacesView({
                         <Button
                           variant="secondary"
                           size="sm"
-                          loading={detailBusy}
+                          loading={detailBusyAction === "pause"}
                           disabled={detailBusy}
                           aria-label={
                             locale === "fr"
-                              ? `Mettre en veille ${safeDetailName}`
-                              : `Put ${safeDetailName} to sleep`
+                              ? `Mettre en veille — ${safeDetailName}`
+                              : `Pause — ${safeDetailName}`
                           }
                           onClick={() => setPauseTarget(selectedWorkspace)}
                           data-testid="workspace-detail-pause-btn"
@@ -1323,16 +1418,14 @@ export function WorkspacesView({
                     </div>
                   ) : null}
 
-                  {detailBusy ? (
+                  {detailBusyAction ? (
                     <p
                       role="status"
                       aria-live="polite"
                       data-testid="workspace-detail-busy-notice"
                       className="text-xs font-medium text-[var(--ovpt-text-secondary)]"
                     >
-                      {locale === "fr"
-                        ? "Opération en cours sur cet espace…"
-                        : "Operation in progress on this workspace…"}
+                      {busyActionNotice(detailBusyAction, locale)}
                     </p>
                   ) : null}
 
@@ -1405,8 +1498,14 @@ export function WorkspacesView({
                   data-testid="workspaces-filter-count"
                 >
                   {locale === "fr"
-                    ? `${filteredWorkspaces.length} / ${workspaces.length} espace(s)`
-                    : `${filteredWorkspaces.length} / ${workspaces.length} workspace(s)`}
+                    ? `${filteredWorkspaces.length.toLocaleString("fr-FR")} / ${formatCount(workspaces.length, "fr", {
+                        fr: ["espace", "espaces"],
+                        en: ["workspace", "workspaces"],
+                      })}`
+                    : `${filteredWorkspaces.length.toLocaleString("en-US")} / ${formatCount(workspaces.length, "en", {
+                        fr: ["espace", "espaces"],
+                        en: ["workspace", "workspaces"],
+                      })}`}
                 </span>
               ) : null}
             </div>
@@ -1496,8 +1595,14 @@ export function WorkspacesView({
                 }
                 description={
                   locale === "fr"
-                    ? `0 correspondance sur ${workspaces.length} espace(s) au total dans la flotte.`
-                    : `0 matches out of ${workspaces.length} total workspace(s) in the fleet.`
+                    ? `0 correspondance sur ${formatCount(workspaces.length, "fr", {
+                        fr: ["espace", "espaces"],
+                        en: ["workspace", "workspaces"],
+                      })} au total dans la flotte.`
+                    : `0 matches out of ${formatCount(workspaces.length, "en", {
+                        fr: ["espace", "espaces"],
+                        en: ["workspace", "workspaces"],
+                      })} total in the fleet.`
                 }
                 action={
                   <Button
@@ -1533,11 +1638,12 @@ export function WorkspacesView({
                   </thead>
                   <tbody>
                     {paginatedFleetWorkspaces.map((ws) => {
-                      const busy = busyIds.has(ws.workspace_id);
+                      const rowBusyAction = busyActionById[ws.workspace_id];
+                      const busy = Boolean(rowBusyAction);
                       const openInfo = describeOpenAction(ws, {
                         isAdmin: true,
                         canStart,
-                        busy,
+                        busyAction: rowBusyAction,
                         locale,
                         variant: "compact",
                       });
@@ -1597,29 +1703,26 @@ export function WorkspacesView({
                                 <Button
                                   variant="secondary"
                                   size="sm"
-                                  loading={busy}
+                                  loading={rowBusyAction === "sync"}
                                   disabled={busy}
-                                  aria-label={
-                                    locale === "fr"
-                                      ? `Synchroniser les compétences AIFM pour ${safeLabel}`
-                                      : `Sync AIFM skills for ${safeLabel}`
-                                  }
+                                  aria-label={`Sync AIFM — ${safeLabel}`}
                                   onClick={() => void handleSyncSkills(ws)}
                                   data-testid={`workspace-row-sync-${ws.workspace_id}`}
                                 >
                                   <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                                  <span>{locale === "fr" ? "Sync AIFM" : "Sync AIFM"}</span>
+                                  <span>Sync AIFM</span>
                                 </Button>
                               ) : null}
                               {ws.state === "RUNNING" && !openInfo.expired && canPause ? (
                                 <Button
                                   variant="ghost"
                                   size="sm"
+                                  loading={rowBusyAction === "pause"}
                                   disabled={busy}
                                   aria-label={
                                     locale === "fr"
-                                      ? `Mettre en veille ${safeLabel}`
-                                      : `Put ${safeLabel} to sleep`
+                                      ? `Veille — ${safeLabel}`
+                                      : `Sleep — ${safeLabel}`
                                   }
                                   onClick={() => setPauseTarget(ws)}
                                   data-testid={`workspace-row-pause-${ws.workspace_id}`}
@@ -1653,7 +1756,7 @@ export function WorkspacesView({
                       size="sm"
                       disabled={safeFleetPage <= 1}
                       data-testid="fleet-page-prev"
-                      onClick={() => setFleetPage((p) => Math.max(1, p - 1))}
+                      onClick={() => setFleetPage(Math.max(1, safeFleetPage - 1))}
                     >
                       <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>{locale === "fr" ? "Précédent" : "Previous"}</span>
@@ -1663,7 +1766,7 @@ export function WorkspacesView({
                       size="sm"
                       disabled={safeFleetPage >= totalFleetPages}
                       data-testid="fleet-page-next"
-                      onClick={() => setFleetPage((p) => Math.min(totalFleetPages, p + 1))}
+                      onClick={() => setFleetPage(Math.min(totalFleetPages, safeFleetPage + 1))}
                     >
                       <span>{locale === "fr" ? "Suivant" : "Next"}</span>
                       <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />

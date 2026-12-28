@@ -183,6 +183,7 @@ export function Combobox({
 
   const openPanel = () => {
     if (disabled) return;
+    setCursor(null);
     setOpen(true);
     setQuery("");
     queueMicrotask(() => inputRef.current?.focus());

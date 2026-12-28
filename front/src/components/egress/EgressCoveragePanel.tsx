@@ -53,7 +53,7 @@ function AlignedEgressKpiCard({
   sublabel?: ReactNode;
   icon?: ReactNode;
   tone?: "neutral" | "emerald" | "rose" | "amber";
-  onClick: () => void;
+  onClick?: () => void;
   testId: string;
 }) {
   const accentBar =
@@ -65,46 +65,72 @@ function AlignedEgressKpiCard({
           ? "bg-[var(--amber-solid)]"
           : "bg-transparent";
 
+  const content = (
+    <div
+      className={cn(
+        "relative flex h-full flex-col overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow-sm)]",
+        onClick ? "transition-colors hover:border-[var(--border-strong)]" : undefined,
+      )}
+    >
+      {tone !== "neutral" ? (
+        <span aria-hidden="true" className={cn("absolute inset-x-0 top-0 h-0.5", accentBar)} />
+      ) : null}
+      <div className="flex min-h-[2.5rem] items-start gap-2">
+        {icon ? <span className="mt-0.5 shrink-0 text-[var(--ink-secondary)]">{icon}</span> : null}
+        <span className="text-xs font-medium uppercase leading-5 tracking-wider text-[var(--ink-muted)]">
+          {label}
+        </span>
+      </div>
+      <div className="mt-2 flex items-baseline gap-2">
+        <span className="text-3xl font-semibold tracking-tight text-[var(--ink)] tabular-nums">
+          {value}
+        </span>
+      </div>
+      {sublabel ? <p className="mt-auto pt-2 text-xs text-[var(--ink-muted)]">{sublabel}</p> : null}
+    </div>
+  );
+
+  // AUI-5160: Render a non-interactive card (never a dead <button> in Tab order) when the target tab is unavailable.
+  if (!onClick) {
+    return (
+      <div data-testid={testId} className="block h-full w-full text-left rounded-2xl">
+        {content}
+      </div>
+    );
+  }
+
   return (
     <button
       type="button"
       onClick={onClick}
       data-testid={testId}
-      className="block h-full w-full text-left cursor-pointer rounded-2xl"
+      className="block h-full w-full text-left cursor-pointer rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)]"
     >
-      <div className="relative flex h-full flex-col overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow-sm)] transition-colors hover:border-[var(--border-strong)]">
-        {tone !== "neutral" ? (
-          <span aria-hidden="true" className={cn("absolute inset-x-0 top-0 h-0.5", accentBar)} />
-        ) : null}
-        <div className="flex min-h-[2.5rem] items-start gap-2">
-          {icon ? <span className="mt-0.5 shrink-0 text-[var(--ink-secondary)]">{icon}</span> : null}
-          <span className="text-xs font-medium uppercase leading-5 tracking-wider text-[var(--ink-muted)]">
-            {label}
-          </span>
-        </div>
-        <div className="mt-2 flex items-baseline gap-2">
-          <span className="text-3xl font-semibold tracking-tight text-[var(--ink)] tabular-nums">
-            {value}
-          </span>
-        </div>
-        {sublabel ? <p className="mt-auto pt-2 text-xs text-[var(--ink-muted)]">{sublabel}</p> : null}
-      </div>
+      {content}
     </button>
   );
 }
 
-/** Compact 4-KPI summary strip shown at the top of EgressView (clicks jump straight to tabs). */
+/** Compact 4-KPI summary strip shown at the top of EgressView (clicks jump straight to available tabs). */
 export function EgressSummaryKpiStrip({
   summary,
+  availableTabs,
   onJumpTab,
   onJumpActiveGrants,
 }: {
   summary: EgressSummaryV1;
+  availableTabs?: ReadonlyArray<EgressTabId>;
   onJumpTab: (tab: EgressTabId) => void;
   onJumpActiveGrants?: () => void;
 }) {
   const { t, locale } = useI18n();
   const blockedTotal = summary.denied_attempts + summary.direct_drops;
+  const hasTab = (tab: EgressTabId): boolean =>
+    availableTabs === undefined ? true : availableTabs.includes(tab);
+  const canPoliciesTab = hasTab("policies");
+  const canPendingTab = hasTab("pending");
+  const canGrantsTab = hasTab("grants");
+  const canDeniedTab = hasTab("denied");
 
   return (
     <div className="space-y-2">
@@ -123,7 +149,7 @@ export function EgressSummaryKpiStrip({
                 })
               : t("defaultDenyBadge")
           }
-          onClick={() => onJumpTab("policies")}
+          onClick={canPoliciesTab ? () => onJumpTab("policies") : undefined}
         />
         <AlignedEgressKpiCard
           testId="egress-kpi-pending-reviews"
@@ -140,7 +166,7 @@ export function EgressSummaryKpiStrip({
                 ? "Aucune dans le relevé récent"
                 : "None in recent window"
           }
-          onClick={() => onJumpTab("pending")}
+          onClick={canPendingTab ? () => onJumpTab("pending") : undefined}
         />
         <AlignedEgressKpiCard
           testId="egress-kpi-active-grants"
@@ -150,15 +176,28 @@ export function EgressSummaryKpiStrip({
           icon={<GlobeLock className="h-4 w-4" aria-hidden="true" />}
           sublabel={
             summary.allowed_attempts > 0
-              ? `${formatCount(summary.allowed_attempts, locale, {
-                  fr: ["autorisée", "autorisées"],
-                  en: ["allowed", "allowed"],
-                })} · ${locale === "fr" ? "filtre actives" : "active filter"}`
-              : locale === "fr"
-                ? "Actives uniquement · ouvre le filtre actives"
-                : "Active only · opens active filter"
+              ? canGrantsTab
+                ? `${formatCount(summary.allowed_attempts, locale, {
+                    fr: ["autorisée", "autorisées"],
+                    en: ["allowed", "allowed"],
+                  })} · ${locale === "fr" ? "filtre actives" : "active filter"}`
+                : formatCount(summary.allowed_attempts, locale, {
+                    fr: ["autorisée", "autorisées"],
+                    en: ["allowed", "allowed"],
+                  })
+              : canGrantsTab
+                ? locale === "fr"
+                  ? "Actives uniquement · ouvre le filtre actives"
+                  : "Active only · opens active filter"
+                : locale === "fr"
+                  ? "Actives uniquement"
+                  : "Active only"
           }
-          onClick={() => (onJumpActiveGrants ? onJumpActiveGrants() : onJumpTab("grants"))}
+          onClick={
+            canGrantsTab
+              ? () => (onJumpActiveGrants ? onJumpActiveGrants() : onJumpTab("grants"))
+              : undefined
+          }
         />
         <AlignedEgressKpiCard
           testId="egress-kpi-denied-drops"
@@ -173,7 +212,7 @@ export function EgressSummaryKpiStrip({
             fr: ["blocage direct", "blocages directs"],
             en: ["direct drop", "direct drops"],
           })}`}
-          onClick={() => onJumpTab("denied")}
+          onClick={canDeniedTab ? () => onJumpTab("denied") : undefined}
         />
       </div>
       <p
@@ -299,8 +338,8 @@ export function EgressCoveragePanel({
                 className="rounded-xl border border-dashed border-[var(--border)] bg-[var(--bg-subtle)] px-3.5 py-2 text-xs text-[var(--ink-secondary)]"
               >
                 {locale === "fr"
-                  ? "Aucune tentative réseau observée dans la fenêtre récente (0 sur 4 096 événements)."
-                  : "No network attempts observed in the recent window (0 of 4,096 events)."}
+                  ? "Aucune tentative réseau observée dans la fenêtre récente."
+                  : "No network attempts observed in the recent window."}
               </p>
             )}
             <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs text-[var(--ink-secondary)] tabular-nums">

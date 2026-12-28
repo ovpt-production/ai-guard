@@ -21,10 +21,13 @@ export interface InterruptedContextResume {
  * AUI-4806: Summarize active allowed usages strictly from `ctx.operations` via `can(ctx, ...)`
  * (never querying individual `ctx.capabilities`, per `source-boundary.test.mjs`).
  */
-function summarizeContextOperations(ctx: HumanContext, locale: "fr" | "en"): string {
+export function summarizeContextOperations(ctx: HumanContext, locale: "fr" | "en"): string {
   const isAdmin = ctx.mode === "administration";
   const items: string[] = [];
   if (isAdmin) {
+    if (can(ctx, "summary_read")) {
+      items.push(locale === "fr" ? "synthèse" : "overview");
+    }
     if (can(ctx, "launch_approve") || can(ctx, "egress_grant_approve")) {
       items.push(locale === "fr" ? "validations" : "approvals");
     }
@@ -64,6 +67,14 @@ function summarizeContextOperations(ctx: HumanContext, locale: "fr" | "en"): str
     }
   }
   if (items.length === 0) {
+    const hasAnyAvailable = ctx.operations.some(
+      (op) => op.permission === "granted" && op.availability === "available",
+    );
+    if (hasAnyAvailable) {
+      return locale === "fr"
+        ? "Opérations autorisées disponibles dans cet espace."
+        : "Authorized operations available in this space.";
+    }
     return locale === "fr"
       ? "Aucune opération active sur cet espace."
       : "No active operations in this space.";

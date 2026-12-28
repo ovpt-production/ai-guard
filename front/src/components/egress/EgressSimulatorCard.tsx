@@ -24,6 +24,8 @@ export type EgressSessionsSourceStatus =
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NIL_UUID = "00000000-0000-0000-0000-000000000000";
+// AUI-5156: Dedicated sentinel value so an invalid linked session is distinct from Organization scope ("").
+export const INVALID_LINKED_SESSION_VALUE = "__invalid_linked_session__";
 
 function readSimUrlDefaults(): {
   host: string;
@@ -44,7 +46,7 @@ function readSimUrlDefaults(): {
     host: params.get("sim_host") ?? "",
     port: params.get("sim_port") || "443",
     protocol: rawProto === "http" || rawProto === "tcp" ? rawProto : "https",
-    sessionId: validLinkedSession ? rawSession : "",
+    sessionId: validLinkedSession ? rawSession : invalidLinkedSession ? INVALID_LINKED_SESSION_VALUE : "",
     invalidLinkedSession,
   };
 }
@@ -120,22 +122,25 @@ export function EgressSimulatorCard({
   const simAbortRef = useRef<AbortController | null>(null);
   const lastKnownSessionLabelRef = useRef<string | null>(null);
 
+  const hasRealSessionId = Boolean(sessionId && sessionId !== INVALID_LINKED_SESSION_VALUE);
+
   const linkedSessionAwaitingLoad = Boolean(
-    sessionId && (sessionsStatus === "loading" || sessionsStatus === "idle"),
+    hasRealSessionId && (sessionsStatus === "loading" || sessionsStatus === "idle"),
   );
 
   const sessionDisappeared = Boolean(
     linkedSessionInvalid ||
-      (sessionId &&
+      (hasRealSessionId &&
         sessionsStatus !== "loading" &&
         sessionsStatus !== "idle" &&
         !sessions.some((s) => s.id === sessionId)),
   );
 
   useEffect(() => {
+    if (!hasRealSessionId) return;
     const found = sessions.find((s) => s.id === sessionId);
     if (found) lastKnownSessionLabelRef.current = found.label;
-  }, [sessionId, sessions]);
+  }, [hasRealSessionId, sessionId, sessions]);
 
   useEffect(() => {
     if (!sessionDisappeared) return;
@@ -216,7 +221,7 @@ export function EgressSimulatorCard({
       return;
     }
 
-    const submittedSessionId = sessionId || null;
+    const submittedSessionId = hasRealSessionId ? sessionId : null;
     writeSimUrlParams(hostCheck.normalized, String(portCheck.port), protocol, submittedSessionId);
     simAbortRef.current?.abort();
     const controller = new AbortController();
@@ -368,25 +373,39 @@ export function EgressSimulatorCard({
             <select
               value={sessionId}
               onChange={(e) => {
-                setSessionId(e.target.value);
-                if (linkedSessionInvalid) setLinkedSessionInvalid(false);
+                const nextVal = e.target.value;
+                setSessionId(nextVal);
+                if (linkedSessionInvalid && nextVal !== INVALID_LINKED_SESSION_VALUE) {
+                  setLinkedSessionInvalid(false);
+                }
                 if (submitErrorRaw !== null) setSubmitErrorRaw(null);
                 invalidateInFlightAndResult();
               }}
               aria-invalid={sessionError !== null}
               aria-describedby={sessionError ? "egress-sim-session-error" : undefined}
               title={
-                sessionId
-                  ? (sessions.find((s) => s.id === sessionId)?.label ??
-                    lastKnownSessionLabelRef.current ??
-                    compactRef(sessionId))
-                  : t("egressSimAllSessions")
+                linkedSessionInvalid
+                  ? locale === "fr"
+                    ? "Référence de session invalide (sélectionnez une portée)"
+                    : "Invalid session reference (select a scope)"
+                  : hasRealSessionId
+                    ? (sessions.find((s) => s.id === sessionId)?.label ??
+                      lastKnownSessionLabelRef.current ??
+                      compactRef(sessionId))
+                    : t("egressSimAllSessions")
               }
               data-testid="egress-sim-session-select"
               className="h-9 w-full rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2.5 py-1.5 text-xs leading-tight text-[var(--ovpt-text-primary)]"
             >
+              {linkedSessionInvalid ? (
+                <option value={INVALID_LINKED_SESSION_VALUE} disabled>
+                  {locale === "fr"
+                    ? "Référence de session invalide (sélectionnez une portée)"
+                    : "Invalid session reference (select a scope)"}
+                </option>
+              ) : null}
               <option value="">{t("egressSimAllSessions")}</option>
-              {sessionDisappeared && sessionId ? (
+              {sessionDisappeared && !linkedSessionInvalid && hasRealSessionId ? (
                 <option value={sessionId} disabled>
                   {locale === "fr"
                     ? `${lastKnownSessionLabelRef.current ?? `Session (${compactRef(sessionId)})`} (absente de la liste relue)`
@@ -525,9 +544,26 @@ export function EgressSimulatorCard({
             </p>
           ) : null}
           {sessionError ? (
-            <p id="egress-sim-session-error" data-testid="egress-sim-session-stale">
-              {sessionError}
-            </p>
+            <div
+              data-testid="egress-sim-session-stale"
+              className="flex flex-wrap items-center justify-between gap-2"
+            >
+              <p id="egress-sim-session-error">{sessionError}</p>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                data-testid="egress-sim-select-org-scope-btn"
+                onClick={() => {
+                  setSessionId("");
+                  setLinkedSessionInvalid(false);
+                  if (submitErrorRaw !== null) setSubmitErrorRaw(null);
+                  invalidateInFlightAndResult();
+                }}
+              >
+                {locale === "fr" ? "Choisir la portée organisation" : "Select organization scope"}
+              </Button>
+            </div>
           ) : null}
           {submitError ? (
             <p id="egress-sim-submit-error" data-testid="egress-sim-submit-error">
