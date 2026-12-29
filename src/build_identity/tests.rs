@@ -444,3 +444,83 @@ fn early_emission_reports_argument_and_output_failures_without_input_values() {
         74
     );
 }
+
+#[test]
+fn ovpt_version_1_strict_priority_hierarchy_calver_and_fail_closed_validation() {
+    let sha40 = "AbCdEf0123456789abcdef0123456789abcdef01";
+
+    // Priority 1: runtime OVPT_RELEASE_TAG overrides build version and Cargo.toml.
+    let p1 = resolve_product_version_from(
+        Some("v26.12.29.0"),
+        Some("26.12.28.1"),
+        "26.12.29",
+        Some(sha40),
+    );
+    assert_eq!(p1.product, "ai-guard");
+    assert_eq!(p1.release, "v26.12.29.0");
+    assert_eq!(p1.version, "26.12.29.0");
+    assert_eq!(p1.revision, "abcdef012345");
+
+    // Priority 1 without leading 'v' normalizes release to 'v...'.
+    let p1_bare =
+        resolve_product_version_from(Some("26.12.29.1-rc.0"), Some("26.12.28"), "26.12.29", None);
+    assert_eq!(p1_bare.release, "v26.12.29.1-rc.0");
+    assert_eq!(p1_bare.version, "26.12.29.1-rc.0");
+    assert_eq!(p1_bare.revision, "unknown");
+
+    // Priority 2: OVPT_BUILD_VERSION wins when OVPT_RELEASE_TAG is absent or invalid.
+    let p2 = resolve_product_version_from(
+        Some("invalid secret/token"),
+        Some("v26.12.29.2"),
+        "26.12.29",
+        Some("0123456789ab"),
+    );
+    assert_eq!(p2.release, "v26.12.29.2");
+    assert_eq!(p2.version, "26.12.29.2");
+    assert_eq!(p2.revision, "0123456789ab");
+
+    // Priority 3: CARGO_PKG_VERSION (SemVer CalVer 3 segments, never 1.0.0/0.0.1).
+    let p3 = resolve_product_version_from(None, Some(""), "26.12.29", Some("not-hex-secret"));
+    assert_eq!(p3.release, "v26.12.29");
+    assert_eq!(p3.version, "26.12.29");
+    assert_eq!(p3.revision, "unknown");
+
+    // Compiled package version is CalVer 3-segment (never 1.0.0 or 0.0.1).
+    assert_ne!(CARGO_VERSION, "1.0.0");
+    assert_ne!(CARGO_VERSION, "0.0.1");
+    assert!(valid_version(CARGO_VERSION));
+
+    // Strict Gregorian CalVer validation in BuildStatusV1::from_json.
+    let mut base: serde_json::Value = serde_json::from_str(GATEWAY_STATUS).unwrap();
+    for (ver, rel) in [
+        ("26.12.29", "v26.12.29"),
+        ("26.12.29+1", "v26.12.29+1"),
+        ("26.12.29.0", "v26.12.29.0"),
+        ("26.12.29.12-rc.0", "v26.12.29.12-rc.0"),
+        ("28.02.29.0", "v28.02.29.0"), // leap year 2028
+    ] {
+        base["version"] = ver.into();
+        base["release"] = rel.into();
+        let parsed = BuildStatusV1::from_json(&encoded(&base), Component::Gateway).unwrap();
+        assert_eq!(parsed.version(), ver);
+        assert_eq!(parsed.release(), Some(rel));
+    }
+
+    // Invalid Gregorian CalVer dates and mismatched release/version are rejected fail-closed.
+    for (ver, rel) in [
+        ("26.02.29.0", "v26.02.29.0"), // 2026 is not a leap year
+        ("26.13.01.0", "v26.13.01.0"),
+        ("26.04.31.0", "v26.04.31.0"),
+        ("26.12.29.01", "v26.12.29.01"),
+        ("26.12.29.0", "26.12.29.0"),    // missing leading v on release
+        ("26.12.29.0", "v26.12.29.1"),   // release != v + version
+        ("26.12.29.0", "v26.12.29.0+1"), // build meta disallowed on 4-segment CalVer
+    ] {
+        base["version"] = ver.into();
+        base["release"] = rel.into();
+        assert!(
+            BuildStatusV1::from_json(&encoded(&base), Component::Gateway).is_err(),
+            "must reject version={ver} release={rel}"
+        );
+    }
+}

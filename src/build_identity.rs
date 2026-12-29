@@ -147,11 +147,85 @@ impl DeploymentMode {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProductVersionV1 {
+    pub product: String,
+    pub release: String,
+    pub version: String,
+    pub revision: String,
+}
+
+impl ProductVersionV1 {
+    /// Resolve the published product version following the strict `OVPT-VERSION-1` hierarchy:
+    /// 1. Runtime K8s env `OVPT_RELEASE_TAG` (hot, zero rebuild),
+    /// 2. Build-time `OVPT_BUILD_VERSION`,
+    /// 3. Compiled manifest `CARGO_PKG_VERSION` (`YY.MM.DD`).
+    pub fn current() -> Self {
+        let runtime_tag = std::env::var("OVPT_RELEASE_TAG").ok();
+        let build_version = option_env!("OVPT_BUILD_VERSION").filter(|v| !v.is_empty());
+        let git_sha = option_env!("OVPT_GIT_SHA")
+            .filter(|v| !v.is_empty())
+            .or_else(|| option_env!("AI_GUARD_BUILD_REVISION").filter(|v| !v.is_empty()))
+            .map(str::to_owned)
+            .or_else(|| std::env::var("OVPT_GIT_SHA").ok());
+        resolve_product_version_from(
+            runtime_tag.as_deref(),
+            build_version,
+            env!("CARGO_PKG_VERSION"),
+            git_sha.as_deref(),
+        )
+    }
+}
+
+/// Pure, deterministic `OVPT-VERSION-1` resolver (fail-closed on invalid/untrusted inputs).
+pub fn resolve_product_version_from(
+    runtime_tag: Option<&str>,
+    build_version: Option<&str>,
+    pkg_version: &str,
+    git_sha: Option<&str>,
+) -> ProductVersionV1 {
+    let (release, version) = runtime_tag
+        .and_then(normalize_candidate_version)
+        .or_else(|| build_version.and_then(normalize_candidate_version))
+        .or_else(|| normalize_candidate_version(pkg_version))
+        .unwrap_or_else(|| (format!("v{pkg_version}"), pkg_version.to_owned()));
+    let revision = git_sha
+        .and_then(short_revision_from)
+        .unwrap_or_else(|| "unknown".into());
+    ProductVersionV1 {
+        product: "ai-guard".into(),
+        release,
+        version,
+        revision,
+    }
+}
+
+fn normalize_candidate_version(raw: &str) -> Option<(String, String)> {
+    if raw.is_empty() || raw.len() > 64 || !raw.is_ascii() {
+        return None;
+    }
+    if let Some(stripped) = raw.strip_prefix('v') {
+        valid_version(stripped).then(|| (raw.to_owned(), stripped.to_owned()))
+    } else {
+        valid_version(raw).then(|| (format!("v{raw}"), raw.to_owned()))
+    }
+}
+
+fn short_revision_from(raw: &str) -> Option<String> {
+    if (12..=64).contains(&raw.len()) && raw.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Some(raw[..12].to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct BuildStatusV1 {
     schema_version: u32,
     product: String,
     version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    release: Option<String>,
     component: Component,
     build: BuildMetadata,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -202,6 +276,8 @@ struct RawBuildStatus {
     schema_version: u32,
     product: String,
     version: String,
+    #[serde(default)]
+    release: Option<String>,
     component: Component,
     build: RawBuildMetadata,
     #[serde(default)]
@@ -209,19 +285,33 @@ struct RawBuildStatus {
 }
 
 impl BuildStatusV1 {
-    /// Describe this compiled component; absent build facts remain null.
+    /// Describe this component using the `OVPT-VERSION-1` hierarchy
+    /// (`OVPT_RELEASE_TAG` -> `OVPT_BUILD_VERSION` -> `CARGO_PKG_VERSION`).
     pub fn current(component: Component) -> Self {
+        let resolved = ProductVersionV1::current();
+        let revision_candidate = option_env!("AI_GUARD_BUILD_REVISION")
+            .filter(|v| !v.is_empty())
+            .or_else(|| option_env!("OVPT_GIT_SHA").filter(|v| !v.is_empty()));
         Self {
             schema_version: 1,
             product: "ai-guard".into(),
-            version: env!("CARGO_PKG_VERSION").into(),
+            version: resolved.version,
+            release: Some(resolved.release),
             component,
             build: BuildMetadata::from_candidates(
                 option_env!("AI_GUARD_BUILD_ID"),
-                option_env!("AI_GUARD_BUILD_REVISION"),
+                revision_candidate,
             ),
             deployment_mode: None,
         }
+    }
+
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+
+    pub fn release(&self) -> Option<&str> {
+        self.release.as_deref()
     }
 
     pub fn with_deployment_mode(mut self, mode: DeploymentMode) -> Self {
@@ -247,6 +337,7 @@ impl BuildStatusV1 {
             || !shape
                 .get("component")
                 .is_some_and(serde_json::Value::is_string)
+            || shape.get("release").is_some_and(|value| !value.is_string())
             || shape
                 .get("deployment_mode")
                 .is_some_and(|value| !value.is_string())
@@ -259,6 +350,9 @@ impl BuildStatusV1 {
             || raw.product != "ai-guard"
             || raw.component != expected
             || !valid_version(&raw.version)
+            || raw.release.as_deref().is_some_and(|rel| {
+                !valid_release(rel) || rel.strip_prefix('v') != Some(raw.version.as_str())
+            })
             || raw
                 .build
                 .id
@@ -278,6 +372,7 @@ impl BuildStatusV1 {
             schema_version: raw.schema_version,
             product: raw.product,
             version: raw.version,
+            release: raw.release,
             component: raw.component,
             build: BuildMetadata {
                 id: raw.build.id.0,
@@ -306,9 +401,70 @@ fn identifiers(value: &str, prerelease: bool) -> bool {
     })
 }
 
+fn valid_calver_date(yy: u32, mm: u32, dd: u32) -> bool {
+    if !(1..=12).contains(&mm) {
+        return false;
+    }
+    let year = 2000 + yy;
+    let max_day = match mm {
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 31,
+    };
+    (1..=max_day).contains(&dd)
+}
+
+fn valid_calver_version(value: &str) -> bool {
+    if value.is_empty() || value.len() > 64 || !value.is_ascii() || value.contains('+') {
+        return false;
+    }
+    let core = match value.split_once('-') {
+        Some((core, prerelease)) if identifiers(prerelease, true) => core,
+        Some(_) => return false,
+        None => value,
+    };
+    let mut parts = core.split('.');
+    let (Some(yy), Some(mm), Some(dd), Some(fix), None) = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) else {
+        return false;
+    };
+    if yy.len() != 2
+        || mm.len() != 2
+        || dd.len() != 2
+        || !yy.bytes().all(|b| b.is_ascii_digit())
+        || !mm.bytes().all(|b| b.is_ascii_digit())
+        || !dd.bytes().all(|b| b.is_ascii_digit())
+        || !numeric_identifier(fix)
+    {
+        return false;
+    }
+    let (Ok(y), Ok(m), Ok(d)) = (yy.parse::<u32>(), mm.parse::<u32>(), dd.parse::<u32>()) else {
+        return false;
+    };
+    valid_calver_date(y, m, d)
+}
+
+fn valid_release(value: &str) -> bool {
+    value.strip_prefix('v').is_some_and(valid_version)
+}
+
 fn valid_version(value: &str) -> bool {
     if value.is_empty() || value.len() > 64 || !value.is_ascii() {
         return false;
+    }
+    if valid_calver_version(value) {
+        return true;
     }
     let release = match value.split_once('+') {
         Some((release, build)) if identifiers(build, false) => release,

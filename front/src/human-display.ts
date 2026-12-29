@@ -456,7 +456,7 @@ export function humanConfigValue(value: string, locale: Locale): string {
   const exact = CONFIG_VALUE_LABELS[locale][value];
   if (exact) return exact;
   if (/^\d+$/.test(value)) return value;
-  if (/^\d+\.\d+\.\d+/.test(value)) return value;
+  if (/^v?\d+\.\d+\.\d+/.test(value)) return value;
   if (value.includes(",")) {
     const parts = value.split(",").map((p) => p.trim()).filter(Boolean);
     if (parts.length > 0 && parts.every((p) => p === "docker" || p === "podman" || p === "kubernetes")) {

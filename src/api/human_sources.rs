@@ -3166,6 +3166,7 @@ pub(super) const REGISTERED_ROUTES: &[(&str, &[&str])] = &[
     ("/api/v1/workers/{id}/transitions", &["POST"]),
     ("/api/v1/workload-bindings", &["POST"]),
     ("/api/v1/workload-bindings/{id}/revoke", &["POST"]),
+    ("/api/version", &["GET", "HEAD"]),
     ("/api/workers", &["GET", "HEAD"]),
     ("/api/workers/operations/{id}", &["GET", "HEAD"]),
     ("/api/workers/reservations", &["POST"]),
@@ -3322,7 +3323,7 @@ pub(super) async fn route_gate(
         )
             .into_response();
     }
-    let allowed = (["/healthz", "/api/v1/status"].contains(&path)
+    let allowed = (["/healthz", "/api/version", "/api/v1/status"].contains(&path)
         && (request.method() == "GET" || request.method() == "HEAD"))
         || super::control_transport::owned_broker_request(&request)
         || super::control_transport::owned_kubernetes_session_request(&request)

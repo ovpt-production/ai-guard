@@ -213,6 +213,7 @@ async fn dashboard_local_status_does_not_contact_the_gateway() {
 async fn gateway_status_proxy_is_fixed_and_credential_free_and_preserves_a_different_version() {
     let mut status = serde_json::to_value(BuildStatusV1::current(Component::Gateway)).unwrap();
     status["version"] = json!("0.0.2");
+    status["release"] = json!("v0.0.2");
     let server = upstream(StatusCode::OK, serde_json::to_vec(&status).unwrap()).await;
     let router = dashboard_router(
         &server.url,
@@ -291,4 +292,90 @@ async fn gateway_status_proxy_bounds_a_stalled_body_without_fabricating_a_versio
     .unwrap();
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
     assert!(body_json(response).await.get("version").is_none());
+}
+
+#[tokio::test]
+async fn ovpt_version_1_endpoint_is_public_no_store_zero_secret_on_gateway_and_dashboard() {
+    let fixture = crate::human_authority::native_fixture::NativeFixture::new_owned();
+    let bundle = fixture.owned_startup();
+    let state = GatewayState::for_owned_human_sources(
+        bundle,
+        Policy::default(),
+        None,
+        Redactor::new(vec![]),
+    )
+    .unwrap();
+    let gw_router = gateway_router(state);
+    let server = upstream(StatusCode::INTERNAL_SERVER_ERROR, vec![]).await;
+    let dash_router =
+        dashboard_shared_router(&server.url, PathBuf::from("unused-status-front")).unwrap();
+
+    for (label, router) in [("gateway", gw_router), ("dashboard", dash_router)] {
+        let resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/version")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{label} GET /api/version");
+        assert_eq!(
+            resp.headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store"),
+            "{label} /api/version must set Cache-Control: no-store"
+        );
+        let body = body_json(resp).await;
+        let obj = body.as_object().expect("JSON object");
+        assert_eq!(
+            obj.len(),
+            4,
+            "{label} /api/version must expose strictly 4 keys"
+        );
+        assert_eq!(body["product"], "ai-guard");
+        let version = body["version"].as_str().unwrap();
+        let release = body["release"].as_str().unwrap();
+        let revision = body["revision"].as_str().unwrap();
+        assert_eq!(release, format!("v{version}"));
+        assert_ne!(version, "1.0.0");
+        assert_ne!(version, "0.0.1");
+        assert!(
+            revision == "unknown"
+                || (revision.len() == 12 && revision.bytes().all(|b| b.is_ascii_hexdigit()))
+        );
+
+        let head = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("HEAD")
+                    .uri("/api/version")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(head.status(), StatusCode::OK, "{label} HEAD /api/version");
+
+        let post = router
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/version")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            post.status(),
+            StatusCode::METHOD_NOT_ALLOWED,
+            "{label} POST /api/version must be refused"
+        );
+    }
+    assert!(server.requests.try_recv().is_err());
 }

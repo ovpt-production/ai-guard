@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import { Activity, CheckCircle2, AlertTriangle, RefreshCw, Server, ShieldCheck } from "lucide-react";
+import { Activity, CheckCircle2, AlertTriangle, Check, Copy, RefreshCw, Server, ShieldCheck } from "lucide-react";
 import {
   acquireSharedBuildIdentityStore,
   BuildIdentityAnnouncements,
+  formatCopyableIdentity,
+  formatReleaseTag,
   identityRowDiverges,
   identityRows,
   identitySummary,
+  resolveEffectiveFrontend,
+  shortRevisionTag,
   type BuildIdentityStore,
   type ServiceIdentities,
 } from "../build-identity.ts";
@@ -39,7 +43,9 @@ export function HealthStatusPill({
   const { t, locale } = useI18n();
   const storeRef = useRef<BuildIdentityStore | null>(null);
   const announcementsRef = useRef<BuildIdentityAnnouncements | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [announcement, setAnnouncement] = useState("");
+  const [copied, setCopied] = useState(false);
   const [state, setState] = useState<ServiceIdentities>({
     dashboard: { kind: "loading" },
     gateway: { kind: "loading" },
@@ -60,9 +66,18 @@ export function HealthStatusPill({
     return () => {
       unsub();
       release();
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
     };
   }, []);
 
+  const effectiveFrontend = resolveEffectiveFrontend(FRONTEND_IDENTITY, state);
+  const displayRelease = formatReleaseTag(effectiveFrontend.version, effectiveFrontend.release) ?? effectiveFrontend.version;
+  const rawRevision =
+    effectiveFrontend.build.revision ??
+    (state.dashboard.kind === "available" ? state.dashboard.identity.build.revision : null) ??
+    (state.gateway.kind === "available" ? state.gateway.identity.build.revision : null);
+  const revTag = shortRevisionTag(rawRevision);
+  const copyPayload = formatCopyableIdentity(FRONTEND_IDENTITY, state);
   const summary = identitySummary(FRONTEND_IDENTITY, state, locale);
   const rows = identityRows(FRONTEND_IDENTITY, state, locale);
   const loading = state.dashboard.kind === "loading" || state.gateway.kind === "loading";
@@ -95,6 +110,17 @@ export function HealthStatusPill({
   const handleRefresh = () => {
     void storeRef.current?.refresh();
     if (onRefreshCapabilities) void onRefreshCapabilities();
+  };
+
+  const handleCopyIdentity = async () => {
+    try {
+      await navigator.clipboard?.writeText(copyPayload);
+      setCopied(true);
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Clipboard unavailable in restricted browser context
+    }
   };
 
   return (
@@ -212,6 +238,31 @@ export function HealthStatusPill({
           </div>
 
           <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3.5 py-2 text-xs">
+              <div className="min-w-0">
+                <p className="font-semibold text-[var(--ovpt-text-primary)]">OVPT · AI-Guard · {displayRelease}</p>
+                {revTag ? (
+                  <p className="font-mono text-[11px] text-[var(--ovpt-text-secondary)]">{revTag}</p>
+                ) : null}
+              </div>
+              <Button
+                variant="secondary"
+                size="sm"
+                data-testid="health-identity-copy-btn"
+                onClick={() => void handleCopyIdentity()}
+              >
+                {copied ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
+                <span>
+                  {copied
+                    ? locale === "fr"
+                      ? "Copié"
+                      : "Copied"
+                    : locale === "fr"
+                      ? "Copier"
+                      : "Copy"}
+                </span>
+              </Button>
+            </div>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ovpt-text-secondary)]">
                 <Server className="h-3.5 w-3.5" aria-hidden="true" />
@@ -236,7 +287,7 @@ export function HealthStatusPill({
             </div>
             {rows.map((row) => {
               const ok = row.version !== null;
-              const divergent = identityRowDiverges(FRONTEND_IDENTITY, rows, row);
+              const divergent = identityRowDiverges(effectiveFrontend, rows, row);
               return (
                 <div
                   key={row.component}
@@ -266,7 +317,7 @@ export function HealthStatusPill({
                   </div>
                   <div className="min-w-0 sm:max-w-[45%] sm:text-right space-y-1">
                     <Badge tone={divergent ? "rose" : ok ? "emerald" : "amber"} dot>
-                      {ok ? row.version : t("unavailable")}
+                      {ok ? (row.release ?? row.version) : t("unavailable")}
                     </Badge>
                     {row.build?.id ? (
                       <p className="text-[11px] font-mono text-[var(--ovpt-text-secondary)] break-all">{row.build.id}</p>

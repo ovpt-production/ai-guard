@@ -1413,7 +1413,8 @@ fn ui_proxy_same_origin(headers: &HeaderMap, expected: &str) -> bool {
 }
 
 fn browser_api_path(path: &str) -> bool {
-    path == "/api/v1/status"
+    path == "/api/version"
+        || path == "/api/v1/status"
         || path == "/api/v1/gateway/status"
         || path.starts_with("/api/v1/human/")
         || path.starts_with("/api/v1/egress/policies/")
@@ -1884,6 +1885,7 @@ fn gateway_base_router(state: GatewayState) -> Router {
     }
     let mut router = Router::new()
         .route("/healthz", get(gateway_health))
+        .route("/api/version", get(product_version))
         .route("/api/v1/status", get(gateway_build_status))
         .nest("/auth/oidc", oidc::routes())
         .nest(API_PREFIX, v1_routes)
@@ -1910,6 +1912,18 @@ fn gateway_base_router(state: GatewayState) -> Router {
         .with_state(state)
 }
 
+async fn product_version() -> (
+    StatusCode,
+    [(header::HeaderName, HeaderValue); 1],
+    Json<crate::build_identity::ProductVersionV1>,
+) {
+    (
+        StatusCode::OK,
+        [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+        Json(crate::build_identity::ProductVersionV1::current()),
+    )
+}
+
 async fn gateway_build_status(
     State(state): State<GatewayState>,
 ) -> Json<crate::build_identity::BuildStatusV1> {
@@ -1931,16 +1945,17 @@ async fn gateway_health(State(state): State<GatewayState>) -> (StatusCode, Json<
             .owned_human
             .as_ref()
             .is_none_or(|owned| owned.healthy());
+    let version = crate::build_identity::ProductVersionV1::current().version;
     if available {
         (
             StatusCode::OK,
-            Json(json!({"status":"ok","service":"gateway","version":env!("CARGO_PKG_VERSION")})),
+            Json(json!({"status":"ok","service":"gateway","version":version})),
         )
     } else {
         (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(
-                json!({"status":"unavailable","service":"gateway","reason":"configuration_or_audit_unavailable","version":env!("CARGO_PKG_VERSION")}),
+                json!({"status":"unavailable","service":"gateway","reason":"configuration_or_audit_unavailable","version":version}),
             ),
         )
     }
@@ -2929,6 +2944,7 @@ fn dashboard_router_with_bounds(
             "/healthz",
             get(|| async { Json(json!({"status":"ok","service":"dashboard"})) }),
         )
+        .route("/api/version", get(product_version))
         .route("/api/v1/status", get(dashboard_build_status))
         .route(
             "/api/v1/gateway/status",

@@ -14,9 +14,13 @@ COPY --chown=0:0 --chmod=0644 front/public/ ./public/
 ARG AI_GUARD_VERSION=""
 ARG AI_GUARD_BUILD_ID=""
 ARG AI_GUARD_BUILD_REVISION=""
+ARG OVPT_BUILD_VERSION=""
+ARG OVPT_GIT_SHA=""
 ENV AI_GUARD_VERSION=${AI_GUARD_VERSION} \
     AI_GUARD_BUILD_ID=${AI_GUARD_BUILD_ID} \
-    AI_GUARD_BUILD_REVISION=${AI_GUARD_BUILD_REVISION}
+    AI_GUARD_BUILD_REVISION=${AI_GUARD_BUILD_REVISION} \
+    OVPT_BUILD_VERSION=${OVPT_BUILD_VERSION} \
+    OVPT_GIT_SHA=${OVPT_GIT_SHA}
 RUN umask 022 && npm run build
 
 FROM docker.io/library/rust:1.99.1-trixie@sha256:8a4e90c7946b74626488b1446f712c0fe0ed1a596cbd3d871684bc9c5433ae07 AS rust-build
@@ -27,9 +31,13 @@ COPY schema/ ./schema/
 ARG AI_GUARD_VERSION=""
 ARG AI_GUARD_BUILD_ID=""
 ARG AI_GUARD_BUILD_REVISION=""
+ARG OVPT_BUILD_VERSION=""
+ARG OVPT_GIT_SHA=""
 ENV AI_GUARD_VERSION=${AI_GUARD_VERSION} \
     AI_GUARD_BUILD_ID=${AI_GUARD_BUILD_ID} \
-    AI_GUARD_BUILD_REVISION=${AI_GUARD_BUILD_REVISION}
+    AI_GUARD_BUILD_REVISION=${AI_GUARD_BUILD_REVISION} \
+    OVPT_BUILD_VERSION=${OVPT_BUILD_VERSION} \
+    OVPT_GIT_SHA=${OVPT_GIT_SHA}
 # Bound the Rust compiler concurrency to 1 job by default on local build VMs
 # (e.g. 8 GiB 0-swap Podman Machine) and disable ThinLTO by default inside
 # container builds so `agentsandbox build` stays within RAM and finishes well

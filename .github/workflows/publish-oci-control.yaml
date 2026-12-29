@@ -237,6 +237,8 @@ jobs:
             AI_GUARD_VERSION=${{ steps.meta.outputs.version }}
             AI_GUARD_BUILD_ID=${{ steps.meta.outputs.image_tag }}
             AI_GUARD_BUILD_REVISION=${{ github.sha }}
+            OVPT_BUILD_VERSION=${{ steps.meta.outputs.version }}
+            OVPT_GIT_SHA=${{ github.sha }}
             CARGO_BUILD_JOBS=4
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
@@ -368,6 +370,8 @@ jobs:
             AI_GUARD_VERSION=${{ steps.meta.outputs.version }}
             AI_GUARD_BUILD_ID=${{ steps.meta.outputs.image_tag }}
             AI_GUARD_BUILD_REVISION=${{ github.sha }}
+            OVPT_BUILD_VERSION=${{ steps.meta.outputs.version }}
+            OVPT_GIT_SHA=${{ github.sha }}
             CARGO_BUILD_JOBS=4
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
