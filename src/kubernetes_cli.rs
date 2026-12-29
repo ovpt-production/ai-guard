@@ -479,13 +479,58 @@ async fn warm_pool_controller(args: WarmPoolControllerArgs) -> Result<(), Kubern
                 }
                 lease_auth = acquired;
             }
-            let rc_result = runtime
+            let rc_result = match runtime
                 .verify_runtime_class(&config.runtime_class_name, &config.expected_runtime_handler)
-                .await;
+                .await
+            {
+                Err(
+                    crate::runtime::kubernetes::runtime_class::RuntimeClassCheckFailure::TransientUnavailable(
+                        KubernetesError::ApiRejected(401),
+                    ),
+                ) if args.watch
+                    && refresh_connection_if_token_rotated(
+                        &connection_args,
+                        &mut loaded_token,
+                        &mut source,
+                        &mut runtime,
+                        &mut protected,
+                        &mut redactor,
+                    )? =>
+                {
+                    runtime
+                        .verify_runtime_class(
+                            &config.runtime_class_name,
+                            &config.expected_runtime_handler,
+                        )
+                        .await
+                }
+                other => other,
+            };
             let runtime_class_qualified = rc_result.is_ok();
-            let netpol_result = runtime
+            let netpol_result = match runtime
                 .verify_deny_all_egress_network_policy(&config.namespace)
-                .await;
+                .await
+            {
+                Err(
+                    crate::runtime::kubernetes::runtime_class::RuntimeClassCheckFailure::TransientUnavailable(
+                        KubernetesError::ApiRejected(401),
+                    ),
+                ) if args.watch
+                    && refresh_connection_if_token_rotated(
+                        &connection_args,
+                        &mut loaded_token,
+                        &mut source,
+                        &mut runtime,
+                        &mut protected,
+                        &mut redactor,
+                    )? =>
+                {
+                    runtime
+                        .verify_deny_all_egress_network_policy(&config.namespace)
+                        .await
+                }
+                other => other,
+            };
             let network_policy_verified = netpol_result.is_ok();
             if !runtime_class_qualified || !network_policy_verified {
                 clear_ready_file(ready_file);
@@ -499,10 +544,29 @@ async fn warm_pool_controller(args: WarmPoolControllerArgs) -> Result<(), Kubern
             // ASTRA-125: Observe live cluster warm-pool Pod UIDs (failing closed on partial
             // lists or duplicate UIDs) so durable reconciliation never exceeds `max_ready`
             // across `--state-dir` restarts.
-            let observed_cluster_uids = runtime
-                .observe_warm_pool_pod_uids(&config)
-                .await
-                .map_err(|_| KubernetesCliError::ReconciliationUnavailable)?;
+            let observed_cluster_uids = match runtime.observe_warm_pool_pod_uids(&config).await {
+                Ok(uids) => uids,
+                Err(
+                    crate::runtime::kubernetes::warm_pool::WarmPoolReconciliationError::Inspection(
+                        KubernetesError::ApiRejected(401),
+                    ),
+                ) if args.watch
+                    && refresh_connection_if_token_rotated(
+                        &connection_args,
+                        &mut loaded_token,
+                        &mut source,
+                        &mut runtime,
+                        &mut protected,
+                        &mut redactor,
+                    )? =>
+                {
+                    runtime
+                        .observe_warm_pool_pod_uids(&config)
+                        .await
+                        .map_err(|_| KubernetesCliError::ReconciliationUnavailable)?
+                }
+                Err(_) => return Err(KubernetesCliError::ReconciliationUnavailable),
+            };
             let now_ms = chrono::Utc::now().timestamp_millis().max(1);
             let handle = tokio::runtime::Handle::current();
             let lease_cell = std::cell::RefCell::new(lease_auth);
@@ -766,9 +830,33 @@ async fn warm_pool_controller(args: WarmPoolControllerArgs) -> Result<(), Kubern
             lease_obs = Some(obs);
             lease_auth = acquired;
         }
-        let qualification = runtime
+        let qualification = match runtime
             .verify_runtime_class(&config.runtime_class_name, &config.expected_runtime_handler)
-            .await;
+            .await
+        {
+            Err(
+                crate::runtime::kubernetes::runtime_class::RuntimeClassCheckFailure::TransientUnavailable(
+                    KubernetesError::ApiRejected(401),
+                ),
+            ) if args.watch
+                && refresh_connection_if_token_rotated(
+                    &connection_args,
+                    &mut loaded_token,
+                    &mut source,
+                    &mut runtime,
+                    &mut protected,
+                    &mut redactor,
+                )? =>
+            {
+                runtime
+                    .verify_runtime_class(
+                        &config.runtime_class_name,
+                        &config.expected_runtime_handler,
+                    )
+                    .await
+            }
+            other => other,
+        };
         let mut report = serde_json::json!({
             "version": 1,
             "schema": crate::aifm::warm_pool_controller::WARM_POOL_CONTROLLER_SCHEMA_V1,
@@ -853,6 +941,22 @@ async fn warm_pool_controller(args: WarmPoolControllerArgs) -> Result<(), Kubern
                 }
                 clear_ready_file(ready_file);
                 return Err(KubernetesCliError::WarmPoolEffectUncertain);
+            }
+            Err(
+                crate::runtime::kubernetes::warm_pool::WarmPoolReconciliationError::Inspection(
+                    KubernetesError::ApiRejected(401),
+                ),
+            ) if args.watch
+                && refresh_connection_if_token_rotated(
+                    &connection_args,
+                    &mut loaded_token,
+                    &mut source,
+                    &mut runtime,
+                    &mut protected,
+                    &mut redactor,
+                )? =>
+            {
+                continue;
             }
             Err(error) => {
                 use crate::runtime::kubernetes::warm_pool::WarmPoolReconciliationError;
