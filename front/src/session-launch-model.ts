@@ -243,9 +243,15 @@ export function targetReferenceProblems(launchTargetId: string, expectedRevision
 export function targetReferenceProblem(launchTargetId: string, expectedRevision: string): "target" | "revision" | null {
   return targetReferenceProblems(launchTargetId, expectedRevision)[0] ?? null;
 }
-export const TARGET_PROBLEM_TEXT: Readonly<Record<"target" | "revision", string>> = {
-  target: "La cible doit être l’identifiant opaque (UUID) publié par le contrôle pour ce projet.",
-  revision: "La révision attendue doit être un entier positif publié par le contrôle.",
+export const TARGET_PROBLEM_TEXT: Readonly<Record<"fr" | "en", Readonly<Record<"target" | "revision", string>>>> = {
+  fr: {
+    target: "La cible doit être l’identifiant opaque (UUID) publié par le contrôle pour ce projet.",
+    revision: "La révision attendue doit être un entier positif publié par le contrôle.",
+  },
+  en: {
+    target: "The target must be the opaque identifier (UUID) published by the control plane for this project.",
+    revision: "The expected revision must be a positive integer published by the control plane.",
+  },
 };
 /** A launch consumes the exact preparation it names; an expired preparation can no longer launch. */
 export function preparationExpired(receipt: SessionPrepareReceipt, now: number): boolean {

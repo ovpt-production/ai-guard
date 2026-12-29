@@ -319,6 +319,7 @@ fn initial_state(reservation_id: &str) -> KubernetesSessionEffectStateV2 {
         export_pod_uid: None,
         session_terminal: false,
         export_terminal: false,
+        export_succeeded: false,
         unresolved_uncertain_steps: 0,
         settled: false,
     }
@@ -350,6 +351,18 @@ fn applied(steps: &[Step], subject: Subject, action: Action) -> bool {
                 step.outcome,
                 Some(KubernetesSessionEffectOutcomeV2::Applied { .. })
             )
+    })
+}
+fn step_uid(steps: &[Step], sub: Subject, act: Action, uid: Option<&str>, ok: bool) -> bool {
+    steps.iter().any(|s| {
+        s.subject == sub
+            && s.action == act
+            && s.object_uid.as_deref() == uid
+            && (!ok
+                || matches!(
+                    s.outcome,
+                    Some(KubernetesSessionEffectOutcomeV2::Applied { .. })
+                ))
     })
 }
 
@@ -392,7 +405,7 @@ fn admit_order(
                     // exported or never produced by a session.
                     && (state.session_pod_uid.is_none() || state.session_terminal)
                     && (state.export_pod_uid.is_none() || state.export_terminal)
-                    && (state.export_terminal || session_never_ran),
+                    && (state.export_succeeded || session_never_ran),
             )
         }
         (Subject::SessionPod, Action::Create) => conflict(
@@ -401,20 +414,36 @@ fn admit_order(
         (Subject::ExportPod, Action::Create) => conflict(
             state.workspace_claim_uid.is_some()
                 && state.session_terminal
-                && !any(steps, Subject::ExportPod, Action::Create),
+                && !state.export_succeeded
+                && state.unresolved_uncertain_steps == 0
+                && (state.export_pod_uid.is_none()
+                    || (state.export_terminal
+                        && step_uid(
+                            steps,
+                            Subject::ExportPod,
+                            Action::Delete,
+                            state.export_pod_uid.as_deref(),
+                            true,
+                        ))),
         ),
         (_, Action::ReleaseGate) => conflict(
             uid_matches()
                 && pod_uid(state, subject).is_some()
                 && !terminal(state, subject)
-                && !any(steps, subject, Action::ReleaseGate),
+                && !step_uid(
+                    steps,
+                    subject,
+                    Action::ReleaseGate,
+                    request.object_uid.as_deref(),
+                    false,
+                ),
         ),
         (_, Action::Attach) => conflict(
             uid_matches()
                 && !terminal(state, subject)
-                && applied(steps, subject, Action::ReleaseGate)
+                && step_uid(steps, subject, Action::ReleaseGate, request.object_uid.as_deref(), true)
                 // stdinOnce: one attach per Pod, ever.
-                && !any(steps, subject, Action::Attach),
+                && !step_uid(steps, subject, Action::Attach, request.object_uid.as_deref(), false),
         ),
         (_, Action::ReleaseFinalizer) => {
             conflict(uid_matches() && pod_uid(state, subject).is_some() && terminal(state, subject))
@@ -846,6 +875,11 @@ impl Store {
                 }
                 admit_order(state, steps, request)?;
                 rederive(intent, request, policy)?;
+                if let Some(deadline) = &request.deadline {
+                    let deadline_at = chrono::DateTime::parse_from_rfc3339(&deadline.deadline_at)
+                        .map_err(|_| Failure::InvalidRequest)?;
+                    require(deadline_at > at)?;
+                }
                 let not_after = at
                     .checked_add_signed(chrono::Duration::seconds(i64::from(window_seconds)))
                     .ok_or(Failure::Unavailable)?;
@@ -940,13 +974,17 @@ impl Store {
                     Action::Create | Action::ReleaseGate,
                 ) => return Err(Failure::InvalidRequest.into()),
                 (KubernetesSessionEffectOutcomeV2::Applied { object_uid, .. }, Action::Create) => {
+                    let retry = step.subject == Subject::ExportPod
+                        && post.export_terminal
+                        && !post.export_succeeded;
                     let slot = match step.subject {
                         Subject::WorkspaceClaim => &mut post.workspace_claim_uid,
                         Subject::SessionPod => &mut post.session_pod_uid,
                         Subject::ExportPod => &mut post.export_pod_uid,
                     };
-                    conflict(slot.is_none())?;
+                    conflict(slot.is_none() || (retry && slot.as_deref() != Some(object_uid)))?;
                     *slot = Some(object_uid.clone());
+                    post.export_terminal &= !retry;
                 }
                 (KubernetesSessionEffectOutcomeV2::Applied { object_uid, .. }, _) => {
                     conflict(step.object_uid.as_deref() == Some(object_uid.as_str()))?;
@@ -1097,7 +1135,14 @@ impl Store {
                 let mut post = state.clone();
                 match observed.subject {
                     Subject::SessionPod => post.session_terminal = true,
-                    Subject::ExportPod => post.export_terminal = true,
+                    Subject::ExportPod => {
+                        post.export_terminal = true;
+                        if observed.declared_exit_code == Some(0)
+                            && matches!(observed.end, KubernetesSessionPodEndV2::Terminated { exit_code: Some(0), oom_killed, .. } if oom_killed != Some(true))
+                        {
+                            post.export_succeeded = true;
+                        }
+                    }
                     Subject::WorkspaceClaim => return Err(Failure::InvalidRequest.into()),
                 }
                 Ok((
@@ -1501,3 +1546,7 @@ pub(crate) fn validate(db: &Connection) -> anyhow::Result<()> {
 #[cfg(test)]
 #[path = "effects_tests.rs"]
 mod tests;
+
+#[cfg(all(test, feature = "mysql-storage"))]
+#[path = "cldb_152_tests.rs"]
+mod cldb_152_tests;

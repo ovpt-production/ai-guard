@@ -996,6 +996,11 @@ fn delete_outcome(outcome: SessionDeleteOutcomeV2) -> StepOutcome {
 /// The observed end of one exact instance, if it has one: a terminated
 /// container, or a deletion while the gate was still present.
 fn pod_end(observed: &SessionObservedV2) -> Option<KubernetesSessionPodEndV2> {
+    if observed.failed_before_start() {
+        return Some(KubernetesSessionPodEndV2::FailedBeforeStart {
+            reason: observed.failed_reason().map(str::to_owned),
+        });
+    }
     let container = match observed.state() {
         SessionObservationStateV2::Scheduled { container, .. }
         | SessionObservationStateV2::Deleting { container } => container,

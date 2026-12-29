@@ -24,6 +24,10 @@ mod kubernetes_session_quota_tests;
 #[path = "control/usage_worker_fixture.rs"]
 mod usage_worker_fixture;
 
+#[cfg(test)]
+#[path = "control/cldb_361_tests.rs"]
+mod cldb_361_tests;
+
 /// The control genesis, read only through `control_meta`: its stored hash must
 /// equal `control_meta.genesis_hash` and the digest of its exact stored bytes.
 /// Chain continuity around it is verified separately at open. The single
@@ -418,6 +422,7 @@ fn validate_projections(
             ],
         );
     let mut workers: BTreeMap<String, WorkerV1> = BTreeMap::new();
+    let mut held_workers: (u32, u64, u64) = (0, 0, 0);
     let mut overlay = supervision::Replay::new(db, version, namespace.clone(), bound_supervision)?;
     let mut native_activations = std::collections::BTreeSet::new();
     let mut statement=db.prepare("SELECT seq,received_at,prev_hash,hash,payload FROM events WHERE seq>?1 AND kind GLOB 'control.*' ORDER BY seq")?;
@@ -693,7 +698,14 @@ fn validate_projections(
                 hash(&worker.policy_hash)?;
                 hash(&worker.receipt.request_hash)?;
                 hash(&worker.receipt.audit_hash)?;
-                validate_admission_input_at(db, worker, &record, stored.seq, native_e2.is_some())?;
+                validate_admission_input_at(
+                    db,
+                    worker,
+                    &record,
+                    stored.seq,
+                    native_e2.is_some(),
+                    Some(held_workers),
+                )?;
             }
             expected
                 .get_mut("workers")
@@ -761,7 +773,27 @@ fn validate_projections(
                     "duplicate allocation"
                 );
             }
-            workers.insert(worker.worker_id.clone(), worker.clone());
+            if let Some(prev) = workers.insert(worker.worker_id.clone(), worker.clone())
+                && prev.quota_held
+            {
+                held_workers.0 -= 1;
+                held_workers.1 -= u64::from(prev.launch.cpu_millis);
+                held_workers.2 -= prev.launch.memory_bytes;
+            }
+            if worker.quota_held {
+                held_workers.0 = held_workers
+                    .0
+                    .checked_add(1)
+                    .context("historical shared worker quota count overflow")?;
+                held_workers.1 = held_workers
+                    .1
+                    .checked_add(u64::from(worker.launch.cpu_millis))
+                    .context("historical shared worker quota CPU overflow")?;
+                held_workers.2 = held_workers
+                    .2
+                    .checked_add(worker.launch.memory_bytes)
+                    .context("historical shared worker quota memory overflow")?;
+            }
         } else {
             anyhow::ensure!(
                 record.action == "admit"
@@ -1151,6 +1183,15 @@ pub(super) fn quota_usage_before(
     before_seq: i64,
     policy: &QuotaPolicyV1,
 ) -> anyhow::Result<QuotaUsageV1> {
+    quota_usage_before_with_workers(db, before_seq, policy, None)
+}
+
+fn quota_usage_before_with_workers(
+    db: &Connection,
+    before_seq: i64,
+    policy: &QuotaPolicyV1,
+    workers_held: Option<(u32, u64, u64)>,
+) -> anyhow::Result<QuotaUsageV1> {
     policy.validate()?;
     // A native E2 tenant inherits this accounting from its verified origin.
     // The caller replays the worker, CREATE and session projections.
@@ -1179,6 +1220,16 @@ pub(super) fn quota_usage_before(
             .context("historical shared worker quota memory overflow")?;
         Ok(())
     };
+    let (count, cpu, memory) = super::kubernetes_admission::held_usage_before(db, before_seq)?;
+    add(count, cpu, memory)?;
+    // This source contributes zero before schema11/its genesis, independently
+    // of a reservation's final closed projection.
+    let (count, cpu, memory) = super::kubernetes_session::held_usage_before(db, before_seq)?;
+    add(count, cpu, memory)?;
+    if let Some((count, cpu, memory)) = workers_held {
+        add(u64::from(count), cpu, memory)?;
+        return Ok(usage);
+    }
     let mut workers = db.prepare(
         "SELECT DISTINCT worker_id FROM worker_mutations WHERE worker_id IS NOT NULL AND event_seq<?1 ORDER BY worker_id",
     )?;
@@ -1198,12 +1249,6 @@ pub(super) fn quota_usage_before(
             }
         }
     }
-    let (count, cpu, memory) = super::kubernetes_admission::held_usage_before(db, before_seq)?;
-    add(count, cpu, memory)?;
-    // This source contributes zero before schema11/its genesis, independently
-    // of a reservation's final closed projection.
-    let (count, cpu, memory) = super::kubernetes_session::held_usage_before(db, before_seq)?;
-    add(count, cpu, memory)?;
     Ok(usage)
 }
 fn execute_row(tx: &Connection, sql: &str, row: Vec<rusqlite::types::Value>) -> anyhow::Result<()> {
@@ -2094,7 +2139,7 @@ fn validate_admission_input(
     record: &ControlRecord,
     admission_seq: i64,
 ) -> anyhow::Result<()> {
-    validate_admission_input_at(db, worker, record, admission_seq, false)
+    validate_admission_input_at(db, worker, record, admission_seq, false, None)
 }
 
 fn validate_admission_input_at(
@@ -2103,6 +2148,7 @@ fn validate_admission_input_at(
     record: &ControlRecord,
     admission_seq: i64,
     native_prefix: bool,
+    workers_held: Option<(u32, u64, u64)>,
 ) -> anyhow::Result<()> {
     let source = db
         .query_row(
@@ -2183,7 +2229,7 @@ fn validate_admission_input_at(
     )
     .context("historical worker admission quota policy is invalid")?;
     quota.validate()?;
-    let usage = quota_usage_before(db, admission_seq, &quota)?;
+    let usage = quota_usage_before_with_workers(db, admission_seq, &quota, workers_held)?;
     anyhow::ensure!(
         worker_admission::fits_quota(&worker.launch, &usage),
         "worker admission exceeds historical shared tenant quota"

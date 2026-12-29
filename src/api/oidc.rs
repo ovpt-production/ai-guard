@@ -47,6 +47,7 @@ impl AuthorizedDataWorkspacesV1 {
     ) -> bool {
         match data_workspace_id {
             None => self.allowed_slugs.contains("public"),
+            Some(id) if id.is_nil() => false,
             Some(id) => {
                 self.allowed_ids.contains(&id)
                     || data_workspace_slug
@@ -61,14 +62,21 @@ impl AuthorizedDataWorkspacesV1 {
         data_workspace_id: Option<&str>,
         data_workspace_slug: Option<&str>,
     ) -> bool {
-        let parsed = data_workspace_id.and_then(|raw| Uuid::parse_str(raw).ok());
-        self.allows(parsed, data_workspace_slug)
+        match data_workspace_id {
+            None => self.allows(None, data_workspace_slug),
+            Some(raw) => Uuid::parse_str(raw)
+                .ok()
+                .is_some_and(|id| self.allows(Some(id), data_workspace_slug)),
+        }
     }
 
     pub fn allows_workspace_id(&self, data_workspace_id: Uuid) -> bool {
         self.allowed_ids.contains(&data_workspace_id)
     }
 }
+
+#[cfg(test)]
+mod cldb_507_tests;
 
 #[derive(Clone)]
 pub(super) struct OidcHumanProof {

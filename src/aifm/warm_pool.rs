@@ -2073,16 +2073,27 @@ impl WarmPoolManager {
                 .map(|rec| rec.pod_uid.clone())
                 .collect()
         };
+        self.terminate_pod_uids(target_uids, now_ms)
+    }
+
+    fn terminate_pod_uids(
+        &self,
+        target_uids: Vec<PodUidV1>,
+        now_ms: i64,
+    ) -> Result<Vec<PodUidV1>, WarmPoolError> {
         let mut terminated = Vec::with_capacity(target_uids.len());
+        let mut first_err = None;
         for uid in target_uids {
-            if self
-                .begin_pod_termination(&uid, TerminationReasonV1::RevokedKillSwitch, now_ms)
-                .is_ok()
-            {
-                terminated.push(uid);
+            match self.begin_pod_termination(&uid, TerminationReasonV1::RevokedKillSwitch, now_ms) {
+                Ok(_) => terminated.push(uid),
+                Err(err) if first_err.is_none() => first_err = Some(err),
+                Err(_) => {}
             }
         }
-        Ok(terminated)
+        match first_err {
+            Some(err) => Err(err),
+            None => Ok(terminated),
+        }
     }
 
     /// ASTRA-006: Immediately transition every live `Bound` warm-pool pod belonging to
@@ -2110,16 +2121,7 @@ impl WarmPoolManager {
                 .map(|rec| rec.pod_uid.clone())
                 .collect()
         };
-        let mut terminated = Vec::with_capacity(target_uids.len());
-        for uid in target_uids {
-            if self
-                .begin_pod_termination(&uid, TerminationReasonV1::RevokedKillSwitch, now_ms)
-                .is_ok()
-            {
-                terminated.push(uid);
-            }
-        }
-        Ok(terminated)
+        self.terminate_pod_uids(target_uids, now_ms)
     }
 
     /// ASTRA-125: Return all tracked Pod UIDs occupying a slot (Virgin, Bound, or
@@ -2166,16 +2168,7 @@ impl WarmPoolManager {
                 .map(|rec| rec.pod_uid.clone())
                 .collect()
         };
-        let mut terminated = Vec::with_capacity(target_uids.len());
-        for uid in target_uids {
-            if self
-                .begin_pod_termination(&uid, TerminationReasonV1::RevokedKillSwitch, now_ms)
-                .is_ok()
-            {
-                terminated.push(uid);
-            }
-        }
-        Ok(terminated)
+        self.terminate_pod_uids(target_uids, now_ms)
     }
 
     /// PNC-G5: Terminate one exact `Bound` warm-pool Pod belonging to `tenant_id`
@@ -2481,6 +2474,10 @@ fn update_durable_termination_if_present(
         .map_err(|_| WarmPoolError::DurableStoreFailure("failed to commit durable termination"))?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "cldb_173_tests.rs"]
+mod cldb_173_tests;
 
 #[cfg(test)]
 mod warm_pool_atomic_open_tests {

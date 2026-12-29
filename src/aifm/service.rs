@@ -106,6 +106,36 @@ pub trait AifmClock: Send + Sync {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkspaceGuardAuthError {
+    Unauthorized,
+    Forbidden,
+    Unavailable,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct WorkspaceGuardIdentity {
+    pub tenant_id: Uuid,
+    pub workspace_id: Uuid,
+    pub owner_principal_id: String,
+    pub data_workspace_id: Option<Uuid>,
+    pub data_workspace_slug: Option<String>,
+    pub signing_hmac_key: Vec<u8>,
+}
+
+impl fmt::Debug for WorkspaceGuardIdentity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WorkspaceGuardIdentity")
+            .field("tenant_id", &self.tenant_id)
+            .field("workspace_id", &self.workspace_id)
+            .field("owner_principal_id", &self.owner_principal_id)
+            .field("data_workspace_id", &self.data_workspace_id)
+            .field("data_workspace_slug", &self.data_workspace_slug)
+            .field("signing_hmac_key", &"[REDACTED]")
+            .finish()
+    }
+}
+
 #[derive(Default)]
 pub struct SystemClock;
 
@@ -478,9 +508,15 @@ pub struct AifmConfigV1 {
 impl AifmConfigV1 {
     pub fn load_private_file(path: &Path) -> Result<Self> {
         let abs = control_fs::absolute_path(path).context("AIFM config path is invalid")?;
-        let bytes = control_fs::read_trusted_projected_file(&abs, 256 * 1024)
-            .context("AIFM config file must be a trusted non-symlink projected file")?;
-        let value = crate::json::decode_unique(&bytes, 32)
+        let read = crate::secret_reload::read_secret_file(
+            &abs,
+            256 * 1024,
+            crate::secret_reload::SecretFilePolicy::ProjectedConfigOrK8sAtomicData,
+        )
+        .context(
+            "AIFM config file must be a trusted regular or Kubernetes ..data projected file",
+        )?;
+        let value = crate::json::decode_unique(read.bytes(), 32)
             .context("AIFM config JSON is invalid or has duplicate keys")?;
         let config: Self =
             serde_json::from_value(value).context("AIFM config schema validation failed")?;
@@ -1039,6 +1075,84 @@ impl fmt::Debug for AifmService {
 }
 
 impl AifmService {
+    #[cfg(test)]
+    pub(crate) fn in_memory_for_test(
+        tenant_id: Uuid,
+        installation_id: Uuid,
+        allowed_images: HashMap<String, String>,
+        backend: Arc<dyn MissionRuntimeBackend>,
+        clock: Arc<dyn AifmClock>,
+    ) -> Result<Arc<Self>> {
+        let policy_bytes = br#"{"allowed_argv":[["/usr/local/bin/unleash-worker"]],"denied_executables":["sh","bash","curl","wget","rm","dd","mkfs","mount","umount","sudo","su","docker","podman","nsenter","unshare","reboot","shutdown"]}"#;
+        let policy = Policy::parse_strict_aifm(policy_bytes)
+            .map_err(|reason| anyhow::anyhow!("test policy parse failed: {reason}"))?;
+        let sha = canonical_policy_sha256(policy_bytes);
+        let json_str = std::str::from_utf8(policy_bytes)?;
+        let now = clock.now_unix();
+        let redactor = Redactor::new(Vec::new());
+        let store = AifmStore::open_in_memory_for_test(
+            installation_id,
+            tenant_id,
+            json_str,
+            &sha,
+            now,
+            redactor.clone(),
+        )?;
+        let snapshot = ActivePolicySnapshot {
+            policy,
+            revision: "1".into(),
+            generation: 1,
+            content_sha256: sha,
+            activated_at: now,
+            observed_at: now,
+            instance_id: Uuid::new_v4(),
+            installation_id: Some(installation_id),
+        };
+        let policy_handle = LivePolicyHandle::new_managed(snapshot, 30);
+        Ok(Arc::new(Self {
+            tenant_id,
+            allowed_tenant_ids: Vec::new(),
+            human_tenant_aliases: std::sync::OnceLock::new(),
+            installation_id,
+            authenticator: AifmAuthenticator::empty_for_test(),
+            store,
+            policy_handle,
+            backend,
+            clock,
+            redactor,
+            max_active_missions: 10,
+            watched_policy_file: None,
+            worker_service_account: "unleash-worker".into(),
+            workload_issuer: "https://kubernetes.default.svc".into(),
+            projected_token_audience: "ai-guard".into(),
+            projected_token_expiration_seconds: 600,
+            gvisor_runtime_class_name: Some("gvisor".into()),
+            gvisor_runtime_class_handler: Some("runsc".into()),
+            worker_mtls_secret_name: Some("unleash-worker-mtls".into()),
+            allowed_images,
+            activation_lock: Mutex::new(()),
+            auth_audit_rate: Mutex::new((now.saturating_sub(60), 0)),
+            credential_inflight: HashMap::new(),
+            mediated_connect_pod_inflight: Mutex::new(HashMap::new()),
+            mediated_connect_tenant_inflight: Mutex::new(HashMap::new()),
+            k8s_read_cache: Mutex::new(HashMap::new()),
+            warm_pool: std::sync::OnceLock::new(),
+            egress_policy: std::sync::OnceLock::new(),
+            ui_proxy_origin: std::sync::OnceLock::new(),
+            data_workspace_policy: std::sync::OnceLock::new(),
+            state_dir: PathBuf::from(":memory:"),
+            checkpoint_budget: std::sync::OnceLock::new(),
+            checkpoint_reserved: Mutex::new(0),
+            max_total_workspace_storage_gib: std::sync::OnceLock::new(),
+            peer_gateway_namespace: std::sync::OnceLock::new(),
+            peer_aifm_namespace: std::sync::OnceLock::new(),
+            persistent_workspace_backend: std::sync::OnceLock::new(),
+            personal_workspace_provision_locks: std::array::from_fn(|_| Mutex::new(())),
+            workspace_transitions: Mutex::new(HashMap::new()),
+            workspace_ui_revocations: tokio::sync::broadcast::channel(256).0,
+        }))
+    }
+
     pub fn open_from_config(
         config_path: &Path,
         initial_policy: Policy,
@@ -1625,6 +1739,97 @@ impl AifmService {
             origin,
             workspace_id,
         ))
+    }
+
+    /// CLDB-114: Authenticate a per-workspace GuardPort v1.1 Bearer token
+    /// (`aigw1.<tenant_uuid>.<workspace_uuid>.<mac_hex>`) directly against the durable
+    /// workspace record, verifying HMAC-SHA256 in constant time, `RUNNING` state,
+    /// non-expiration, and active tenant/data-workspace/owner/workspace revocations.
+    pub fn authenticate_workspace_guard_token(
+        &self,
+        token: &str,
+        kill_switch: &KillSwitchCoordinator,
+    ) -> std::result::Result<WorkspaceGuardIdentity, WorkspaceGuardAuthError> {
+        let Some((tenant_id, workspace_id, _mac)) =
+            super::persistent_workspaces::parse_workspace_guard_token(token)
+        else {
+            return Err(WorkspaceGuardAuthError::Unauthorized);
+        };
+        if !self.is_allowed_tenant(tenant_id) {
+            return Err(WorkspaceGuardAuthError::Unauthorized);
+        }
+        let loaded = self
+            .store
+            .get_persistent_workspace_with_hmac_key(self.installation_id, tenant_id, workspace_id)
+            .map_err(|_| WorkspaceGuardAuthError::Unavailable)?;
+        let Some((record, proxy_hmac_key)) = loaded else {
+            return Err(WorkspaceGuardAuthError::Unauthorized);
+        };
+        if record.tenant_id != tenant_id || record.workspace_id != workspace_id {
+            return Err(WorkspaceGuardAuthError::Unauthorized);
+        }
+        let Ok((expected_token, signing_hmac_key_text)) =
+            super::persistent_workspaces::derive_workspace_guard_credentials(
+                &proxy_hmac_key,
+                record.tenant_id,
+                record.workspace_id,
+            )
+        else {
+            return Err(WorkspaceGuardAuthError::Unauthorized);
+        };
+        if token.len() != expected_token.len()
+            || !crate::audit::constant_time_eq(token.as_bytes(), expected_token.as_bytes())
+        {
+            return Err(WorkspaceGuardAuthError::Unauthorized);
+        }
+        let now = self.clock.now_unix();
+        if record.state != PersistentWorkspaceStateV1::Running
+            || record.kill_reason.is_some()
+            || now >= record.expires_at
+        {
+            return Err(WorkspaceGuardAuthError::Unauthorized);
+        }
+        let tenant_str = record.tenant_id.to_string();
+        if self
+            .store
+            .is_tenant_revoked(record.tenant_id)
+            .map_err(|_| WorkspaceGuardAuthError::Unavailable)?
+            || kill_switch.is_tenant_revoked(&tenant_str).is_some()
+        {
+            return Err(WorkspaceGuardAuthError::Forbidden);
+        }
+        if let Some(dws_id) = record.data_workspace_id
+            && (self
+                .store
+                .is_data_workspace_revoked(record.tenant_id, dws_id)
+                .map_err(|_| WorkspaceGuardAuthError::Unavailable)?
+                || kill_switch
+                    .is_data_workspace_revoked(&tenant_str, dws_id)
+                    .is_some())
+        {
+            return Err(WorkspaceGuardAuthError::Forbidden);
+        }
+        if kill_switch.is_egress_revoked(
+            &tenant_str,
+            &record.workspace_id.to_string(),
+            &record.workload_name,
+            None,
+        ) || workspace_ui_revoked(
+            kill_switch,
+            &tenant_str,
+            &record.owner_principal_id,
+            record.workspace_id,
+        ) {
+            return Err(WorkspaceGuardAuthError::Forbidden);
+        }
+        Ok(WorkspaceGuardIdentity {
+            tenant_id: record.tenant_id,
+            workspace_id: record.workspace_id,
+            owner_principal_id: record.owner_principal_id,
+            data_workspace_id: record.data_workspace_id,
+            data_workspace_slug: record.data_workspace_slug,
+            signing_hmac_key: signing_hmac_key_text.into_bytes(),
+        })
     }
 
     /// Attach a durable or in-memory `WarmPoolManager` to this Mode 2 AIFM service
@@ -2578,6 +2783,7 @@ impl AifmService {
             guardport_url,
             return_url: None,
             internal_ui_port: crate::aifm::persistent_workspaces::DEFAULT_UNLEASH_WEB_PORT,
+            relay_token: None,
         }
     }
 
@@ -3008,7 +3214,9 @@ impl AifmService {
             && record.kill_reason.is_none()
             && now < record.expires_at
         {
-            return Ok(record);
+            let mut redacted = record;
+            redacted.redact_secrets();
+            return Ok(redacted);
         }
         if !record.can_start_at(now) {
             return Err(AifmServiceError::new(AifmErrorCodeV1::Conflict));
@@ -3354,21 +3562,31 @@ impl AifmService {
         let Some(backend) = self.persistent_workspace_backend.get() else {
             return Ok(super::persistent_workspaces::K8sOrphanResourcesReport::default());
         };
-        let mut active_ids = std::collections::HashSet::new();
-        for tenant_id in self.served_tenants() {
-            if let Ok(items) =
-                self.store
-                    .list_persistent_workspaces(self.installation_id, tenant_id, None, None)
-            {
-                for record in items {
-                    if record.state != PersistentWorkspaceStateV1::Killed {
-                        active_ids.insert(record.workspace_id);
+        let collect_active = || {
+            let mut ids = std::collections::HashSet::new();
+            for tenant_id in self.served_tenants() {
+                if let Ok(items) = self.store.list_persistent_workspaces(
+                    self.installation_id,
+                    tenant_id,
+                    None,
+                    None,
+                ) {
+                    for record in items {
+                        if record.state != PersistentWorkspaceStateV1::Killed {
+                            ids.insert(record.workspace_id);
+                        }
                     }
                 }
             }
-        }
+            ids
+        };
+        let active_ids = collect_active();
+        let retained_ids = self
+            .store
+            .list_retained_killed_workspace_ids(self.installation_id)
+            .unwrap_or_default();
         let report = backend
-            .scan_and_reconcile_orphans(&active_ids)
+            .scan_and_reconcile_orphans_with_context(&active_ids, &retained_ids, &collect_active)
             .map_err(|_| AifmServiceError::new(AifmErrorCodeV1::ServiceUnavailable))?;
         if report.has_findings() {
             crate::observability::gateway_warn_with(
@@ -5983,11 +6201,29 @@ impl AifmService {
         let mut mission_ids: Vec<Uuid> = affected_ops.iter().map(|r| r.mission_id).collect();
         mission_ids.sort();
         mission_ids.dedup();
+        let mut warm_pool_term_failed = false;
         if let Some(wp) = self.warm_pool.get() {
             let now_ms = now.saturating_mul(1_000).max(1);
-            let _ = wp.terminate_pods_for_data_workspace(tenant_id, data_workspace_id, now_ms);
+            let mut note_fail = |err: crate::aifm::warm_pool::WarmPoolError| {
+                warm_pool_term_failed = true;
+                let _ = self.store.record_refusal(
+                    self.installation_id,
+                    tenant_id,
+                    actor_id,
+                    "warm_pool.termination_failed",
+                    &json!({"data_workspace_id": data_workspace_id, "revocation_id": revocation_id, "error": err.to_string()}),
+                    now,
+                );
+            };
+            if let Err(err) =
+                wp.terminate_pods_for_data_workspace(tenant_id, data_workspace_id, now_ms)
+            {
+                note_fail(err);
+            }
             for mid in &mission_ids {
-                let _ = wp.terminate_pods_for_mission(tenant_id, *mid, now_ms);
+                if let Err(err) = wp.terminate_pods_for_mission(tenant_id, *mid, now_ms) {
+                    note_fail(err);
+                }
             }
         }
         let mission_report = self
@@ -5997,7 +6233,7 @@ impl AifmService {
         // 5. Destroy all non-killed persistent workspaces bound to B.
         let mut killed_pw_ids = Vec::with_capacity(affected_pws.len());
         let mut total_ui_revoked = revoked_ui_pre;
-        let mut cleanup_confirmed = mission_report.cleanup_confirmed;
+        let mut cleanup_confirmed = mission_report.cleanup_confirmed && !warm_pool_term_failed;
         for pw in affected_pws {
             match self.kill_persistent_workspace_internal(
                 tenant_id,

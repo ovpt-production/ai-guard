@@ -238,7 +238,7 @@ impl PersistentWorkspaceResourcesV1 {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PersistentWorkspaceC14RelayConfigV1 {
     pub relay_url: String,
@@ -250,6 +250,28 @@ pub struct PersistentWorkspaceC14RelayConfigV1 {
     pub return_url: Option<String>,
     #[serde(default = "default_internal_ui_port")]
     pub internal_ui_port: u16,
+    /// Optional per-workspace C14 relay token (`CLDB-194`).
+    /// Accepted on deserialize, stored privately in SQLite for `start`, NEVER serialized
+    /// in public JSON responses, NEVER logged (`Debug` redacts it), and NEVER exposed in env.
+    #[serde(default, skip_serializing)]
+    pub relay_token: Option<String>,
+}
+
+impl std::fmt::Debug for PersistentWorkspaceC14RelayConfigV1 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PersistentWorkspaceC14RelayConfigV1")
+            .field("relay_url", &self.relay_url)
+            .field("model_profile_id", &self.model_profile_id)
+            .field("mtls_secret_name", &self.mtls_secret_name)
+            .field("guardport_url", &self.guardport_url)
+            .field("return_url", &self.return_url)
+            .field("internal_ui_port", &self.internal_ui_port)
+            .field(
+                "relay_token",
+                &self.relay_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 impl PersistentWorkspaceC14RelayConfigV1 {
@@ -280,7 +302,41 @@ impl PersistentWorkspaceC14RelayConfigV1 {
         if self.internal_ui_port < 1024 {
             return Err("internal_ui_port must be an unprivileged port (>= 1024)".into());
         }
+        if let Some(tok) = &self.relay_token
+            && (tok.is_empty()
+                || tok.len() > 4096
+                || tok.chars().any(|c| c.is_control() || c.is_whitespace()))
+        {
+            return Err("invalid relay_token".into());
+        }
         Ok(())
+    }
+
+    /// Private SQLite persistence format retaining `relay_token` for `create -> start`
+    /// while `Serialize` keeps `relay_token` strictly omitted from all public responses.
+    pub(crate) fn to_storage_json(&self) -> Result<String, serde_json::Error> {
+        #[derive(Serialize)]
+        struct StorageView<'a> {
+            relay_url: &'a str,
+            model_profile_id: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            mtls_secret_name: Option<&'a str>,
+            guardport_url: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            return_url: Option<&'a str>,
+            internal_ui_port: u16,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            relay_token: Option<&'a str>,
+        }
+        serde_json::to_string(&StorageView {
+            relay_url: &self.relay_url,
+            model_profile_id: &self.model_profile_id,
+            mtls_secret_name: self.mtls_secret_name.as_deref(),
+            guardport_url: &self.guardport_url,
+            return_url: self.return_url.as_deref(),
+            internal_ui_port: self.internal_ui_port,
+            relay_token: self.relay_token.as_deref(),
+        })
     }
 }
 
@@ -451,6 +507,12 @@ impl PersistentWorkspaceRecordV1 {
         // A durable kill request precedes runtime confirmation and the KILLED transition.
         self.state.can_start() && self.kill_reason.is_none() && now_unix < self.expires_at
     }
+
+    /// Clear private write-only secret material (such as `c14_relay_config.relay_token`)
+    /// before exposing the record on any public API/read path (`CLDB-194`).
+    pub fn redact_secrets(&mut self) {
+        self.c14_relay_config.relay_token = None;
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -617,6 +679,75 @@ pub fn generate_proxy_hmac_key() -> Result<Vec<u8>, &'static str> {
     let mut buf = [0u8; 32];
     rng.fill(&mut buf).map_err(|_| "csprng_failed")?;
     Ok(buf.to_vec())
+}
+
+/// Prefix identifying per-workspace GuardPort v1.1 Bearer tokens (`CLDB-114`).
+pub const WORKSPACE_GUARD_TOKEN_PREFIX: &str = "aigw1.";
+
+const WORKSPACE_GUARD_TOKEN_DOMAIN: &[u8] = b"aiguard.guardport.workspace_token.v1\0";
+const WORKSPACE_GUARD_HMAC_DOMAIN: &[u8] = b"aiguard.guardport.workspace_hmac.v1\0";
+
+/// Deterministically derive `(workspace-guard.token, workspace-guard-hmac.key)` from the
+/// workspace's per-workspace `proxy_hmac_key` (no SQLite migration required, `CLDB-114`).
+///
+/// The returned signing key is lowercase ASCII hex text whose raw UTF-8 bytes ARE the HMAC key
+/// (matching `workspace-guard-hmac.key` without hex decoding).
+pub fn derive_workspace_guard_credentials(
+    proxy_hmac_key: &[u8],
+    tenant_id: Uuid,
+    workspace_id: Uuid,
+) -> Result<(String, String), &'static str> {
+    if proxy_hmac_key.is_empty() {
+        return Err("empty_hmac_key");
+    }
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, proxy_hmac_key);
+    let tenant_s = tenant_id.to_string();
+    let ws_s = workspace_id.to_string();
+
+    let mut tok_msg =
+        Vec::with_capacity(WORKSPACE_GUARD_TOKEN_DOMAIN.len() + tenant_s.len() + ws_s.len() + 1);
+    tok_msg.extend_from_slice(WORKSPACE_GUARD_TOKEN_DOMAIN);
+    tok_msg.extend_from_slice(tenant_s.as_bytes());
+    tok_msg.push(b'\n');
+    tok_msg.extend_from_slice(ws_s.as_bytes());
+    let tok_mac = hex::encode(ring::hmac::sign(&key, &tok_msg).as_ref());
+    let token = format!("{WORKSPACE_GUARD_TOKEN_PREFIX}{tenant_s}.{ws_s}.{tok_mac}");
+
+    let mut hmac_msg =
+        Vec::with_capacity(WORKSPACE_GUARD_HMAC_DOMAIN.len() + tenant_s.len() + ws_s.len() + 1);
+    hmac_msg.extend_from_slice(WORKSPACE_GUARD_HMAC_DOMAIN);
+    hmac_msg.extend_from_slice(tenant_s.as_bytes());
+    hmac_msg.push(b'\n');
+    hmac_msg.extend_from_slice(ws_s.as_bytes());
+    let signing_key = hex::encode(ring::hmac::sign(&key, &hmac_msg).as_ref());
+
+    Ok((token, signing_key))
+}
+
+/// Parse a `aigw1.<tenant_uuid>.<workspace_uuid>.<mac_hex>` per-workspace GuardPort token.
+pub fn parse_workspace_guard_token(token: &str) -> Option<(Uuid, Uuid, &str)> {
+    let rest = token.strip_prefix(WORKSPACE_GUARD_TOKEN_PREFIX)?;
+    let mut parts = rest.split('.');
+    let tenant_raw = parts.next()?;
+    let ws_raw = parts.next()?;
+    let mac_hex = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let tenant_id = Uuid::parse_str(tenant_raw)
+        .ok()
+        .filter(|id| !id.is_nil() && id.to_string() == tenant_raw)?;
+    let workspace_id = Uuid::parse_str(ws_raw)
+        .ok()
+        .filter(|id| !id.is_nil() && id.to_string() == ws_raw)?;
+    if mac_hex.len() != 64
+        || !mac_hex
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return None;
+    }
+    Some((tenant_id, workspace_id, mac_hex))
 }
 
 /// Compute the deterministic HMAC-SHA256 signature attached by AI-Guard's UI proxy to
@@ -926,6 +1057,12 @@ pub fn build_zero_secret_worker_env(
         "AIGUARD_PROXY_AUTH_KEY_FILE".into(),
         "/run/secrets/ui-proxy-hmac.key".into(),
     );
+    if record.c14_relay_config.relay_token.is_some() {
+        env.insert(
+            "UNLEASH_C14_RELAY_TOKEN_FILE".into(),
+            "/run/secrets/c14-relay.token".into(),
+        );
+    }
     env.insert("TMPDIR".into(), "/tmp".into());
 
     let keys: Vec<&str> = env.keys().map(String::as_str).collect();
@@ -953,6 +1090,31 @@ pub fn build_docker_run_args(
     runtime: &str,
     proxy_key_host_file: Option<&Path>,
     guard_creds_volume: Option<&str>,
+    ui_proxy_origin: Option<&str>,
+) -> Result<Vec<String>, String> {
+    build_docker_run_args_with_workspace_creds(
+        record,
+        internal_network,
+        runtime,
+        proxy_key_host_file,
+        guard_creds_volume,
+        None,
+        None,
+        None,
+        ui_proxy_origin,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_docker_run_args_with_workspace_creds(
+    record: &PersistentWorkspaceRecordV1,
+    internal_network: &str,
+    runtime: &str,
+    proxy_key_host_file: Option<&Path>,
+    guard_creds_volume: Option<&str>,
+    guard_token_host_file: Option<&Path>,
+    guard_hmac_host_file: Option<&Path>,
+    c14_relay_token_host_file: Option<&Path>,
     ui_proxy_origin: Option<&str>,
 ) -> Result<Vec<String>, String> {
     if internal_network.trim().is_empty()
@@ -1013,11 +1175,32 @@ pub fn build_docker_run_args(
             key_file.display()
         ));
     }
+    if let Some(relay_tok_file) = c14_relay_token_host_file {
+        args.push("--mount".to_owned());
+        args.push(format!(
+            "type=bind,src={},dst=/run/secrets/c14-relay.token,readonly",
+            relay_tok_file.display()
+        ));
+    }
     if let Some(creds_vol) = guard_creds_volume {
         args.push("--mount".to_owned());
         args.push(format!(
             "type=volume,src={creds_vol},dst=/run/secrets/guardport,readonly"
         ));
+        if let Some(token_file) = guard_token_host_file {
+            args.push("--mount".to_owned());
+            args.push(format!(
+                "type=bind,src={},dst=/run/secrets/guardport/workspace-guard.token,readonly",
+                token_file.display()
+            ));
+        }
+        if let Some(hmac_file) = guard_hmac_host_file {
+            args.push("--mount".to_owned());
+            args.push(format!(
+                "type=bind,src={},dst=/run/secrets/guardport/workspace-guard-hmac.key,readonly",
+                hmac_file.display()
+            ));
+        }
     }
     for (k, v) in env {
         args.push("-e".to_owned());
@@ -1030,6 +1213,43 @@ pub fn build_docker_run_args(
 /// Validate an explicit single-writer PVC access mode (`ReadWriteOncePod` or `ReadWriteOnce`).
 pub fn is_valid_workspace_pvc_access_mode(mode: &str) -> bool {
     matches!(mode, PVC_ACCESS_MODE_RWOP | PVC_ACCESS_MODE_RWO)
+}
+
+const WORKSPACE_MANAGED_BY_KEY: &str = "app.kubernetes.io/managed-by";
+const WORKSPACE_MANAGED_BY_VAL: &str = "ai-guard";
+const WORKSPACE_COMPONENT_KEY: &str = "ai-guard.ovpt.io/component";
+const WORKSPACE_COMPONENT_VAL: &str = "persistent-unleash-workspace";
+
+/// Single authoritative label set shared by all four workspace resources (PVC,
+/// NetworkPolicy, Secret, Pod) and by orphan reconciliation selectors.
+pub fn build_kubernetes_workspace_labels(
+    record: &PersistentWorkspaceRecordV1,
+) -> serde_json::Map<String, Value> {
+    let mut labels = serde_json::Map::from_iter([
+        (
+            WORKSPACE_MANAGED_BY_KEY.into(),
+            json!(WORKSPACE_MANAGED_BY_VAL),
+        ),
+        (
+            WORKSPACE_COMPONENT_KEY.into(),
+            json!(WORKSPACE_COMPONENT_VAL),
+        ),
+        (
+            "ai-guard.ovpt.io/tenant-id".into(),
+            json!(record.tenant_id.to_string()),
+        ),
+        (
+            "ai-guard.ovpt.io/workspace-id".into(),
+            json!(record.workspace_id.to_string()),
+        ),
+    ]);
+    if let Some(dws_id) = record.data_workspace_id {
+        labels.insert(
+            "ovpt.io/data-workspace-id".into(),
+            json!(dws_id.to_string()),
+        );
+    }
+    labels
 }
 
 /// Build the dedicated `ReadWriteOncePod` PVC manifest for a Kubernetes persistent workspace.
@@ -1061,27 +1281,7 @@ pub fn build_kubernetes_workspace_pvc_with_access_mode(
     } else {
         PVC_ACCESS_MODE_RWOP
     };
-    let mut labels = serde_json::Map::from_iter([
-        ("app.kubernetes.io/managed-by".into(), json!("ai-guard")),
-        (
-            "ai-guard.ovpt.io/component".into(),
-            json!("persistent-unleash-workspace"),
-        ),
-        (
-            "ai-guard.ovpt.io/tenant-id".into(),
-            json!(record.tenant_id.to_string()),
-        ),
-        (
-            "ai-guard.ovpt.io/workspace-id".into(),
-            json!(record.workspace_id.to_string()),
-        ),
-    ]);
-    if let Some(dws_id) = record.data_workspace_id {
-        labels.insert(
-            "ovpt.io/data-workspace-id".into(),
-            json!(dws_id.to_string()),
-        );
-    }
+    let labels = build_kubernetes_workspace_labels(record);
     json!({
         "apiVersion": "v1",
         "kind": "PersistentVolumeClaim",
@@ -1131,23 +1331,7 @@ pub fn build_kubernetes_workspace_network_policy_for_peers(
     let is_airgap = namespace.ends_with("-airgap")
         || gateway_namespace.ends_with("-airgap")
         || aifm_namespace.ends_with("-airgap");
-    let mut np_labels = serde_json::Map::from_iter([
-        ("app.kubernetes.io/managed-by".into(), json!("ai-guard")),
-        (
-            "ai-guard.ovpt.io/component".into(),
-            json!("persistent-unleash-workspace"),
-        ),
-        (
-            "ai-guard.ovpt.io/workspace-id".into(),
-            json!(record.workspace_id.to_string()),
-        ),
-    ]);
-    if let Some(dws_id) = record.data_workspace_id {
-        np_labels.insert(
-            "ovpt.io/data-workspace-id".into(),
-            json!(dws_id.to_string()),
-        );
-    }
+    let np_labels = build_kubernetes_workspace_labels(record);
     let mut egress = vec![
         json!({
             "to": [
@@ -1405,6 +1589,14 @@ pub fn build_kubernetes_workspace_pod_with_ids(
             "readOnly": true
         }),
     ];
+    if record.c14_relay_config.relay_token.is_some() {
+        volume_mounts.push(json!({
+            "name": "ui-proxy-hmac",
+            "mountPath": "/run/secrets/c14-relay.token",
+            "subPath": "c14-relay.token",
+            "readOnly": true
+        }));
+    }
     let mut volumes = vec![
         json!({
             "name": "workspace",
@@ -1430,39 +1622,34 @@ pub fn build_kubernetes_workspace_pod_with_ids(
         }));
         volumes.push(json!({
             "name": "worker-mtls",
-            "secret": {
-                "secretName": mtls_secret,
-                "items": [
-                    { "key": "tls.crt", "path": "tls.crt" },
-                    { "key": "tls.key", "path": "tls.key" },
-                    { "key": "ca.crt", "path": "ca.crt" }
-                ],
-                "defaultMode": 256
+            "projected": {
+                "defaultMode": 256,
+                "sources": [
+                    {
+                        "secret": {
+                            "name": mtls_secret,
+                            "items": [
+                                { "key": "tls.crt", "path": "tls.crt" },
+                                { "key": "tls.key", "path": "tls.key" },
+                                { "key": "ca.crt", "path": "ca.crt" }
+                            ]
+                        }
+                    },
+                    {
+                        "secret": {
+                            "name": proxy_key_secret_name,
+                            "items": [
+                                { "key": "workspace-guard.token", "path": "workspace-guard.token" },
+                                { "key": "workspace-guard-hmac.key", "path": "workspace-guard-hmac.key" }
+                            ]
+                        }
+                    }
+                ]
             }
         }));
     }
 
-    let mut pod_labels = serde_json::Map::from_iter([
-        ("app.kubernetes.io/managed-by".into(), json!("ai-guard")),
-        (
-            "ai-guard.ovpt.io/component".into(),
-            json!("persistent-unleash-workspace"),
-        ),
-        (
-            "ai-guard.ovpt.io/tenant-id".into(),
-            json!(record.tenant_id.to_string()),
-        ),
-        (
-            "ai-guard.ovpt.io/workspace-id".into(),
-            json!(record.workspace_id.to_string()),
-        ),
-    ]);
-    if let Some(dws_id) = record.data_workspace_id {
-        pod_labels.insert(
-            "ovpt.io/data-workspace-id".into(),
-            json!(dws_id.to_string()),
-        );
-    }
+    let pod_labels = build_kubernetes_workspace_labels(record);
 
     let cpu_request_m = record.resources.cpu_millicores.min(100);
     let memory_request_mi = record.resources.memory_mib.min(256);
@@ -1864,6 +2051,15 @@ pub trait PersistentWorkspaceBackend: Send + Sync {
     ) -> Result<K8sOrphanResourcesReport, PersistentWorkspaceBackendError> {
         Ok(K8sOrphanResourcesReport::default())
     }
+
+    fn scan_and_reconcile_orphans_with_context(
+        &self,
+        known_active_workspace_ids: &std::collections::HashSet<Uuid>,
+        _retained_volume_workspace_ids: &std::collections::HashSet<Uuid>,
+        _recheck_active: &(dyn Fn() -> std::collections::HashSet<Uuid> + Sync),
+    ) -> Result<K8sOrphanResourcesReport, PersistentWorkspaceBackendError> {
+        self.scan_and_reconcile_orphans(known_active_workspace_ids)
+    }
 }
 
 /// Real Docker CLI backend for hardened persistent Unleash UI containers.
@@ -1927,10 +2123,10 @@ impl DockerPersistentWorkspaceBackend {
         Ok(())
     }
 
-    fn write_proxy_key_file(
+    fn write_private_workspace_file(
         &self,
-        workspace_id: Uuid,
-        key: &[u8],
+        file_name: &str,
+        bytes: &[u8],
     ) -> Result<PathBuf, PersistentWorkspaceBackendError> {
         std::fs::create_dir_all(&self.key_dir).map_err(|e| {
             PersistentWorkspaceBackendError::new(format!("create proxy key dir failed: {e}"), true)
@@ -1940,7 +2136,7 @@ impl DockerPersistentWorkspaceBackend {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&self.key_dir, std::fs::Permissions::from_mode(0o700));
         }
-        let path = self.key_dir.join(format!("ws-{workspace_id}.hmac.key"));
+        let path = self.key_dir.join(file_name);
         // Atomic replace via a private temp file so restarting a PAUSED workspace
         // (whose previous key file is 0o400 read-only) succeeds as non-root without
         // ever leaving a partially written or overly permissive key file on disk.
@@ -1948,10 +2144,9 @@ impl DockerPersistentWorkspaceBackend {
         SystemRandom::new().fill(&mut nonce).map_err(|_| {
             PersistentWorkspaceBackendError::new("proxy key temp nonce CSPRNG failed", true)
         })?;
-        let tmp_path = self.key_dir.join(format!(
-            "ws-{workspace_id}.hmac.key.tmp.{}",
-            hex::encode(nonce)
-        ));
+        let tmp_path = self
+            .key_dir
+            .join(format!("{file_name}.tmp.{}", hex::encode(nonce)));
         let mut opts = std::fs::OpenOptions::new();
         opts.write(true).create_new(true);
         #[cfg(unix)]
@@ -1962,10 +2157,7 @@ impl DockerPersistentWorkspaceBackend {
         let mut f = opts.open(&tmp_path).map_err(|e| {
             PersistentWorkspaceBackendError::new(format!("create proxy key file failed: {e}"), true)
         })?;
-        if let Err(e) = f
-            .write_all(hex::encode(key).as_bytes())
-            .and_then(|()| f.sync_all())
-        {
+        if let Err(e) = f.write_all(bytes).and_then(|()| f.sync_all()) {
             drop(f);
             let _ = std::fs::remove_file(&tmp_path);
             return Err(PersistentWorkspaceBackendError::new(
@@ -1987,6 +2179,17 @@ impl DockerPersistentWorkspaceBackend {
             )
         })?;
         Ok(path)
+    }
+
+    fn write_proxy_key_file(
+        &self,
+        workspace_id: Uuid,
+        key: &[u8],
+    ) -> Result<PathBuf, PersistentWorkspaceBackendError> {
+        self.write_private_workspace_file(
+            &format!("ws-{workspace_id}.hmac.key"),
+            hex::encode(key).as_bytes(),
+        )
     }
 }
 
@@ -2023,12 +2226,41 @@ impl PersistentWorkspaceBackend for DockerPersistentWorkspaceBackend {
             .args(["rm", "-f", &record.workload_name])
             .output();
         let key_path = self.write_proxy_key_file(record.workspace_id, proxy_hmac_key)?;
-        let run_args = build_docker_run_args(
+        let (guard_token_path, guard_hmac_path) = if self.guard_creds_volume.is_some() {
+            let (ws_tok, ws_hmac) = derive_workspace_guard_credentials(
+                proxy_hmac_key,
+                record.tenant_id,
+                record.workspace_id,
+            )
+            .map_err(|e| PersistentWorkspaceBackendError::new(e, false))?;
+            let tok_p = self.write_private_workspace_file(
+                &format!("ws-{}.guard.token", record.workspace_id),
+                ws_tok.as_bytes(),
+            )?;
+            let hmac_p = self.write_private_workspace_file(
+                &format!("ws-{}.guard.hmac.key", record.workspace_id),
+                ws_hmac.as_bytes(),
+            )?;
+            (Some(tok_p), Some(hmac_p))
+        } else {
+            (None, None)
+        };
+        let c14_relay_token_path = match record.c14_relay_config.relay_token.as_deref() {
+            Some(tok) => Some(self.write_private_workspace_file(
+                &format!("ws-{}.c14-relay.token", record.workspace_id),
+                tok.as_bytes(),
+            )?),
+            None => None,
+        };
+        let run_args = build_docker_run_args_with_workspace_creds(
             record,
             &self.internal_network,
             &self.runtime,
             Some(&key_path),
             self.guard_creds_volume.as_deref(),
+            guard_token_path.as_deref(),
+            guard_hmac_path.as_deref(),
+            c14_relay_token_path.as_deref(),
             self.ui_proxy_origin.as_deref(),
         )
         .map_err(|e| PersistentWorkspaceBackendError::new(e, false))?;
@@ -2093,6 +2325,18 @@ impl PersistentWorkspaceBackend for DockerPersistentWorkspaceBackend {
         let _ = Command::new(&self.program)
             .args(["rm", "-f", &record.workload_name])
             .output();
+        let _ = std::fs::remove_file(
+            self.key_dir
+                .join(format!("ws-{}.guard.token", record.workspace_id)),
+        );
+        let _ = std::fs::remove_file(
+            self.key_dir
+                .join(format!("ws-{}.guard.hmac.key", record.workspace_id)),
+        );
+        let _ = std::fs::remove_file(
+            self.key_dir
+                .join(format!("ws-{}.c14-relay.token", record.workspace_id)),
+        );
         Ok(())
     }
 
@@ -2161,6 +2405,18 @@ impl PersistentWorkspaceBackend for DockerPersistentWorkspaceBackend {
         let _ = std::fs::remove_file(
             self.key_dir
                 .join(format!("ws-{}.hmac.key", record.workspace_id)),
+        );
+        let _ = std::fs::remove_file(
+            self.key_dir
+                .join(format!("ws-{}.guard.token", record.workspace_id)),
+        );
+        let _ = std::fs::remove_file(
+            self.key_dir
+                .join(format!("ws-{}.guard.hmac.key", record.workspace_id)),
+        );
+        let _ = std::fs::remove_file(
+            self.key_dir
+                .join(format!("ws-{}.c14-relay.token", record.workspace_id)),
         );
         let mut removed = false;
         if remove_volume {
@@ -2669,22 +2925,43 @@ impl KubernetesPersistentWorkspaceBackend {
         let secret_name = format!("{}-hmac", record.workload_name);
         let encoded_key = base64::engine::general_purpose::STANDARD
             .encode(hex::encode(proxy_hmac_key).as_bytes());
+        let (ws_guard_token, ws_guard_hmac_key) = derive_workspace_guard_credentials(
+            proxy_hmac_key,
+            record.tenant_id,
+            record.workspace_id,
+        )
+        .map_err(|e| PersistentWorkspaceBackendError::new(e, false))?;
+        let encoded_ws_guard_token =
+            base64::engine::general_purpose::STANDARD.encode(ws_guard_token.as_bytes());
+        let encoded_ws_guard_hmac =
+            base64::engine::general_purpose::STANDARD.encode(ws_guard_hmac_key.as_bytes());
+        let mut secret_data = serde_json::Map::from_iter([
+            ("ui-proxy-hmac.key".into(), json!(encoded_key)),
+            (
+                "workspace-guard.token".into(),
+                json!(encoded_ws_guard_token),
+            ),
+            (
+                "workspace-guard-hmac.key".into(),
+                json!(encoded_ws_guard_hmac),
+            ),
+        ]);
+        if let Some(relay_tok) = record.c14_relay_config.relay_token.as_deref() {
+            secret_data.insert(
+                "c14-relay.token".into(),
+                json!(base64::engine::general_purpose::STANDARD.encode(relay_tok.as_bytes())),
+            );
+        }
         let secret_manifest = json!({
             "apiVersion": "v1",
             "kind": "Secret",
             "metadata": {
                 "name": &secret_name,
                 "namespace": &self.namespace,
-                "labels": {
-                    "app.kubernetes.io/managed-by": "ai-guard",
-                    "ai-guard.ovpt.io/component": "persistent-unleash-workspace",
-                    "ai-guard.ovpt.io/workspace-id": record.workspace_id.to_string(),
-                }
+                "labels": Value::Object(build_kubernetes_workspace_labels(record))
             },
             "type": "Opaque",
-            "data": {
-                "ui-proxy-hmac.key": encoded_key,
-            }
+            "data": Value::Object(secret_data)
         });
         let pvc = build_kubernetes_workspace_pvc_with_access_mode(
             &self.namespace,
@@ -2930,9 +3207,18 @@ impl PersistentWorkspaceBackend for KubernetesPersistentWorkspaceBackend {
             "/api/v1/namespaces/{}/pods/{}",
             self.namespace, record.workload_name
         );
+        let sec_item = format!(
+            "/api/v1/namespaces/{}/secrets/{}-hmac",
+            self.namespace, record.workload_name
+        );
         self.run_async(async {
             let _ = self
                 .delete_ignore_not_found(&pod_item, "pod", Some(5))
+                .await?;
+            // CLDB-194 / CLDB-114: Purge per-workspace Secret (proxy HMAC, workspace GuardPort
+            // token/key, and optional C14 relay token) on pause; `start_workspace` recreates it.
+            let _ = self
+                .delete_ignore_not_found(&sec_item, "secret", None)
                 .await?;
             Ok(())
         })
@@ -3051,18 +3337,43 @@ impl PersistentWorkspaceBackend for KubernetesPersistentWorkspaceBackend {
         &self,
         known_active_workspace_ids: &std::collections::HashSet<Uuid>,
     ) -> Result<K8sOrphanResourcesReport, PersistentWorkspaceBackendError> {
-        const SELECTOR: &str =
-            "labelSelector=ai-guard.ovpt.io%2Fcomponent%3Dpersistent-unleash-workspace";
-        let pods_url = format!("/api/v1/namespaces/{}/pods?{SELECTOR}", self.namespace);
+        let empty_retained = std::collections::HashSet::new();
+        self.scan_and_reconcile_orphans_with_context(
+            known_active_workspace_ids,
+            &empty_retained,
+            &|| known_active_workspace_ids.clone(),
+        )
+    }
+
+    fn scan_and_reconcile_orphans_with_context(
+        &self,
+        known_active_workspace_ids: &std::collections::HashSet<Uuid>,
+        retained_volume_workspace_ids: &std::collections::HashSet<Uuid>,
+        recheck_active: &(dyn Fn() -> std::collections::HashSet<Uuid> + Sync),
+    ) -> Result<K8sOrphanResourcesReport, PersistentWorkspaceBackendError> {
+        let selector = format!(
+            "labelSelector={}%3D{WORKSPACE_COMPONENT_VAL}",
+            WORKSPACE_COMPONENT_KEY.replace('/', "%2F")
+        );
+        let legacy_selector = format!(
+            "labelSelector={}%3D{WORKSPACE_MANAGED_BY_VAL}",
+            WORKSPACE_MANAGED_BY_KEY.replace('/', "%2F")
+        );
+        let pods_url = format!("/api/v1/namespaces/{}/pods?{selector}", self.namespace);
         let pvcs_url = format!(
-            "/api/v1/namespaces/{}/persistentvolumeclaims?{SELECTOR}",
+            "/api/v1/namespaces/{}/persistentvolumeclaims?{selector}",
             self.namespace
         );
-        const NETPOL_SELECTOR: &str = "labelSelector=app.kubernetes.io%2Fmanaged-by%3Dai-guard";
-        let netpols_url = format!(
-            "/apis/networking.k8s.io/v1/namespaces/{}/networkpolicies?{NETPOL_SELECTOR}",
-            self.namespace
-        );
+        let netpols_urls = [
+            format!(
+                "/apis/networking.k8s.io/v1/namespaces/{}/networkpolicies?{selector}",
+                self.namespace
+            ),
+            format!(
+                "/apis/networking.k8s.io/v1/namespaces/{}/networkpolicies?{legacy_selector}",
+                self.namespace
+            ),
+        ];
         let namespace = self.namespace.clone();
         self.run_async(async move {
             let mut report = K8sOrphanResourcesReport::default();
@@ -3071,7 +3382,8 @@ impl PersistentWorkspaceBackend for KubernetesPersistentWorkspaceBackend {
             // M299-B5 / OPUS-112: Never call `GET /secrets` (`list secrets`), which is
             // intentionally forbidden (403) by least-privilege gateway RBAC. Derive exact
             // `{base}-hmac` Secret names from observed orphan Pods, PVCs, and NetworkPolicies
-            // and inspect/delete each individually using permitted `get`/`delete` verbs.
+            // (including legacy `app.kubernetes.io/managed-by=ai-guard` NetworkPolicies) and
+            // inspect/delete each individually using permitted `get`/`delete` verbs.
             let mut candidate_secrets: BTreeMap<String, Option<Uuid>> = BTreeMap::new();
 
             let extract_ws_id = |item: &Value| -> Option<Uuid> {
@@ -3152,7 +3464,10 @@ impl PersistentWorkspaceBackend for KubernetesPersistentWorkspaceBackend {
                         continue;
                     }
                     let ws_id = extract_ws_id(item);
-                    if ws_id.is_none_or(|id| !known_active_workspace_ids.contains(&id)) {
+                    if ws_id.is_none_or(|id| {
+                        !known_active_workspace_ids.contains(&id)
+                            && !retained_volume_workspace_ids.contains(&id)
+                    }) {
                         report.orphan_pvcs.push(name.to_owned());
                         if let Some(id) = ws_id {
                             record_candidate_secret(
@@ -3165,47 +3480,57 @@ impl PersistentWorkspaceBackend for KubernetesPersistentWorkspaceBackend {
                 }
             }
 
-            if let Ok((200, body)) = self
-                .transport
-                .get_json(&netpols_url, MissionRequestPurpose::Observation)
-                .await
-                && let Some(items) = body["items"].as_array()
-            {
-                for item in items {
-                    let Some(name) = item["metadata"]["name"].as_str() else {
-                        continue;
-                    };
-                    if !(name.starts_with("aig-pw-") && name.ends_with("-netpol")) {
-                        continue;
-                    }
-                    let ws_id = extract_ws_id(item);
-                    if ws_id.is_none_or(|id| !known_active_workspace_ids.contains(&id)) {
-                        report.orphan_network_policies.push(name.to_owned());
-                        if let Some(base) = name.strip_suffix("-netpol") {
-                            record_candidate_secret(
-                                &mut candidate_secrets,
-                                format!("{base}-hmac"),
-                                ws_id,
-                            );
+            let mut seen_netpols = std::collections::HashSet::new();
+            for netpols_url in &netpols_urls {
+                if let Ok((200, body)) = self
+                    .transport
+                    .get_json(netpols_url, MissionRequestPurpose::Observation)
+                    .await
+                    && let Some(items) = body["items"].as_array()
+                {
+                    for item in items {
+                        let Some(name) = item["metadata"]["name"].as_str() else {
+                            continue;
+                        };
+                        if !(name.starts_with("aig-pw-") && name.ends_with("-netpol"))
+                            || !seen_netpols.insert(name.to_owned())
+                        {
+                            continue;
                         }
-                        if let Some(id) = ws_id {
-                            record_candidate_secret(
-                                &mut candidate_secrets,
-                                format!("{}-hmac", workspace_workload_name(id)),
-                                Some(id),
-                            );
-                        }
-                        let has_live_pod = ws_id.is_some_and(|id| live_pod_ws_ids.contains(&id));
-                        if !has_live_pod {
-                            let path = format!(
-                                "/apis/networking.k8s.io/v1/namespaces/{namespace}/networkpolicies/{name}"
-                            );
-                            if self
-                                .delete_ignore_not_found(&path, "networkpolicy", None)
-                                .await
-                                .is_ok()
-                            {
-                                report.cleaned_network_policies.push(name.to_owned());
+                        let ws_id = extract_ws_id(item);
+                        if ws_id.is_none_or(|id| !known_active_workspace_ids.contains(&id)) {
+                            let fresh_active = recheck_active();
+                            if ws_id.is_some_and(|id| fresh_active.contains(&id)) {
+                                continue;
+                            }
+                            report.orphan_network_policies.push(name.to_owned());
+                            if let Some(base) = name.strip_suffix("-netpol") {
+                                record_candidate_secret(
+                                    &mut candidate_secrets,
+                                    format!("{base}-hmac"),
+                                    ws_id,
+                                );
+                            }
+                            if let Some(id) = ws_id {
+                                record_candidate_secret(
+                                    &mut candidate_secrets,
+                                    format!("{}-hmac", workspace_workload_name(id)),
+                                    Some(id),
+                                );
+                            }
+                            let has_live_pod =
+                                ws_id.is_some_and(|id| live_pod_ws_ids.contains(&id));
+                            if !has_live_pod {
+                                let path = format!(
+                                    "/apis/networking.k8s.io/v1/namespaces/{namespace}/networkpolicies/{name}"
+                                );
+                                if self
+                                    .delete_ignore_not_found(&path, "networkpolicy", None)
+                                    .await
+                                    .is_ok()
+                                {
+                                    report.cleaned_network_policies.push(name.to_owned());
+                                }
                             }
                         }
                     }
@@ -3221,6 +3546,10 @@ impl PersistentWorkspaceBackend for KubernetesPersistentWorkspaceBackend {
                 {
                     let ws_id = extract_ws_id(&secret_doc).or(inferred_ws_id);
                     if ws_id.is_none_or(|id| !known_active_workspace_ids.contains(&id)) {
+                        let fresh_active = recheck_active();
+                        if ws_id.is_some_and(|id| fresh_active.contains(&id)) {
+                            continue;
+                        }
                         report.orphan_secrets.push(secret_name.clone());
                         let has_live_pod = ws_id.is_some_and(|id| live_pod_ws_ids.contains(&id));
                         if !has_live_pod
@@ -3351,6 +3680,7 @@ mod proxy_key_rotation_tests {
                 guardport_url: "https://guardport.invalid:8443".into(),
                 return_url: Some("https://hector.invalid/workspaces".into()),
                 internal_ui_port: 3000,
+                relay_token: None,
             },
             latest_checkpoint_sha256: None,
             latest_checkpoint_bytes: None,
@@ -3422,6 +3752,7 @@ mod proxy_key_rotation_tests {
                 guardport_url: "https://guardport.invalid:8443".into(),
                 return_url: Some("https://hector.invalid/workspaces".into()),
                 internal_ui_port: 3000,
+                relay_token: None,
             },
             latest_checkpoint_sha256: None,
             latest_checkpoint_bytes: None,
@@ -3544,6 +3875,7 @@ mod proxy_key_rotation_tests {
                 guardport_url: "https://gateway-mtls.ai-guard-airgap.svc.cluster.local:8443".into(),
                 return_url: None,
                 internal_ui_port: 3000,
+                relay_token: None,
             },
             latest_checkpoint_sha256: None,
             latest_checkpoint_bytes: None,
@@ -3886,6 +4218,7 @@ mod proxy_key_rotation_tests {
                 guardport_url: "https://gateway-mtls.ai-guard-airgap.svc.cluster.local:8443".into(),
                 return_url: None,
                 internal_ui_port: 3000,
+                relay_token: None,
             },
             latest_checkpoint_sha256: None,
             latest_checkpoint_bytes: None,
@@ -4022,6 +4355,7 @@ mod proxy_key_rotation_tests {
                 guardport_url: "https://gateway-mtls.ai-guard.svc.cluster.local:8443".into(),
                 return_url: Some("https://aifm.dev.k8s.home.arpa".into()),
                 internal_ui_port: 3000,
+                relay_token: None,
             },
             latest_checkpoint_sha256: None,
             latest_checkpoint_bytes: None,
@@ -4221,6 +4555,7 @@ mod p1_01_orphan_reconciler_tests {
                 guardport_url: "https://gateway-mtls.ai-guard.svc.cluster.local:8443".into(),
                 return_url: None,
                 internal_ui_port: 3000,
+                relay_token: None,
             },
             latest_checkpoint_sha256: None,
             latest_checkpoint_bytes: None,
@@ -4727,3 +5062,11 @@ mod p1_01_orphan_reconciler_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "cldb_189_tests.rs"]
+mod cldb_189_tests;
+
+#[cfg(test)]
+#[path = "cldb_194_tests.rs"]
+mod cldb_194_tests;

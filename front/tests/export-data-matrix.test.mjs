@@ -42,6 +42,9 @@ for (const locale of ["fr","en"]) {
     const csvRows = rows => formatAuditEventsCsv(rows,locale).trimEnd().split("\r\n").slice(1);
     const mdRows = rows => exportMarkdown(rows).split("\n").filter(line=>line.startsWith("| ")).slice(2);
     assert.deepEqual(csvRows([]),[]);
+    const titles = locale === "fr" ? ["Ressource","Provenance","Décision","Couverture"] : ["Resource","Provenance","Decision","Coverage"];
+    assert.deepEqual(project(csvCells(formatAuditEventsCsv([],locale).replace(/^\uFEFF/,"").split("\r\n")[0])),titles);
+    assert.deepEqual(project(exportMarkdown([]).split("\n").find(line=>line.startsWith("| ")).slice(2,-2).split(" | ")),titles);
     assert.deepEqual(mdRows([]),[]);
     assert.deepEqual(csvRows(items).map(s => project(csvCells(s))),expected);
     assert.deepEqual(mdRows(items).map(s => project(s.slice(2,-2).split(" | "))),expected);

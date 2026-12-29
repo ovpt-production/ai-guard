@@ -15,7 +15,6 @@ import {
   formatDurationSeconds,
   formatGibSeconds,
   formatPerSecond,
-  formatVcpuSeconds,
   humanRuntimeLabel,
   isOpaqueMachineId,
   stripBidiControls,
@@ -162,7 +161,14 @@ function writeUsageUrl(
   }
 }
 
-// AUI-3390: Shared vCPU·s formatter imported from human-display.ts.
+// HORS-217 / AUI-3390: Exact BigInt vCPU·s formatter preserving full millicore-nanosecond precision.
+function formatVcpuSeconds(cpuMillicoreNs: string, locale: "fr" | "en"): string {
+  const raw = BigInt(cpuMillicoreNs);
+  const unit = 1_000_000_000_000n;
+  const whole = (raw / unit).toLocaleString(locale === "fr" ? "fr-FR" : "en-US");
+  const fraction = (raw % unit).toString().padStart(12, "0").replace(/0+$/, "");
+  return whole + (fraction ? (locale === "fr" ? "," : ".") + fraction : "") + " vCPU·s";
+}
 
 export function UsageView({
   api,
@@ -189,7 +195,7 @@ export function UsageView({
         navigation.cursors.length === 1 &&
         navigation.cursors[0] === null &&
         navigation.limit === INITIAL_USAGE_NAVIGATION.limit;
-      if (isDefaultUnmodified) {
+      if (isDefaultUnmodified || onNavigationChange) {
         if (fromHistory) return fromHistory;
         if (fromUrl.limit && fromUrl.limit !== navigation.limit) {
           return { limit: fromUrl.limit, cursors: [null] };
@@ -202,13 +208,10 @@ export function UsageView({
   };
 
   const [localNav, setLocalNav] = useState<UsageNavigationState>(resolveInitialNav);
-  const initialResolvedNavRef = useRef<UsageNavigationState>(localNav);
-  const usingInitialUrlOverride =
-    navigation !== undefined &&
-    navigation.cursors.length === 1 &&
-    navigation.cursors[0] === null &&
-    navigation.limit === INITIAL_USAGE_NAVIGATION.limit &&
-    navPositionKey(initialResolvedNavRef.current) !== navPositionKey(navigation);
+  // Returning through history can supersede an earlier page already held by the parent.
+  const [usingInitialUrlOverride, setUsingInitialUrlOverride] = useState(
+    () => navigation !== undefined && navPositionKey(localNav) !== navPositionKey(navigation),
+  );
   const activeNav = usingInitialUrlOverride ? localNav : (navigation ?? localNav);
 
   const navRef = useRef<UsageNavigationState>(activeNav);
@@ -312,11 +315,11 @@ export function UsageView({
       } else if (uRes.status === "fulfilled") {
         const result = uRes.value ?? null;
         if (result) {
+          if (onNavigationChangeRef.current) setUsingInitialUrlOverride(false);
           if (mode === "navigate") {
             const changed = navPositionKey(navRef.current) !== toKey;
             navRef.current = to;
             setLocalNav(to);
-            initialResolvedNavRef.current = to;
             onNavigationChangeRef.current?.({ limit: to.limit, cursors: to.cursors });
             if (pushHistory && changed) {
               writeUsageUrl(to.limit, sortRef.current, contextKey, to.cursors, true);

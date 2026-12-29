@@ -8,6 +8,3 @@ metadata:
     app.kubernetes.io/part-of: ai-guard
     ai-guard.ovpt.io/kernel-isolation: gvisor
 handler: runsc
-scheduling:
-  nodeSelector:
-    node-role.kubernetes.io/worker: ""

@@ -1538,6 +1538,7 @@ fn ux27_pvc_mib_access_modes_zero_secret_env_and_init_container() {
             guardport_url: "https://gateway.ai-guard.svc.cluster.local:8443".into(),
             return_url: Some("https://ai-guard.qa.k8s.home.arpa/workspaces".into()),
             internal_ui_port: 3000,
+            relay_token: None,
         },
         latest_checkpoint_sha256: None,
         latest_checkpoint_bytes: None,

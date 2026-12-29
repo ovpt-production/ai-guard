@@ -377,12 +377,14 @@ async fn warm_pool_controller(args: WarmPoolControllerArgs) -> Result<(), Kubern
     }
     let ready_file = args.ready_file.as_deref();
     clear_ready_file(ready_file);
+    let connection_args = args.connection.clone();
     let LoadedConnection {
-        source,
-        runtime,
-        protected,
-    } = load_connection(args.connection)?;
-    let redactor = Redactor::new(protected);
+        mut source,
+        mut runtime,
+        mut protected,
+    } = load_connection(connection_args.clone())?;
+    let mut loaded_token = read_bearer_token_bytes(&connection_args)?;
+    let mut redactor = Redactor::new(protected.clone());
 
     if let Some(state_dir) = args.state_dir.as_deref().filter(|_| !args.check_only) {
         // CDX-GUARD-011: Durable manager reconciliation against `aifm_warm_pool.sqlite`.
@@ -401,16 +403,57 @@ async fn warm_pool_controller(args: WarmPoolControllerArgs) -> Result<(), Kubern
             config_file
                 .revalidate()
                 .map_err(|_| KubernetesCliError::InvalidAuthority)?;
-            source
-                .revalidate()
-                .map_err(|_| KubernetesCliError::InvalidAuthority)?;
+            refresh_connection_if_token_rotated(
+                &connection_args,
+                &mut loaded_token,
+                &mut source,
+                &mut runtime,
+                &mut protected,
+                &mut redactor,
+            )?;
+            if source.revalidate().is_err() {
+                if !args.watch
+                    || !refresh_connection_if_token_rotated(
+                        &connection_args,
+                        &mut loaded_token,
+                        &mut source,
+                        &mut runtime,
+                        &mut protected,
+                        &mut redactor,
+                    )?
+                {
+                    return Err(KubernetesCliError::InvalidAuthority);
+                }
+                source
+                    .revalidate()
+                    .map_err(|_| KubernetesCliError::InvalidAuthority)?;
+            }
             let mut lease_auth = None;
             if let Some(lease) = lease_cfg.as_ref() {
                 let req_started_mono = mono_now_ms();
-                let obs = runtime
+                let obs = match runtime
                     .try_acquire_or_renew_lease(lease, chrono::Utc::now())
                     .await
-                    .map_err(KubernetesCliError::Inspection)?;
+                {
+                    Ok(obs) => obs,
+                    Err(KubernetesError::ApiRejected(401))
+                        if args.watch
+                            && refresh_connection_if_token_rotated(
+                                &connection_args,
+                                &mut loaded_token,
+                                &mut source,
+                                &mut runtime,
+                                &mut protected,
+                                &mut redactor,
+                            )? =>
+                    {
+                        runtime
+                            .try_acquire_or_renew_lease(lease, chrono::Utc::now())
+                            .await
+                            .map_err(KubernetesCliError::Inspection)?
+                    }
+                    Err(err) => return Err(KubernetesCliError::Inspection(err)),
+                };
                 let completed_mono = mono_now_ms();
                 touch_ready_file(ready_file);
                 let acquired =
@@ -450,13 +493,58 @@ async fn warm_pool_controller(args: WarmPoolControllerArgs) -> Result<(), Kubern
                 }
                 lease_auth = acquired;
             }
-            let rc_result = runtime
+            let rc_result = match runtime
                 .verify_runtime_class(&config.runtime_class_name, &config.expected_runtime_handler)
-                .await;
+                .await
+            {
+                Err(
+                    crate::runtime::kubernetes::runtime_class::RuntimeClassCheckFailure::TransientUnavailable(
+                        KubernetesError::ApiRejected(401),
+                    ),
+                ) if args.watch
+                    && refresh_connection_if_token_rotated(
+                        &connection_args,
+                        &mut loaded_token,
+                        &mut source,
+                        &mut runtime,
+                        &mut protected,
+                        &mut redactor,
+                    )? =>
+                {
+                    runtime
+                        .verify_runtime_class(
+                            &config.runtime_class_name,
+                            &config.expected_runtime_handler,
+                        )
+                        .await
+                }
+                other => other,
+            };
             let runtime_class_qualified = rc_result.is_ok();
-            let netpol_result = runtime
+            let netpol_result = match runtime
                 .verify_deny_all_egress_network_policy(&config.namespace)
-                .await;
+                .await
+            {
+                Err(
+                    crate::runtime::kubernetes::runtime_class::RuntimeClassCheckFailure::TransientUnavailable(
+                        KubernetesError::ApiRejected(401),
+                    ),
+                ) if args.watch
+                    && refresh_connection_if_token_rotated(
+                        &connection_args,
+                        &mut loaded_token,
+                        &mut source,
+                        &mut runtime,
+                        &mut protected,
+                        &mut redactor,
+                    )? =>
+                {
+                    runtime
+                        .verify_deny_all_egress_network_policy(&config.namespace)
+                        .await
+                }
+                other => other,
+            };
             let network_policy_verified = netpol_result.is_ok();
             if !runtime_class_qualified || !network_policy_verified {
                 clear_ready_file(ready_file);
@@ -470,10 +558,29 @@ async fn warm_pool_controller(args: WarmPoolControllerArgs) -> Result<(), Kubern
             // ASTRA-125: Observe live cluster warm-pool Pod UIDs (failing closed on partial
             // lists or duplicate UIDs) so durable reconciliation never exceeds `max_ready`
             // across `--state-dir` restarts.
-            let observed_cluster_uids = runtime
-                .observe_warm_pool_pod_uids(&config)
-                .await
-                .map_err(|_| KubernetesCliError::ReconciliationUnavailable)?;
+            let observed_cluster_uids = match runtime.observe_warm_pool_pod_uids(&config).await {
+                Ok(uids) => uids,
+                Err(
+                    crate::runtime::kubernetes::warm_pool::WarmPoolReconciliationError::Inspection(
+                        KubernetesError::ApiRejected(401),
+                    ),
+                ) if args.watch
+                    && refresh_connection_if_token_rotated(
+                        &connection_args,
+                        &mut loaded_token,
+                        &mut source,
+                        &mut runtime,
+                        &mut protected,
+                        &mut redactor,
+                    )? =>
+                {
+                    runtime
+                        .observe_warm_pool_pod_uids(&config)
+                        .await
+                        .map_err(|_| KubernetesCliError::ReconciliationUnavailable)?
+                }
+                Err(_) => return Err(KubernetesCliError::ReconciliationUnavailable),
+            };
             let now_ms = chrono::Utc::now().timestamp_millis().max(1);
             let handle = tokio::runtime::Handle::current();
             let lease_cell = std::cell::RefCell::new(lease_auth);
@@ -616,6 +723,18 @@ async fn warm_pool_controller(args: WarmPoolControllerArgs) -> Result<(), Kubern
                     return Err(KubernetesCliError::WarmPoolEffectUncertain);
                 }
                 Err(_) => {
+                    if args.watch
+                        && refresh_connection_if_token_rotated(
+                            &connection_args,
+                            &mut loaded_token,
+                            &mut source,
+                            &mut runtime,
+                            &mut protected,
+                            &mut redactor,
+                        )?
+                    {
+                        continue;
+                    }
                     clear_ready_file(ready_file);
                     if let Some(lease) = lease_cfg.as_ref() {
                         runtime.release_lease_best_effort(lease).await;
@@ -659,6 +778,14 @@ async fn warm_pool_controller(args: WarmPoolControllerArgs) -> Result<(), Kubern
         config_file
             .revalidate()
             .map_err(|_| KubernetesCliError::InvalidAuthority)?;
+        refresh_connection_if_token_rotated(
+            &connection_args,
+            &mut loaded_token,
+            &mut source,
+            &mut runtime,
+            &mut protected,
+            &mut redactor,
+        )?;
         source
             .revalidate()
             .map_err(|_| KubernetesCliError::InvalidAuthority)?;
@@ -666,10 +793,29 @@ async fn warm_pool_controller(args: WarmPoolControllerArgs) -> Result<(), Kubern
         let mut lease_auth = None;
         if let Some(lease) = lease_cfg.as_ref().filter(|_| !args.check_only) {
             let req_started_mono = mono_now_ms();
-            let obs = runtime
+            let obs = match runtime
                 .try_acquire_or_renew_lease(lease, chrono::Utc::now())
                 .await
-                .map_err(KubernetesCliError::Inspection)?;
+            {
+                Ok(obs) => obs,
+                Err(KubernetesError::ApiRejected(401))
+                    if args.watch
+                        && refresh_connection_if_token_rotated(
+                            &connection_args,
+                            &mut loaded_token,
+                            &mut source,
+                            &mut runtime,
+                            &mut protected,
+                            &mut redactor,
+                        )? =>
+                {
+                    runtime
+                        .try_acquire_or_renew_lease(lease, chrono::Utc::now())
+                        .await
+                        .map_err(KubernetesCliError::Inspection)?
+                }
+                Err(err) => return Err(KubernetesCliError::Inspection(err)),
+            };
             let completed_mono = mono_now_ms();
             touch_ready_file(ready_file);
             let acquired = crate::runtime::kubernetes::lease::LeaseAuthorityV1::from_observation(
@@ -710,9 +856,33 @@ async fn warm_pool_controller(args: WarmPoolControllerArgs) -> Result<(), Kubern
             lease_obs = Some(obs);
             lease_auth = acquired;
         }
-        let qualification = runtime
+        let qualification = match runtime
             .verify_runtime_class(&config.runtime_class_name, &config.expected_runtime_handler)
-            .await;
+            .await
+        {
+            Err(
+                crate::runtime::kubernetes::runtime_class::RuntimeClassCheckFailure::TransientUnavailable(
+                    KubernetesError::ApiRejected(401),
+                ),
+            ) if args.watch
+                && refresh_connection_if_token_rotated(
+                    &connection_args,
+                    &mut loaded_token,
+                    &mut source,
+                    &mut runtime,
+                    &mut protected,
+                    &mut redactor,
+                )? =>
+            {
+                runtime
+                    .verify_runtime_class(
+                        &config.runtime_class_name,
+                        &config.expected_runtime_handler,
+                    )
+                    .await
+            }
+            other => other,
+        };
         let mut report = serde_json::json!({
             "version": 1,
             "schema": crate::aifm::warm_pool_controller::WARM_POOL_CONTROLLER_SCHEMA_V1,
@@ -798,6 +968,22 @@ async fn warm_pool_controller(args: WarmPoolControllerArgs) -> Result<(), Kubern
                 clear_ready_file(ready_file);
                 return Err(KubernetesCliError::WarmPoolEffectUncertain);
             }
+            Err(
+                crate::runtime::kubernetes::warm_pool::WarmPoolReconciliationError::Inspection(
+                    KubernetesError::ApiRejected(401),
+                ),
+            ) if args.watch
+                && refresh_connection_if_token_rotated(
+                    &connection_args,
+                    &mut loaded_token,
+                    &mut source,
+                    &mut runtime,
+                    &mut protected,
+                    &mut redactor,
+                )? =>
+            {
+                continue;
+            }
             Err(error) => {
                 use crate::runtime::kubernetes::warm_pool::WarmPoolReconciliationError;
                 report["effects_uncertain"] = serde_json::json!(matches!(
@@ -864,6 +1050,41 @@ struct LoadedConnection {
     source: PrivateFile,
     runtime: KubernetesRuntime,
     protected: Vec<String>,
+}
+
+fn read_bearer_token_bytes(args: &DoctorArgs) -> Result<Option<Vec<u8>>, KubernetesCliError> {
+    let Some(path) = args.token_file.as_deref() else {
+        return Ok(None);
+    };
+    let token = credential(path, MAX_TOKEN_BYTES)?;
+    Ok(Some(token.bytes().to_vec()))
+}
+
+fn refresh_connection_if_token_rotated(
+    args: &DoctorArgs,
+    loaded_token: &mut Option<Vec<u8>>,
+    source: &mut PrivateFile,
+    runtime: &mut KubernetesRuntime,
+    protected: &mut Vec<String>,
+    redactor: &mut Redactor,
+) -> Result<bool, KubernetesCliError> {
+    let Some(latest) = read_bearer_token_bytes(args)? else {
+        return Ok(false);
+    };
+    if loaded_token.as_deref() == Some(latest.as_slice()) {
+        return Ok(false);
+    }
+    let reloaded = load_connection(args.clone())?;
+    *source = reloaded.source;
+    *runtime = reloaded.runtime;
+    for secret in reloaded.protected {
+        if !protected.contains(&secret) {
+            protected.push(secret);
+        }
+    }
+    *redactor = Redactor::new(protected.clone());
+    *loaded_token = Some(latest);
+    Ok(true)
 }
 
 #[derive(Serialize)]
@@ -1327,3 +1548,7 @@ mod held_create_recovery_tests {
         assert!(!marker.exists());
     }
 }
+
+#[cfg(test)]
+#[path = "cldb_184_tests.rs"]
+mod cldb_184_tests;

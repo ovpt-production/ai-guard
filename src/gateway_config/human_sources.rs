@@ -724,3 +724,6 @@ pub(crate) fn resolve_owned_gateway_sources(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod cldut_048_tests;

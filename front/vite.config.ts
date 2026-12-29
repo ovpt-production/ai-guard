@@ -10,8 +10,9 @@ if (typeof packageVersion !== "string") throw new Error("Missing frontend packag
 const bundleIdentity = frontendIdentity(
   packageVersion,
   process.env.AI_GUARD_BUILD_ID,
-  process.env.AI_GUARD_BUILD_REVISION,
+  process.env.AI_GUARD_BUILD_REVISION || process.env.OVPT_GIT_SHA,
   process.env.AI_GUARD_VERSION,
+  process.env.VITE_OVPT_RELEASE_TAG || process.env.OVPT_RELEASE_TAG || process.env.OVPT_BUILD_VERSION,
 );
 
 export default defineConfig(({ command }) => {

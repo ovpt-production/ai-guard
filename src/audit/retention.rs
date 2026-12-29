@@ -57,3 +57,6 @@ pub use store::{
     RetentionInstallReportV1, RetentionLedgerV1, RetentionPlanV1, RetentionReceiptV1,
     RetentionSegmentSummaryV1, RetentionVerificationV1, VERIFICATION_FORMAT, verify_archive_chain,
 };
+
+#[cfg(test)]
+mod cldut_042_tests;

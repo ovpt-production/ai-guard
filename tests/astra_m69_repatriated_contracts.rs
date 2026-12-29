@@ -284,6 +284,7 @@ fn astra_130_persistent_workspace_lifecycle_audits_preserve_data_workspace_id() 
             mtls_secret_name: None,
             return_url: None,
             internal_ui_port: 8787,
+            relay_token: None,
         },
         latest_checkpoint_sha256: None,
         latest_checkpoint_bytes: None,

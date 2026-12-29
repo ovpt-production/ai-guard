@@ -1,0 +1,76 @@
+[
+  {
+    "version": 1,
+    "context_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "authorization_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "evaluated_at": "2026-11-01T10:01:03.000000000Z",
+    "source": "tenant_terminal_allocations",
+    "method_version": 1,
+    "billable": false,
+    "items": [
+      {
+        "attempt_id": "00000000-0000-4000-8000-000000000001",
+        "worker_id": "00000000-0000-4000-8000-000000000002",
+        "terminal_observation_id": "00000000-0000-4000-8000-000000000003",
+        "started_at": "2026-11-01T10:00:00.000000000Z",
+        "finished_at": "2026-11-01T10:00:01.500000001Z",
+        "duration_ns": "1500000001",
+        "cpu_millicore_nanoseconds": "1875000001250",
+        "memory_byte_nanoseconds": "4831838211221225472",
+        "method_version": 1,
+        "billable": false,
+        "source": {
+          "authority_id": "00000000-0000-4000-8000-000000000006",
+          "runtime_kind": "podman",
+          "container_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "spec_hash": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "provenance": "observed"
+        }
+      }
+    ],
+    "has_more": false,
+    "next_cursor": null,
+    "read_receipt": {
+      "request_id": "00000000-0000-4000-8000-000000000004",
+      "audit_event_id": "00000000-0000-4000-8000-000000000005",
+      "received_at": "2026-11-01T10:01:03.000000000Z"
+    }
+  },
+  {
+    "version": 1,
+    "context_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "authorization_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "evaluated_at": "2026-11-01T10:01:03.000000000Z",
+    "source": "tenant_terminal_allocations",
+    "method_version": 1,
+    "billable": false,
+    "items": [
+      {
+        "attempt_id": "00000000-0000-4000-8000-000000000001",
+        "worker_id": "00000000-0000-4000-8000-000000000002",
+        "terminal_observation_id": "00000000-0000-4000-8000-000000000003",
+        "started_at": "2026-11-01T10:00:00.000000000Z",
+        "finished_at": "2026-11-01T10:00:01.500000001Z",
+        "duration_ns": "1500000001",
+        "cpu_millicore_nanoseconds": "1875000001250",
+        "memory_byte_nanoseconds": "4831838211221225472",
+        "method_version": 1,
+        "billable": false,
+        "source": {
+          "authority_id": "00000000-0000-4000-8000-000000000006",
+          "runtime_kind": "docker",
+          "container_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "spec_hash": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "provenance": "observed"
+        }
+      }
+    ],
+    "has_more": false,
+    "next_cursor": null,
+    "read_receipt": {
+      "request_id": "00000000-0000-4000-8000-000000000004",
+      "audit_event_id": "00000000-0000-4000-8000-000000000005",
+      "received_at": "2026-11-01T10:01:03.000000000Z"
+    }
+  }
+]

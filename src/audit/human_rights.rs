@@ -68,7 +68,7 @@ pub(crate) const MARKER_READ_ACTIONS: [&str; 15] = [
 /// The mode and capability each administration read action is bound to, the
 /// same in the live append and in replay. Actions owned by other lots (the
 /// session-control reads) are bound by those lots and pass here.
-pub(super) fn read_action_permitted(action: &str, scope: &AuthorizedScopeV1) -> bool {
+pub(crate) fn read_action_permitted(action: &str, scope: &AuthorizedScopeV1) -> bool {
     use HumanCapabilityV1 as C;
     let administration = scope.mode() == ContextModeV1::Administration;
     match action {

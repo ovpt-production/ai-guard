@@ -316,6 +316,9 @@ impl PersistentSessionHttpService {
             PersistentSessionError::InvalidState { .. } => (StatusCode::CONFLICT, "invalid_state"),
             PersistentSessionError::SessionRevoked(_) => (StatusCode::FORBIDDEN, "session_revoked"),
             PersistentSessionError::SessionExpired(_) => (StatusCode::GONE, "session_expired"),
+            PersistentSessionError::ExecTimedOut { .. } => {
+                (StatusCode::GATEWAY_TIMEOUT, "result_unknown")
+            }
             PersistentSessionError::Runtime(_) => (StatusCode::BAD_GATEWAY, "runtime_error"),
             PersistentSessionError::Store(_) => {
                 (StatusCode::SERVICE_UNAVAILABLE, "audit_unavailable")

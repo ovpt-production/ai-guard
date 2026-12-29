@@ -45,6 +45,7 @@ for (const locale of ["fr","en"]) {
     assert.ok(textOf(tooltip(p95)).includes("p9525" + digits + "0 ms"));
     assert.ok(!textOf(tooltip(p95)).includes("p50"));
     assert.ok(textOf(tooltip(gap)).includes(absent));
+    for (const row of [p50, p95]) assert.ok(!textOf(tooltip(row)).includes(absent), "une mesure existe");
     assert.ok(!textOf(tooltip(empty)).includes(absent));
   });
 }

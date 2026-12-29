@@ -108,7 +108,13 @@ pub(crate) fn certificates(bytes: &[u8]) -> Result<Vec<CertificateDer<'static>>,
         .collect()
 }
 pub(crate) fn read_material(path: &Path, maximum: usize) -> Result<Vec<u8>, TlsError> {
-    crate::control_fs::read_trusted_projected_file(path, maximum as u64).map_err(|_| TlsError)
+    crate::secret_reload::read_secret_file(
+        path,
+        maximum as u64,
+        crate::secret_reload::SecretFilePolicy::ProjectedConfigOrK8sAtomicData,
+    )
+    .map(|read| read.bytes().to_vec())
+    .map_err(|_| TlsError)
 }
 
 /// Immutable, explicit client roots. Loading never changes system or IdP trust.
@@ -667,3 +673,6 @@ pub async fn serve(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod cldut_048_tests;

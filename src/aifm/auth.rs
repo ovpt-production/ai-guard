@@ -152,6 +152,20 @@ impl fmt::Debug for AifmAuthenticator {
 }
 
 impl AifmAuthenticator {
+    #[cfg(test)]
+    pub(crate) fn empty_for_test() -> Self {
+        Self {
+            sources: Vec::new(),
+            snapshot: ArcSwap::from_pointee(AifmAuthSnapshot {
+                entries: Vec::new(),
+                tokens_for_redaction: Vec::new(),
+                stamps: Vec::new(),
+                sha256s: Vec::new(),
+            }),
+            reload_lock: Mutex::new(()),
+        }
+    }
+
     pub fn from_configs(configs: &[AifmMachineCredentialConfig]) -> Result<Self> {
         Self::from_configs_inner(configs, None)
     }

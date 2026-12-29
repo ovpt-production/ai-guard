@@ -1386,3 +1386,70 @@ async fn release_session_gate_refuses_when_network_policy_resource_version_drift
         "PATCH must not be sent on NetworkPolicy drift"
     );
 }
+
+#[test]
+fn cldb_147_terminal_or_never_released_accepte_pod_echoue_avant_demarrage() {
+    use crate::audit::kubernetes_session::owned_tests as k8s_fixture;
+    use crate::runtime::kubernetes::{
+        session::SessionBootstrapBindingV2,
+        session_instance::{
+            tests::{CLAIM_UID, bound_claim},
+            validate_declared_admitted_session_pod,
+        },
+        session_pod::{KubernetesSessionPodRequestV2, tests::admitted},
+    };
+    use uuid::Uuid;
+
+    let authority = k8s_fixture::authority("https://127.0.0.1:6443", &"a".repeat(64)).unwrap();
+    let broker = k8s_fixture::Broker {
+        broker_id: Uuid::new_v4(),
+        incarnation_id: Uuid::new_v4(),
+        credential_id: Uuid::new_v4().to_string(),
+        authority: authority.clone(),
+    };
+    let intent = k8s_fixture::intent(Uuid::new_v4(), Uuid::new_v4(), &broker)
+        .unwrap()
+        .0;
+    let ids = intent.ids().unwrap();
+    let binding = SessionBootstrapBindingV2 {
+        version: 2,
+        installation_id: ids.installation_id,
+        control_namespace_uuid: ids.control_namespace_uuid,
+        broker_id: ids.broker_id,
+        incarnation_id: ids.incarnation_id,
+        session_id: ids.session_id,
+        attempt_id: ids.attempt_id,
+        reservation_id: intent.reservation_id().into(),
+        reservation_input_hash: intent.input_hash("tenant-a").unwrap(),
+        authority_fingerprint: authority.fingerprint(),
+        profile_hash: intent.profile_hash().unwrap(),
+        preparation_sha256: "b".repeat(64),
+    };
+    let claim = bound_claim(&intent, CLAIM_UID);
+    let request = KubernetesSessionPodRequestV2::render(&intent, &binding, &claim).unwrap();
+    let held = admitted(&request);
+    let instance =
+        validate_declared_admitted_session_pod(&request, &serde_json::to_vec(&held).unwrap())
+            .unwrap();
+    let mut failed = held.clone();
+    failed["spec"]
+        .as_object_mut()
+        .unwrap()
+        .remove("schedulingGates");
+    failed["metadata"]["resourceVersion"] = json!("44");
+    failed["spec"]["nodeName"] = json!("node-a");
+    failed["status"] = json!({"phase": "Failed", "reason": "Evicted"});
+    let observed = parse_session_observation(&authority, &instance, failed).unwrap();
+    assert!(
+        terminal_or_never_released(&observed),
+        "fin non reconnue pour un Pod échoué avant démarrage : terminal_or_never_released=false"
+    );
+
+    let mut held_failed = held;
+    held_failed["status"] = json!({"phase": "Failed", "reason": "Evicted"});
+    let held_obs = parse_session_observation(&authority, &instance, held_failed).unwrap();
+    assert!(
+        !terminal_or_never_released(&held_obs),
+        "CLDB-147: un Pod Held non supprimé ne doit pas libérer son finalizer"
+    );
+}

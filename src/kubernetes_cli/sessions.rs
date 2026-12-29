@@ -592,24 +592,17 @@ async fn verify_execution_prerequisites(
 }
 
 fn build_deadline_arm(
-    reservation_id: &str,
+    _reservation_id: &str,
     timeout_seconds: u64,
 ) -> KubernetesSessionDeadlineArmV2 {
     let arm_id = Uuid::new_v4().to_string();
     let deadline_at = (Utc::now() + chrono::Duration::seconds(timeout_seconds as i64))
         .to_rfc3339_opts(SecondsFormat::Millis, true);
-    let mut digest = Sha256::new();
-    digest.update(b"ai-guard:kubernetes-session-deadline-arm:v2\0");
-    digest.update(reservation_id.as_bytes());
-    digest.update(b"\0");
-    digest.update(arm_id.as_bytes());
-    digest.update(b"\0");
-    digest.update(deadline_at.as_bytes());
     KubernetesSessionDeadlineArmV2 {
         version: 1,
         arm_id,
         deadline_at,
-        enforcer_receipt_sha256: hex::encode(digest.finalize()),
+        enforcer_receipt_sha256: String::new(),
     }
 }
 
@@ -963,6 +956,9 @@ async fn run_export_pod(
     destination: &Path,
     timeout_seconds: u64,
 ) -> Result<crate::runtime::kubernetes::session_run::SessionExportReportV2, SessionCliErrorV2> {
+    if destination.symlink_metadata().is_ok() {
+        return Err(SessionCliErrorV2::ExportFailed);
+    }
     let export_req = KubernetesSessionPodRequestV2::render_effectful(
         intent,
         binding,
@@ -1005,8 +1001,9 @@ async fn run_export_pod(
     driver
         .wait_for_pod_terminal(&export_instance, Instant::now() + Duration::from_secs(60))
         .await?;
+    let export_exit = (report.end == SessionExportEndV2::Complete).then_some(0);
     let (observed_terminal, _) = driver
-        .record_terminal(Subject::ExportPod, &export_instance, Some(0))
+        .record_terminal(Subject::ExportPod, &export_instance, export_exit)
         .await?;
     driver
         .release_finalizer(Subject::ExportPod, &export_instance, &observed_terminal)
@@ -1423,3 +1420,7 @@ pub(super) async fn execute(args: SessionArgs) -> Result<(), SessionCliErrorV2> 
         &redactor,
     )
 }
+
+#[cfg(test)]
+#[path = "cldb_156_cli_tests.rs"]
+mod cldb_156_cli_tests;

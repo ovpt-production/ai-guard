@@ -934,6 +934,7 @@ async fn synchronous_terminal_exit_uses_the_confirmed_container_result() {
                 oom_killed: Some(oom_killed),
                 changed_files: 0,
                 manifest_digest: HASH.into(),
+                scan_refused: None,
                 output_captured: false,
                 result_audit_seq: 17,
                 scan_audit_seq: 23,

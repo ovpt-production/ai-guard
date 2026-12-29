@@ -74,11 +74,17 @@ pub struct GuardV1PolicyRules {
     pub profile: GuardProfileMode,
     #[serde(default = "default_workspace_roots")]
     pub allowed_workspace_roots: Vec<String>,
-    #[serde(default = "default_denied_paths")]
+    #[serde(
+        default = "default_denied_paths",
+        deserialize_with = "deserialize_denied_paths_with_floor"
+    )]
     pub denied_paths: Vec<String>,
     #[serde(default = "default_allowed_executables")]
     pub allowed_executables: Vec<String>,
-    #[serde(default = "default_denied_executables")]
+    #[serde(
+        default = "default_denied_executables",
+        deserialize_with = "deserialize_denied_executables_with_floor"
+    )]
     pub denied_executables: Vec<String>,
     #[serde(default)]
     pub allowed_connectors: Vec<String>,
@@ -129,6 +135,36 @@ const fn default_rate_limit() -> u32 {
 
 fn default_workspace_roots() -> Vec<String> {
     vec!["/workspace".into()]
+}
+
+fn merge_builtin_denial_floor(mut floor: Vec<String>, extra: Vec<String>) -> Vec<String> {
+    for entry in extra {
+        if !floor.iter().any(|existing| existing == &entry) {
+            floor.push(entry);
+        }
+    }
+    floor
+}
+
+fn deserialize_denied_paths_with_floor<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let extra = Vec::<String>::deserialize(deserializer)?;
+    Ok(merge_builtin_denial_floor(default_denied_paths(), extra))
+}
+
+fn deserialize_denied_executables_with_floor<'de, D>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let extra = Vec::<String>::deserialize(deserializer)?;
+    Ok(merge_builtin_denial_floor(
+        default_denied_executables(),
+        extra,
+    ))
 }
 
 fn default_denied_paths() -> Vec<String> {
@@ -982,6 +1018,8 @@ pub struct NormalizedEvaluateInput {
     pub project_id: Option<String>,
     pub data_workspace_id: Option<uuid::Uuid>,
     pub data_workspace_slug: Option<String>,
+    pub persistent_workspace_id: Option<uuid::Uuid>,
+    pub persistent_workspace_owner: Option<String>,
     pub resources: Vec<String>,
     pub resource_count: u64,
     pub policy_digest: String,
@@ -1259,6 +1297,8 @@ impl NormalizedEvaluateInput {
             project_id: validated_target_project(&req.target_scope)?,
             data_workspace_id,
             data_workspace_slug,
+            persistent_workspace_id: None,
+            persistent_workspace_owner: None,
             target_scope: req.target_scope.clone(),
             resources,
             resource_count,
@@ -1408,6 +1448,8 @@ impl NormalizedEvaluateInput {
             project_id: validated_target_project(&req.target_scope)?,
             data_workspace_id,
             data_workspace_slug,
+            persistent_workspace_id: None,
+            persistent_workspace_owner: None,
             target_scope: req.target_scope.clone(),
             resources: req.resources.clone(),
             resource_count: req.resource_count,
@@ -2961,3 +3003,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "cldb_187_tests.rs"]
+mod cldb_187_tests;
