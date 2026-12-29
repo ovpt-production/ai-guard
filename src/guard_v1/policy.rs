@@ -1989,8 +1989,10 @@ fn extract_exec_basename(raw: &str, allow_args: bool) -> Result<String, &'static
     if has_shell_metacharacters(raw) {
         return Err("shell_metacharacters");
     }
-    let cleaned = strip_zero_width(raw);
-    let trimmed = cleaned.trim();
+    if raw.chars().any(is_zero_width_or_ignorable) {
+        return Err("zero_width_obfuscation");
+    }
+    let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("empty_executable");
     }

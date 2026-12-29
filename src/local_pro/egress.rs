@@ -403,10 +403,13 @@ fn is_cloud_metadata_or_link_local_ip(ip: IpAddr) -> bool {
             if segs[0..6] == [0, 0, 0, 0, 0xffff, 0] {
                 return is_cloud_metadata_or_link_local_ip(IpAddr::V4(embedded_tail));
             }
-            // NAT64 well-known `64:ff9b::/96` and local-use `64:ff9b:1::/48`
-            if segs[0..6] == [0x0064, 0xff9b, 0, 0, 0, 0] || segs[0..3] == [0x0064, 0xff9b, 0x0001]
-            {
+            // NAT64 well-known `64:ff9b::/96`
+            if segs[0..6] == [0x0064, 0xff9b, 0, 0, 0, 0] {
                 return is_cloud_metadata_or_link_local_ip(IpAddr::V4(embedded_tail));
+            }
+            // NAT64 local-use `64:ff9b:1::/48` (RFC 8215 — block unconditionally against any RFC 6052 offset)
+            if segs[0..3] == [0x0064, 0xff9b, 0x0001] {
+                return true;
             }
             // 6to4 `2002::/16` (embedded IPv4 in segments 1..=2)
             if segs[0] == 0x2002 {

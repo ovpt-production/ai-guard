@@ -200,11 +200,14 @@ fn is_forbidden_metadata_or_link_local(host: &str) -> bool {
                 {
                     return true;
                 }
-                // NAT64 well-known `64:ff9b::/96` and local-use `64:ff9b:1::/48`
-                if (segs[0..6] == [0x0064, 0xff9b, 0, 0, 0, 0]
-                    || segs[0..3] == [0x0064, 0xff9b, 0x0001])
+                // NAT64 well-known `64:ff9b::/96`
+                if segs[0..6] == [0x0064, 0xff9b, 0, 0, 0, 0]
                     && is_forbidden_metadata_or_link_local_v4(embedded_tail)
                 {
+                    return true;
+                }
+                // NAT64 local-use `64:ff9b:1::/48` (RFC 8215 — block unconditionally against any RFC 6052 offset)
+                if segs[0..3] == [0x0064, 0xff9b, 0x0001] {
                     return true;
                 }
                 // 6to4 `2002::/16` (embedded IPv4 in segments 1..=2)

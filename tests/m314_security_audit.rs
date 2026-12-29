@@ -644,12 +644,16 @@ fn h02_ai_assistant_and_local_pro_ipv6_ssrf_metadata_block() {
     let ssrf_metadata_urls = [
         "https://[64:ff9b::169.254.169.254]/v1/chat/completions",
         "https://[64:ff9b:1::169.254.169.254]/v1/chat/completions",
+        "https://[64:ff9b:1:a9fe:a9fe:0:101:101]/v1/chat/completions",
         "https://[::169.254.169.254]/v1/chat/completions",
         "https://[::ffff:0:169.254.169.254]/v1/chat/completions",
         "https://[2002:a9fe:a9fe::1]/v1/chat/completions",
+        "https://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/v1/chat/completions",
         "https://[fd00:ec2::254]/v1/chat/completions",
         "https://100.100.100.200/v1/chat/completions",
         "https://192.0.0.192/v1/chat/completions",
+        "https://metadata.google.internal/v1/chat/completions",
+        "https://metadata.azure.internal/v1/chat/completions",
     ];
     for url in ssrf_metadata_urls {
         let res = AiAssistantClient::new(AiAssistantConfig {
@@ -666,13 +670,29 @@ fn h02_ai_assistant_and_local_pro_ipv6_ssrf_metadata_block() {
         );
     }
 
+    // Positive check: legitimate internal HTTPS endpoint with explicit CA remains accepted.
+    assert!(
+        AiAssistantClient::new(AiAssistantConfig {
+            endpoint: "https://llm.internal.example/v1/chat/completions".to_owned(),
+            model: "qwen2.5-3b".into(),
+            api_key: None,
+            allow_local_http: false,
+            trust: explicit_trust,
+            timeout_seconds: 5,
+        })
+        .is_ok(),
+        "H02: legitimate internal HTTPS AI assistant endpoint must stay accepted"
+    );
+
     // Local Pro Hector HTTPS endpoint validator must also refuse IPv6 NAT64, IPv4-translated,
-    // and 6to4 addresses embedding cloud metadata or link-local IPv4 ranges.
+    // 6to4, and Teredo addresses embedding cloud metadata or link-local IPv4 ranges.
     for url in [
         "https://[64:ff9b::169.254.169.254]/",
         "https://[64:ff9b:1::169.254.169.254]/",
+        "https://[64:ff9b:1:a9fe:a9fe:0:101:101]/",
         "https://[::ffff:0:169.254.169.254]/",
         "https://[2002:a9fe:a9fe::1]/",
+        "https://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/",
         "https://[64:ff9b::100.100.100.200]/",
     ] {
         assert!(
@@ -781,9 +801,21 @@ fn h04_guardport_denied_path_zero_width_obfuscation() {
                     out.decision,
                     out.reason_code
                 );
+                assert_eq!(out.reason_code, "POLICY_DENY_RESOURCE", "H04 reason_code");
             }
         }
     }
+
+    // Benign clean path inside workspace must remain allowed.
+    let benign_req = eval_request_v1_1(
+        "local_read",
+        "file.read",
+        &["path:/workspace/src/main.rs"],
+        &[],
+    );
+    let benign_input = NormalizedEvaluateInput::from_v1_1(&benign_req, &redactor).unwrap();
+    let benign_out = evaluate_static(&benign_input, &rules, &base_policy, now_ms());
+    assert_eq!(benign_out.decision, WireGuardDecision::Allow);
 }
 
 // ============================================================================
@@ -1397,6 +1429,21 @@ fn h10_process_exec_policy_command_tail_shadowing_and_metachar_bypass() {
             "zero_width_denied_executable",
             vec![],
             vec![("executable", "su\u{200b}do")],
+        ),
+        (
+            "zero_width_allowed_executable_cargo",
+            vec![],
+            vec![("executable", "ca\u{200b}rgo")],
+        ),
+        (
+            "zero_width_allowed_executable_path_echo",
+            vec![],
+            vec![("executable", "/workspace/ec\u{200b}ho")],
+        ),
+        (
+            "zero_width_command_cargo_test",
+            vec![],
+            vec![("command", "car\u{200b}go test")],
         ),
         (
             "multi_path_resource_shadowing",
