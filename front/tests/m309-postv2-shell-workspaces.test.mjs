@@ -361,13 +361,13 @@ test("AUI-5032: 1280px mono-bar header adapts secondary chrome to 2xl so sign-ou
     "nav icons deferred to 2xl (1536px)",
   );
   assert.ok(
-    headerBlock.includes("xl:max-w-[180px] 2xl:max-w-[260px]"),
-    "identity trigger bounded at xl and expanded at 2xl",
+    headerBlock.includes("xl:max-w-[240px] 2xl:max-w-[260px]"),
+    "identity trigger bounded at xl (240px per R2-VIS-B-013) and expanded at 2xl",
   );
   assert.ok(
     headerBlock.includes('data-testid="header-context-mode"') &&
-      headerBlock.includes('className="hidden 2xl:inline-flex shrink-0'),
-    "context mode badge deferred to 2xl",
+      headerBlock.includes('className="hidden xl:inline-flex shrink-0'),
+    "context mode badge visible from xl (1280px, R2-VIS-B-013) with short Admin/Perso label",
   );
   assert.ok(
     headerBlock.includes('data-testid="header-signout-btn"') &&

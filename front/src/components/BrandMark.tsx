@@ -16,6 +16,7 @@ export function BrandMark({
 
   return (
     <span
+      data-testid="brand-mark"
       className={cn(
         "inline-flex shrink-0 items-center select-none whitespace-nowrap",
         className,
@@ -26,6 +27,8 @@ export function BrandMark({
         <img
           src="/logos/ai-guard-light.png"
           alt="OVPT · AI-Guard"
+          width={721}
+          height={128}
           className={cn(imgHeight, "w-auto object-contain block")}
           decoding="async"
         />
@@ -35,6 +38,8 @@ export function BrandMark({
         <img
           src="/logos/ai-guard-dark.png"
           alt="OVPT · AI-Guard"
+          width={721}
+          height={128}
           className={cn(imgHeight, "w-auto object-contain block")}
           decoding="async"
         />

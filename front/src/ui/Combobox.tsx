@@ -30,6 +30,8 @@ export function Combobox({
   searchPlaceholder,
   emptyLabel,
   ariaLabel,
+  ariaInvalid = false,
+  ariaErrorMessage,
   disabled = false,
   allowCustom = false,
   customOptionLabel,
@@ -44,6 +46,8 @@ export function Combobox({
   searchPlaceholder?: string;
   emptyLabel?: string;
   ariaLabel: string;
+  ariaInvalid?: boolean;
+  ariaErrorMessage?: string;
   disabled?: boolean;
   allowCustom?: boolean;
   customOptionLabel?: (query: string) => string;
@@ -259,11 +263,14 @@ export function Combobox({
         aria-haspopup="listbox"
         aria-label={triggerAriaLabel}
         aria-describedby={describeChoice ? valueId : undefined}
+        aria-invalid={ariaInvalid || undefined}
+        aria-errormessage={ariaInvalid ? ariaErrorMessage : undefined}
         disabled={disabled}
         data-testid={dataTestId}
         onClick={() => (open ? setOpen(false) : openPanel())}
         className={cn(
           "ag-combobox-trigger flex min-h-[44px] h-11 w-full items-center justify-between gap-2 rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-3 text-left text-sm text-[var(--ovpt-text-primary)] shadow-[var(--ovpt-shadow-sm)] transition-colors hover:bg-[var(--ovpt-surface-elevated)] hover:border-[var(--ovpt-control-border-hover)] cursor-pointer disabled:cursor-not-allowed disabled:opacity-100 disabled:bg-[var(--ovpt-surface-muted)] disabled:text-[var(--ovpt-text-secondary)]",
+          ariaInvalid && "border-[var(--ovpt-danger-border)]",
         )}
       >
         <span className="flex min-w-0 flex-1 items-center gap-2">
@@ -344,8 +351,13 @@ export function Combobox({
               aria-label={ariaLabel}
               aria-controls={listboxId}
               aria-activedescendant={activeDescendantId}
+              aria-invalid={ariaInvalid || undefined}
+              aria-errormessage={ariaInvalid ? ariaErrorMessage : undefined}
               data-testid={dataTestId ? `${dataTestId}-search` : undefined}
-              className="h-9 w-full rounded-lg border border-[var(--ovpt-control-border)] bg-[var(--ovpt-surface)] pl-8 pr-9 text-xs text-[var(--ovpt-text-primary)] placeholder:text-[var(--ovpt-text-muted)]"
+              className={cn(
+                "h-9 w-full rounded-lg border border-[var(--ovpt-control-border)] bg-[var(--ovpt-surface)] pl-8 pr-9 text-xs text-[var(--ovpt-text-primary)] placeholder:text-[var(--ovpt-text-muted)]",
+                ariaInvalid && "border-[var(--ovpt-danger-border)]",
+              )}
             />
             {query ? (
               <button

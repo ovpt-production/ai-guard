@@ -353,14 +353,14 @@ test("FIAB-1186: UsageView sorts displayed allocation rows by BigInt duration/CP
   nodes = ui.render();
   const sortedTh = nodes.find((n) => n["aria-sort"] === "ascending");
   assert.ok(sortedTh, "FIAB-1186: ascending aria-sort must be set");
-  const runCells = nodes.filter((n) => n["data-label"] === "Worker").map((n) => textOf([n]));
+  const runCells = nodes.filter((n) => n["data-label"] === "Execution").map((n) => textOf([n]));
   assert.deepEqual(runCells, ["Run #2", "Run #1"], "FIAB-1186: BigInt sort puts att-2 (#2) before att-1 (#1) preserving Run #");
 
   // Click again -> descending
   findSortBtn(ui.t("durationColumn")).onClick();
   nodes = ui.render();
   assert.ok(nodes.find((n) => n["aria-sort"] === "descending"), "FIAB-1186: second click toggles descending");
-  const descCells = nodes.filter((n) => n["data-label"] === "Worker").map((n) => textOf([n]));
+  const descCells = nodes.filter((n) => n["data-label"] === "Execution").map((n) => textOf([n]));
   assert.deepEqual(descCells, ["Run #1", "Run #2"]);
   ui.close();
 });

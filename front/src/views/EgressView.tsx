@@ -931,7 +931,7 @@ export function EgressView({
   }, [api, canResources, clearAllEgressData, locale, t]);
 
   const handleLoadMoreSessions = useCallback(async () => {
-    if (!canResources || !sessionsCursor || sessionsLoadingMore) return;
+    if (!canResources || !sessionsCursor || sessionsLoadingMore || loading || sessionsStatus === "loading") return;
     const seq = sessionsSeqRef.current;
     sessionsLoadMoreAbortRef.current?.abort();
     const controller = new AbortController();
@@ -974,7 +974,7 @@ export function EgressView({
         setSessionsLoadingMore(false);
       }
     }
-  }, [api, canResources, clearAllEgressData, locale, sessionsCursor, sessionsLoadingMore, t]);
+  }, [api, canResources, clearAllEgressData, loading, locale, sessionsCursor, sessionsLoadingMore, sessionsStatus, t]);
 
   const loadCore = useCallback(async () => {
     abortRef.current?.abort();
@@ -1138,7 +1138,7 @@ export function EgressView({
   // AUI-1754: Bind load-more pagination strictly to the active traversal sequence & abort controller.
   const handleLoadMoreAttempts = async (tab: AttemptTabKey) => {
     const buf = attemptsByTab[tab];
-    if (!buf.nextCursor || loadingMoreAttempts || !canAttemptsRead) return;
+    if (!buf.nextCursor || loadingMoreAttempts || loading || tabLoading || !canAttemptsRead) return;
     const traversalSeq = tabSeqRef.current;
     loadMoreAbortRef.current?.abort();
     const controller = new AbortController();
@@ -1931,6 +1931,19 @@ export function EgressView({
       };
     }
     if (summary !== null) {
+      if (summaryError) {
+        return {
+          tone: "amber",
+          dot: true,
+          label: summary.default_deny_active
+            ? locale === "fr"
+              ? "Refus par défaut : dernier relevé périmé (actualisation en échec)"
+              : "Default deny: stale snapshot (refresh failed)"
+            : locale === "fr"
+              ? "Refus par défaut non confirmé (dernier relevé périmé)"
+              : "Default deny not confirmed (stale snapshot)",
+        };
+      }
       if (summary.default_deny_active) {
         return { tone: "emerald", dot: true, label: t("defaultDenyBadge") };
       }
@@ -1938,6 +1951,16 @@ export function EgressView({
         tone: "rose",
         dot: true,
         label: locale === "fr" ? "Refus par défaut non confirmé" : "Default deny not confirmed",
+      };
+    }
+    if (summaryError) {
+      return {
+        tone: "amber",
+        dot: true,
+        label:
+          locale === "fr"
+            ? "Refus par défaut : non vérifié (dernier relevé périmé)"
+            : "Default deny: unverified (stale snapshot)",
       };
     }
     if (coverage?.default_policy === "deny_all") {
@@ -1950,7 +1973,7 @@ export function EgressView({
           ? "Conception refus par défaut (statut non relevé)"
           : "Default-deny design (live status unverified)",
     };
-  }, [coverage?.default_policy, endpointPending, error, loading, locale, summary, t, visibleTabs.length]);
+  }, [coverage?.default_policy, endpointPending, error, loading, locale, summary, summaryError, t, visibleTabs.length]);
 
   const activeTabError = tabErrors[activeTab] ?? null;
 
@@ -2014,7 +2037,7 @@ export function EgressView({
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <div className="flex flex-wrap items-center gap-2.5">
-            <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--ink)]">{t("egressTitle")}</h1>
+            <h1 data-view-heading tabIndex={-1} className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--ink)]">{t("egressTitle")}</h1>
             <Badge
               tone={defaultDenyBadge.tone}
               dot={defaultDenyBadge.dot}
@@ -2217,19 +2240,45 @@ export function EgressView({
           {/* View 2 (Default): Règles & Simulateur (`egress_policies_read` + `POST /api/v1/human/egress/simulate`) */}
           {canPoliciesRead ? (
             <Tabs.Content value="policies" className="space-y-5 scroll-mt-20 sm:scroll-mt-24">
-              <EgressSimulatorCard
-                api={api}
-                sessions={sessions}
-                sessionsStatus={sessionsStatus}
-                sessionsHasMore={sessionsHasMore}
-                sessionsLoadingMore={sessionsLoadingMore}
-                sessionsError={sessionsError}
-                sessionsLoadedAt={sessionsLoadedAt}
-                onLoadMoreSessions={() => void handleLoadMoreSessions()}
-                onRetrySessions={() => void loadSessions()}
-                result={simResult}
-                onResult={setSimResult}
-              />
+              <div className="space-y-2">
+                <details
+                  className="ovpt-disclosure"
+                  data-testid="egress-inline-simulator-disclosure"
+                >
+                  <summary>
+                    <span className="inline-flex flex-wrap items-center gap-2">
+                      <span>
+                        {locale === "fr"
+                          ? "Tester une destination réseau (simulateur rapide)"
+                          : "Test a network destination (quick simulator)"}
+                      </span>
+                      <a
+                        href="/simulator"
+                        data-testid="egress-open-full-simulator"
+                        onClick={(e) => e.stopPropagation()}
+                        className="text-xs font-medium text-[var(--ovpt-link)] underline underline-offset-2 hover:text-[var(--ovpt-link-hover)]"
+                      >
+                        {locale === "fr" ? "Ouvrir /simulator →" : "Open /simulator →"}
+                      </a>
+                    </span>
+                  </summary>
+                  <div className="ovpt-disclosure__body">
+                    <EgressSimulatorCard
+                      api={api}
+                      sessions={sessions}
+                      sessionsStatus={sessionsStatus}
+                      sessionsHasMore={sessionsHasMore}
+                      sessionsLoadingMore={sessionsLoadingMore || loading || sessionsStatus === "loading"}
+                      sessionsError={sessionsError}
+                      sessionsLoadedAt={sessionsLoadedAt}
+                      onLoadMoreSessions={() => void handleLoadMoreSessions()}
+                      onRetrySessions={() => void loadSessions()}
+                      result={simResult}
+                      onResult={setSimResult}
+                    />
+                  </div>
+                </details>
+              </div>
 
               {items.length === 0 ? (
                 <div className="space-y-4">
@@ -2572,7 +2621,7 @@ export function EgressView({
                     mode="pending"
                     attempts={attemptsByTab.pending.items}
                     hasMore={attemptsByTab.pending.hasMore}
-                    loadingMore={loadingMoreAttempts}
+                    loadingMore={loadingMoreAttempts || loading || tabLoading}
                     canApprove={canApproveEgress}
                     dismissedPendingIds={EMPTY_PENDING_SET}
                     busyAttemptIds={keepDeniedBusyIds}
@@ -2687,7 +2736,7 @@ export function EgressView({
                     mode="journal"
                     attempts={attemptsByTab.attempts.items}
                     hasMore={attemptsByTab.attempts.hasMore}
-                    loadingMore={loadingMoreAttempts}
+                    loadingMore={loadingMoreAttempts || loading || tabLoading}
                     canApprove={canApproveEgress}
                     dismissedPendingIds={EMPTY_PENDING_SET}
                     search={journalSearch}
@@ -2718,7 +2767,7 @@ export function EgressView({
                     mode="denied"
                     attempts={attemptsByTab.denied.items}
                     hasMore={attemptsByTab.denied.hasMore}
-                    loadingMore={loadingMoreAttempts}
+                    loadingMore={loadingMoreAttempts || loading || tabLoading}
                     canApprove={canApproveEgress}
                     dismissedPendingIds={EMPTY_PENDING_SET}
                     search={deniedSearch}

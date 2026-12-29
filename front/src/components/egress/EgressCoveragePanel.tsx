@@ -163,8 +163,8 @@ export function EgressSummaryKpiStrip({
                 ? "Validation opérateur requise"
                 : "Operator review required"
               : locale === "fr"
-                ? "Aucune dans le relevé récent"
-                : "None in recent window"
+                ? "Aucune dans le relevé récent (max 4 096)"
+                : "None in recent window (max 4,096)"
           }
           onClick={canPendingTab ? () => onJumpTab("pending") : undefined}
         />
@@ -220,12 +220,12 @@ export function EgressSummaryKpiStrip({
         className="text-[11px] text-[var(--ink-secondary)]"
       >
         {locale === "fr"
-          ? "Synthèse bornée aux 4 096 événements récents par source (décisions et mouvements d’autorisation) · évaluation serveur "
-          : "Summary bounded to the 4,096 most recent events per source (decisions and grant movements) · server evaluation "}
+          ? "Synthèse bornée aux 4 096 événements les plus récents par source (décisions et mouvements d’autorisation, ordre décroissant) · évaluation serveur "
+          : "Summary bounded to the 4,096 most recent events per source (decisions and grant movements, newest first) · server evaluation "}
         <RelativeTime iso={summary.evaluated_at} />
         {locale === "fr"
-          ? " · non exhaustif au-delà de cette fenêtre."
-          : " · not exhaustive beyond this window."}
+          ? " · potentiellement tronquée et non exhaustive au-delà de cette limite."
+          : " · potentially truncated and not exhaustive beyond this limit."}
       </p>
     </div>
   );
@@ -338,8 +338,8 @@ export function EgressCoveragePanel({
                 className="rounded-xl border border-dashed border-[var(--border)] bg-[var(--bg-subtle)] px-3.5 py-2 text-xs text-[var(--ink-secondary)]"
               >
                 {locale === "fr"
-                  ? "Aucune tentative réseau observée dans la fenêtre récente."
-                  : "No network attempts observed in the recent window."}
+                  ? "Aucune tentative réseau observée dans la fenêtre la plus récente (relevé borné, non exhaustif)."
+                  : "No network attempts observed in the most recent window (bounded, non-exhaustive sample)."}
               </p>
             )}
             <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs text-[var(--ink-secondary)] tabular-nums">
@@ -363,8 +363,8 @@ export function EgressCoveragePanel({
             </div>
             <p data-testid="egress-breakdown-scope-note" className="text-[11px] text-[var(--ink-secondary)]">
               {locale === "fr"
-                ? "Répartition calculée sur au plus les 4 096 événements de décision les plus récents."
-                : "Breakdown aggregated over at most the 4,096 most recent decision events."}
+                ? "Répartition calculée sur au plus les 4 096 événements de décision les plus récents (potentiellement tronquée et non exhaustive au-delà de cette limite)."
+                : "Breakdown aggregated over at most the 4,096 most recent decision events (potentially truncated and not exhaustive beyond this limit)."}
             </p>
           </div>
         </Card>

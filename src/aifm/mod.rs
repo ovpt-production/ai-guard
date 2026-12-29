@@ -63,7 +63,7 @@ pub use service::{
     IssueBrowserEgressPermitRequestV1, KillSwitchMissionReport, MediatedConnectDecisionV1,
     MediatedConnectRequestV1, PersistentWorkspaceBackendConfigV1, SystemClock,
     WarmPoolTerminateRequestV1, WebEgressMediatorConfigV1, WorkspaceGuardAuthError,
-    WorkspaceGuardIdentity,
+    WorkspaceGuardIdentity, validate_ui_proxy_origin,
 };
 pub use store::{AifmStore, AifmStoreError, MissionCreatePhaseV1};
 pub use warm_pool::{

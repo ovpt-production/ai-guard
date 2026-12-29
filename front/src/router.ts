@@ -42,7 +42,13 @@ export type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 export const RETURN_TO_STORAGE_KEY = "aiguard.oidc.return_to";
 export const MANUAL_LOGOUT_STORAGE_KEY = "aiguard.oidc.manual_logout";
 export const OIDC_AUTO_ATTEMPTED_KEY = "aiguard.oidc.auto_attempted";
+export const SELECTED_CONTEXT_STORAGE_PREFIX = "aiguard:ctx:";
 export const LOCALE_STORAGE_KEY = "ovpt_lang";
+
+export type PrincipalStorageId =
+  | string
+  | { kind: "human_local"; installation_id: string; account_id: string }
+  | { kind: "human_oidc"; issuer: string; subject: string };
 
 const SEGMENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
@@ -587,6 +593,75 @@ export function writeOverviewPref(key: string, value: string, storage?: StorageL
   if (!store) return;
   try {
     store.setItem(key, value);
+  } catch {
+    // Ignore restricted storage
+  }
+}
+
+/** Canonical sessionStorage key for the active non-secret context identifier (R2-VIS-B-005 / UX-30). */
+export function selectedContextStorageKey(principal: PrincipalStorageId): string {
+  if (typeof principal === "string") {
+    return `${SELECTED_CONTEXT_STORAGE_PREFIX}${principal}`;
+  }
+  if (principal.kind === "human_oidc") {
+    return `${SELECTED_CONTEXT_STORAGE_PREFIX}${principal.kind}:${principal.issuer}:${principal.subject}`;
+  }
+  return `${SELECTED_CONTEXT_STORAGE_PREFIX}${principal.kind}:${principal.installation_id}:${principal.account_id}`;
+}
+
+/** Persist ONLY the non-secret selected context ID for the active tab session (never any token). */
+export function saveSelectedContextId(
+  principal: PrincipalStorageId,
+  contextId: string,
+  storage?: StorageLike | null,
+): void {
+  const store = resolveSessionStorage(storage);
+  if (!store || !contextId) return;
+  try {
+    store.setItem(selectedContextStorageKey(principal), contextId);
+  } catch {
+    // Ignore restricted storage
+  }
+}
+
+/** Read the previously selected non-secret context ID for this principal in the active tab session. */
+export function readSelectedContextId(
+  principal: PrincipalStorageId,
+  storage?: StorageLike | null,
+): string | null {
+  const store = resolveSessionStorage(storage);
+  if (!store) return null;
+  try {
+    const val = store.getItem(selectedContextStorageKey(principal));
+    return typeof val === "string" && val.length > 0 ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Clear persisted selected context ID(s) on sign-out / teardown. */
+export function clearSelectedContextId(
+  principal?: PrincipalStorageId | null,
+  storage?: (StorageLike & Partial<Pick<Storage, "length" | "key">>) | null,
+): void {
+  const store = resolveSessionStorage(storage) as (StorageLike & Partial<Pick<Storage, "length" | "key">>) | null;
+  if (!store) return;
+  try {
+    if (principal) {
+      store.removeItem(selectedContextStorageKey(principal));
+    }
+    if (typeof store.length === "number" && typeof store.key === "function") {
+      const toRemove: string[] = [];
+      for (let i = 0; i < store.length; i += 1) {
+        const k = store.key(i);
+        if (k && k.startsWith(SELECTED_CONTEXT_STORAGE_PREFIX)) {
+          toRemove.push(k);
+        }
+      }
+      for (const k of toRemove) {
+        store.removeItem(k);
+      }
+    }
   } catch {
     // Ignore restricted storage
   }

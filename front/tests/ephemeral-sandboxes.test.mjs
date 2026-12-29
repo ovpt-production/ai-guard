@@ -52,7 +52,11 @@ test("badges describe only the declared controls and never guess a runtime", () 
     assert.ok(html.includes(locale === "fr" ? "Profil déclaré" : "Declared profile"));
     const isolation = { egress_blocked: true, zero_secret_c14_relay: true, non_root_readonly_rootfs: true, runtime_class: "gvisor" };
     const declared = render({ ...empty, items: [{ ...running, isolation }] }, false, locale);
-    for (const label of [locale === "fr" ? "Zéro secret" : "Zero-secret", "Non-root", "gvisor"]) assert.ok(declared.includes(label));
+    for (const label of [
+      locale === "fr" ? "Zéro secret" : "Zero-secret",
+      locale === "fr" ? "Sans privilèges administrateur" : "Non-root",
+      "gvisor",
+    ]) assert.ok(declared.includes(label));
     assert.doesNotMatch(declared, /0 Internet/);
   }
 });

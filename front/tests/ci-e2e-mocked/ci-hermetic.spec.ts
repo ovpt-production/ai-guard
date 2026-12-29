@@ -82,6 +82,8 @@ test("@ci-hermetic full web journey: login fail-closed, contexts, overview, appr
 
   // 4. EgressView: client-side hostile BiDi rejection + SSRF block + allowed destination
   await page.getByTestId("nav-egress").click();
+  // R2-VIS-B-012: quick inline simulator is collapsed behind disclosure by default on /policies
+  await page.getByTestId("egress-inline-simulator-disclosure").locator("summary").click();
   await expect(page.getByTestId("egress-sim-host-input")).toBeVisible();
   // Hostile Trojan-Source BiDi override must be rejected client-side before sending
   await page.getByTestId("egress-sim-host-input").fill("api.\u202egithub.com");

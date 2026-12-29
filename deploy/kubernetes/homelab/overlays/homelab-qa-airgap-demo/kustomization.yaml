@@ -7,4 +7,14 @@ resources:
 patches:
   - path: dashboard-demo-patch.yaml
   - path: gateway-demo-patch.yaml
+  - patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --ui-proxy-origin
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: https://ws-ai-guard.airgap.demo.ovpt.ai
+    target:
+      kind: Deployment
+      name: gateway
   - path: pod-hardening-patch.yaml

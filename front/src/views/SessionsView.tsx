@@ -282,6 +282,8 @@ function isDefinitiveStopError(err: unknown): boolean {
 }
 
 
+type AdminSessionFamily = "ephemeral" | "workspaces" | "isolated" | "nominative";
+
 interface SessionsUrlState {
   ws: string;
   psQ: string;
@@ -289,17 +291,26 @@ interface SessionsUrlState {
   ps: string | null;
   wsInspect: string | null;
   psInspect: string | null;
+  subtab: AdminSessionFamily | null;
 }
 
 function readSessionsUrlParams(): SessionsUrlState {
   if (typeof window === "undefined" || window.location.protocol === "about:") {
-    return { ws: "all", psQ: "", session: null, ps: null, wsInspect: null, psInspect: null };
+    return { ws: "all", psQ: "", session: null, ps: null, wsInspect: null, psInspect: null, subtab: null };
   }
   const params = new URLSearchParams(window.location.search);
   const rawSession = params.get("session");
   const rawPs = params.get("ps");
   const rawWsInspect = params.get("ws_inspect");
   const rawPsInspect = params.get("ps_inspect");
+  const rawSubtab = params.get("subtab");
+  const subtab: AdminSessionFamily | null =
+    rawSubtab === "ephemeral" ||
+    rawSubtab === "workspaces" ||
+    rawSubtab === "isolated" ||
+    rawSubtab === "nominative"
+      ? rawSubtab
+      : null;
   return {
     ws: params.get("ws") || "all",
     psQ: params.get("ps_q") ?? "",
@@ -307,6 +318,7 @@ function readSessionsUrlParams(): SessionsUrlState {
     ps: rawPs && isNonNilCanonicalUuid(rawPs) ? rawPs : null,
     wsInspect: rawWsInspect && isNonNilCanonicalUuid(rawWsInspect) ? rawWsInspect : null,
     psInspect: rawPsInspect && isNonNilCanonicalUuid(rawPsInspect) ? rawPsInspect : null,
+    subtab,
   };
 }
 
@@ -326,6 +338,8 @@ function writeSessionsUrlParams(state: SessionsUrlState): void {
     else params.delete("ws_inspect");
     if (state.psInspect) params.set("ps_inspect", state.psInspect);
     else params.delete("ps_inspect");
+    if (state.subtab && state.subtab !== "ephemeral") params.set("subtab", state.subtab);
+    else params.delete("subtab");
     const qs = params.toString();
     window.history.replaceState(window.history.state, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
   } catch {
@@ -350,6 +364,7 @@ export function SessionsView({
   principal,
   refreshSignal,
   autoOpenWizard = false,
+  embedded = false,
   onClearAutoOpenWizard,
   onSwitchContexts,
   onNavigate,
@@ -360,6 +375,7 @@ export function SessionsView({
   principal: Principal;
   refreshSignal: number;
   autoOpenWizard?: boolean;
+  embedded?: boolean;
   onClearAutoOpenWizard?: () => void;
   onSwitchContexts?: () => void;
   onNavigate?: (view: string) => void;
@@ -387,6 +403,29 @@ export function SessionsView({
   const canDataWorkspaceKillSwitch = dataWorkspaceKillSwitchAvailable(context);
   const persistentEnabled = capabilities?.features.persistent_sessions_enabled ?? false;
   const workspacesFeatureEnabled = capabilities?.features.aifm_mode2_enabled !== false;
+  const isAdminMode = context.mode === "administration";
+  const [adminFamily, setAdminFamily] = useState<AdminSessionFamily>(() => {
+    if (autoOpenWizard && persistentEnabled) return "isolated";
+    if (initialUrl.subtab && !(embedded && initialUrl.subtab === "workspaces")) {
+      return initialUrl.subtab;
+    }
+    if (workspacesFeatureEnabled && typeof api.listEphemeralSandboxes === "function") {
+      return "ephemeral";
+    }
+    if (!embedded && workspacesFeatureEnabled && typeof api.listPersistentWorkspaces === "function") {
+      return "workspaces";
+    }
+    if (persistentEnabled && typeof api.persistentSessions === "function") {
+      return "isolated";
+    }
+    return "nominative";
+  });
+  const effectiveAdminFamily: AdminSessionFamily =
+    embedded && adminFamily === "workspaces" ? "ephemeral" : adminFamily;
+  const showEphemeralSection = !isAdminMode || effectiveAdminFamily === "ephemeral";
+  const showWorkspacesSection = !embedded && (!isAdminMode || effectiveAdminFamily === "workspaces");
+  const showIsolatedSection = !isAdminMode || effectiveAdminFamily === "isolated";
+  const showNominativeSection = !isAdminMode || effectiveAdminFamily === "nominative";
   const ephemeralBusyRef = useRef<Set<string>>(new Set());
   const wsBusyRef = useRef<Set<string>>(new Set());
   const dwsKillBusyRef = useRef(false);
@@ -571,8 +610,18 @@ export function SessionsView({
       ps: psSelectedId ?? pendingUrlPsRef.current,
       wsInspect: wsInspectTarget?.workspace_id ?? pendingUrlWsInspectRef.current,
       psInspect: psInspectRecord?.session_id ?? pendingUrlPsInspectRef.current,
+      subtab: isAdminMode && effectiveAdminFamily !== "ephemeral" ? effectiveAdminFamily : null,
     });
-  }, [wsDataWorkspaceFilter, psSearch, selectedSessionId, psSelectedId, wsInspectTarget, psInspectRecord]);
+  }, [
+    wsDataWorkspaceFilter,
+    psSearch,
+    selectedSessionId,
+    psSelectedId,
+    wsInspectTarget,
+    psInspectRecord,
+    isAdminMode,
+    effectiveAdminFamily,
+  ]);
 
   // AUI-4745: When opening the personal sessions disclosure at the bottom of a mobile viewport,
   // scroll the toggle button toward the top so both the focused button and the first heading are visible.
@@ -1590,9 +1639,10 @@ export function SessionsView({
     return () => controller.abort();
   }, [api, canMessage, selectedSessionId, conversationRevision, refreshSignal, t]);
 
-  // AUI-1615 & AUI-1620: Update local clock exactly at prepareReceipt or conversation expiration deadline.
+  // AUI-1615 & R2-V1-AUI-1620: Update local clock exactly at prepareReceipt or conversation expiration deadline,
+  // re-arming automatically for subsequent deadlines via nowMs.
   useEffect(() => {
-    const now = Date.now();
+    const now = Math.max(Date.now(), nowMs);
     const deadlines: number[] = [];
     if (prepareReceipt && !launchReceipt) {
       const tExp = Date.parse(prepareReceipt.expires_at);
@@ -1608,13 +1658,41 @@ export function SessionsView({
     const timer = setTimeout(() => setNowMs(Date.now()), delay);
     unrefTimer(timer);
     return () => clearTimeout(timer);
-  }, [conversation?.expires_at, conversation?.status, launchReceipt, prepareReceipt]);
+  }, [conversation?.expires_at, conversation?.status, launchReceipt, nowMs, prepareReceipt]);
 
-  // AUI-1590: Bounded, budget-respecting follow-up refresh while a message delivery is in flight.
+  // R2-V1-AUI-1590: Bounded, budget-respecting follow-up refresh while a message delivery is in flight
+  // AND bounded visibilitychange refresh on tab return, without resetting the session budget on input_epoch.
   const convFollowUpCountRef = useRef(0);
+  const convVisibilityRefreshCountRef = useRef(0);
   useEffect(() => {
     convFollowUpCountRef.current = 0;
-  }, [selectedSessionId, conversation?.input_epoch]);
+    convVisibilityRefreshCountRef.current = 0;
+  }, [selectedSessionId]);
+
+  useEffect(() => {
+    if (
+      typeof document === "undefined" ||
+      typeof document.addEventListener !== "function" ||
+      !canMessage ||
+      !selectedSessionId ||
+      conversation?.status !== "active"
+    ) {
+      return;
+    }
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== "visible") return;
+      if (api.readBudgetStopped) return;
+      if (convVisibilityRefreshCountRef.current >= 4) return;
+      convVisibilityRefreshCountRef.current += 1;
+      refreshConversation((n) => n + 1);
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      if (typeof document.removeEventListener === "function") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
+    };
+  }, [api, canMessage, conversation?.status, selectedSessionId]);
   const activeEpochMessages = useMemo(
     () =>
       conversation?.messages?.filter((message) => message.input_epoch === conversation.input_epoch) ?? [],
@@ -2179,7 +2257,19 @@ export function SessionsView({
     <div className="space-y-6" data-testid="sessions-view">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--ink)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]">{t("sessionsTitle")}</h1>
+          {embedded ? (
+            <h2 className="text-xl sm:text-2xl font-semibold tracking-tight text-[var(--ink)]">
+              {t("sessionsTitle")}
+            </h2>
+          ) : (
+            <h1
+              data-view-heading
+              tabIndex={-1}
+              className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--ink)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]"
+            >
+              {t("sessionsTitle")}
+            </h1>
+          )}
           <p className="mt-1 text-sm text-[var(--ink-secondary)]" data-testid="sessions-header-subtitle">
             {offers.prepare
               ? canMessage
@@ -2213,7 +2303,7 @@ export function SessionsView({
           </p>
         </div>
 
-        {persistentEnabled && offers.prepare ? (
+        {persistentEnabled && offers.prepare && (!isAdminMode || effectiveAdminFamily === "isolated") ? (
           <Button
             variant="primary"
             size="sm"
@@ -2236,6 +2326,71 @@ export function SessionsView({
         ) : null}
       </div>
 
+      {/* R2-V1-AUI-1598: Separate heterogeneous administration families into dedicated sub-tabs */}
+      {isAdminMode ? (
+        <div
+          role="group"
+          aria-label={locale === "fr" ? "Familles d’environnements et sessions" : "Environment and session families"}
+          data-testid="sessions-admin-family-tabs"
+          className="flex flex-wrap items-center gap-1.5 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] p-1.5"
+        >
+          {(
+            [
+              {
+                id: "ephemeral" as const,
+                fr: "Environnements isolés éphémères",
+                en: "Ephemeral environments",
+                count: ephemeralSandboxes?.items.length,
+              },
+              ...(!embedded
+                ? [
+                    {
+                      id: "workspaces" as const,
+                      fr: "Ateliers Unleash",
+                      en: "Unleash workspaces",
+                      count: unleashWorkspaces.length,
+                    },
+                  ]
+                : []),
+              {
+                id: "isolated" as const,
+                fr: "Sessions isolées",
+                en: "Isolated sessions",
+                count: persistentSessions.length,
+              },
+              {
+                id: "nominative" as const,
+                fr: "Parcours nominatif",
+                en: "Nominative sessions",
+                count: sessions.length,
+              },
+            ]
+          ).map((tab) => {
+            const active = effectiveAdminFamily === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                aria-pressed={active}
+                data-testid={`sessions-family-tab-${tab.id}`}
+                onClick={() => setAdminFamily(tab.id)}
+                className={cn(
+                  "min-h-[38px] inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]",
+                  active
+                    ? "bg-[var(--ovpt-accent-subtle)] text-[var(--ovpt-accent-subtle-ink)]"
+                    : "text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]",
+                )}
+              >
+                <span>{tab[locale]}</span>
+                {typeof tab.count === "number" ? (
+                  <Badge tone="neutral">{tab.count}</Badge>
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+
       {sessionsLoadError ? (
         <div
           role="alert"
@@ -2255,41 +2410,74 @@ export function SessionsView({
       ) : null}
 
       {/* Mode 2 Ephemeral Sandboxes & Isolation Proofs (AUI-1599 / AUI-1724 / AUI-1726) */}
-      <EphemeralSandboxesPanel
-        key={ephReadFailed ? "failed" : "ready"}
-        data={ephemeralSandboxes}
-        loading={ephLoading}
-        readFailed={ephReadFailed}
-        canStop={canDataWorkspaceKillSwitch}
-        canApprove={canApprove}
-        busyIds={ephBusyIds}
-        locale={locale}
-        onRefresh={() => void loadTargetsAndSessions()}
-        onKill={handleEphemeralSandboxKill}
-        onKillDataWorkspace={
-          canDataWorkspaceKillSwitch
-            ? (opt) => {
-                setDwsKillTarget(opt);
-                setDwsKillReason("");
-                setDwsKillRemoveVolumes(false);
+      {showEphemeralSection ? (
+        <>
+          <EphemeralSandboxesPanel
+            key={ephReadFailed ? "failed" : "ready"}
+            data={ephemeralSandboxes}
+            loading={ephLoading}
+            readFailed={ephReadFailed}
+            canStop={canDataWorkspaceKillSwitch}
+            canApprove={canApprove}
+            busyIds={ephBusyIds}
+            locale={locale}
+            onRefresh={() => void loadTargetsAndSessions()}
+            onKill={handleEphemeralSandboxKill}
+            onKillDataWorkspace={
+              canDataWorkspaceKillSwitch
+                ? (opt) => {
+                    setDwsKillTarget(opt);
+                    setDwsKillReason("");
+                    setDwsKillRemoveVolumes(false);
+                  }
+                : undefined
+            }
+            onNavigateApprovals={
+              onNavigate
+                ? (target) => {
+                    const params = new URLSearchParams();
+                    if (target?.dataWorkspaceId) params.set("workspace", target.dataWorkspaceId);
+                    if (target?.approvalRequestId) params.set("inspect", target.approvalRequestId);
+                    const qs = params.toString();
+                    onNavigate(qs ? `/approvals?${qs}` : "approvals");
+                  }
+                : undefined
+            }
+          />
+          {isAdminMode && !ephReadFailed && !ephemeralSandboxes?.enabled ? (
+            <EmptyState
+              icon={<Terminal className="h-6 w-6" />}
+              title={
+                locale === "fr"
+                  ? "Environnements isolés éphémères indisponibles"
+                  : "Ephemeral environments unavailable"
               }
-            : undefined
-        }
-        onNavigateApprovals={
-          onNavigate
-            ? (target) => {
-                const params = new URLSearchParams();
-                if (target?.dataWorkspaceId) params.set("workspace", target.dataWorkspaceId);
-                if (target?.approvalRequestId) params.set("inspect", target.approvalRequestId);
-                const qs = params.toString();
-                onNavigate(qs ? `/approvals?${qs}` : "approvals");
+              description={
+                ephLoading
+                  ? locale === "fr"
+                    ? "Lecture des environnements isolés éphémères…"
+                    : "Loading ephemeral environments…"
+                  : locale === "fr"
+                    ? "Aucun environnement isolé éphémère n’est actif sur cette instance. Actualisez ou sélectionnez une autre famille ci-dessus."
+                    : "No ephemeral environment is active on this instance. Refresh or select another family above."
               }
-            : undefined
-        }
-      />
+              action={
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  loading={ephLoading}
+                  onClick={() => void loadTargetsAndSessions()}
+                >
+                  {t("refresh")}
+                </Button>
+              }
+            />
+          ) : null}
+        </>
+      ) : null}
 
-      {/* Mode 2 Persistent Unleash Workspaces — prioritized immediately below Ephemeral Sandboxes above the fold */}
-      {wsReadFailed ? (
+      {/* Mode 2 Persistent Unleash Workspaces — omitted when embedded in WorkspacesView (R2-VIS-B-010) */}
+      {showWorkspacesSection && wsReadFailed ? (
         <div
           role="alert"
           data-testid="pw-load-error"
@@ -2312,7 +2500,7 @@ export function SessionsView({
           </Button>
         </div>
       ) : null}
-      {!workspacesFeatureEnabled ? (
+      {!showWorkspacesSection ? null : !workspacesFeatureEnabled ? (
         <Card data-testid="persistent-unleash-workspaces-disabled">
           <CardHeader
             title={locale === "fr" ? "Espaces Unleash (Persistants)" : "Persistent Unleash Workspaces"}
@@ -2690,7 +2878,7 @@ export function SessionsView({
       })() : null}
 
       {/* Persistent Long Sessions Deck (when enabled on gateway) */}
-      {persistentEnabled ? (
+      {showIsolatedSection && persistentEnabled ? (
         <Card data-testid="persistent-sessions-section">
           <CardHeader
             title={t("persistentSessionsTitle")}
@@ -3193,12 +3381,22 @@ export function SessionsView({
             )}
           </div>
         </Card>
+      ) : showIsolatedSection && isAdminMode && !persistentEnabled ? (
+        <EmptyState
+          icon={<Terminal className="h-6 w-6" />}
+          title={locale === "fr" ? "Sessions isolées non activées" : "Isolated sessions disabled"}
+          description={
+            locale === "fr"
+              ? "Les sessions isolées de longue durée ne sont pas activées sur cette passerelle."
+              : "Long-lived isolated sessions are not enabled on this gateway."
+          }
+        />
       ) : null}
 
       {/* In administration mode without nominative launch capability and 0 active sessions,
           keep the disabled personal launch + conversation deck tucked behind a 1-click disclosure
           so admins see Ephemeral Sandboxes & Persistent Workspaces cleanly above the fold. */}
-      {(() => {
+      {!showNominativeSection ? null : (() => {
         const collapsePersonalDeck =
           context.mode === "administration" && !offers.prepare && sessions.length === 0 && resourcePage?.index === 1 && !resourcePage.next;
         const deckBody = (
@@ -3790,11 +3988,11 @@ export function SessionsView({
                         {!offers.prepare
                           ? context.mode === "administration"
                             ? locale === "fr"
-                              ? "Aucune session active dans ce contexte. Basculez vers votre espace personnel pour préparer et lancer une session nominative."
-                              : "No active session in this context. Switch to your personal workspace to prepare and launch a nominative session."
+                              ? "Aucune session active dans ce contexte en consultation seule. Basculez vers votre espace personnel pour préparer et lancer une session nominative."
+                              : "No active session in this read-only consultation context. Switch to your personal workspace to prepare and launch a nominative session."
                             : locale === "fr"
-                              ? "Aucune session active dans ce contexte en lecture."
-                              : "No active session in this read-only context."
+                              ? "Aucune session active dans ce contexte. Vos droits actuels sont en consultation seule : vous pouvez consulter les sessions visibles sans préparer ni lancer de nouvelle session."
+                              : "No active session in this context. Your current permissions are read-only: you can inspect visible sessions without preparing or launching a new session."
                           : targetsReadFailed
                             ? locale === "fr"
                               ? "La liste des cibles est momentanément indisponible. Actualisez pour réessayer ou utilisez les options avancées avec une référence connue."
@@ -3835,57 +4033,73 @@ export function SessionsView({
                   </div>
                 </div>
 
-                {/* AUI-4868: Informational how-it-works guide in infinitive/future tense, never green verified checkmarks */}
-                <div className="space-y-2" data-testid="sessions-empty-howto">
-                  <p
-                    data-testid="sessions-empty-howto-heading"
-                    className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-secondary)]"
-                  >
-                    {locale === "fr" ? "Comment fonctionne une session IA" : "How an AI session works"}
-                  </p>
-                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                    {[
-                      {
-                        icon: Sparkles,
-                        title: locale === "fr" ? "Préparer et vérifier la cible" : "Prepare and verify target",
-                        desc:
-                          locale === "fr"
-                            ? "L’intention sera vérifiée et enregistrée dans le journal d’audit avant tout démarrage."
-                            : "The launch intent will be verified and recorded in the audit log before any start.",
-                      },
-                      {
-                        icon: Terminal,
-                        title: locale === "fr" ? "Exécuter en confinement strict" : "Run in strict confinement",
-                        desc:
-                          locale === "fr"
-                            ? "La session fonctionnera sans secret hôte exposé et avec un accès réseau refusé par défaut."
-                            : "The session will run with no host secrets exposed and default-deny network filtering.",
-                      },
-                      {
-                        icon: OctagonX,
-                        title: locale === "fr" ? "Suivre et arrêter à tout moment" : "Track and stop anytime",
-                        desc:
-                          locale === "fr"
-                            ? "Chaque consigne sera suivie étape par étape avec un bouton d’arrêt d’urgence dédié."
-                            : "Each instruction will be tracked step by step with a dedicated emergency stop button.",
-                      },
-                    ].map((item) => {
-                      const Icon = item.icon;
-                      return (
-                        <div
-                          key={item.title}
-                          className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3 space-y-1"
-                        >
-                          <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ink)]">
-                            <Icon className="h-3.5 w-3.5 text-[var(--ink-secondary)] shrink-0" aria-hidden="true" />
-                            <span>{item.title}</span>
+                {/* AUI-4868 & R2-V1-AUI-1605: Show launch how-to guide ONLY when offers.prepare is true; explain read-only rights otherwise */}
+                {offers.prepare ? (
+                  <div className="space-y-2" data-testid="sessions-empty-howto">
+                    <p
+                      data-testid="sessions-empty-howto-heading"
+                      className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-secondary)]"
+                    >
+                      {locale === "fr" ? "Comment fonctionne une session IA" : "How an AI session works"}
+                    </p>
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                      {[
+                        {
+                          icon: Sparkles,
+                          title: locale === "fr" ? "Préparer et vérifier la cible" : "Prepare and verify target",
+                          desc:
+                            locale === "fr"
+                              ? "L’intention sera vérifiée et enregistrée dans le journal d’audit avant tout démarrage."
+                              : "The launch intent will be verified and recorded in the audit log before any start.",
+                        },
+                        {
+                          icon: Terminal,
+                          title: locale === "fr" ? "Exécuter en confinement strict" : "Run in strict confinement",
+                          desc:
+                            locale === "fr"
+                              ? "La session fonctionnera sans secret hôte exposé et avec un accès réseau refusé par défaut."
+                              : "The session will run with no host secrets exposed and default-deny network filtering.",
+                        },
+                        {
+                          icon: OctagonX,
+                          title: locale === "fr" ? "Suivre et arrêter à tout moment" : "Track and stop anytime",
+                          desc:
+                            locale === "fr"
+                              ? "Chaque consigne sera suivie étape par étape avec un bouton d’arrêt d’urgence dédié."
+                              : "Each instruction will be tracked step by step with a dedicated emergency stop button.",
+                        },
+                      ].map((item) => {
+                        const Icon = item.icon;
+                        return (
+                          <div
+                            key={item.title}
+                            className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3 space-y-1"
+                          >
+                            <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ink)]">
+                              <Icon className="h-3.5 w-3.5 text-[var(--ink-secondary)] shrink-0" aria-hidden="true" />
+                              <span>{item.title}</span>
+                            </div>
+                            <p className="text-[11px] leading-relaxed text-[var(--ink-secondary)]">{item.desc}</p>
                           </div>
-                          <p className="text-[11px] leading-relaxed text-[var(--ink-secondary)]">{item.desc}</p>
-                        </div>
-                      );
-                    })}
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
+                ) : (
+                  <div
+                    data-testid="sessions-empty-readonly-guide"
+                    className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3.5 space-y-1 text-xs"
+                  >
+                    <p className="font-semibold text-[var(--ovpt-text-primary)]">
+                      {locale === "fr" ? "Droits de consultation seule" : "Read-only permissions"}
+                    </p>
+                    <p className="leading-relaxed text-[var(--ovpt-text-secondary)]">
+                      {locale === "fr"
+                        ? "Ce contexte est en consultation seule : vous pouvez suivre l’état des sessions visibles et leurs journaux d’audit, sans droit de préparation ni de lancement."
+                        : "This context is read-only: you can inspect visible sessions and their audit trails without preparation or launch permissions."}
+                    </p>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="space-y-4">
@@ -4040,6 +4254,7 @@ export function SessionsView({
                             data-testid="session-conv-refresh-btn"
                             onClick={() => {
                               convFollowUpCountRef.current = 0;
+                              convVisibilityRefreshCountRef.current = 0;
                               refreshConversation((n) => n + 1);
                             }}
                           >
@@ -4455,7 +4670,7 @@ export function SessionsView({
       })()}
 
       {/* Unified Active Workers Summary (when authorized; AUI-1622 & AUI-1623) */}
-      {canWorkers && workers.length > 0 ? (() => {
+      {showNominativeSection && canWorkers && workers.length > 0 ? (() => {
         const visibleWorkers = workersShowAllLoaded ? workers : workers.slice(0, 10);
         const scopeLabel =
           workers.length > visibleWorkers.length || workersHasMore

@@ -121,6 +121,11 @@ export function collect(node, out = []) {
   if (Array.isArray(node)) node.forEach((v) => collect(v, out));
   else if (node?.props) {
     out.push({ ...node.props, tag: node.type, key: node.key });
+    if (typeof node.type === "function" && node.type.__r2Memo) {
+      collect(node.type(node.props), out);
+    } else if (node.type && typeof node.type === "object" && typeof node.type.type === "function") {
+      collect(node.type.type(node.props), out);
+    }
     collect(node.props.children, out);
     collect(node.props.action, out);
   }
@@ -157,7 +162,7 @@ export function shallowView(path, name, props, locale) {
     return cell.value;
   }
   const hooks = {
-    memo: (f) => f,
+    memo: (f) => Object.assign((...args) => f(...args), { __r2Memo: true }),
     lazy: (loader) => loader,
     Suspense: ({ children }) => children,
     useId: () => "test-id",
@@ -283,6 +288,7 @@ function compiledFullView(path, hook, deps) {
   const result = {};
   fullCompiled.get(path)(result, (spec) => {
     if (spec === "react/jsx-runtime" && hook) return hook;
+    if (spec === "react" && hook) return { ...React, default: React, memo: (fn) => fn };
     if (spec.endsWith("/i18n/index.tsx")) return deps.i18n;
     if (spec.endsWith("/Toast.tsx")) return { useToast: () => noopToast };
     if (spec.endsWith("/Button.tsx")) return deps.button;

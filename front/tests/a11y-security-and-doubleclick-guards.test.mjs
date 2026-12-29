@@ -147,7 +147,7 @@ test("M52 double-click guards: critical mutation modals enforce synchronous useR
 
 test("M52 EphemeralSandboxesPanel: animated 6-stage stepper uses pure Tailwind classes with zero inline style", () => {
   const panel = readFileSync(resolve(FRONT_ROOT, "src/components/EphemeralSandboxesPanel.tsx"), "utf8");
-  assert.match(panel, /transition-all\s+duration-500\s+ease-out/, "Stepper progress bar must animate smoothly");
+  assert.match(panel, /transition-\[transform,background-color,border-color\]\s+duration-500\s+ease-out/, "Stepper progress bar must animate GPU-composited transform smoothly without transition-all");
   assert.match(panel, /role="progressbar"/, "Stepper progress bar must expose ARIA progressbar role");
   assert.ok(!/\bstyle=\{\{/.test(panel), "EphemeralSandboxesPanel must have zero inline styles");
 });

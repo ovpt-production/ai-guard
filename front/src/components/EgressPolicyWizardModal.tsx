@@ -152,6 +152,7 @@ interface PresetUndoSnapshot {
   replacedCount: number;
   destinations: CatalogDestinationV1[];
   ttlHours: number;
+  ttlLocallyModified: boolean;
   selectedPresetId: string | null;
   draftFilter: string;
 }
@@ -219,6 +220,7 @@ export function EgressPolicyWizardModal({
   const [hostPick, setHostPick] = useState("");
   const [portPick, setPortPick] = useState("443");
   const [ttlHours, setTtlHours] = useState<number>(24);
+  const [ttlLocallyModified, setTtlLocallyModified] = useState(false);
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkText, setBulkText] = useState("");
   const [bulkPendingIssues, setBulkPendingIssues] = useState<BulkImportIssue[]>([]);
@@ -352,6 +354,7 @@ export function EgressPolicyWizardModal({
     setBulkPendingIssues([]);
     setDraftFilter("");
     setPresetUndo(null);
+    setTtlLocallyModified(false);
     if (initialDraft) {
       const nextTtl = initialDraft.ttlHours > 0 ? initialDraft.ttlHours : 24;
       const nextSid = initialDraft.sessionId ?? "";
@@ -464,7 +467,7 @@ function compactSessionRef(id: string): string {
     const presetDests = preset.destinations.map((d) => ({ ...d }));
     const nextTtl = preset.ttl_hours > 0 ? preset.ttl_hours : ttlHours;
     const hasCustomDraft =
-      destinations.length > 0 &&
+      (destinations.length > 0 || ttlLocallyModified) &&
       (selectedPresetId === null || selectedPresetId !== preset.id);
     if (hasCustomDraft) {
       setPresetUndo({
@@ -473,6 +476,7 @@ function compactSessionRef(id: string): string {
         replacedCount: destinations.length,
         destinations: destinations.map((d) => ({ ...d })),
         ttlHours,
+        ttlLocallyModified,
         selectedPresetId,
         draftFilter,
       });
@@ -482,6 +486,7 @@ function compactSessionRef(id: string): string {
     setSelectedPresetId(preset.id);
     setDestinations(presetDests);
     setTtlHours(nextTtl);
+    setTtlLocallyModified(false);
     setDraftFilter("");
     clearStep1Errors();
     bumpDraftVersion();
@@ -491,6 +496,7 @@ function compactSessionRef(id: string): string {
     if (controlsLocked || !presetUndo) return;
     setDestinations(presetUndo.destinations.map((d) => ({ ...d })));
     setTtlHours(presetUndo.ttlHours);
+    setTtlLocallyModified(presetUndo.ttlLocallyModified);
     setSelectedPresetId(presetUndo.selectedPresetId);
     setDraftFilter(presetUndo.draftFilter);
     setPresetUndo(null);
@@ -499,12 +505,12 @@ function compactSessionRef(id: string): string {
   };
 
   const focusHostControl = () => {
-    const target = hostFieldRef.current?.querySelector<HTMLElement>('[role="combobox"]');
+    const target = hostFieldRef.current?.querySelector<HTMLElement>('[role="combobox"], button.ag-combobox-trigger');
     target?.focus();
   };
 
   const focusSessionControl = () => {
-    const target = sessionFieldRef.current?.querySelector<HTMLElement>('[role="combobox"]');
+    const target = sessionFieldRef.current?.querySelector<HTMLElement>('[role="combobox"], button.ag-combobox-trigger');
     target?.focus();
   };
 
@@ -1056,11 +1062,12 @@ function compactSessionRef(id: string): string {
         ? "replace"
         : "create";
 
+  const serverPreviewRevision =
+    step3Inspection?.head.presence === "present" ? step3Inspection.head.revision : null;
+  const cachedActiveRevision =
+    currentActivePolicy !== null ? Number(currentActivePolicy.revision) : null;
   const previewCacheRevisionMismatch = Boolean(
-    step3Inspection &&
-      step3Inspection.head.presence === "present" &&
-      currentActivePolicy &&
-      Number(currentActivePolicy.revision) !== step3Inspection.head.revision,
+    step3Inspection && serverPreviewRevision !== cachedActiveRevision,
   );
 
   // AUI-1768: Resolve explicit session display label + distinct reference for Step 3 confirmation.
@@ -1688,21 +1695,33 @@ function compactSessionRef(id: string): string {
                           {locale === "fr" ? preset.label_fr : preset.label_en}
                         </span>
                       </div>
-                      <div className="flex flex-wrap items-center gap-1">
+                      <div className="flex flex-nowrap items-center gap-1 whitespace-nowrap">
                         <Badge
                           tone={preset.destinations.length === 0 ? "neutral" : "emerald"}
                           data-testid={`egress-preset-${preset.id}-hosts`}
+                          className="whitespace-nowrap shrink-0"
                         >
                           {formatCount(preset.destinations.length, locale, {
                             fr: ["hôte", "hôtes"],
                             en: ["host", "hosts"],
                           })}
                         </Badge>
-                        <Badge tone="indigo" data-testid={`egress-preset-${preset.id}-ttl`}>
+                        <Badge
+                          tone="indigo"
+                          data-testid={`egress-preset-${preset.id}-ttl`}
+                          className="whitespace-nowrap shrink-0"
+                        >
                           {formatEgressTtlBadgeLabel(presetTtl, locale)}
                         </Badge>
                       </div>
-                      <p className="hidden sm:block text-[11px] text-[var(--ink-secondary)] leading-snug">
+                      <p
+                        className={cn(
+                          "hidden sm:block text-[11px] leading-snug",
+                          active
+                            ? "text-[var(--ovpt-text-primary)]"
+                            : "text-[var(--ovpt-text-secondary)]",
+                        )}
+                      >
                         {locale === "fr" ? preset.description_fr : preset.description_en}
                       </p>
                     </button>
@@ -1733,9 +1752,13 @@ function compactSessionRef(id: string): string {
                       ? locale === "fr"
                         ? `Brouillon vidé (${formatCount(presetUndo.replacedCount, "fr", { fr: ["destination retirée", "destinations retirées"], en: ["destination removed", "destinations removed"] })}).`
                         : `Draft cleared (${formatCount(presetUndo.replacedCount, "en", { fr: ["destination retirée", "destinations retirées"], en: ["destination removed", "destinations removed"] })}).`
-                      : locale === "fr"
-                        ? `Profil « ${presetUndo.presetLabel} » appliqué (${formatCount(presetUndo.replacedCount, "fr", { fr: ["destination précédente remplacée", "destinations précédentes remplacées"], en: ["previous destination replaced", "previous destinations replaced"] })}).`
-                        : `Preset "${presetUndo.presetLabel}" applied (${formatCount(presetUndo.replacedCount, "en", { fr: ["destination", "destinations"], en: ["previous destination replaced", "previous destinations replaced"] })}).`}
+                      : presetUndo.replacedCount === 0
+                        ? locale === "fr"
+                          ? `Profil « ${presetUndo.presetLabel} » appliqué (durée personnalisée remplacée : ${formatEgressTtlBadgeLabel(presetUndo.ttlHours, "fr")}).`
+                          : `Preset "${presetUndo.presetLabel}" applied (custom duration replaced: ${formatEgressTtlBadgeLabel(presetUndo.ttlHours, "en")}).`
+                        : locale === "fr"
+                          ? `Profil « ${presetUndo.presetLabel} » appliqué (${formatCount(presetUndo.replacedCount, "fr", { fr: ["destination précédente remplacée", "destinations précédentes remplacées"], en: ["previous destination replaced", "previous destinations replaced"] })}).`
+                          : `Preset "${presetUndo.presetLabel}" applied (${formatCount(presetUndo.replacedCount, "en", { fr: ["destination", "destinations"], en: ["previous destination replaced", "previous destinations replaced"] })}).`}
                   </span>
                   <Button
                     variant="secondary"
@@ -1792,6 +1815,7 @@ function compactSessionRef(id: string): string {
                   disabled={controlsLocked}
                   onChange={(e) => {
                     setTtlHours(Number(e.target.value));
+                    setTtlLocallyModified(true);
                     setSelectedPresetId(null);
                     setPresetUndo(null);
                     bumpDraftVersion();
@@ -1813,8 +1837,6 @@ function compactSessionRef(id: string): string {
               <div
                 ref={sessionFieldRef}
                 className="space-y-1.5"
-                aria-invalid={sessionFieldError !== null || undefined}
-                aria-errormessage={sessionFieldError ? "egress-wizard-session-error" : undefined}
               >
                 <span className="block text-xs font-semibold text-[var(--ink)]">{t("sessionIdLabel")}</span>
                 <Combobox
@@ -1831,6 +1853,8 @@ function compactSessionRef(id: string): string {
                   allowCustom
                   placeholder={locale === "fr" ? "Sélectionner une session…" : "Select a session…"}
                   ariaLabel={t("sessionIdLabel")}
+                  ariaInvalid={sessionFieldError !== null}
+                  ariaErrorMessage={sessionFieldError ? "egress-wizard-session-error" : undefined}
                   dataTestId="egress-wizard-session-combobox"
                 />
                 {sessionFieldError ? (
@@ -2047,8 +2071,6 @@ function compactSessionRef(id: string): string {
                 <div
                   ref={hostFieldRef}
                   className="sm:col-span-7 space-y-1"
-                  aria-invalid={hostFieldError !== null || undefined}
-                  aria-errormessage={hostFieldError ? "egress-wizard-host-error" : undefined}
                 >
                   <label
                     htmlFor="egress-wizard-host-combobox"
@@ -2073,6 +2095,8 @@ function compactSessionRef(id: string): string {
                     allowCustom
                     placeholder={locale === "fr" ? "Choisir un domaine (ex. api.github.com)…" : "Pick a host (e.g. api.github.com)…"}
                     ariaLabel={t("hostLabel")}
+                    ariaInvalid={hostFieldError !== null}
+                    ariaErrorMessage={hostFieldError ? "egress-wizard-host-error" : undefined}
                     dataTestId="egress-wizard-host-combobox"
                   />
                   {hostFieldError ? (
@@ -2162,6 +2186,7 @@ function compactSessionRef(id: string): string {
                         replacedCount: destinations.length,
                         destinations: destinations.map((d) => ({ ...d })),
                         ttlHours,
+                        ttlLocallyModified,
                         selectedPresetId,
                         draftFilter,
                       });
@@ -2522,7 +2547,7 @@ function compactSessionRef(id: string): string {
               </div>
             ) : null}
 
-            {previewCacheRevisionMismatch && step3Inspection && step3Inspection.head.presence === "present" ? (
+            {previewCacheRevisionMismatch && step3Inspection ? (
               <div
                 role="status"
                 data-testid="egress-wizard-diff-stale-warning"
@@ -2530,9 +2555,17 @@ function compactSessionRef(id: string): string {
               >
                 <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
                 <span>
-                  {locale === "fr"
-                    ? `Attention : le serveur signale ${formatRevision(step3Inspection.head.revision, "fr")} alors que la liste locale affichait ${formatRevision(currentActivePolicy!.revision, "fr")}. Les écarts de destinations ci-dessous reflètent le dernier chargement local.`
-                    : `Notice: the server reports ${formatRevision(step3Inspection.head.revision, "en")} while the local list showed ${formatRevision(currentActivePolicy!.revision, "en")}. Destination diffs below reflect the last local list load.`}
+                  {step3Inspection.head.presence === "present"
+                    ? currentActivePolicy
+                      ? locale === "fr"
+                        ? `Attention : le serveur signale ${formatRevision(step3Inspection.head.revision, "fr")} alors que la liste locale affichait ${formatRevision(currentActivePolicy.revision, "fr")}. Les écarts de destinations ci-dessous reflètent le dernier chargement local.`
+                        : `Notice: the server reports ${formatRevision(step3Inspection.head.revision, "en")} while the local list showed ${formatRevision(currentActivePolicy.revision, "en")}. Destination diffs below reflect the last local list load.`
+                      : locale === "fr"
+                        ? `Attention : le serveur signale une règle active (${formatRevision(step3Inspection.head.revision, "fr")}) absente du cache local. Les écarts de destinations ci-dessous ne reflètent pas son contenu actuel.`
+                        : `Notice: the server reports an active rule (${formatRevision(step3Inspection.head.revision, "en")}) absent from the local cache. Destination diffs below do not reflect its current entries.`
+                    : locale === "fr"
+                      ? `Attention : aucune règle active côté serveur alors que la liste locale affichait ${formatRevision(currentActivePolicy!.revision, "fr")}. Les écarts de destinations ci-dessous reflètent le dernier chargement local.`
+                      : `Notice: the server reports no active rule while the local list showed ${formatRevision(currentActivePolicy!.revision, "en")}. Destination diffs below reflect the last local list load.`}
                 </span>
               </div>
             ) : null}

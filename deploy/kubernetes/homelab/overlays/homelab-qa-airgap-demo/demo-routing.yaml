@@ -56,3 +56,61 @@ spec:
           scheme: http
   tls:
     secretName: ai-guard-demo-dashboard-tls
+---
+# R2-VIS-B-014 (OPUS-033 / PISTE-GUARD-04): Dedicated isolated public demo workspace UI proxy
+# origin for Airgap QA routed directly to `gateway:8787` (ingress-only via tunnel; CLD-011
+# zero Internet egress policy preserved 100%).
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: ai-guard-demo-ui-proxy-tls
+  namespace: ai-guard-airgap
+  labels:
+    app.kubernetes.io/name: ai-guard
+    app.kubernetes.io/component: gateway
+    ovtp.io/stack: airgap
+    ovtp.io/exposure: demo-public
+spec:
+  commonName: ws-ai-guard.airgap.demo.ovpt.ai
+  dnsNames:
+    - ws-ai-guard.airgap.demo.ovpt.ai
+  duration: 2160h
+  renewBefore: 360h
+  issuerRef:
+    group: cert-manager.io
+    kind: ClusterIssuer
+    name: homelab-ca
+  privateKey:
+    algorithm: ECDSA
+    rotationPolicy: Always
+    size: 256
+  usages:
+    - server auth
+    - digital signature
+  secretName: ai-guard-demo-ui-proxy-tls
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: ai-guard-demo-ui-proxy
+  namespace: ai-guard-airgap
+  labels:
+    app.kubernetes.io/name: ai-guard
+    app.kubernetes.io/component: gateway
+    ovtp.io/stack: airgap
+    ovtp.io/exposure: demo-public
+spec:
+  entryPoints:
+    - websecure
+    - demo-websecure
+  routes:
+    - kind: Rule
+      match: Host(`ws-ai-guard.airgap.demo.ovpt.ai`) && PathPrefix(`/ui-proxy/workspaces/`)
+      middlewares:
+        - name: ai-guard-hsts
+      services:
+        - name: gateway
+          port: 8787
+          scheme: http
+  tls:
+    secretName: ai-guard-demo-ui-proxy-tls

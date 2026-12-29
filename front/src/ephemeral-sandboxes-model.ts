@@ -100,24 +100,36 @@ export interface EphemeralStageProgress {
 }
 
 /**
- * Truthfully derives per-stage lifecycle state from observed facts only (AUI-1727).
- * Optional approval (`AWAITING_APPROVAL`) and second-pod resume (`RESUMING`) are marked
- * `skipped` (never `completed`) when bypassed without observed `approval_checkpoint` or
- * `resumed_from_operation_id` / `previous_pod_uid`.
+ * Truthfully derives per-stage lifecycle state from observed facts only (AUI-1727 / R2-V1-AUI-1727).
+ * Optional approval (`AWAITING_APPROVAL`), second-pod resume (`RESUMING`), and execution (`RUNNING`)
+ * are marked `skipped` (never `completed`) when bypassed without observed evidence (e.g., refused
+ * or cleaned up before execution ever started).
  */
 export function ephemeralSandboxStageStates(sb: EphemeralSandboxViewV1): EphemeralStageProgress {
   const stageIdx = EPHEMERAL_SANDBOX_STAGES.indexOf(sb.display_status);
+  const normalizedRawState = typeof sb.raw_state === "string" ? sb.raw_state.trim().toLowerCase() : "";
   const observedApproval =
     sb.display_status === "AWAITING_APPROVAL" || sb.approval_checkpoint !== undefined;
   const observedResume =
     sb.display_status === "RESUMING" ||
     sb.resumed_from_operation_id !== undefined ||
     sb.previous_pod_uid !== undefined;
+  const observedRunning =
+    sb.display_status === "RUNNING" ||
+    sb.pod_uid !== undefined ||
+    sb.pod_name !== undefined ||
+    sb.approval_checkpoint?.pod1_uid !== undefined ||
+    sb.previous_pod_uid !== undefined ||
+    sb.resumed_from_operation_id !== undefined ||
+    normalizedRawState === "running" ||
+    normalizedRawState === "pod_observed" ||
+    (observedApproval && normalizedRawState !== "refused");
 
   const stages = EPHEMERAL_SANDBOX_STAGES.map(
     (stage, idx): { stage: EphemeralSandboxDisplayStatusV1; state: EphemeralStageState } => {
       if (idx === stageIdx) return { stage, state: "current" };
       if (idx > stageIdx) return { stage, state: "pending" };
+      if (stage === "RUNNING" && !observedRunning) return { stage, state: "skipped" };
       if (stage === "AWAITING_APPROVAL" && !observedApproval) return { stage, state: "skipped" };
       if (stage === "RESUMING" && !observedResume) return { stage, state: "skipped" };
       return { stage, state: "completed" };
@@ -308,7 +320,7 @@ export function humanEphemeralWorkflowTitle(workflow: string, locale: "fr" | "en
     .replace(/[-_]+/g, " ")
     .trim();
   if (!cleaned) {
-    return locale === "fr" ? "Sandbox éphémère isolée" : "Isolated ephemeral sandbox";
+    return locale === "fr" ? "Environnement isolé éphémère" : "Isolated ephemeral sandbox";
   }
   return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
 }

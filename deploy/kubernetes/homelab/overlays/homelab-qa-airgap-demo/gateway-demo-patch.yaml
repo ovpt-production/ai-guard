@@ -29,6 +29,8 @@ spec:
       containers:
         - name: gateway
           env:
+            - name: AI_GUARD_UI_PROXY_ORIGIN
+              value: "https://ws-ai-guard.airgap.demo.ovpt.ai"
             - name: DEMO_PUBLIC_URL
               valueFrom:
                 configMapKeyRef:

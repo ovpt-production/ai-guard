@@ -431,7 +431,9 @@ test("P1 AUI-4398: ps-revoke, pw-kill, dws-kill and ephemeral-kill freeze inputs
     { mode: "administration" },
   );
   try {
-    // 1. ps-revoke-dialog with removeVolume=true
+    // 1. ps-revoke-dialog with removeVolume=true (switch to isolated sub-tab per R2-V1-AUI-1598)
+    ui.get("sessions-family-tab-isolated").onClick();
+    ui.render();
     ui.get("ps-emergency-stop-btn").onClick();
     ui.render();
     ui.get("ps-revoke-reason-input").onChange({ target: { value: "Incident critique #42" } });
@@ -461,7 +463,9 @@ test("P1 AUI-4398: ps-revoke, pw-kill, dws-kill and ephemeral-kill freeze inputs
     ui.get("ps-revoke-dialog").onClose();
     ui.render();
 
-    // 2. pw-kill-dialog without volume removal
+    // 2. pw-kill-dialog without volume removal (switch to workspaces sub-tab per R2-V1-AUI-1598)
+    ui.get("sessions-family-tab-workspaces").onClick();
+    ui.render();
     ui.get(`pw-kill-${uuid}`).onClick();
     ui.render();
     ui.get("pw-kill-reason-input").onChange({ target: { value: "Maintenance urgente" } });
@@ -640,6 +644,11 @@ test("P2 AUI-3602, P3 AUI-3603, P3 AUI-3605 & P2 AUI-4745: disclosure ring uncli
         },
       );
       try {
+        const nomTab = ui.get("sessions-family-tab-nominative");
+        if (nomTab) {
+          nomTab.onClick();
+          ui.render();
+        }
         const cardClass = ui.get("sessions-personal-launch-disclosure").className ?? "";
         assert.doesNotMatch(cardClass, /overflow-hidden/, "AUI-3602: card must not clip focus ring");
 
@@ -1026,7 +1035,12 @@ test("P2 AUI-4744 & P2 AUI-4862: administration view explains personal workspace
     assert.match(uiAdmin.text("sessions-header-subtitle"), /espace personnel/i);
     assert.ok(uiAdmin.get("sessions-header-switch-context-btn"));
 
-    // Open disclosure to inspect left column (AUI-4744)
+    // Select nominative sub-tab (R2-V1-AUI-1598) then open disclosure to inspect left column (AUI-4744)
+    const nomTab = uiAdmin.get("sessions-family-tab-nominative");
+    if (nomTab) {
+      nomTab.onClick();
+      uiAdmin.render();
+    }
     uiAdmin.get("sessions-personal-launch-toggle").onClick();
     uiAdmin.render();
     assert.equal(uiAdmin.get("session-advanced-toggle"), undefined, "AUI-4744: no dead manual entry in admin");
@@ -1143,9 +1157,9 @@ test("P3 AUI-4606, AUI-4863, AUI-4864 & AUI-4865: explicit residual resources la
       onKill: async () => true,
     });
 
-    // AUI-4606: specifies resources
+    // R2-VIS-B-010: concise KPI 4 label ("Nettoyages à confirmer" / "Cleanups to confirm")
     const residualLabel = p.text("ephemeral-kpi-residual-label");
-    assert.match(residualLabel, locale === "fr" ? /absence de ressources reste à confirmer/i : /absence of resources/i);
+    assert.match(residualLabel, locale === "fr" ? /Nettoyages à confirmer/i : /Cleanups to confirm/i);
 
     // AUI-4863: consistent feminine "Détruite" in FR stepper (both visible label and title, never masculine "Détruit")
     if (locale === "fr") {

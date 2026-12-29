@@ -507,6 +507,15 @@ pub struct AifmConfigV1 {
 
 impl AifmConfigV1 {
     pub fn load_private_file(path: &Path) -> Result<Self> {
+        Self::load_private_file_with_ui_proxy_origin(path, None)
+    }
+
+    /// Load an AIFM configuration file, optionally overriding `ui_proxy_origin` from CLI/env
+    /// (`--ui-proxy-origin` / `AI_GUARD_UI_PROXY_ORIGIN`, `R2-VIS-B-014`) BEFORE validation.
+    pub fn load_private_file_with_ui_proxy_origin(
+        path: &Path,
+        ui_proxy_origin_override: Option<&str>,
+    ) -> Result<Self> {
         let abs = control_fs::absolute_path(path).context("AIFM config path is invalid")?;
         let read = crate::secret_reload::read_secret_file(
             &abs,
@@ -518,9 +527,20 @@ impl AifmConfigV1 {
         )?;
         let value = crate::json::decode_unique(read.bytes(), 32)
             .context("AIFM config JSON is invalid or has duplicate keys")?;
-        let config: Self =
+        let mut config: Self =
             serde_json::from_value(value).context("AIFM config schema validation failed")?;
+        if let Some(override_origin) = ui_proxy_origin_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            config.ui_proxy_origin = Some(override_origin.to_owned());
+        }
         config.validate()?;
+        config.ui_proxy_origin = config
+            .ui_proxy_origin
+            .as_deref()
+            .map(validate_ui_proxy_origin)
+            .transpose()?;
         Ok(config)
     }
 
@@ -737,7 +757,7 @@ fn validate_human_tenant_aliases(
     Ok(())
 }
 
-pub(crate) fn validate_ui_proxy_origin(raw: &str) -> Result<String> {
+pub fn validate_ui_proxy_origin(raw: &str) -> Result<String> {
     let trimmed = raw.trim();
     if let Some(suffix) =
         trimmed.strip_prefix(crate::aifm::persistent_workspaces::UI_PROXY_WORKSPACE_ORIGIN_TEMPLATE)
@@ -1160,7 +1180,28 @@ impl AifmService {
         default_policy_file: Option<PathBuf>,
         base_redactor: &Redactor,
     ) -> Result<(Arc<Self>, Arc<LivePolicyHandle>, Redactor)> {
-        let config = AifmConfigV1::load_private_file(config_path)?;
+        Self::open_from_config_with_ui_proxy_origin(
+            config_path,
+            initial_policy,
+            initial_policy_bytes,
+            default_policy_file,
+            base_redactor,
+            None,
+        )
+    }
+
+    pub fn open_from_config_with_ui_proxy_origin(
+        config_path: &Path,
+        initial_policy: Policy,
+        initial_policy_bytes: &[u8],
+        default_policy_file: Option<PathBuf>,
+        base_redactor: &Redactor,
+        ui_proxy_origin_override: Option<&str>,
+    ) -> Result<(Arc<Self>, Arc<LivePolicyHandle>, Redactor)> {
+        let config = AifmConfigV1::load_private_file_with_ui_proxy_origin(
+            config_path,
+            ui_proxy_origin_override,
+        )?;
         let (credentials, k8s_secrets) = load_kubernetes_credentials(&config.kubernetes)?;
         let effective_redactor = if k8s_secrets.is_empty() {
             base_redactor.clone()
@@ -3169,11 +3210,12 @@ impl AifmService {
             return Err(AifmServiceError::new(AifmErrorCodeV1::Forbidden));
         }
         let start = WorkspaceTransition::reserve(&self.workspace_transitions, workspace_id)?;
-        let Some((record, proxy_hmac_key)) = self.store.get_persistent_workspace_with_hmac_key(
-            self.installation_id,
-            tenant_id,
-            workspace_id,
-        )?
+        let Some((mut record, mut proxy_hmac_key)) =
+            self.store.get_persistent_workspace_with_hmac_key(
+                self.installation_id,
+                tenant_id,
+                workspace_id,
+            )?
         else {
             return Err(AifmServiceError::new(AifmErrorCodeV1::NotFound));
         };
@@ -3210,18 +3252,52 @@ impl AifmService {
             return Err(AifmServiceError::new(AifmErrorCodeV1::Forbidden));
         }
         let now = self.clock.now_unix();
+        let backend = self.require_persistent_workspace_backend()?;
         if record.state == PersistentWorkspaceStateV1::Running
             && record.kill_reason.is_none()
             && now < record.expires_at
         {
-            let mut redacted = record;
-            redacted.redact_secrets();
-            return Ok(redacted);
+            let env_diverges = backend
+                .workload_env_diverges(&record)
+                .map_err(|_| AifmServiceError::new(AifmErrorCodeV1::ServiceUnavailable))?;
+            if !env_diverges {
+                let mut redacted = record;
+                redacted.redact_secrets();
+                return Ok(redacted);
+            }
+            // R2-VIS-B-014: Existing running Pod has a stale UNLEASH_WEB_PUBLIC_ORIGIN /
+            // UNLEASH_RETURN_URL. Revoke live UI sessions, durably pause (preserving the
+            // `/workspace` PVC), reload unredacted record, and recreate the Pod cleanly.
+            let _ = self
+                .workspace_ui_revocations
+                .send((workspace_id, record.generation));
+            stop::confirmed(Some(backend.pause_workspace(&record)))?;
+            let (paused, _) = self.store.mark_persistent_workspace_paused(
+                self.installation_id,
+                tenant_id,
+                workspace_id,
+                actor_id,
+                "ui_proxy_origin_reconcile",
+                now,
+            )?;
+            let _ = self
+                .workspace_ui_revocations
+                .send((workspace_id, paused.generation));
+            let Some((reloaded_record, reloaded_hmac)) =
+                self.store.get_persistent_workspace_with_hmac_key(
+                    self.installation_id,
+                    tenant_id,
+                    workspace_id,
+                )?
+            else {
+                return Err(AifmServiceError::new(AifmErrorCodeV1::NotFound));
+            };
+            record = reloaded_record;
+            proxy_hmac_key = reloaded_hmac;
         }
         if !record.can_start_at(now) {
             return Err(AifmServiceError::new(AifmErrorCodeV1::Conflict));
         }
-        let backend = self.require_persistent_workspace_backend()?;
         let _ = self
             .store
             .record_persistent_workspace_start_intent_with_storage_budget(
@@ -3549,6 +3625,132 @@ impl AifmService {
             }
         }
         (killed, paused)
+    }
+
+    /// R2-VIS-B-014: Inspect every `RUNNING` non-expired persistent workspace Pod and cleanly
+    /// recreate any Pod whose `UNLEASH_WEB_PUBLIC_ORIGIN` or `UNLEASH_RETURN_URL` env diverges
+    /// from the gateway's active configuration (e.g. after rolling out `--ui-proxy-origin` for
+    /// public demo). Preserves the `/workspace` PVC 100% and fails closed on errors.
+    pub fn reconcile_diverged_persistent_workspace_pods(
+        &self,
+        kill_switch: &KillSwitchCoordinator,
+    ) -> usize {
+        let Some(backend) = self.persistent_workspace_backend.get() else {
+            return 0;
+        };
+        let now = self.clock.now_unix();
+        let mut recreated = 0usize;
+        for tenant_id in self.served_tenants() {
+            let tenant_str = tenant_id.to_string();
+            if self.store.is_tenant_revoked(tenant_id).unwrap_or(true)
+                || kill_switch.is_tenant_revoked(&tenant_str).is_some()
+            {
+                continue;
+            }
+            let Ok(items) =
+                self.store
+                    .list_persistent_workspaces(self.installation_id, tenant_id, None, None)
+            else {
+                continue;
+            };
+            for item in items {
+                if item.state != PersistentWorkspaceStateV1::Running
+                    || item.kill_reason.is_some()
+                    || now >= item.expires_at
+                {
+                    continue;
+                }
+                let Ok(true) = backend.workload_env_diverges(&item) else {
+                    continue;
+                };
+                let Ok(transition) =
+                    WorkspaceTransition::reserve(&self.workspace_transitions, item.workspace_id)
+                else {
+                    continue;
+                };
+                let Ok(Some((record, _))) = self.store.get_persistent_workspace_with_hmac_key(
+                    self.installation_id,
+                    tenant_id,
+                    item.workspace_id,
+                ) else {
+                    continue;
+                };
+                if record.state != PersistentWorkspaceStateV1::Running
+                    || record.kill_reason.is_some()
+                    || now >= record.expires_at
+                {
+                    continue;
+                }
+                let _ = self
+                    .workspace_ui_revocations
+                    .send((item.workspace_id, record.generation));
+                if stop::confirmed(Some(backend.pause_workspace(&record))).is_err() {
+                    continue;
+                }
+                let Ok((paused, _)) = self.store.mark_persistent_workspace_paused(
+                    self.installation_id,
+                    tenant_id,
+                    item.workspace_id,
+                    "gateway:origin_reconciler",
+                    "ui_proxy_origin_reconcile",
+                    now,
+                ) else {
+                    continue;
+                };
+                let _ = self
+                    .workspace_ui_revocations
+                    .send((item.workspace_id, paused.generation));
+                let Ok(Some((reloaded, proxy_hmac_key))) =
+                    self.store.get_persistent_workspace_with_hmac_key(
+                        self.installation_id,
+                        tenant_id,
+                        item.workspace_id,
+                    )
+                else {
+                    continue;
+                };
+                if self
+                    .store
+                    .record_persistent_workspace_start_intent_with_storage_budget(
+                        self.installation_id,
+                        tenant_id,
+                        item.workspace_id,
+                        "gateway:origin_reconciler",
+                        self.max_total_workspace_storage_gib(),
+                        now,
+                    )
+                    .is_err()
+                {
+                    continue;
+                }
+                let endpoint = match backend.start_workspace(&reloaded, &proxy_hmac_key) {
+                    Ok(ep) => ep,
+                    Err(_) => {
+                        let _ = backend
+                            .kill_workspace(&reloaded, transition.volume_removal_requested());
+                        continue;
+                    }
+                };
+                if self
+                    .store
+                    .mark_persistent_workspace_running(
+                        self.installation_id,
+                        tenant_id,
+                        item.workspace_id,
+                        &endpoint,
+                        "gateway:origin_reconciler",
+                        || self.clock.now_unix(),
+                    )
+                    .is_ok()
+                {
+                    recreated += 1;
+                } else {
+                    let _ =
+                        backend.kill_workspace(&reloaded, transition.volume_removal_requested());
+                }
+            }
+        }
+        recreated
     }
 
     /// AUD-P5-AIGUARD-003: Scan Kubernetes namespace for orphaned `aig-pw-*` Pods, PVCs,

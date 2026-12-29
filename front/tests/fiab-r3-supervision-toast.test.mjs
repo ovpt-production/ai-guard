@@ -173,11 +173,11 @@ test("FIAB-724: SupervisionView flags previous-incarnation heartbeat and never s
     ui.render();
     let nodes = await ui.settle();
     const expectedPrevLabel = locale === "fr"
-      ? "Heartbeat d’une ancienne incarnation"
+      ? "Dernier signal d’une ancienne incarnation"
       : "Heartbeat from a previous incarnation";
 
     // Table cell must mention previous incarnation
-    const hbCells = nodes.filter((n) => n["data-label"] === "Heartbeat");
+    const hbCells = nodes.filter((n) => n["data-label"] === (locale === "fr" ? "Dernier signal" : "Heartbeat"));
     assert.ok(
       textOf(hbCells[0]?.children).includes(expectedPrevLabel),
       `FIAB-724 (${locale}): broker cell must indicate previous incarnation`,
