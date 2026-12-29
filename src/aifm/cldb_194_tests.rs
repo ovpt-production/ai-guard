@@ -258,10 +258,10 @@ async fn cldb_194_c14_relay_token_zero_log_zero_env_mounted_0400_and_purged_on_p
         Some("/run/secrets/c14-relay.token"),
         "CLDB-194: worker env must expose UNLEASH_C14_RELAY_TOKEN_FILE=/run/secrets/c14-relay.token"
     );
-    for (k, v) in &env {
+    for v in env.values() {
         assert!(
             !v.contains(secret_token),
-            "CLDB-194: env var {k} leaked raw relay_token!"
+            "CLDB-194: worker env leaked raw relay_token!"
         );
     }
 
