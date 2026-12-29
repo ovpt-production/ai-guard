@@ -88,7 +88,7 @@ fn cldb_173_warm_pool_termination_failure_propagates_without_skipping_healthy_po
     let err_m = wp.terminate_pods_for_mission(tenant, mission, 2_000);
     assert!(
         matches!(err_m, Err(WarmPoolError::DurableStoreFailure(_))),
-        "CLDB-173: terminate_pods_for_mission avale l'echec d'ecriture et rend Ok ({err_m:?})"
+        "CLDB-173: terminate_pods_for_mission avale l'echec d'ecriture et rend Ok"
     );
     assert!(
         matches!(
@@ -109,12 +109,12 @@ fn cldb_173_warm_pool_termination_failure_propagates_without_skipping_healthy_po
     let err_d = wp.terminate_pods_for_data_workspace(tenant, dws, 2_001);
     assert!(
         matches!(err_d, Err(WarmPoolError::DurableStoreFailure(_))),
-        "CLDB-173: terminate_pods_for_data_workspace avale l'echec ({err_d:?})"
+        "CLDB-173: terminate_pods_for_data_workspace avale l'echec"
     );
     let err_t = wp.terminate_pods_for_tenant(tenant, 2_002);
     assert!(
         matches!(err_t, Err(WarmPoolError::DurableStoreFailure(_))),
-        "CLDB-173: terminate_pods_for_tenant avale l'echec ({err_t:?})"
+        "CLDB-173: terminate_pods_for_tenant avale l'echec"
     );
 }
 

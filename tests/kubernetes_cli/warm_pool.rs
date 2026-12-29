@@ -500,13 +500,16 @@ async fn cldb_184_warm_pool_watch_reloads_rotated_token_after_http_401() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
 
-    // 2. Atomically swap the projected token file BEFORE invalidating the old token on the server
-    //    (matching kubelet's pre-expiry rotation order so the controller's 401-triggered reload
-    //    deterministically observes ROTATED_TOKEN without racing the test writer).
+    // 2. Atomically swap the projected token file while holding the server state lock so the
+    //    controller cannot observe ROTATED_TOKEN on disk before the server accepts it, while any
+    //    in-flight request carrying the initial token receives HTTP 401 and reloads ROTATED_TOKEN.
     let tmp_tok = pki.token.with_extension("tmp");
     private_write(&tmp_tok, ROTATED_TOKEN.as_bytes());
-    fs::rename(&tmp_tok, &pki.token).unwrap();
-    server.state.lock().unwrap().expected_token = Some(ROTATED_TOKEN.to_owned());
+    {
+        let mut state = server.state.lock().unwrap();
+        fs::rename(&tmp_tok, &pki.token).unwrap();
+        state.expected_token = Some(ROTATED_TOKEN.to_owned());
+    }
 
     // 3. Controller must stay alive and keep renewing the Lease with ROTATED_TOKEN.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);

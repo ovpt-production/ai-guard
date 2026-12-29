@@ -411,9 +411,23 @@ async fn warm_pool_controller(args: WarmPoolControllerArgs) -> Result<(), Kubern
                 &mut protected,
                 &mut redactor,
             )?;
-            source
-                .revalidate()
-                .map_err(|_| KubernetesCliError::InvalidAuthority)?;
+            if source.revalidate().is_err() {
+                if !args.watch
+                    || !refresh_connection_if_token_rotated(
+                        &connection_args,
+                        &mut loaded_token,
+                        &mut source,
+                        &mut runtime,
+                        &mut protected,
+                        &mut redactor,
+                    )?
+                {
+                    return Err(KubernetesCliError::InvalidAuthority);
+                }
+                source
+                    .revalidate()
+                    .map_err(|_| KubernetesCliError::InvalidAuthority)?;
+            }
             let mut lease_auth = None;
             if let Some(lease) = lease_cfg.as_ref() {
                 let req_started_mono = mono_now_ms();
@@ -709,6 +723,18 @@ async fn warm_pool_controller(args: WarmPoolControllerArgs) -> Result<(), Kubern
                     return Err(KubernetesCliError::WarmPoolEffectUncertain);
                 }
                 Err(_) => {
+                    if args.watch
+                        && refresh_connection_if_token_rotated(
+                            &connection_args,
+                            &mut loaded_token,
+                            &mut source,
+                            &mut runtime,
+                            &mut protected,
+                            &mut redactor,
+                        )?
+                    {
+                        continue;
+                    }
                     clear_ready_file(ready_file);
                     if let Some(lease) = lease_cfg.as_ref() {
                         runtime.release_lease_best_effort(lease).await;
