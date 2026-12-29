@@ -9,6 +9,8 @@ use tokio_rustls::rustls::pki_types::ServerName;
 
 pub mod audit;
 mod broker_registry;
+#[cfg(test)]
+mod cldb_508_tests;
 mod decision;
 mod event_read;
 mod identity;

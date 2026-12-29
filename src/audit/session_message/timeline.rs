@@ -67,6 +67,25 @@ pub(super) fn observed_fence(
     source_event: &StoredEvent,
     now: chrono::DateTime<chrono::Utc>,
 ) -> anyhow::Result<EpochFence> {
+    evaluate_fence(db, binding, source_event, Some(now))
+}
+
+pub(super) fn durably_closed(
+    db: &Connection,
+    binding: &SessionConversationBindingV1,
+    source_event: &StoredEvent,
+) -> anyhow::Result<bool> {
+    Ok(evaluate_fence(db, binding, source_event, None)?
+        .closed
+        .is_some())
+}
+
+fn evaluate_fence(
+    db: &Connection,
+    binding: &SessionConversationBindingV1,
+    source_event: &StoredEvent,
+    now: Option<chrono::DateTime<chrono::Utc>>,
+) -> anyhow::Result<EpochFence> {
     if source_event.event.kind == CONVERSATION_CLOSED_KIND
         && source_event.event.data.get("expiry").is_some()
     {
@@ -144,7 +163,7 @@ fn closure_reason(
     db: &Connection,
     binding: &SessionConversationBindingV1,
     source_event: &StoredEvent,
-    now: chrono::DateTime<chrono::Utc>,
+    now: Option<chrono::DateTime<chrono::Utc>>,
     expires_at: &str,
     broker: Option<&crate::broker_registry::BrokerV1>,
 ) -> anyhow::Result<Option<(Closure, Option<i64>)>> {
@@ -165,7 +184,9 @@ fn closure_reason(
     {
         return Ok(Some((Closure::BrokerRotated, None)));
     }
-    if chrono::DateTime::parse_from_rfc3339(expires_at)? <= now {
+    if let Some(now) = now
+        && chrono::DateTime::parse_from_rfc3339(expires_at)? <= now
+    {
         return Ok(Some((Closure::Expired, None)));
     }
     if binding.status == SessionConversationStatusV1::Active

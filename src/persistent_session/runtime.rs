@@ -342,7 +342,12 @@ impl PersistentContainerRuntime for CliContainerRuntime {
             ));
         }
         let args = Self::build_exec_args(container_name, user_uid, user_gid, argv, workdir);
-        run_bounded(&self.program, &args, Duration::from_secs(timeout_secs))
+        run_bounded_inner(
+            &self.program,
+            &args,
+            Duration::from_secs(timeout_secs),
+            true,
+        )
     }
 
     fn snapshot_workspace(
@@ -626,6 +631,15 @@ fn run_bounded(
     args: &[String],
     timeout: Duration,
 ) -> Result<RawExecOutput, PersistentSessionError> {
+    run_bounded_inner(program, args, timeout, false)
+}
+
+fn run_bounded_inner(
+    program: &Path,
+    args: &[String],
+    timeout: Duration,
+    is_exec: bool,
+) -> Result<RawExecOutput, PersistentSessionError> {
     let mut cmd = Command::new(program);
     cmd.args(args)
         .stdin(Stdio::null())
@@ -654,6 +668,11 @@ fn run_bounded(
                     kill_child_process_group(&mut child);
                     let _ = stdout_handle.join();
                     let _ = stderr_handle.join();
+                    if is_exec {
+                        return Err(PersistentSessionError::ExecTimedOut {
+                            timeout_secs: timeout.as_secs(),
+                        });
+                    }
                     return Err(PersistentSessionError::Runtime(format!(
                         "command timed out after {}s",
                         timeout.as_secs()

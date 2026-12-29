@@ -300,13 +300,9 @@ pub(super) async fn configuration(
             None => ("rust_policy_only", "default"),
         };
         let oidc = state.oidc.as_ref();
+        let product_version = crate::build_identity::ProductVersionV1::current().release;
         let mut entries = vec![
-            entry(
-                A::Build,
-                "product_version",
-                env!("CARGO_PKG_VERSION"),
-                P::Configured,
-            ),
+            entry(A::Build, "product_version", &product_version, P::Configured),
             entry(
                 A::Topology,
                 "source_profile",

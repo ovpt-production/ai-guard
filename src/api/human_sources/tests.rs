@@ -516,7 +516,8 @@ async fn modern_route_matrix_closes_before_body_extractors_and_store() {
                         HUMAN_EVENT_DETAIL_PATH | HUMAN_SESSION_CONVERSATION_PATH
                     ))
                 || *path == "/healthz"
-                || *path == "/api/v1/status" && ["GET", "HEAD"].contains(method)
+                || (*path == "/api/version" || *path == "/api/v1/status")
+                    && ["GET", "HEAD"].contains(method)
             {
                 continue;
             }
@@ -1450,6 +1451,7 @@ async fn c01_route_gate_fails_closed_and_covers_all_session_and_legacy_routes() 
             "/api/v1/brokers/kubernetes/session-reservations/{id}/terminals",
             &["POST"],
         ),
+        ("/api/version", &["GET", "HEAD"]),
         ("/healthz", &["GET", "HEAD"]),
     ];
     for expected in required_entries {

@@ -1,10 +1,10 @@
-//! Event-sourced Kubernetes V2 session reservation and effect ledger for MySQL
+//! Unwired in-memory prototype of a Kubernetes V2 session ledger for MySQL
 //! owned tenants (format 14 and 15).
 //!
-//! Every mutating transition appends a canonical, chained
-//! `control.kubernetes.session.*` audit event inside `MysqlAuditStore`'s ACID
-//! transaction (under `LOCK_STATE` and the dedicated `OwnedAuditLock`), requiring
-//! zero runtime DDL and preserving full MySQL owned schema/audit-chain invariants.
+//! Not wired to gateway routes: `gateway_config` refuses Kubernetes V2 session
+//! policies on MySQL tenants (SQLite only), `control_delivery_kind` does not
+//! admit `control.kubernetes.session.mysql.*`, and the helper methods on
+//! `MysqlAuditStore` currently read and append in separate operations.
 use crate::{
     control::{
         QuotaPolicyV1,
@@ -22,9 +22,9 @@ use crate::{
                 KubernetesSessionEffectOutcomeV2 as Outcome, KubernetesSessionEffectPolicyV2,
                 KubernetesSessionEffectReceiptV2, KubernetesSessionEffectRequestV2,
                 KubernetesSessionEffectResultV2, KubernetesSessionEffectStateV2,
-                KubernetesSessionEffectSubjectV2 as Subject, KubernetesSessionSettlementV2,
-                KubernetesSessionTerminalV2, KubernetesSessionUncertainResolutionKindV2,
-                KubernetesSessionUncertainResolutionV2,
+                KubernetesSessionEffectSubjectV2 as Subject, KubernetesSessionPodEndV2,
+                KubernetesSessionSettlementV2, KubernetesSessionTerminalV2,
+                KubernetesSessionUncertainResolutionKindV2, KubernetesSessionUncertainResolutionV2,
             },
         },
     },
@@ -135,6 +135,7 @@ impl MysqlKubernetesSessionLedger {
                     export_pod_uid: None,
                     session_terminal: false,
                     export_terminal: false,
+                    export_succeeded: false,
                     unresolved_uncertain_steps: 0,
                     settled: false,
                 };
@@ -227,6 +228,7 @@ impl MysqlKubernetesSessionLedger {
                             Subject::ExportPod => {
                                 self.used_pod_uids.insert(object_uid.clone());
                                 entry.effect_state.export_pod_uid = Some(object_uid.clone());
+                                entry.effect_state.export_terminal = false;
                             }
                         }
                     }
@@ -291,7 +293,14 @@ impl MysqlKubernetesSessionLedger {
                     .ok_or(Failure::Conflict)?;
                 match term.subject {
                     Subject::SessionPod => entry.effect_state.session_terminal = true,
-                    Subject::ExportPod => entry.effect_state.export_terminal = true,
+                    Subject::ExportPod => {
+                        entry.effect_state.export_terminal = true;
+                        if term.declared_exit_code == Some(0)
+                            && matches!(term.end, KubernetesSessionPodEndV2::Terminated { exit_code: Some(0), oom_killed, .. } if oom_killed != Some(true))
+                        {
+                            entry.effect_state.export_succeeded = true;
+                        }
+                    }
                     Subject::WorkspaceClaim => {}
                 }
                 entry
@@ -572,6 +581,13 @@ impl MysqlKubernetesSessionLedger {
                 || storage.capacity_mib > policy.storage.max_capacity_mib)
         {
             return Err(Failure::PermissionDenied.into());
+        }
+        if let Some(deadline) = &request.deadline {
+            let dt = DateTime::parse_from_rfc3339(&deadline.deadline_at)
+                .map_err(|_| Failure::InvalidRequest)?;
+            if dt <= now {
+                return Err(Failure::InvalidRequest.into());
+            }
         }
         let issued_at = now.to_rfc3339_opts(SecondsFormat::Millis, true);
         let not_after = (now + chrono::Duration::seconds(i64::from(policy.claim_window_seconds)))
@@ -1027,3 +1043,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "cldb_156_tests.rs"]
+mod cldb_156_tests;

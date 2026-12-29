@@ -100,6 +100,7 @@ import {
   type EphemeralSandboxViewV1,
 } from "./ephemeral-sandboxes-model.ts";
 import {
+  isSafeWorkspaceAuthPath,
   parseDataWorkspaceKillSwitchResponse,
   parsePersistentWorkspaceDeleteResponse,
   parsePersistentWorkspaceList,
@@ -368,7 +369,7 @@ const codes = new Set(["authentication_required", "credential_invalid", "credent
   "context_invalid", "context_expired", "context_revoked", "permission_denied", "not_found", "invalid_request", "invalid_target", "invalid_cursor",
   "capacity_exhausted", "stream_admission_unavailable", "audit_read_budget_exhausted", "identity_unavailable", "audit_unavailable", "conflict", "archived_selection",
   "conversation_unavailable", "conversation_incompatible",
-  "secret_rejected", "request_timeout", "payload_too_large",
+  "secret_rejected", "request_timeout", "result_unknown", "payload_too_large",
   // Distinct SendSessionMessage control-plane refusals: unsupported channel, STOP, changed/expired binding, retained
   // delivery uncertainty, and a masking refusal before enqueue. Each stays named, never collapsed into a generic refusal.
   "channel_not_admitted", "session_closed", "binding_changed", "binding_expired", "delivery_unknown", "content_requires_redaction",
@@ -599,6 +600,7 @@ export class HumanApiClient {
     stream = false,
     body?: string,
     methodOverride?: "GET" | "POST" | "PATCH" | "PUT",
+    timeoutMs = 15000,
   ): Promise<Response> {
     this.#assert(snapshot);
     const httpMethod = methodOverride ?? (body === undefined ? "GET" : "POST");
@@ -667,8 +669,8 @@ export class HumanApiClient {
         } else {
           await this.#waitForRequestSlot(queueSignal, snapshot, body !== undefined || path === "/api/v1/human/capabilities");
         }
-        // Start the 15s network timeout AFTER acquiring a slot so queueing behind heavy reads never starves a request.
-        const combinedSignal = AbortSignal.any([...baseSignals, AbortSignal.timeout(15000)]);
+        // Start the per-route network timeout AFTER acquiring a slot so queueing behind heavy reads never starves a request.
+        const combinedSignal = AbortSignal.any([...baseSignals, AbortSignal.timeout(timeoutMs)]);
         let abortedDuringFetch = false;
         const fetchStartedAt = Date.now();
         try {
@@ -1267,7 +1269,7 @@ export class HumanApiClient {
   ): Promise<PersistentSessionRecordV1> {
     const snapshot = this.#snapshot(true);
     const text = persistentSessionCreateBody(input);
-    const response = await this.#request(persistentSessionUrls.create(), snapshot, signal, false, text);
+    const response = await this.#request(persistentSessionUrls.create(), snapshot, signal, false, text, undefined, 90_000);
     const body = await this.#json(response, snapshot, ADMIN_PAGE_BYTES);
     return this.#finishRead(parsePersistentSessionRecord(body.value), snapshot, signal);
   }
@@ -1279,8 +1281,10 @@ export class HumanApiClient {
     signal?: AbortSignal,
   ): Promise<PersistentSessionExecResultV1> {
     const snapshot = this.#snapshot(true);
-    const text = persistentSessionExecBody(argv, options?.workdir ?? "/workspace", options?.timeoutSecs ?? 60);
-    const response = await this.#request(persistentSessionUrls.action(sessionId, "exec"), snapshot, signal, false, text);
+    const timeoutSecs = options?.timeoutSecs ?? 60;
+    const text = persistentSessionExecBody(argv, options?.workdir ?? "/workspace", timeoutSecs);
+    const timeoutMs = Math.max(15_000, Math.min(630_000, (timeoutSecs + 30) * 1000));
+    const response = await this.#request(persistentSessionUrls.action(sessionId, "exec"), snapshot, signal, false, text, undefined, timeoutMs);
     // Rust caps each stream at 256 KiB. JSON escaping can take up to six bytes per control char.
     const execReplyBytes = 2 * 256 * 1024 * 6 + 1024;
     const body = await this.#json(response, snapshot, execReplyBytes);
@@ -1292,7 +1296,7 @@ export class HumanApiClient {
     signal?: AbortSignal,
   ): Promise<PersistentSessionCheckpointReceiptV1> {
     const snapshot = this.#snapshot(true);
-    const response = await this.#request(persistentSessionUrls.action(sessionId, "checkpoint"), snapshot, signal, false, "");
+    const response = await this.#request(persistentSessionUrls.action(sessionId, "checkpoint"), snapshot, signal, false, "", undefined, 90_000);
     const body = await this.#json(response, snapshot, ADMIN_PAGE_BYTES);
     return this.#finishSessionAction(sessionId, parsePersistentSessionCheckpoint(body.value), snapshot, signal);
   }
@@ -1582,10 +1586,15 @@ export class HumanApiClient {
     const base = this.#finishRead(parsePersistentWorkspaceUiTicketResponse(body.value), snapshot, signal);
     if (base.workspace_id !== workspaceId) throw new HumanContractError();
     const raw = object(body.value) ? body.value : {};
+    if (
+      raw.launch_path !== undefined &&
+      raw.launch_path !== null &&
+      !isSafeWorkspaceAuthPath(raw.launch_path, "/_auth/launch")
+    ) {
+      throw new HumanContractError();
+    }
     const launchPath =
-      typeof raw.launch_path === "string" && raw.launch_path.startsWith("/ui-proxy/workspaces/")
-        ? raw.launch_path
-        : undefined;
+      typeof raw.launch_path === "string" ? raw.launch_path : undefined;
     const dwsId =
       typeof raw.data_workspace_id === "string" && uuid(raw.data_workspace_id)
         ? raw.data_workspace_id

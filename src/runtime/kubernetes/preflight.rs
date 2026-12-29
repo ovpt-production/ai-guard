@@ -363,3 +363,7 @@ pub(super) fn validate_admitted(requested: &Value, admitted: &Value) -> Kubernet
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "cldb_185_tests.rs"]
+mod cldb_185_tests;

@@ -692,6 +692,45 @@ fn resumed_terminal_worker_keeps_container_when_final_scan_fails() {
 }
 
 #[test]
+fn cldb_180_resumed_terminal_worker_cleans_up_container_on_refused_final_scan_symlink() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime should initialize");
+    let fixture = runtime.block_on(RecoveryFixture::new(Case::TerminalCleanupRefusedFinalScan));
+    let before = fixture.worker();
+    assert_eq!(before.state, WorkerStateV1::Terminal);
+    assert_eq!(before.cleanup_removed, None);
+    let cleanup = format!("rm {}", before.attempt.container_id.as_deref().unwrap());
+
+    let run = fixture.run_sync(&runtime);
+    if run.is_err() {
+        eprintln!("CLDB-180 calls={:?}", fixture.runtime_calls());
+        fixture.report_post_run_diagnostic();
+    }
+    run.expect("CLDB-180: symlink refusal in final scan must complete and clean up container");
+    let calls = fixture.runtime_calls();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|c| c.as_str() == "create helper")
+            .count(),
+        1,
+        "CLDB-180: refused final scan must converge in exactly one helper run, got calls={calls:?}"
+    );
+    assert!(
+        calls.contains(&cleanup),
+        "CLDB-180: worker container must be removed after recording refused final scan, got calls={calls:?}"
+    );
+    assert_eq!(
+        fixture.worker().cleanup_removed,
+        Some(true),
+        "CLDB-180: cleanup_removed must become Some(true) after symlink final-scan refusal"
+    );
+    assert_eq!(fixture.completed_cleanup_receipts().len(), 1);
+}
+
+#[test]
 fn cancelled_running_worker_reconciles_an_exact_terminal_without_a_new_start() {
     assert_exact_terminal_reconciliation(Case::TerminalAfterCancel);
 }

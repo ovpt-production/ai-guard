@@ -163,20 +163,31 @@ fn every_gateway_service_port_has_a_listener_and_is_allowed() {
         );
     }
 
-    // 5. PNC-G8: Audit anchor rotation CronJob component must be PSS restricted and invoke advance-anchor.
+    // 5. PNC-G8 / CLDB-186 / M299-B2: Audit anchor rotation CronJob component must be PSS restricted,
+    // distroless zero-shell, and invoke real create + anchor advance + container-init sync-file subcommands.
     let anchor_cj = read_manifest(
         "deploy/kubernetes/homelab/components/audit-anchor-cronjob/audit-anchor-cronjob.yaml",
+    );
+    assert!(
+        !anchor_cj.contains("advance-anchor"),
+        "audit-anchor-cronjob.yaml must not invoke nonexistent subcommand advance-anchor"
     );
     for required in [
         "kind: CronJob",
         "ai-guard-audit-checkpoint",
-        "advance-anchor",
+        "\"create\"",
+        "\"anchor\"",
+        "\"advance\"",
+        "\"container-init\"",
+        "\"sync-file\"",
         "automountServiceAccountToken: false",
         "runAsNonRoot: true",
         "readOnlyRootFilesystem: true",
         "allowPrivilegeEscalation: false",
         "drop: [\"ALL\"]",
         "ai-guard-audit-anchor",
+        "ai-guard-audit-checkpoints",
+        "ai-guard-audit-signing-key",
     ] {
         assert!(
             anchor_cj.contains(required),
@@ -1315,6 +1326,7 @@ fn mandate_151_cld_011_rust_netpol_generator_enforces_airgap_zero_l4_dns_and_str
             guardport_url: "https://gateway-mtls.ai-guard-airgap.svc.cluster.local:8443".into(),
             return_url: None,
             internal_ui_port: 3000,
+            relay_token: None,
         },
         latest_checkpoint_sha256: None,
         latest_checkpoint_bytes: None,

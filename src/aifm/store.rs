@@ -601,6 +601,56 @@ impl fmt::Debug for AifmStore {
 }
 
 impl AifmStore {
+    #[cfg(test)]
+    pub(crate) fn open_in_memory_for_test(
+        installation_id: Uuid,
+        tenant_id: Uuid,
+        initial_policy_json: &str,
+        initial_policy_sha256: &str,
+        now_unix: i64,
+        redactor: Redactor,
+    ) -> Result<Self> {
+        let mut conn = Connection::open_in_memory()?;
+        conn.execute_batch("PRAGMA trusted_schema = OFF; PRAGMA foreign_keys = ON;")?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for schema in [
+            POLICY_SCHEMA,
+            MISSION_OPERATIONS_SCHEMA,
+            HISTORY_SCHEMA,
+            PERSISTENT_WORKSPACES_SCHEMA,
+        ] {
+            tx.execute_batch(schema)?;
+        }
+        tx.execute(
+            "INSERT INTO aifm_meta (
+                singleton, schema_version, installation_id, tenant_id,
+                active_policy_revision, active_policy_generation,
+                active_policy_sha256, active_policy_json,
+                active_policy_source, activated_at,
+                audit_head_seq, audit_head_hash
+            ) VALUES (1, ?1, ?2, ?3, 1, 1, ?4, ?5, 'bootstrap', ?6, 0, ?7)",
+            params![
+                AIFM_SCHEMA_VERSION,
+                installation_id.to_string(),
+                tenant_id.to_string(),
+                initial_policy_sha256,
+                initial_policy_json,
+                now_unix,
+                GENESIS_HASH,
+            ],
+        )?;
+        tx.pragma_update(None, "user_version", AIFM_SCHEMA_VERSION)?;
+        tx.commit()?;
+        Ok(Self {
+            db: Mutex::new(conn),
+            db_path: PathBuf::from(":memory:"),
+            installation_id,
+            tenant_id,
+            redactor,
+            last_audit_seq: AtomicI64::new(0),
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn open(
         state_dir: &Path,
@@ -5952,7 +6002,9 @@ impl AifmStore {
         let resources_json = serde_json::to_string(&record.resources).map_err(|_| {
             AifmStoreError::Unavailable("serialize workspace resources failed".into())
         })?;
-        let c14_json = serde_json::to_string(&record.c14_relay_config)
+        let c14_json = record
+            .c14_relay_config
+            .to_storage_json()
             .map_err(|_| AifmStoreError::Unavailable("serialize c14_relay_config failed".into()))?;
         let seq = append_audit_event_tx(
             &tx,
@@ -6036,7 +6088,9 @@ impl AifmStore {
             AifmStoreError::Unavailable("commit persistent workspace failed".into())
         })?;
         self.last_audit_seq.store(seq, Ordering::Release);
-        Ok(record.clone())
+        let mut redacted = record.clone();
+        redacted.redact_secrets();
+        Ok(redacted)
     }
 
     pub fn get_persistent_workspace(
@@ -6050,8 +6104,12 @@ impl AifmStore {
             .lock()
             .map_err(|_| AifmStoreError::Unavailable("AIFM store mutex poisoned".into()))?;
         Ok(
-            load_persistent_workspace_conn(&conn, installation_id, tenant_id, workspace_id)?
-                .map(|(record, _)| record),
+            load_persistent_workspace_conn(&conn, installation_id, tenant_id, workspace_id)?.map(
+                |(mut record, _)| {
+                    record.redact_secrets();
+                    record
+                },
+            ),
         )
     }
 
@@ -6097,7 +6155,12 @@ impl AifmStore {
                     owner_filter,
                     dws_str.as_deref(),
                 ],
-                |row| Ok(read_workspace_row(row).map(|(record, _)| record)),
+                |row| {
+                    Ok(read_workspace_row(row).map(|(mut record, _)| {
+                        record.redact_secrets();
+                        record
+                    }))
+                },
             )
             .map_err(|_| AifmStoreError::Unavailable("query list workspaces failed".into()))?;
         rows.map(|row| row.map_err(workspace_read_error)?).collect()
@@ -6171,6 +6234,7 @@ impl AifmStore {
         tx.commit()
             .map_err(|_| AifmStoreError::Unavailable("commit workspace start failed".into()))?;
         self.last_audit_seq.store(seq, Ordering::Release);
+        record.redact_secrets();
         Ok(record)
     }
 
@@ -6254,6 +6318,7 @@ impl AifmStore {
         tx.commit()
             .map_err(|_| AifmStoreError::Unavailable("commit workspace pause failed".into()))?;
         self.last_audit_seq.store(seq, Ordering::Release);
+        record.redact_secrets();
         Ok((record, revoked_sessions))
     }
 
@@ -7287,6 +7352,24 @@ impl AifmStore {
         record.latest_checkpoint_sha256 = None;
         record.latest_checkpoint_bytes = None;
         record.storage_bytes_used = 0;
+        // CLDB-194: Purge persisted write-only C14 relay token from SQLite on kill.
+        record.redact_secrets();
+        if let Ok(scrubbed_c14_json) = serde_json::to_string(&record.c14_relay_config) {
+            tx.execute(
+                "UPDATE persistent_workspaces
+                 SET c14_relay_config_json = ?1
+                 WHERE workspace_id = ?2 AND installation_id = ?3 AND tenant_id = ?4",
+                params![
+                    scrubbed_c14_json,
+                    &ws_str,
+                    installation_id.to_string(),
+                    tenant_id.to_string(),
+                ],
+            )
+            .map_err(|_| {
+                AifmStoreError::Unavailable("scrub c14 relay token on kill failed".into())
+            })?;
+        }
         // A retry can still remove the volume. Keep the original stop receipt intact.
         if record.state != PersistentWorkspaceStateV1::Killed {
             record.generation = record.generation.saturating_add(1);
@@ -7333,6 +7416,56 @@ impl AifmStore {
             .map_err(|_| AifmStoreError::Unavailable("commit workspace kill failed".into()))?;
         self.last_audit_seq.store(seq, Ordering::Release);
         Ok((record, revoked_sessions))
+    }
+
+    /// Workspaces in state `killed` whose latest kill audit intentionally retained the PVC.
+    pub fn list_retained_killed_workspace_ids(
+        &self,
+        installation_id: Uuid,
+    ) -> Result<std::collections::HashSet<Uuid>, AifmStoreError> {
+        let conn = self
+            .db
+            .lock()
+            .map_err(|_| AifmStoreError::Unavailable("AIFM store mutex poisoned".into()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT pw.workspace_id
+                 FROM persistent_workspaces pw
+                 WHERE pw.installation_id = ?1
+                   AND pw.state = ?2
+                   AND EXISTS (
+                       SELECT 1 FROM aifm_audit_events ae
+                       WHERE ae.installation_id = pw.installation_id
+                         AND ae.kind = 'persistent_workspace.killed'
+                         AND json_extract(ae.payload_json, '$.workspace_id') = pw.workspace_id
+                         AND ae.seq = (
+                             SELECT MAX(ae2.seq) FROM aifm_audit_events ae2
+                             WHERE ae2.installation_id = pw.installation_id
+                               AND ae2.kind = 'persistent_workspace.killed'
+                               AND json_extract(ae2.payload_json, '$.workspace_id') = pw.workspace_id
+                         )
+                         AND json_extract(ae.payload_json, '$.remove_volume') = 0
+                   )",
+            )
+            .map_err(|_| {
+                AifmStoreError::Unavailable("prepare retained killed query failed".into())
+            })?;
+        let rows = stmt
+            .query_map(
+                params![
+                    installation_id.to_string(),
+                    PersistentWorkspaceStateV1::Killed.as_str()
+                ],
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(|_| AifmStoreError::Unavailable("query retained killed failed".into()))?;
+        let mut out = std::collections::HashSet::new();
+        for raw in rows.flatten() {
+            if let Ok(id) = Uuid::parse_str(&raw) {
+                out.insert(id);
+            }
+        }
+        Ok(out)
     }
 
     pub fn persistent_workspace_tenant(

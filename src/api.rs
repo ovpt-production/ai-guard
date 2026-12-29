@@ -608,7 +608,7 @@ impl GatewayState {
                 }
                 runtime.hydrate_consumed_approvals(&tenant.tenant_id, consumed);
                 if let Some(dir) = store.sqlite_dir() {
-                    runtime.hydrate_revocation_debt_spool(tenant_index, &tenant.tenant_id, dir);
+                    runtime.hydrate_revocation_debt_spool(tenant_index, &tenant.tenant_id, dir)?;
                 }
             }
         }
@@ -904,6 +904,31 @@ impl GatewayState {
             tenant.session_control_recovery_policy = Some(Arc::new(policy));
         }
         Ok(self)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_ui_proxy_in_memory_for_test(service: Arc<crate::aifm::AifmService>) -> Self {
+        Self {
+            tenants: Arc::new(Vec::new()),
+            credential_index: Arc::new(CredentialIndex::default()),
+            valid_credentials: true,
+            policy: LivePolicyHandle::static_from(Policy::default(), None),
+            jev: None,
+            redactor: Arc::new(Redactor::new(Vec::new())),
+            human: Arc::new(human::HumanAccessState::disabled()),
+            oidc: None,
+            io: Arc::new(store_io::Gate::new(true)),
+            io_scope: Arc::default(),
+            control_recovery_epoch: Arc::new(auth::ControlRecoveryAuthEpochV2::new()),
+            owned_human: None,
+            aifm: Some(service),
+            guard_v1: Arc::new(guard_v1::GuardV1Runtime::default()),
+            persistent_sessions: None,
+            explicit_deployment_mode: None,
+            ai_assistant: None,
+            configured_worker_images: Arc::new(Vec::new()),
+            l7_rate_limiter: Arc::new(L7RateLimiter::new(DEFAULT_GATEWAY_L7_RPS)),
+        }
     }
 
     /// Non-production test harness constructor (legacy shared runner/viewer tokens).
@@ -1388,7 +1413,8 @@ fn ui_proxy_same_origin(headers: &HeaderMap, expected: &str) -> bool {
 }
 
 fn browser_api_path(path: &str) -> bool {
-    path == "/api/v1/status"
+    path == "/api/version"
+        || path == "/api/v1/status"
         || path == "/api/v1/gateway/status"
         || path.starts_with("/api/v1/human/")
         || path.starts_with("/api/v1/egress/policies/")
@@ -1483,8 +1509,8 @@ async fn gateway_security_headers(
         }
     }
 
-    // PISTE-GUARD-04: `/ui-proxy/workspaces/{id}/_auth/exchange` is strictly POST-only and
-    // is NEVER exempted from Origin / Sec-Fetch-Site checks.
+    // PISTE-GUARD-04: the ticket exchange (`POST …/_auth/exchange`) is NEVER exempted from Origin /
+    // Sec-Fetch-Site checks. Consoles on other sites may only open its static launch page (`GET`).
     // UX-23: Top-level browser GET navigation to `/ui-proxy/workspaces/{id}/_auth/launch`
     // (no query string, no Origin header, Host == ws_origin already validated above) is
     // admitted so AI-Guard/Hector can navigate cross-origin with the single-use ticket in
@@ -1492,6 +1518,11 @@ async fn gateway_security_headers(
     let callback = configured.is_some()
         && request.method() == "GET"
         && request.uri().path() == "/auth/oidc/callback";
+    let exchange_launch_page = is_ui_proxy
+        && request.method() == "GET"
+        && control_transport::matched_template(&request)
+            == Some(ui_proxy::UI_PROXY_EXCHANGE_TEMPLATE)
+        && request.headers().get(header::ORIGIN).is_none();
     let launch_navigation = is_ui_proxy
         && request.method() == "GET"
         && ui_proxy::is_launch_page_path(request.uri().path())
@@ -1527,7 +1558,7 @@ async fn gateway_security_headers(
         request,
         next,
         trusted_origin,
-        callback || launch_navigation,
+        callback || launch_navigation || exchange_launch_page,
         guard_route,
     )
     .await;
@@ -1854,6 +1885,7 @@ fn gateway_base_router(state: GatewayState) -> Router {
     }
     let mut router = Router::new()
         .route("/healthz", get(gateway_health))
+        .route("/api/version", get(product_version))
         .route("/api/v1/status", get(gateway_build_status))
         .nest("/auth/oidc", oidc::routes())
         .nest(API_PREFIX, v1_routes)
@@ -1880,6 +1912,18 @@ fn gateway_base_router(state: GatewayState) -> Router {
         .with_state(state)
 }
 
+async fn product_version() -> (
+    StatusCode,
+    [(header::HeaderName, HeaderValue); 1],
+    Json<crate::build_identity::ProductVersionV1>,
+) {
+    (
+        StatusCode::OK,
+        [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+        Json(crate::build_identity::ProductVersionV1::current()),
+    )
+}
+
 async fn gateway_build_status(
     State(state): State<GatewayState>,
 ) -> Json<crate::build_identity::BuildStatusV1> {
@@ -1901,16 +1945,17 @@ async fn gateway_health(State(state): State<GatewayState>) -> (StatusCode, Json<
             .owned_human
             .as_ref()
             .is_none_or(|owned| owned.healthy());
+    let version = crate::build_identity::ProductVersionV1::current().version;
     if available {
         (
             StatusCode::OK,
-            Json(json!({"status":"ok","service":"gateway","version":env!("CARGO_PKG_VERSION")})),
+            Json(json!({"status":"ok","service":"gateway","version":version})),
         )
     } else {
         (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(
-                json!({"status":"unavailable","service":"gateway","reason":"configuration_or_audit_unavailable","version":env!("CARGO_PKG_VERSION")}),
+                json!({"status":"unavailable","service":"gateway","reason":"configuration_or_audit_unavailable","version":version}),
             ),
         )
     }
@@ -2721,6 +2766,8 @@ pub(super) fn stream_tenant_header_value(tenant_id: &str) -> HeaderValue {
 
 const MAX_DASHBOARD_STREAMS: usize = 48;
 const DASHBOARD_UNARY_TIMEOUT: Duration = Duration::from_secs(15);
+const DASHBOARD_PERSISTENT_EXEC_TIMEOUT_MULTIPLIER: u32 = 42;
+const DASHBOARD_PERSISTENT_OP_TIMEOUT_MULTIPLIER: u32 = 6;
 const DASHBOARD_STREAM_HEADER_TIMEOUT: Duration = Duration::from_secs(15);
 const DASHBOARD_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const DASHBOARD_STREAM_MAX_LIFETIME: Duration = Duration::from_secs(305);
@@ -2897,6 +2944,7 @@ fn dashboard_router_with_bounds(
             "/healthz",
             get(|| async { Json(json!({"status":"ok","service":"dashboard"})) }),
         )
+        .route("/api/version", get(product_version))
         .route("/api/v1/status", get(dashboard_build_status))
         .route(
             "/api/v1/gateway/status",
@@ -4014,6 +4062,7 @@ async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> A
             url.set_query(request.uri().query());
         }
     }
+    let is_head = *request.method() == axum::http::Method::HEAD;
     let stream_route = matches!(
         canonical_path.as_str(),
         "/api/stream" | "/api/human/stream" | "/api/export" | "/api/human/export"
@@ -4023,10 +4072,32 @@ async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> A
     } else {
         None
     };
+    let ps_exec_route = matches!(
+        change,
+        Some(DashboardHumanChange::PersistentSession(
+            DashboardPersistentSessionChange::Exec
+        ))
+    );
+    let unary_timeout = if ps_exec_route {
+        s.proxy
+            .unary_timeout
+            .saturating_mul(DASHBOARD_PERSISTENT_EXEC_TIMEOUT_MULTIPLIER)
+    } else if matches!(
+        change,
+        Some(DashboardHumanChange::PersistentSession(
+            DashboardPersistentSessionChange::Create | DashboardPersistentSessionChange::Checkpoint
+        ))
+    ) {
+        s.proxy
+            .unary_timeout
+            .saturating_mul(DASHBOARD_PERSISTENT_OP_TIMEOUT_MULTIPLIER)
+    } else {
+        s.proxy.unary_timeout
+    };
     let header_timeout = if stream_route {
         s.proxy.stream_header_timeout
     } else {
-        s.proxy.unary_timeout
+        unary_timeout
     };
     let mut call = corr
         .apply_to_reqwest(
@@ -4037,7 +4108,7 @@ async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> A
         .timeout(if stream_route {
             s.proxy.stream_max_lifetime
         } else {
-            s.proxy.unary_timeout
+            unary_timeout
         });
     if human_path {
         let requires_context =
@@ -4209,10 +4280,20 @@ async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> A
     } else if let Some(cursor) = request.headers().get("last-event-id") {
         call = call.header("last-event-id", cursor);
     }
+    let exec_timeout_error = || {
+        human::failure(
+            StatusCode::GATEWAY_TIMEOUT,
+            "result_unknown",
+            "The persistent session command exceeded the dashboard timeout; its outcome is unknown.",
+            "none",
+        )
+    };
     let upstream = tokio::time::timeout(header_timeout, call.send())
         .await
         .map_err(|_| {
-            if human_path {
+            if ps_exec_route {
+                exec_timeout_error()
+            } else if human_path {
                 human::failure(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "identity_unavailable",
@@ -4224,7 +4305,9 @@ async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> A
             }
         })?
         .map_err(|err| {
-            if human_path {
+            if ps_exec_route && err.is_timeout() {
+                exec_timeout_error()
+            } else if human_path {
                 human::failure(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "identity_unavailable",
@@ -4255,12 +4338,12 @@ async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> A
     let idle_timeout = if streaming_response {
         s.proxy.stream_idle_timeout
     } else {
-        s.proxy.unary_timeout
+        unary_timeout
     };
     let max_lifetime = if streaming_response {
         s.proxy.stream_max_lifetime
     } else {
-        s.proxy.unary_timeout
+        unary_timeout
     };
     let body = async_stream::stream! {
         let _permit = stream_permit;
@@ -4296,6 +4379,17 @@ async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> A
             response.headers_mut().insert(key, v.clone());
         }
     }
+    let forward_content_length = !streaming_response
+        && !is_head
+        && !status.is_informational()
+        && !matches!(status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED)
+        && !headers.contains_key(header::CONTENT_ENCODING)
+        && !headers.contains_key(header::TRANSFER_ENCODING);
+    if forward_content_length && let Some(v) = headers.get(header::CONTENT_LENGTH) {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_LENGTH, v.clone());
+    }
     if let Some(v) = headers.get(STREAM_TENANT_HEADER) {
         response.headers_mut().insert(
             header::HeaderName::from_static(STREAM_TENANT_HEADER),
@@ -4310,6 +4404,9 @@ async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> A
     }
     Ok(response)
 }
+
+#[cfg(test)]
+mod cldb_163_tests;
 
 fn acquire_dashboard_stream(
     state: &DashboardState,
@@ -5437,3 +5534,7 @@ mod dashboard_proxy_bounds_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "api/cldb_181_tests.rs"]
+mod cldb_181_tests;

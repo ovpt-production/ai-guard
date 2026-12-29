@@ -89,6 +89,65 @@ impl PersistentSessionStore {
         format!("tenant-{}.sqlite", &digest[..32])
     }
 
+    fn open_or_migrate(
+        &self,
+        path: &Path,
+        name: &str,
+    ) -> Result<TenantPersistentSessionStore, PersistentSessionError> {
+        use std::fs;
+        let se = PersistentSessionError::Store;
+        let store = TenantPersistentSessionStore::open_existing(path)?;
+        let dst = self.tenant_db_path(&store.tenant_id);
+        if dst == path {
+            return Ok(store);
+        }
+        let tid = store.tenant_id.clone();
+        let h = hex::encode(Sha256::digest(tid.as_bytes()));
+        let legacy = format!("tenant-{}.sqlite", &h[..32]);
+        if name != legacy {
+            return Err(se(format!("filename `{name}` does not match `{tid}`")));
+        }
+        let dd = dst.display();
+        for ext in ["", "-wal", "-shm"] {
+            if fs::symlink_metadata(format!("{dd}{ext}")).is_ok() {
+                return Err(se(format!("canonical store already exists for `{tid}`")));
+            }
+        }
+        {
+            let c = store.conn.lock().map_err(|_| se("lock poisoned".into()))?;
+            let sq = |e: rusqlite::Error| se(e.to_string());
+            let busy: i64 = c
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))
+                .map_err(sq)?;
+            if busy != 0 {
+                return Err(se("WAL checkpoint busy".into()));
+            }
+            let m: String = c
+                .query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0))
+                .map_err(sq)?;
+            if !m.eq_ignore_ascii_case("delete") {
+                return Err(se("WAL exit refused".into()));
+            }
+        }
+        drop(store);
+        let io = |e: std::io::Error| se(e.to_string());
+        fs::File::open(path)
+            .and_then(|f| f.sync_all())
+            .map_err(io)?;
+        let _ = fs::remove_file(format!("{}-wal", path.display()));
+        let _ = fs::remove_file(format!("{}-shm", path.display()));
+        fs::rename(path, &dst).map_err(io)?;
+        fs::File::open(&self.tenants_dir)
+            .and_then(|f| f.sync_all())
+            .map_err(io)?;
+        let m = TenantPersistentSessionStore::open_existing(&dst)?;
+        let canon = Self::tenant_db_filename(&tid);
+        let d = format!("legacy={legacy} canonical={canon}");
+        let (a, k) = ("system:store_migration", "tenant_store_migrated");
+        m.append_audit(None, a, k, &d, chrono::Utc::now().timestamp_millis())?;
+        Ok(m)
+    }
+
     /// Deterministic isolated SQLite file path for a single tenant.
     pub fn tenant_db_path(&self, tenant_id: &str) -> PathBuf {
         self.tenants_dir.join(Self::tenant_db_filename(tenant_id))
@@ -117,14 +176,7 @@ impl PersistentSessionStore {
             if !name.starts_with("tenant-") || !name.ends_with(".sqlite") {
                 continue;
             }
-            let tenant_store = TenantPersistentSessionStore::open_existing(&path)?;
-            let expected_path = self.tenant_db_path(&tenant_store.tenant_id);
-            if expected_path != path {
-                return Err(PersistentSessionError::Store(format!(
-                    "tenant store filename `{name}` does not match bound tenant_id `{}`",
-                    tenant_store.tenant_id
-                )));
-            }
+            let tenant_store = self.open_or_migrate(&path, name)?;
             discovered.insert(tenant_store.tenant_id.clone(), Arc::new(tenant_store));
         }
         let mut guard = self
@@ -205,14 +257,7 @@ impl PersistentSessionStore {
             if guard.values().any(|s| s.db_path == path) {
                 continue;
             }
-            let opened = Arc::new(TenantPersistentSessionStore::open_existing(&path)?);
-            let expected_path = self.tenant_db_path(&opened.tenant_id);
-            if expected_path != path {
-                return Err(PersistentSessionError::Store(format!(
-                    "tenant store filename `{name}` does not match bound tenant_id `{}`",
-                    opened.tenant_id
-                )));
-            }
+            let opened = Arc::new(self.open_or_migrate(&path, name)?);
             guard.insert(opened.tenant_id.clone(), opened);
         }
         Ok(guard.values().cloned().collect())
@@ -501,6 +546,10 @@ impl PersistentSessionStore {
         Ok(total)
     }
 }
+
+#[cfg(test)]
+#[path = "cldb_176_tests.rs"]
+mod cldb_176_tests;
 
 impl TenantPersistentSessionStore {
     fn open_or_create(db_path: &Path, tenant_id: &str) -> Result<Self, PersistentSessionError> {

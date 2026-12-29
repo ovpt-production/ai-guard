@@ -138,7 +138,11 @@ pub(super) async fn guard_telemetry(
             k.subject_kind == "tenant"
                 || (k.subject_kind == "data_workspace"
                     && allowed.is_some_and(|a| {
-                        a.allows_str(k.subject_key.strip_prefix("data_workspace:"), None)
+                        k.subject_key
+                            .strip_prefix("data_workspace:")
+                            .and_then(|raw| uuid::Uuid::parse_str(raw).ok())
+                            .filter(|id| !id.is_nil())
+                            .is_some_and(|id| a.allows_workspace_id(id))
                     }))
         };
         let ks_filter = allowed.map(|_| &ks_visible as &dyn Fn(&GuardKillSwitchItemV1) -> bool);

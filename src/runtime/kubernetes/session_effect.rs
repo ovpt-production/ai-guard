@@ -672,6 +672,9 @@ fn released_resource_version(
 /// instance is observed terminated, or the Pod is being deleted while still
 /// gated (never released, so never scheduled or started).
 fn terminal_or_never_released(observed: &SessionObservedV2) -> bool {
+    if observed.failed_before_start() {
+        return true;
+    }
     match observed.state() {
         SessionObservationStateV2::Scheduled { container, .. } => {
             matches!(container, SessionContainerStateV2::Terminated { .. })

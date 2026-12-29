@@ -94,6 +94,8 @@ pub struct ValidationVerdictV1 {
     pub backend_availability: BackendAvailabilityV1,
     pub workspace_root: String,
     pub private_temp_dir: String,
+    #[serde(default)]
+    pub limits_not_enforced: Vec<String>,
 }
 
 /// Build the secret-free validation verdict from a validated config.
@@ -113,6 +115,7 @@ pub fn build_validation_verdict(validated: &ValidatedLocalProConfig) -> Validati
         backend_availability: check_backend_availability(validated),
         workspace_root: validated.workspace_root.to_string_lossy().into_owned(),
         private_temp_dir: validated.private_temp_dir.to_string_lossy().into_owned(),
+        limits_not_enforced: confinement::compute_unenforced_limits(validated),
     }
 }
 

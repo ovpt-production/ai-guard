@@ -694,6 +694,7 @@ async fn aud_p5_aiguard_003_010_011_015_aifm_orphan_scan_ttl_reaper_and_cookie_c
                     guardport_url: "https://gateway-mtls.ai-guard.svc.cluster.local:8443".into(),
                     return_url: Some("https://ai-guard.dev.k8s.home.arpa".into()),
                     internal_ui_port: 3000,
+                    relay_token: None,
                 },
                 data_workspace_id: None,
                 data_workspace_slug: None,

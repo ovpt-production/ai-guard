@@ -17,6 +17,9 @@ use serde_json::Value;
 use uuid::Uuid;
 
 #[cfg(test)]
+#[path = "cldb_180_tests.rs"]
+mod cldb_180_tests;
+#[cfg(test)]
 #[path = "result_tests.rs"]
 mod tests;
 
@@ -201,8 +204,21 @@ fn terminal(
 
     let (scan_audit_seq, scan) = batch_event(events, "broker.batch.scan", &worker.worker_id)?;
     let changed_files = usize::try_from(scan.get("changed_files")?.as_u64()?).ok()?;
-    let manifest_digest = scan.get("manifest_digest")?.as_str()?;
-    valid_hash(manifest_digest).ok()?;
+    let (manifest_digest, scan_refused) =
+        if let Some(raw_refused) = scan.get("refused").filter(|v| !v.is_null()) {
+            let reason = raw_refused.as_str()?;
+            if changed_files != 0
+                || scan.get("manifest_digest").is_some_and(|v| !v.is_null())
+                || !crate::workspace::is_archive_content_refusal_reason(reason)
+            {
+                return None;
+            }
+            (String::new(), Some(reason.to_owned()))
+        } else {
+            let digest = scan.get("manifest_digest")?.as_str()?;
+            valid_hash(digest).ok()?;
+            (digest.to_owned(), None)
+        };
 
     Some(TerminalJobResultV1 {
         session_id,
@@ -211,7 +227,8 @@ fn terminal(
         exit_code,
         oom_killed: observation.oom_killed,
         changed_files,
-        manifest_digest: manifest_digest.to_owned(),
+        manifest_digest,
+        scan_refused,
         output_captured: worker.launch.capture_output
             && result.transport.is_some_and(|transport| {
                 transport.stdout.text.is_some() && transport.stderr.text.is_some()

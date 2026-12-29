@@ -20,6 +20,7 @@
 )]
 use super::{
     KubernetesAuthorityV1, KubernetesError, KubernetesResult, KubernetesRuntime,
+    admission::mib,
     session_effect::{
         SessionDeleteOutcomeV2, SessionEffectGuardV2, SessionHttpEffectV2, SessionHttpResponseV2,
     },
@@ -117,7 +118,7 @@ impl KubernetesSessionClaimRequestV2 {
         let ids = intent.ids().map_err(|_| invalid)?;
         let authority = intent.authority();
         let claim_name = session_workspace_claim_name(ids.attempt_id);
-        let capacity = format!("{}Mi", storage.capacity_mib);
+        let capacity = mib(storage.capacity_mib);
         let claim = json!({"apiVersion":"v1","kind":"PersistentVolumeClaim","metadata":{
             "name":claim_name,"namespace":authority.namespace(),
             "labels":{"app.kubernetes.io/managed-by":"ai-guard",

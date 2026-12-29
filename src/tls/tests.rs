@@ -215,3 +215,140 @@ fn san_parser_rejects_empty_and_control_characters() {
     assert!(!parsed.matches_allowed(""));
     assert!(!parsed.matches_allowed("nul\0.example.test"));
 }
+
+#[test]
+fn m189_p2b_read_material_supports_k8s_dot_data_hot_reload_and_rejects_arbitrary_symlinks() {
+    fn write_k8s_mount(mount: &Path, rev: &str, entries: &[(&str, &[u8], u32)]) {
+        fs::create_dir_all(mount).unwrap();
+        fs::set_permissions(mount, fs::Permissions::from_mode(0o755)).unwrap();
+        let rev_dir = mount.join(rev);
+        fs::create_dir_all(&rev_dir).unwrap();
+        fs::set_permissions(&rev_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        for (name, bytes, mode) in entries {
+            let dst = rev_dir.join(name);
+            fs::write(&dst, bytes).unwrap();
+            fs::set_permissions(&dst, fs::Permissions::from_mode(*mode)).unwrap();
+        }
+        let tmp = mount.join("..data_tmp");
+        let _ = fs::remove_file(&tmp);
+        symlink(rev, &tmp).unwrap();
+        fs::rename(&tmp, mount.join("..data")).unwrap();
+        for (name, _, _) in entries {
+            let link = mount.join(name);
+            if fs::symlink_metadata(&link).is_err() {
+                symlink(format!("..data/{name}"), &link).unwrap();
+            }
+        }
+    }
+
+    let temp = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap())
+        .unwrap();
+    let mount = temp.path().join("local-llm");
+
+    // (a) Initial K8s ..data mount (Airgap /run/local-llm/{ca.crt,tls.crt,tls.key}) succeeds
+    // across standard Secret/ConfigMap projection modes (0444 / 0440 / 0400 / 0600).
+    let ca_v1 = b"ca-cert-material-v1";
+    let cert_v1 = b"client-cert-material-v1";
+    let key_v1 = b"client-key-material-v1";
+    write_k8s_mount(
+        &mount,
+        "..2026_12_29_03_00_00.000000001",
+        &[
+            ("ca.crt", ca_v1, 0o444),
+            ("tls.crt", cert_v1, 0o440),
+            ("tls.key", key_v1, 0o400),
+        ],
+    );
+    assert_eq!(read_material(&mount.join("ca.crt"), 1024).unwrap(), ca_v1);
+    assert_eq!(
+        read_material(&mount.join("tls.crt"), 1024).unwrap(),
+        cert_v1
+    );
+    assert_eq!(read_material(&mount.join("tls.key"), 1024).unwrap(), key_v1);
+
+    // (b) Atomic K8s ..data swap to v2 -> read_material immediately sees rotated material.
+    let ca_v2 = b"ca-cert-material-v2-rotated";
+    let key_v2 = b"client-key-material-v2-rotated";
+    write_k8s_mount(
+        &mount,
+        "..2026_12_29_03_05_00.000000002",
+        &[
+            ("ca.crt", ca_v2, 0o444),
+            ("tls.crt", cert_v1, 0o440),
+            ("tls.key", key_v2, 0o600),
+        ],
+    );
+    assert_eq!(read_material(&mount.join("ca.crt"), 1024).unwrap(), ca_v2);
+    assert_eq!(read_material(&mount.join("tls.key"), 1024).unwrap(), key_v2);
+    // Size bound still strictly enforced on ..data projections.
+    assert!(read_material(&mount.join("ca.crt"), 4).is_err());
+
+    // (c) Fail-closed rejections: arbitrary symlink, mismatched ..data target, malicious ..data,
+    // unsafe permissions (0666/0620), world-writable revision dir (0777), and hardlink.
+    let outside = temp.path().join("outside.crt");
+    fs::write(&outside, b"outside-cert").unwrap();
+    fs::set_permissions(&outside, fs::Permissions::from_mode(0o600)).unwrap();
+
+    let bad_link = mount.join("evil.crt");
+    symlink(&outside, &bad_link).unwrap();
+    assert!(read_material(&bad_link, 1024).is_err());
+
+    let wrong_target = mount.join("alias.crt");
+    symlink("..data/ca.crt", &wrong_target).unwrap();
+    assert!(read_material(&wrong_target, 1024).is_err());
+
+    for bad_mode in [0o666u32, 0o620, 0o602] {
+        let bad_mount = temp.path().join(format!("bad-tls-{bad_mode:o}"));
+        write_k8s_mount(
+            &bad_mount,
+            "..2026_12_29_03_06_00.000000001",
+            &[("tls.key", key_v1, bad_mode)],
+        );
+        assert!(
+            read_material(&bad_mount.join("tls.key"), 1024).is_err(),
+            "unsafe mode {bad_mode:o} inside ..data must be rejected"
+        );
+    }
+
+    let writable_rev = temp.path().join("writable-rev");
+    write_k8s_mount(
+        &writable_rev,
+        "..2026_12_29_03_07_00.000000001",
+        &[("ca.crt", ca_v1, 0o444)],
+    );
+    fs::set_permissions(
+        writable_rev.join("..2026_12_29_03_07_00.000000001"),
+        fs::Permissions::from_mode(0o777),
+    )
+    .unwrap();
+    assert!(read_material(&writable_rev.join("ca.crt"), 1024).is_err());
+    fs::set_permissions(
+        writable_rev.join("..2026_12_29_03_07_00.000000001"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+
+    let escape_mount = temp.path().join("escape-tls");
+    fs::create_dir(&escape_mount).unwrap();
+    fs::set_permissions(&escape_mount, fs::Permissions::from_mode(0o755)).unwrap();
+    symlink("..", escape_mount.join("..data")).unwrap();
+    symlink("..data/outside.crt", escape_mount.join("outside.crt")).unwrap();
+    assert!(read_material(&escape_mount.join("outside.crt"), 1024).is_err());
+
+    let hard_mount = temp.path().join("hard-tls");
+    write_k8s_mount(
+        &hard_mount,
+        "..2026_12_29_03_08_00.000000001",
+        &[("tls.key", key_v1, 0o400)],
+    );
+    fs::hard_link(
+        hard_mount
+            .join("..2026_12_29_03_08_00.000000001")
+            .join("tls.key"),
+        hard_mount.join("tls-hard.key"),
+    )
+    .unwrap();
+    assert!(read_material(&hard_mount.join("tls.key"), 1024).is_err());
+}

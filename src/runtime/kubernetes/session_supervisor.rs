@@ -118,12 +118,10 @@ const HOME: &str = "/home/agent";
 const OUTPUT_FRAMES: usize = 8;
 /// Data frames queued towards one child's stdin feeder.
 const CHILD_INPUT_FRAMES: usize = 4;
-/// Maximum STDIN frames buffered in memory per session when a provider is
-/// silent; excess frames are dropped instead of stalling CONTROL or EGRESS.
-const MAX_BUFFERED_STDIN_FRAMES: usize = 16;
-/// If queued STDIN cannot be handed to the provider feeder within this bound,
-/// the stalled buffer is cleared so memory stays bounded.
-const STDIN_BACKPRESSURE_TIMEOUT: Duration = Duration::from_secs(2);
+/// Maximum STDIN bytes buffered in memory per session (strictly bounded):
+/// holds the 1 MiB CLI stdin limit and silent-provider bursts without dropping
+/// bytes; exceeding it terminates explicitly instead of truncating silently.
+const MAX_BUFFERED_STDIN_BYTES: usize = 2 * 1024 * 1024;
 const DEFAULT_PTY_COLS: u16 = 80;
 const DEFAULT_PTY_ROWS: u16 = 24;
 const ROOT_LOST_AND_FOUND: &str = "lost+found";
@@ -1026,39 +1024,58 @@ fn resize_pty(master: &AsyncFd<OwnedFd>, resize: ResizeV3) {
     };
 }
 
+async fn write_pty_all(master: &AsyncFd<OwnedFd>, bytes: &[u8]) -> bool {
+    let mut offset = 0;
+    while offset < bytes.len() {
+        let Ok(mut guard) = master.writable().await else {
+            return false;
+        };
+        match guard.try_io(|inner| {
+            let written = unsafe {
+                libc::write(
+                    inner.as_raw_fd(),
+                    bytes[offset..].as_ptr().cast(),
+                    bytes.len() - offset,
+                )
+            };
+            if written < 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(written as usize)
+            }
+        }) {
+            Ok(Ok(0)) => return false,
+            Ok(Ok(count)) => offset += count,
+            Ok(Err(error)) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Ok(Err(_)) => return false,
+            Err(_would_block) => continue,
+        }
+    }
+    true
+}
+
 /// Feeds an interactive PTY master from a bounded queue without blocking the
 /// supervisor event loop.
 fn pty_feeder(master: Arc<AsyncFd<OwnedFd>>) -> mpsc::Sender<Vec<u8>> {
     let (sender, mut queue) = mpsc::channel::<Vec<u8>>(CHILD_INPUT_FRAMES);
     tokio::spawn(async move {
+        let mut at_line_start = true;
         while let Some(bytes) = queue.recv().await {
-            let mut offset = 0;
-            while offset < bytes.len() {
-                let Ok(mut guard) = master.writable().await else {
-                    return;
-                };
-                match guard.try_io(|inner| {
-                    let written = unsafe {
-                        libc::write(
-                            inner.as_raw_fd(),
-                            bytes[offset..].as_ptr().cast(),
-                            bytes.len() - offset,
-                        )
-                    };
-                    if written < 0 {
-                        Err(std::io::Error::last_os_error())
-                    } else {
-                        Ok(written as usize)
-                    }
-                }) {
-                    Ok(Ok(0)) => return,
-                    Ok(Ok(count)) => offset += count,
-                    Ok(Err(error)) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Ok(Err(_)) => return,
-                    Err(_would_block) => continue,
-                }
+            if let Some(&last) = bytes.last() {
+                at_line_start = last == b'\n' || last == b'\r';
+            }
+            if !write_pty_all(&master, &bytes).await {
+                return;
             }
         }
+        // Dropping the queue leaves the PTY master open for reading child output;
+        // send POSIX VEOF (Ctrl-D), twice if mid-line so canonical mode flushes then sends EOF.
+        let eof: &[u8] = if at_line_start {
+            &[0x04]
+        } else {
+            &[0x04, 0x04]
+        };
+        let _ = write_pty_all(&master, eof).await;
     });
     sender
 }
@@ -1246,7 +1263,8 @@ async fn run<R: AsyncRead + Unpin>(
     // whose stdin pipe fills can NEVER head-of-line block Stop, Resize or G05 Egress.
     let mut pending_egress: Option<Vec<u8>> = None;
     let mut stdin_queue: VecDeque<Vec<u8>> = VecDeque::new();
-    let mut stdin_stalled_since: Option<Instant> = None;
+    let mut stdin_queued_bytes: usize = 0;
+    let mut stdin_close_pending = false;
     let mut input_open = true;
     let mut cause: Option<SupervisorEndV3> = None;
     let mut status = None;
@@ -1262,9 +1280,6 @@ async fn run<R: AsyncRead + Unpin>(
         }
         let drain_deadline =
             drain_until.unwrap_or_else(|| Instant::now() + Duration::from_secs(86_400));
-        let stdin_stall_deadline = stdin_stalled_since
-            .map(|since| since + STDIN_BACKPRESSURE_TIMEOUT)
-            .unwrap_or_else(|| Instant::now() + Duration::from_secs(86_400));
         // Reading inbound broker frames is NEVER gated on `stdin_queue`: CONTROL
         // (Stop, Resize, StdinClose) and EGRESS stay responsive even if the
         // provider ignores stdin completely.
@@ -1283,14 +1298,8 @@ async fn run<R: AsyncRead + Unpin>(
                 drain_until = Some(Instant::now() + DRAIN_TIME);
                 child_stdin.take();
                 stdin_queue.clear();
-                stdin_stalled_since = None;
-            }
-            () = sleep_until(stdin_stall_deadline), if stdin_stalled_since.is_some() => {
-                // Silent provider failed to drain buffered STDIN within the
-                // bounded backpressure window: discard stale frames so memory
-                // stays strictly bounded while CONTROL & EGRESS continue.
-                stdin_queue.clear();
-                stdin_stalled_since = None;
+                stdin_queued_bytes = 0;
+                stdin_close_pending = false;
             }
             permit = frames.reserve(), if pending_out.is_some() => match permit {
                 Ok(permit) => {
@@ -1328,16 +1337,19 @@ async fn run<R: AsyncRead + Unpin>(
                 match permit {
                     Some(permit) => {
                         if let Some(bytes) = stdin_queue.pop_front() {
+                            stdin_queued_bytes = stdin_queued_bytes.saturating_sub(bytes.len());
                             permit.send(bytes);
                         }
-                        if stdin_queue.len() < MAX_BUFFERED_STDIN_FRAMES {
-                            stdin_stalled_since = None;
+                        if stdin_queue.is_empty() && stdin_close_pending {
+                            child_stdin.take();
                         }
                     }
                     None => {
                         // Child stdin feeder closed: discard queued bytes.
                         stdin_queue.clear();
-                        stdin_stalled_since = None;
+                        stdin_queued_bytes = 0;
+                        stdin_close_pending = false;
+                        child_stdin.take();
                     }
                 }
             }
@@ -1349,20 +1361,26 @@ async fn run<R: AsyncRead + Unpin>(
                             match queue.try_send(bytes) {
                                 Ok(()) => {}
                                 Err(mpsc::error::TrySendError::Full(bytes)) => {
+                                    stdin_queued_bytes = bytes.len();
                                     stdin_queue.push_back(bytes);
-                                    stdin_stalled_since.get_or_insert_with(Instant::now);
                                 }
                                 Err(mpsc::error::TrySendError::Closed(_)) => {
                                     child_stdin.take();
                                 }
                             }
-                        } else if stdin_queue.len() < MAX_BUFFERED_STDIN_FRAMES {
+                        } else if stdin_queued_bytes.saturating_add(bytes.len())
+                            <= MAX_BUFFERED_STDIN_BYTES
+                        {
+                            stdin_queued_bytes += bytes.len();
                             stdin_queue.push_back(bytes);
-                            stdin_stalled_since.get_or_insert_with(Instant::now);
                         } else {
-                            // Bounded per-session STDIN queue full: drop excess frame
-                            // instead of stalling CONTROL or EGRESS.
-                            stdin_stalled_since.get_or_insert_with(Instant::now);
+                            stdin_queue.clear();
+                            stdin_queued_bytes = 0;
+                            child_stdin.take();
+                            cause.get_or_insert(SupervisorEndV3::Protocol);
+                            kill_group(child_group);
+                            let _ = child.start_kill();
+                            input_open = false;
                         }
                     }
                 }
@@ -1373,19 +1391,10 @@ async fn run<R: AsyncRead + Unpin>(
                     input_open = false;
                 }
                 Ok(Inbound::Control(BrokerControlV3::StdinClose)) => {
-                    // Flush any queued stdin bytes into the feeder before closing
-                    // if immediately possible; dropping `child_stdin` closes the pipe
-                    // once the feeder finishes its queued frames.
-                    if let Some(queue) = child_stdin.as_ref() {
-                        while let Some(bytes) = stdin_queue.pop_front() {
-                            if queue.try_send(bytes).is_err() {
-                                break;
-                            }
-                        }
+                    stdin_close_pending = true;
+                    if stdin_queue.is_empty() {
+                        child_stdin.take();
                     }
-                    stdin_queue.clear();
-                    stdin_stalled_since = None;
-                    child_stdin.take();
                 }
                 Ok(Inbound::Control(BrokerControlV3::Resize(resize))) => {
                     if let Some(master) = pty_control.as_ref() {

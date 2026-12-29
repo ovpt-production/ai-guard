@@ -59,6 +59,26 @@ impl Transport {
         self.read_permits.close();
     }
 
+    #[cfg(test)]
+    pub(crate) fn new_test_loopback(endpoint: String) -> Self {
+        let client = Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(REQUEST_TIMEOUT)
+            .build()
+            .expect("loopback test client");
+        Self {
+            client,
+            endpoint: endpoint.trim_end_matches('/').into(),
+            credentials: KubernetesCredentials::test_loopback(),
+            permits: Semaphore::new(16),
+            read_permits: Arc::new(Semaphore::new(AIFM_READ_PERMIT_SLOTS)),
+            mutation_permits: Arc::new(Semaphore::new(AIFM_MUTATION_PERMIT_SLOTS)),
+            attach_permits: Arc::new(Semaphore::new(8)),
+            max_attach_slots: 8,
+        }
+    }
+
     pub(crate) fn new(
         binding: &KubernetesAuthorityV1,
         credentials: KubernetesCredentials,
@@ -79,7 +99,7 @@ impl Transport {
             return Err(KubernetesError::InvalidAuthority);
         }
         credentials.revalidate()?;
-        if credentials.ca.digest() != binding.trust_sha256 {
+        if credentials.ca_file().digest() != binding.trust_sha256 {
             return Err(KubernetesError::InvalidCredentials);
         }
         let client = build_pinned_client(&credentials)?;
@@ -797,7 +817,7 @@ fn transport_error(error: reqwest::Error) -> KubernetesError {
 }
 
 fn build_pinned_client(credentials: &KubernetesCredentials) -> KubernetesResult<Client> {
-    let certificates = crate::tls::certificates(credentials.ca.bytes())
+    let certificates = crate::tls::certificates(credentials.ca_file().bytes())
         .map_err(|_| KubernetesError::InvalidCredentials)?;
     let mut builder = Client::builder()
         .https_only(true)
@@ -844,6 +864,8 @@ fn build_pinned_client(credentials: &KubernetesCredentials) -> KubernetesResult<
                     .map_err(|_| KubernetesError::InvalidCredentials)?,
             );
         }
+        #[cfg(test)]
+        Authentication::TestLoopback => return Err(KubernetesError::InvalidCredentials),
     }
     builder
         .default_headers(headers)

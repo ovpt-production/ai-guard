@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import { RefreshCw } from "lucide-react";
+import { Check, Copy, RefreshCw } from "lucide-react";
 import {
   acquireSharedBuildIdentityStore,
   BuildIdentityAnnouncements,
+  formatCopyableIdentity,
+  formatReleaseTag,
   identityRowDiverges,
   identityRows,
   identitySummary,
+  resolveEffectiveFrontend,
+  shortRevisionTag,
   type BuildIdentityStore,
   type FrontendIdentity,
   type IdentityReading,
@@ -30,12 +34,14 @@ function dotTone(frontend: FrontendIdentity, reading: IdentityReading): "match" 
   return frontend.build.id && reading.identity.build.id ? "match" : "unknown";
 }
 
-/** UX-20: Admin-only build identity trigger with accessible label and >= 24px target size. */
+/** UX-20 / OVPT-VERSION-1: Admin build identity trigger & modal with real CalVer tag and 1-click copy. */
 export function BuildIdentityPill({ announce = true }: { announce?: boolean } = {}) {
   const { t, locale } = useI18n();
   const storeRef = useRef<BuildIdentityStore | null>(null);
   const announcementsRef = useRef<BuildIdentityAnnouncements | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [announcement, setAnnouncement] = useState("");
+  const [copied, setCopied] = useState(false);
   const [state, setState] = useState<ServiceIdentities>({
     dashboard: { kind: "loading" },
     gateway: { kind: "loading" },
@@ -50,6 +56,7 @@ export function BuildIdentityPill({ announce = true }: { announce?: boolean } = 
     return () => {
       unsub();
       release();
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
     };
   }, []);
 
@@ -61,12 +68,21 @@ export function BuildIdentityPill({ announce = true }: { announce?: boolean } = 
     announcementsRef.current.update(state, locale);
   }, [state, locale, announce]);
 
+  const effectiveFrontend = resolveEffectiveFrontend(FRONTEND_IDENTITY, state);
+  const displayRelease = formatReleaseTag(effectiveFrontend.version, effectiveFrontend.release) ?? effectiveFrontend.version;
+  const rawRevision =
+    effectiveFrontend.build.revision ??
+    (state.dashboard.kind === "available" ? state.dashboard.identity.build.revision : null) ??
+    (state.gateway.kind === "available" ? state.gateway.identity.build.revision : null);
+  const revTag = shortRevisionTag(rawRevision);
+  const copyPayload = formatCopyableIdentity(FRONTEND_IDENTITY, state);
+
   const summary = identitySummary(FRONTEND_IDENTITY, state, locale);
   const rows = identityRows(FRONTEND_IDENTITY, state, locale);
   const dots: ("match" | "mismatch" | "unknown")[] = [
-    FRONTEND_IDENTITY.build.id ? "match" : "unknown",
-    dotTone(FRONTEND_IDENTITY, state.dashboard),
-    dotTone(FRONTEND_IDENTITY, state.gateway),
+    effectiveFrontend.build.id ? "match" : "unknown",
+    dotTone(effectiveFrontend, state.dashboard),
+    dotTone(effectiveFrontend, state.gateway),
   ];
 
   const shortStatus = summary.mismatch
@@ -76,6 +92,17 @@ export function BuildIdentityPill({ announce = true }: { announce?: boolean } = 
       : summary.complete
         ? summary.message
         : t("buildIncomplete");
+
+  const handleCopyIdentity = async () => {
+    try {
+      await navigator.clipboard?.writeText(copyPayload);
+      setCopied(true);
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Clipboard unavailable in restricted browser context
+    }
+  };
 
   return (
     <>
@@ -93,11 +120,12 @@ export function BuildIdentityPill({ announce = true }: { announce?: boolean } = 
       <button
         type="button"
         onClick={() => setOpen(true)}
-        aria-label={`${t("buildIdentityTitle")} — OVPT · AI-Guard ${FRONTEND_IDENTITY.version} (${shortStatus})`}
+        data-testid="build-identity-pill"
+        aria-label={`${t("buildIdentityTitle")} — OVPT · AI-Guard ${displayRelease} (${shortStatus})`}
         className="inline-flex min-h-8 max-w-full flex-wrap items-center gap-2 rounded-full border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-3 py-1 text-xs text-[var(--ovpt-text-secondary)] hover:border-[var(--ovpt-border-strong)] hover:text-[var(--ovpt-text-primary)] transition-colors cursor-pointer"
       >
-        <span className="font-semibold text-[var(--ovpt-text-primary)] tabular-nums">
-          OVPT · AI-Guard {FRONTEND_IDENTITY.version}
+        <span className="font-semibold text-[var(--ovpt-text-primary)] tabular-nums" data-testid="build-identity-release">
+          OVPT · AI-Guard {displayRelease}
         </span>
         <span className="inline-flex items-center gap-1" aria-hidden="true">
           {dots.map((tone, i) => (
@@ -123,29 +151,61 @@ export function BuildIdentityPill({ announce = true }: { announce?: boolean } = 
         title={t("buildIdentityTitle")}
         subtitle={summary.message}
         footer={
-          <Button variant="secondary" size="sm" onClick={() => void storeRef.current?.refresh()}>
-            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-            {t("refresh")}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              data-testid="build-identity-copy-btn"
+              onClick={() => void handleCopyIdentity()}
+            >
+              {copied ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
+              <span>
+                {copied
+                  ? locale === "fr"
+                    ? "Copié"
+                    : "Copied"
+                  : locale === "fr"
+                    ? "Copier la version"
+                    : "Copy version"}
+              </span>
+            </Button>
+            <Button variant="secondary" size="sm" onClick={() => void storeRef.current?.refresh()}>
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              {t("refresh")}
+            </Button>
+          </div>
         }
       >
         <div className="space-y-3">
-          {state.checkedAt ? (
-            <p className="text-[11px] text-[var(--ovpt-text-secondary)] tabular-nums">
-              {locale === "fr" ? "Dernière vérification : " : "Last checked: "}
-              <time dateTime={state.checkedAt}>
-                {new Intl.DateTimeFormat(locale === "fr" ? "fr-FR" : "en-US", {
-                  day: "2-digit",
-                  month: "2-digit",
-                  hour: "2-digit",
-                  minute: "2-digit",
-                  second: "2-digit",
-                }).format(new Date(state.checkedAt))}
-              </time>
-            </p>
-          ) : null}
+          <div
+            data-testid="build-identity-product-summary"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3.5 py-2.5 text-xs"
+          >
+            <div className="space-y-0.5 min-w-0">
+              <p className="font-semibold text-[var(--ovpt-text-primary)]">OVPT · AI-Guard</p>
+              <p className="font-mono text-[11px] text-[var(--ovpt-text-secondary)] tabular-nums">
+                {displayRelease}
+                {revTag ? ` · ${revTag}` : ""}
+              </p>
+            </div>
+            {state.checkedAt ? (
+              <p className="text-[11px] text-[var(--ovpt-text-secondary)] tabular-nums">
+                {locale === "fr" ? "Dernière vérification : " : "Last checked: "}
+                <time dateTime={state.checkedAt}>
+                  {new Intl.DateTimeFormat(locale === "fr" ? "fr-FR" : "en-US", {
+                    day: "2-digit",
+                    month: "2-digit",
+                    hour: "2-digit",
+                    minute: "2-digit",
+                    second: "2-digit",
+                  }).format(new Date(state.checkedAt))}
+                </time>
+              </p>
+            ) : null}
+          </div>
           {rows.map((row) => {
-            const divergent = identityRowDiverges(FRONTEND_IDENTITY, rows, row);
+            const divergent = identityRowDiverges(effectiveFrontend, rows, row);
+            const rowRelease = row.release ?? row.version ?? "—";
             return (
               <div
                 key={row.component}
@@ -178,7 +238,7 @@ export function BuildIdentityPill({ announce = true }: { announce?: boolean } = 
                   ) : null}
                 </div>
                 <div className="min-w-0 sm:max-w-[45%] sm:text-right tabular-nums">
-                  <p className="text-xs font-semibold text-[var(--ovpt-text-primary)]">{row.version ?? "—"}</p>
+                  <p className="text-xs font-semibold text-[var(--ovpt-text-primary)]">{rowRelease}</p>
                   {row.build?.id ? (
                     <p className="mt-0.5 text-[11px] font-mono text-[var(--ovpt-text-secondary)] break-all">{row.build.id}</p>
                   ) : row.version !== null ? (

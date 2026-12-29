@@ -65,11 +65,7 @@ pub(super) fn uncertain(db: &Connection, message: Uuid) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn centrally_closed(
-    db: &Connection,
-    binding_id: Uuid,
-    now: chrono::DateTime<chrono::Utc>,
-) -> anyhow::Result<bool> {
+fn centrally_closed(db: &Connection, binding_id: Uuid) -> anyhow::Result<bool> {
     let opened = event_by_id(
         db,
         &message_event_id(CONVERSATION_BIND_ID_DOMAIN, binding_id),
@@ -81,11 +77,7 @@ fn centrally_closed(
             && changed.operation_id == binding_id.to_string(),
         IdentityFailureV1::Conflict
     );
-    use crate::control::session_control::SessionConversationClosureV2::Expired;
-    Ok(!matches!(
-        timeline::observed_fence(db, &changed.binding, &opened, now)?.closed,
-        None | Some((Expired, None))
-    ))
+    timeline::durably_closed(db, &changed.binding, &opened)
 }
 
 fn has_room(db: &Connection, session: &str, principal: &str) -> anyhow::Result<bool> {
@@ -109,7 +101,7 @@ pub(super) fn require_room(
     db: &Connection,
     session: &str,
     principal: &str,
-    now: chrono::DateTime<chrono::Utc>,
+    _now: chrono::DateTime<chrono::Utc>,
 ) -> anyhow::Result<()> {
     if has_room(db, session, principal)? {
         return Ok(());
@@ -128,7 +120,7 @@ pub(super) fn require_room(
         };
         for binding in bindings {
             let id = Uuid::parse_str(&binding)?;
-            if centrally_closed(db, id, now)? {
+            if centrally_closed(db, id)? {
                 let (_, record) =
                     owned::stored_record(db, id)?.ok_or(IdentityFailureV1::Conflict)?;
                 close(db, &record.link)?;
@@ -163,9 +155,7 @@ pub(super) fn validate(db: &Connection, row: &MessageRow, record: &Enqueued) -> 
         // Expiry, rotation or worker termination can be observed while the
         // broker is offline. The cached ticket can then have been released
         // by another enqueue under this owner's quota.
-        let retired = should_hold
-            && held == Some(0)
-            && centrally_closed(db, binding, workload::capture_control_time(db)?.at())?;
+        let retired = should_hold && held == Some(0) && centrally_closed(db, binding)?;
         anyhow::ensure!(
             held == Some(i64::from(should_hold)) || retired,
             IdentityFailureV1::Conflict
@@ -173,3 +163,7 @@ pub(super) fn validate(db: &Connection, row: &MessageRow, record: &Enqueued) -> 
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "cldb_177_tests.rs"]
+mod cldb_177_tests;

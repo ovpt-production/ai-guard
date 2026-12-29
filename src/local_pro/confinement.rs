@@ -74,6 +74,8 @@ pub struct ConfinementPlanV1 {
     pub workspace_root: String,
     pub private_temp_dir: String,
     pub limits: ResourceLimitsV1,
+    #[serde(default)]
+    pub limits_not_enforced: Vec<String>,
     pub egress: TwoChannelEgressSummaryV1,
     pub scrubbed_ambient_secret_keys: Vec<String>,
     pub child_env_keys: Vec<String>,
@@ -125,6 +127,37 @@ pub fn validate_command(command: &[String]) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Enumerate configured limits/pins that the active backend does not enforce.
+pub fn compute_unenforced_limits(validated: &ValidatedLocalProConfig) -> Vec<String> {
+    let mut out = Vec::new();
+    match validated.config.backend {
+        LocalProBackendV1::MacosSeatbelt => {
+            out.push("limits.memory_mb".to_owned());
+            out.push("limits.pids_limit".to_owned());
+            out.push("limits.tmpfs_mb".to_owned());
+            if validated.config.limits.cpu_cores.is_some() {
+                out.push("limits.cpu_cores".to_owned());
+            }
+        }
+        LocalProBackendV1::LinuxBubblewrap => {
+            out.push("limits.pids_limit".to_owned());
+            if validated.config.limits.cpu_cores.is_some() {
+                out.push("limits.cpu_cores".to_owned());
+            }
+        }
+        LocalProBackendV1::DockerRootless | LocalProBackendV1::PodmanRootless => {}
+    }
+    if validated
+        .config
+        .hector_channel
+        .pinned_server_sha256
+        .is_some()
+    {
+        out.push("hector_channel.pinned_server_sha256".to_owned());
+    }
+    out
 }
 
 /// Check availability of the configured confinement backend (fail-closed).
@@ -418,6 +451,7 @@ where
         workspace_root: validated.workspace_root.to_string_lossy().into_owned(),
         private_temp_dir: validated.private_temp_dir.to_string_lossy().into_owned(),
         limits: validated.config.limits.clone(),
+        limits_not_enforced: compute_unenforced_limits(validated),
         egress,
         scrubbed_ambient_secret_keys: zero_secret.scrubbed_ambient_keys,
         child_env_keys,
@@ -447,6 +481,13 @@ pub async fn run_confined_execution(
     );
 
     let plan = plan_confined_execution(validated, command)?;
+    if !plan.limits_not_enforced.is_empty() {
+        eprintln!(
+            "local-pro warning: settings not enforced by backend '{}': {}",
+            plan.backend.as_str(),
+            plan.limits_not_enforced.join(", ")
+        );
+    }
     let deadline = Duration::from_secs(validated.config.limits.timeout_seconds);
 
     match &plan.backend_plan {
@@ -571,8 +612,16 @@ async fn run_linux_bubblewrap(
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        let memory_bytes = plan.limits.memory_mb.saturating_mul(1024 * 1024) as libc::rlim_t;
         unsafe {
             cmd.pre_exec(move || {
+                let lim = libc::rlimit {
+                    rlim_cur: memory_bytes,
+                    rlim_max: memory_bytes,
+                };
+                if libc::setrlimit(libc::RLIMIT_AS, &lim) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
                 if read_fd != target_fd {
                     if libc::dup2(read_fd, target_fd) < 0 {
                         return Err(std::io::Error::last_os_error());
@@ -770,3 +819,7 @@ async fn read_bounded_stream<R: tokio::io::AsyncRead + Unpin>(
     }
     Ok((buf, truncated))
 }
+
+#[cfg(test)]
+#[path = "cldb_188_tests.rs"]
+mod cldb_188_tests;

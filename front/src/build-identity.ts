@@ -1,6 +1,6 @@
 /** Public, descriptive build identity. It conveys no readiness or permission. */
 export interface BuildMetadata { id: string | null; revision: string | null }
-export interface FrontendIdentity { version: string; build: BuildMetadata }
+export interface FrontendIdentity { version: string; release?: string; build: BuildMetadata }
 export type ServiceComponent = "dashboard" | "gateway";
 export type StatusDeploymentMode = "local_compose" | "enterprise" | "kubernetes";
 export interface BuildStatus extends FrontendIdentity {
@@ -8,6 +8,12 @@ export interface BuildStatus extends FrontendIdentity {
   product: "ai-guard";
   component: ServiceComponent;
   deployment_mode?: StatusDeploymentMode;
+}
+export interface ProductVersion {
+  product: "ai-guard";
+  release: string;
+  version: string;
+  revision: string;
 }
 export type IdentityReading = { kind: "loading" } | { kind: "available"; identity: BuildStatus } |
   { kind: "unavailable"; reason: "unsupported" | "invalid" | "timeout" | "network" | "http" };
@@ -27,10 +33,39 @@ const buildId = (value: unknown): value is string => typeof value === "string" &
   value.length >= 1 && value.length <= 64 && !/[^A-Za-z0-9._+-]/.test(value);
 const revision = (value: unknown): value is string => typeof value === "string" &&
   (value.length === 40 || value.length === 64) && !/[^A-Fa-f0-9]/.test(value);
+function validCalverDate(yy: number, mm: number, dd: number): boolean {
+  if (mm < 1 || mm > 12) return false;
+  const year = 2000 + yy;
+  const maxDay = mm === 4 || mm === 6 || mm === 9 || mm === 11
+    ? 30
+    : mm === 2
+      ? ((year % 4 === 0 && year % 100 !== 0) || year % 400 === 0 ? 29 : 28)
+      : 31;
+  return dd >= 1 && dd <= maxDay;
+}
+function validCalverVersion(value: string): boolean {
+  const match = /^([0-9]{2})\.([0-9]{2})\.([0-9]{2})\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/.exec(value);
+  if (!match) return false;
+  if (!validCalverDate(Number(match[1]), Number(match[2]), Number(match[3]))) return false;
+  return !match[5] || match[5].split(".").every((part) => !/^[0-9]+$/.test(part) || part === "0" || !part.startsWith("0"));
+}
 function version(value: unknown): value is string {
   if (typeof value !== "string" || value.length > 64 || /[^\x21-\x7e]/.test(value)) return false;
+  if (validCalverVersion(value)) return true;
   const match = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(value);
   return match !== null && (!match[4] || match[4].split(".").every((part) => !/^[0-9]+$/.test(part) || part === "0" || !part.startsWith("0")));
+}
+function releaseTag(value: unknown): value is string {
+  return typeof value === "string" && value.startsWith("v") && version(value.slice(1));
+}
+export function formatReleaseTag(ver: string | null | undefined, rel?: string | null): string | null {
+  if (rel && releaseTag(rel)) return rel;
+  if (!ver) return null;
+  return ver.startsWith("v") ? ver : `v${ver}`;
+}
+export function shortRevisionTag(rev: string | null | undefined): string | null {
+  if (typeof rev !== "string" || rev.length < 12 || rev.length > 64 || /[^A-Fa-f0-9]/.test(rev)) return null;
+  return `sha-${rev.slice(0, 12).toLowerCase()}`;
 }
 const DEPLOYMENT_MODES: readonly StatusDeploymentMode[] = ["local_compose", "enterprise", "kubernetes"];
 function record(value: unknown, keys: string[], optionalKeys: string[] = []): Record<string, unknown> {
@@ -43,16 +78,44 @@ function record(value: unknown, keys: string[], optionalKeys: string[] = []): Re
   }
   return object;
 }
-export function frontendIdentity(value: string, id?: unknown, rev?: unknown, expectedVersion?: string): FrontendIdentity {
+export function frontendIdentity(
+  value: string,
+  id?: unknown,
+  rev?: unknown,
+  expectedVersion?: string,
+  releaseCandidate?: unknown,
+): FrontendIdentity {
   if (!version(value)) throw new Error("Invalid frontend package version");
   if (expectedVersion !== undefined && expectedVersion !== "" && expectedVersion !== value) throw new Error("AI_GUARD_VERSION must match the frontend package version");
-  return { version: value, build: { id: buildId(id) ? id : null, revision: revision(rev) ? rev : null } };
+  let resolvedVersion = value;
+  let resolvedRelease: string | undefined;
+  if (typeof releaseCandidate === "string" && releaseCandidate.length > 0) {
+    if (releaseTag(releaseCandidate)) {
+      resolvedRelease = releaseCandidate;
+      resolvedVersion = releaseCandidate.slice(1);
+    } else if (version(releaseCandidate)) {
+      resolvedRelease = `v${releaseCandidate}`;
+      resolvedVersion = releaseCandidate;
+    }
+  }
+  return {
+    version: resolvedVersion,
+    ...(resolvedRelease !== undefined ? { release: resolvedRelease } : {}),
+    build: { id: buildId(id) ? id : null, revision: revision(rev) ? rev : null },
+  };
 }
 export function parseBuildStatus(value: unknown, component: ServiceComponent): BuildStatus {
-  const dto = record(value, ["schema_version", "product", "version", "component", "build"], ["deployment_mode"]);
+  const dto = record(value, ["schema_version", "product", "version", "component", "build"], ["deployment_mode", "release"]);
   const build = record(dto.build, ["id", "revision"]);
   if (dto.schema_version !== 1 || dto.product !== "ai-guard" || dto.component !== component || !version(dto.version) ||
       !(build.id === null || buildId(build.id)) || !(build.revision === null || revision(build.revision))) throw new Error("Invalid build identity");
+  let release: string | undefined;
+  if (dto.release !== undefined) {
+    if (!releaseTag(dto.release) || dto.release.slice(1) !== dto.version) {
+      throw new Error("Invalid build identity");
+    }
+    release = dto.release;
+  }
   let deploymentMode: StatusDeploymentMode | undefined;
   if (dto.deployment_mode !== undefined) {
     if (typeof dto.deployment_mode !== "string" || !DEPLOYMENT_MODES.includes(dto.deployment_mode as StatusDeploymentMode)) {
@@ -64,9 +127,24 @@ export function parseBuildStatus(value: unknown, component: ServiceComponent): B
     schema_version: 1,
     product: "ai-guard",
     version: dto.version,
+    ...(release !== undefined ? { release } : {}),
     component,
     build: { id: build.id, revision: build.revision },
     ...(deploymentMode !== undefined ? { deployment_mode: deploymentMode } : {}),
+  };
+}
+export function parseProductVersion(value: unknown): ProductVersion {
+  const dto = record(value, ["product", "release", "version", "revision"]);
+  const revValid = typeof dto.revision === "string" && (dto.revision === "unknown" || (/^[0-9a-f]{12}$/.test(dto.revision)));
+  if (dto.product !== "ai-guard" || !version(dto.version) || !releaseTag(dto.release) ||
+      dto.release.slice(1) !== dto.version || !revValid) {
+    throw new Error("Invalid product version");
+  }
+  return {
+    product: "ai-guard",
+    release: dto.release,
+    version: dto.version,
+    revision: dto.revision as string,
   };
 }
 
@@ -157,6 +235,90 @@ export async function readBuildStatus(component: ServiceComponent, request: type
   finally { clearTimeout(timer); parentSignal?.removeEventListener("abort", abort); }
 }
 
+export async function readProductVersion(
+  request: typeof fetch = fetch,
+  timeoutMs = TIMEOUT_MS,
+  parentSignal?: AbortSignal,
+): Promise<ProductVersion | null> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const abort = () => controller.abort();
+  parentSignal?.addEventListener("abort", abort, { once: true });
+  if (parentSignal?.aborted) controller.abort();
+  const operation = async (): Promise<ProductVersion | null> => {
+    let response: Response;
+    try {
+      response = await request("/api/version", {
+        method: "GET",
+        credentials: "same-origin",
+        cache: "no-store",
+        redirect: "error",
+        referrerPolicy: "no-referrer",
+        headers: { Accept: "application/json" },
+        signal: controller.signal,
+      });
+    } catch { return null; }
+    if (controller.signal.aborted || response.status !== 200 || response.redirected) {
+      cancel(response.body);
+      return null;
+    }
+    try { return parseProductVersion(await readBody(response, controller.signal)); }
+    catch { return null; }
+  };
+  const deadline = new Promise<null>((resolve) => {
+    timer = setTimeout(() => { controller.abort(); resolve(null); },
+      Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, TIMEOUT_MS) : TIMEOUT_MS);
+  });
+  try { return await Promise.race([operation(), deadline]); }
+  finally { clearTimeout(timer); parentSignal?.removeEventListener("abort", abort); }
+}
+
+/**
+ * Resolve the effective frontend release for an immutable SPA bundle served by the
+ * same-origin dashboard container (OVPT-VERSION-1).
+ *
+ * When the dashboard injects a runtime CalVer tag (`OVPT_RELEASE_TAG=vYY.MM.DD.FIX`)
+ * without rebuilding the immutable image, the browser bundle adopts that release tag
+ * ONLY when build provenance does not conflict (matching revision/build ID or CalVer
+ * fix refinement of the compiled package version). Stale cached bundles with a
+ * different build ID or revision remain strictly flagged as divergent.
+ */
+export function resolveEffectiveFrontend(frontend: FrontendIdentity, state: ServiceIdentities): FrontendIdentity {
+  if (frontend.release) return frontend;
+  if (state.dashboard.kind !== "available" || !state.dashboard.identity.release) return frontend;
+  const dash = state.dashboard.identity;
+  if (frontend.build.id && dash.build.id && frontend.build.id !== dash.build.id) return frontend;
+  if (
+    frontend.build.revision &&
+    dash.build.revision &&
+    frontend.build.revision.toLowerCase() !== dash.build.revision.toLowerCase()
+  ) {
+    return frontend;
+  }
+  const sameCommit = Boolean(
+    frontend.build.revision &&
+    dash.build.revision &&
+    frontend.build.revision.toLowerCase() === dash.build.revision.toLowerCase(),
+  );
+  const sameBuildId = Boolean(frontend.build.id && dash.build.id && frontend.build.id === dash.build.id);
+  const calverRefinement = dash.version === frontend.version || dash.version.startsWith(`${frontend.version}.`);
+  if (sameCommit || sameBuildId || calverRefinement) {
+    return { ...frontend, version: dash.version, release: dash.release };
+  }
+  return frontend;
+}
+
+export function formatCopyableIdentity(frontend: FrontendIdentity, state: ServiceIdentities): string {
+  const effective = resolveEffectiveFrontend(frontend, state);
+  const release = formatReleaseTag(effective.version, effective.release) ?? effective.version;
+  const rawRevision =
+    effective.build.revision ??
+    (state.dashboard.kind === "available" ? state.dashboard.identity.build.revision : null) ??
+    (state.gateway.kind === "available" ? state.gateway.identity.build.revision : null);
+  const revTag = shortRevisionTag(rawRevision);
+  return revTag ? `OVPT · AI-Guard ${release} (${revTag})` : `OVPT · AI-Guard ${release}`;
+}
+
 const unavailableLabels = {
   fr: {
     unsupported: "Indisponible · route absente (version ancienne possible)",
@@ -174,12 +336,21 @@ const unavailableLabels = {
   },
 };
 export function identityRows(frontend: FrontendIdentity, state: ServiceIdentities, locale: "fr" | "en" = "fr") {
-  const rows: { label: string; component: "frontend" | ServiceComponent; version: string | null; build: BuildMetadata | null; message: string }[] = [
+  const effective = resolveEffectiveFrontend(frontend, state);
+  const rows: {
+    label: string;
+    component: "frontend" | ServiceComponent;
+    version: string | null;
+    release: string | null;
+    build: BuildMetadata | null;
+    message: string;
+  }[] = [
     {
       label: locale === "fr" ? "Interface" : "Frontend",
       component: "frontend",
-      version: frontend.version,
-      build: frontend.build,
+      version: effective.version,
+      release: formatReleaseTag(effective.version, effective.release),
+      build: effective.build,
       message: locale === "fr" ? "Application chargée dans ce navigateur" : "Bundle loaded in this browser",
     },
   ];
@@ -196,6 +367,7 @@ export function identityRows(frontend: FrontendIdentity, state: ServiceIdentitie
             : "Gateway",
       component,
       version: reading.kind === "available" ? reading.identity.version : null,
+      release: reading.kind === "available" ? formatReleaseTag(reading.identity.version, reading.identity.release) : null,
       build: reading.kind === "available" ? reading.identity.build : null,
       message:
         reading.kind === "available"
@@ -212,9 +384,10 @@ export function identityRows(frontend: FrontendIdentity, state: ServiceIdentitie
   return rows;
 }
 export function identitySummary(frontend: FrontendIdentity, state: ServiceIdentities, locale: "fr" | "en" = "fr") {
+  const effective = resolveEffectiveFrontend(frontend, state);
   const readings = [state.dashboard, state.gateway];
-  const identities = [frontend, ...readings.flatMap((reading) => reading.kind === "available" ? [reading.identity] : [])];
-  const versionMismatch = identities.some((identity) => identity.version !== frontend.version);
+  const identities = [effective, ...readings.flatMap((reading) => reading.kind === "available" ? [reading.identity] : [])];
+  const versionMismatch = identities.some((identity) => identity.version !== effective.version);
   const buildMismatch = (["id", "revision"] as const).some((field) =>
     new Set(identities.flatMap((identity) => {
       const value = identity.build[field];

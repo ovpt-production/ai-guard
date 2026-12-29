@@ -277,11 +277,20 @@ export async function startStubControlServer(options = {}) {
 
     // Public endpoints
     if (path === "/healthz") return sendJson(res, 200, { status: "ok" });
+    if (path === "/api/version") {
+      return sendJson(res, 200, {
+        product: "ai-guard",
+        release: appVersion.startsWith("v") ? appVersion : `v${appVersion}`,
+        version: appVersion.replace(/^v/, ""),
+        revision: buildRev.slice(0, 12),
+      });
+    }
     if (path === "/api/v1/status") {
       return sendJson(res, 200, {
         schema_version: 1,
         product: "ai-guard",
         version: appVersion,
+        release: appVersion.startsWith("v") ? appVersion : `v${appVersion}`,
         component: "dashboard",
         deployment_mode: "enterprise",
         build: { id: "ci-hermetic", revision: buildRev },
@@ -292,6 +301,7 @@ export async function startStubControlServer(options = {}) {
         schema_version: 1,
         product: "ai-guard",
         version: appVersion,
+        release: appVersion.startsWith("v") ? appVersion : `v${appVersion}`,
         component: "gateway",
         deployment_mode: "enterprise",
         build: { id: "ci-hermetic", revision: buildRev },
@@ -847,6 +857,12 @@ export async function startStubControlServer(options = {}) {
     baseUrl,
     validToken: VALID_TOKEN,
     state,
-    close: () => new Promise((resolveClose) => server.close(resolveClose)),
+    close: () =>
+      new Promise((resolveClose) => {
+        server.close(resolveClose);
+        if (typeof server.closeAllConnections === "function") {
+          server.closeAllConnections();
+        }
+      }),
   };
 }

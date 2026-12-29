@@ -189,6 +189,8 @@ impl TelemetryFixture {
                 agent_id: Some("fiab743"),
                 data_workspace_id: None,
                 data_workspace_slug: None,
+                persistent_workspace_id: None,
+                persistent_workspace_owner: None,
                 observed_at_ms,
                 duration_us,
             },

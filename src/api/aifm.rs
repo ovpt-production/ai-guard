@@ -33,7 +33,7 @@ use uuid::Uuid;
 
 const MAX_CONTROL_JSON_BYTES: usize = 64 * 1024;
 const MAX_POLICY_REVISION_BYTES: usize = 2 * 1024 * 1024;
-const BODY_READ_TIMEOUT: Duration = Duration::from_secs(10);
+pub(super) const BODY_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 const AIFM_POLICY_REVISION_PATH: &str =
     "/api/v1/installations/{installation_id}/policy-revisions/{revision}";

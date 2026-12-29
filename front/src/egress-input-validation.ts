@@ -314,14 +314,9 @@ function extractBulkEntries(raw: string): RawBulkEntry[] {
       if (closeIdx > 1) {
         const hostPart = clean.slice(1, closeIdx);
         const tail = clean.slice(closeIdx + 1);
-        if (tail.startsWith(":")) {
-          pushEntry(hostPart, tail.slice(1), defaultPort, defaultProto);
-          return;
-        }
-        if (tail === "") {
-          pushEntry(hostPart, undefined, defaultPort, defaultProto);
-          return;
-        }
+        // CLDB-087: Whatever follows the bracket is the port: an unreadable one must be refused as an invalid port.
+        pushEntry(hostPart, tail ? tail.replace(/^:/, "") : undefined, defaultPort, defaultProto);
+        return;
       }
     }
     const firstColon = clean.indexOf(":");

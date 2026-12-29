@@ -276,6 +276,9 @@ pub fn canonical_action_approval_digest(
     if let Some(dws_id) = input.data_workspace_id {
         payload["subject"]["data_workspace_id"] = json!(dws_id.to_string());
     }
+    if let Some(ws_id) = input.persistent_workspace_id {
+        payload["subject"]["persistent_workspace_id"] = json!(ws_id.to_string());
+    }
     jcs::domain_jcs_sha256_prefixed(DOMAIN_APPROVAL_ACTION_DIGEST_V1, &payload)
 }
 
@@ -306,7 +309,7 @@ pub(crate) fn context_hash(
     // additional attribute by default, including executable and command.
     let extra = extra_action_attributes(input);
     let capabilities: BTreeSet<_> = input.required_capabilities.iter().collect();
-    let context = json!({
+    let mut context = json!({
         "action": {
             "id": input.action_id, "kind": input.action_kind, "verb": input.verb,
             "intent_digest": input.intent_digest, "target_scope": input.target_scope,
@@ -331,6 +334,9 @@ pub(crate) fn context_hash(
         },
         "attributes": extra,
     });
+    if let Some(ws_id) = input.persistent_workspace_id {
+        context["subject"]["persistent_workspace_id"] = json!(ws_id.to_string());
+    }
     jcs::domain_jcs_sha256_prefixed(b"ai-guard.approval_context.v1\0", &context)
 }
 

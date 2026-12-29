@@ -111,7 +111,12 @@ impl GatewayEgressControl {
             .await
             .map_err(|_| ControlError::Unavailable)?;
         let status = response.status();
-        if status.is_client_error() {
+        if status.is_client_error()
+            && !matches!(
+                status,
+                reqwest::StatusCode::REQUEST_TIMEOUT | reqwest::StatusCode::TOO_MANY_REQUESTS
+            )
+        {
             return Err(ControlError::Refused);
         }
         if !status.is_success() {
@@ -322,6 +327,10 @@ impl EgressControl for OwnedEgressControl {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "cldb_164_tests.rs"]
+mod cldb_164_tests;
 
 #[cfg(test)]
 mod tests {

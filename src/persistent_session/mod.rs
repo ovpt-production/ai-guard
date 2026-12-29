@@ -245,6 +245,9 @@ pub enum PersistentSessionError {
     },
     SessionRevoked(Uuid),
     SessionExpired(Uuid),
+    ExecTimedOut {
+        timeout_secs: u64,
+    },
     Runtime(String),
     Store(String),
 }
@@ -277,6 +280,9 @@ impl fmt::Display for PersistentSessionError {
                 write!(f, "session `{id}` has been revoked by kill-switch")
             }
             Self::SessionExpired(id) => write!(f, "session `{id}` has expired"),
+            Self::ExecTimedOut { timeout_secs } => {
+                write!(f, "exec command timed out after {timeout_secs}s")
+            }
             Self::Runtime(msg) => write!(f, "container runtime error: {msg}"),
             Self::Store(msg) => write!(f, "durable store error: {msg}"),
         }
@@ -373,21 +379,75 @@ pub struct PersistentSessionPolicyV1 {
     pub allowed_egress_proxy_urls: BTreeSet<String>,
 }
 
+fn allows_for_tenant(entries: &BTreeSet<String>, tenant_id: &str, name: &str) -> bool {
+    !name.contains('=')
+        && (entries.contains(name) || entries.contains(&format!("{tenant_id}={name}")))
+}
+
+fn split_scoped<'a>(
+    field: &str,
+    raw: &'a str,
+) -> Result<(Option<&'a str>, &'a str), PersistentSessionError> {
+    match raw.split_once('=') {
+        Some((tenant, name)) => {
+            validate_identifier(field, tenant, 128)?;
+            Ok((Some(tenant), name))
+        }
+        None => Ok((None, raw)),
+    }
+}
+
 impl PersistentSessionPolicyV1 {
     pub fn validate(&self) -> Result<(), PersistentSessionError> {
-        for vol in &self.allowed_guard_creds_volumes {
+        for entry in &self.allowed_guard_creds_volumes {
+            let (_, vol) = split_scoped("allowed_guard_creds_volumes", entry)?;
             validate_mountable_volume_name("allowed_guard_creds_volumes", vol)?;
         }
         for vol in &self.allowed_public_ca_volumes {
             validate_mountable_volume_name("allowed_public_ca_volumes", vol)?;
         }
-        for net in &self.allowed_internal_networks {
+        for entry in &self.allowed_internal_networks {
+            let (_, net) = split_scoped("allowed_internal_networks", entry)?;
             validate_controlled_network_name(net)?;
         }
         for proxy in &self.allowed_egress_proxy_urls {
             validate_egress_proxy_url(proxy)?;
         }
         Ok(())
+    }
+
+    /// Bind credential volumes and internal networks to known gateway tenants (`TENANT=NAME`).
+    /// Bare names remain accepted only when the gateway serves a single tenant.
+    pub fn bind_to_tenants(&mut self, tenants: &[&str]) -> Result<(), PersistentSessionError> {
+        let known: BTreeSet<&str> = tenants.iter().copied().collect();
+        let bind =
+            |field: &str,
+             entries: &BTreeSet<String>|
+             -> Result<BTreeSet<String>, PersistentSessionError> {
+                entries
+                .iter()
+                .map(|entry| {
+                    let (tenant, name) = match entry.split_once('=') {
+                        Some((t, n)) if known.contains(t) => (t, n),
+                        Some((t, _)) => return Err(PersistentSessionError::InvalidConfig(format!(
+                            "{field} `{entry}` targets unknown tenant `{t}` (use `TENANT=NAME`)"
+                        ))),
+                        None if known.len() == 1 => (*known.iter().next().unwrap(), entry.as_str()),
+                        None => return Err(PersistentSessionError::InvalidConfig(format!(
+                            "{field} `{entry}` requires `TENANT=NAME` on a multi-tenant gateway"
+                        ))),
+                    };
+                    Ok(format!("{tenant}={name}"))
+                })
+                .collect()
+            };
+        self.allowed_guard_creds_volumes = bind(
+            "allowed_guard_creds_volumes",
+            &self.allowed_guard_creds_volumes,
+        )?;
+        self.allowed_internal_networks =
+            bind("allowed_internal_networks", &self.allowed_internal_networks)?;
+        self.validate()
     }
 }
 
@@ -1174,14 +1234,44 @@ impl PersistentSessionManager {
         )?;
 
         let started = std::time::Instant::now();
-        let output = self.runtime.exec_in_container(
+        let output = match self.runtime.exec_in_container(
             &rec.container_name,
             rec.hardening.user_uid,
             rec.hardening.user_gid,
             argv,
             workdir,
             timeout_secs.clamp(1, 600),
-        )?;
+        ) {
+            Ok(output) => output,
+            Err(err) => {
+                let duration_ms = started.elapsed().as_millis() as u64;
+                let reason = match &err {
+                    PersistentSessionError::ExecTimedOut { .. } => "timed_out",
+                    _ => "engine_error",
+                };
+                let safe_prog: String = argv[0].chars().take(64).collect();
+                let detail = format!(
+                    "seq={exec_seq} program={safe_prog} reason={reason} duration_ms={duration_ms}"
+                );
+                if let Err(audit_err) = self.store.append_audit(
+                    Some(session_id),
+                    &rec.tenant_id,
+                    caller_principal_id,
+                    "exec_unconfirmed",
+                    &detail,
+                    now_ms,
+                ) {
+                    crate::observability::gateway_warn_with(
+                        &format!(
+                            "persistent_session: failed to audit exec_unconfirmed: {audit_err}"
+                        ),
+                        Some(&rec.tenant_id),
+                        None,
+                    );
+                }
+                return Err(err);
+            }
+        };
         let duration_ms = started.elapsed().as_millis() as u64;
 
         self.store.record_exec_completed(
@@ -1869,7 +1959,9 @@ impl PersistentSessionManager {
                 let src = Arc::clone(&revocation_source);
                 let remove_vol = config.remove_workspace_volume;
                 match tokio::task::spawn_blocking(move || {
-                    mgr.reconcile_against_revocation_source(src.as_ref(), remove_vol)
+                    let res = mgr.reconcile_against_revocation_source(src.as_ref(), remove_vol);
+                    mgr.reap_expired_logged(remove_vol);
+                    res
                 })
                 .await
                 {
@@ -2014,6 +2106,7 @@ impl PersistentSessionManager {
                                     "persistent_session: audit catch-up drain error: {err}"
                                 ));
                             }
+                            mgr.reap_expired_logged(remove_vol);
                             failed
                         })
                         .await
@@ -2025,6 +2118,15 @@ impl PersistentSessionManager {
         })
     }
 
+    fn reap_expired_logged(&self, remove_workspace_volume: bool) {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        if let Err(err) = self.reap_expired(now_ms, remove_workspace_volume) {
+            crate::observability::gateway_warn(&format!(
+                "persistent_session: background expired-session reap error: {err}"
+            ));
+        }
+    }
+
     /// Reap all active sessions whose absolute TTL or idle timeout has elapsed,
     /// auditing before effect and verifying container destruction before marking `Expired`.
     pub fn reap_expired(
@@ -2034,6 +2136,7 @@ impl PersistentSessionManager {
     ) -> Result<ReapSummaryV1, PersistentSessionError> {
         let active = self.store.list_all_active()?;
         let mut summary = ReapSummaryV1::default();
+        let mut first_err: Option<PersistentSessionError> = None;
         for rec in active {
             let idle_deadline = rec
                 .last_activity_at_ms
@@ -2046,27 +2149,55 @@ impl PersistentSessionManager {
                 None
             };
             if let Some(reason) = reason {
+                let mut on_err = |err: PersistentSessionError| {
+                    crate::observability::gateway_warn_with(
+                        &format!(
+                            "persistent_session: reaper failed for {}: {err}",
+                            rec.session_id
+                        ),
+                        Some(&rec.tenant_id),
+                        None,
+                    );
+                    if first_err.is_none() {
+                        first_err = Some(err);
+                    }
+                };
                 // Audit-BEFORE-effect: record `expire_requested` BEFORE container teardown.
-                self.store.append_audit(
+                if let Err(err) = self.store.append_audit(
                     Some(rec.session_id),
                     &rec.tenant_id,
                     "system:reaper",
                     "expire_requested",
                     reason,
                     now_ms,
-                )?;
-                self.remove_container_verified(&rec.container_name)?;
-                if remove_workspace_volume {
-                    self.runtime.remove_volume(&rec.workspace_volume)?;
+                ) {
+                    on_err(err);
+                    continue;
                 }
-                let committed = self.store.record_termination(
+                if let Err(err) = self.remove_container_verified(&rec.container_name) {
+                    on_err(err);
+                    continue;
+                }
+                if remove_workspace_volume
+                    && let Err(err) = self.runtime.remove_volume(&rec.workspace_volume)
+                {
+                    on_err(err);
+                    continue;
+                }
+                let committed = match self.store.record_termination(
                     &rec.tenant_id,
                     rec.session_id,
                     PersistentSessionStateV1::Expired,
                     reason,
                     "system:reaper",
                     now_ms,
-                )?;
+                ) {
+                    Ok(c) => c,
+                    Err(err) => {
+                        on_err(err);
+                        continue;
+                    }
+                };
                 if let Ok(mut cache) = self.active_cache.lock() {
                     cache.remove(&rec.session_id);
                 }
@@ -2074,6 +2205,9 @@ impl PersistentSessionManager {
                     summary.expired_sessions.push(rec.session_id);
                 }
             }
+        }
+        if let Some(err) = first_err {
+            return Err(err);
         }
         Ok(summary)
     }
@@ -2083,7 +2217,11 @@ impl PersistentSessionManager {
         req: &PersistentSessionCreateRequestV1,
     ) -> Result<(), PersistentSessionError> {
         if let Some(creds_vol) = &req.guard_creds_volume
-            && !self.policy.allowed_guard_creds_volumes.contains(creds_vol)
+            && !allows_for_tenant(
+                &self.policy.allowed_guard_creds_volumes,
+                &req.tenant_id,
+                creds_vol,
+            )
         {
             return Err(PersistentSessionError::InvalidConfig(format!(
                 "guard_creds_volume `{creds_vol}` is not in operator allowlist"
@@ -2095,7 +2233,11 @@ impl PersistentSessionManager {
             egress_proxy_url,
         } = &req.egress
         {
-            if !self.policy.allowed_internal_networks.contains(network_name) {
+            if !allows_for_tenant(
+                &self.policy.allowed_internal_networks,
+                &req.tenant_id,
+                network_name,
+            ) {
                 return Err(PersistentSessionError::InvalidConfig(format!(
                     "controlled internal network `{network_name}` is not in operator allowlist"
                 )));
@@ -2602,6 +2744,9 @@ pub(crate) fn validate_identifier(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod cldb_175_tests;
 
 pub(crate) fn short_sha256_hex(input: &[u8]) -> String {
     use hmac::{Hmac, Mac};
@@ -3372,3 +3517,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "cldb_130_tests.rs"]
+mod cldb_130_tests;

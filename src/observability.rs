@@ -379,7 +379,11 @@ fn default_error_code(status: StatusCode) -> Option<&'static str> {
 }
 
 fn infer_actor_type(path: &str, headers: &HeaderMap) -> &'static str {
-    if path == "/healthz" || path == "/api/v1/status" || path == "/api/v1/gateway/status" {
+    if path == "/healthz"
+        || path == "/api/version"
+        || path == "/api/v1/status"
+        || path == "/api/v1/gateway/status"
+    {
         return "system";
     }
     if path.starts_with("/api/v1/installations") || path == "/v1" || path.starts_with("/v1/") {
