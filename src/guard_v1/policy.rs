@@ -1818,14 +1818,15 @@ pub fn evaluate_static(
         ),
     };
 
-    // Keep known denials even when the client could only send part of its inventory.
+    // M314-W3: Never fail open to POLICY_ALLOW when the client truncated its resource
+    // inventory (declared resource_count > visible resources.len()), regardless of profile
+    // or isolation mode (prevents hiding denied resources past index 64 under Review/Permissive).
     if outcome.decision != WireGuardDecision::Deny
-        && (rules.profile == GuardProfileMode::Strict || input.isolation_mode == "strict")
         && (input.resources.len() as u64) < input.resource_count
     {
         return StaticEvaluationOutcome::require_approval(
             "TRUNCATED_RESOURCES_REVIEW",
-            "Liste de ressources tronquée en mode strict : approbation requise.",
+            "Liste de ressources tronquée : approbation requise avant autorisation.",
             false,
         );
     }
@@ -2349,6 +2350,13 @@ fn evaluate_connector_read(
     rules: &GuardV1PolicyRules,
 ) -> StaticEvaluationOutcome {
     let names = connector_names(&input.resources);
+    if names.is_empty() && !rules.denied_connectors.is_empty() {
+        return StaticEvaluationOutcome::deny(
+            "POLICY_DENY_RESOURCE",
+            "Identifiant de connecteur manquant (préfixe connector: requis lorsque denied_connectors est actif).",
+            "policy",
+        );
+    }
     for name in &names {
         if rules
             .denied_connectors
@@ -2390,6 +2398,13 @@ fn evaluate_connector_write(
     rules: &GuardV1PolicyRules,
 ) -> StaticEvaluationOutcome {
     let names = connector_names(&input.resources);
+    if names.is_empty() && !rules.denied_connectors.is_empty() {
+        return StaticEvaluationOutcome::deny(
+            "POLICY_DENY_RESOURCE",
+            "Identifiant de connecteur manquant (préfixe connector: requis lorsque denied_connectors est actif).",
+            "policy",
+        );
+    }
     for name in &names {
         if rules
             .denied_connectors
@@ -2905,6 +2920,55 @@ mod tests {
         let mut req = request("local_read", &["path:/workspace/doc"]);
         req.resource_count = 0;
         assert!(NormalizedEvaluateInput::from_v1_1(&req, &Redactor::new(vec![])).is_err());
+    }
+
+    #[test]
+    fn m314_w3_truncated_inventory_never_allows_in_review_or_permissive() {
+        for profile in [
+            GuardProfileMode::Strict,
+            GuardProfileMode::Review,
+            GuardProfileMode::Permissive,
+        ] {
+            let rules = GuardV1PolicyRules {
+                profile,
+                denied_paths: vec![".env".into()],
+                ..Default::default()
+            };
+            let mut req = request("local_read", &["path:/workspace/readme.md"]);
+            req.resource_count = 65;
+            req.isolation_requirements.mode = "standard".into();
+            let outcome = evaluate(&req, &rules);
+            assert_ne!(
+                outcome.decision,
+                WireGuardDecision::Allow,
+                "M314-W3: truncated resource inventory must NEVER return Allow in {profile:?}/standard"
+            );
+            assert_eq!(outcome.decision, WireGuardDecision::RequireApproval);
+        }
+    }
+
+    #[test]
+    fn m314_w3_connector_action_without_prefix_fails_closed_when_denied_connectors_set() {
+        let rules = GuardV1PolicyRules {
+            profile: GuardProfileMode::Permissive,
+            denied_connectors: vec!["ovpt-dam".into()],
+            ..Default::default()
+        };
+        for kind in ["connector_read", "connector_write"] {
+            let req = request(kind, &["asset:a1/version:v1"]);
+            let outcome = evaluate(&req, &rules);
+            assert_eq!(
+                outcome.decision,
+                WireGuardDecision::Deny,
+                "M314-W3: {kind} omitting connector: prefix must fail closed Deny when denied_connectors is non-empty"
+            );
+        }
+        // Explicit non-denied connector prefix still evaluates normally
+        let ok_req = request(
+            "connector_read",
+            &["connector:ovpt-scribe", "asset:a1/version:v1"],
+        );
+        assert_eq!(evaluate(&ok_req, &rules).decision, WireGuardDecision::Allow);
     }
 
     #[test]
