@@ -377,12 +377,14 @@ async fn warm_pool_controller(args: WarmPoolControllerArgs) -> Result<(), Kubern
     }
     let ready_file = args.ready_file.as_deref();
     clear_ready_file(ready_file);
+    let connection_args = args.connection.clone();
     let LoadedConnection {
-        source,
-        runtime,
-        protected,
-    } = load_connection(args.connection)?;
-    let redactor = Redactor::new(protected);
+        mut source,
+        mut runtime,
+        mut protected,
+    } = load_connection(connection_args.clone())?;
+    let mut loaded_token = read_bearer_token_bytes(&connection_args)?;
+    let mut redactor = Redactor::new(protected.clone());
 
     if let Some(state_dir) = args.state_dir.as_deref().filter(|_| !args.check_only) {
         // CDX-GUARD-011: Durable manager reconciliation against `aifm_warm_pool.sqlite`.
@@ -401,16 +403,43 @@ async fn warm_pool_controller(args: WarmPoolControllerArgs) -> Result<(), Kubern
             config_file
                 .revalidate()
                 .map_err(|_| KubernetesCliError::InvalidAuthority)?;
+            refresh_connection_if_token_rotated(
+                &connection_args,
+                &mut loaded_token,
+                &mut source,
+                &mut runtime,
+                &mut protected,
+                &mut redactor,
+            )?;
             source
                 .revalidate()
                 .map_err(|_| KubernetesCliError::InvalidAuthority)?;
             let mut lease_auth = None;
             if let Some(lease) = lease_cfg.as_ref() {
                 let req_started_mono = mono_now_ms();
-                let obs = runtime
+                let obs = match runtime
                     .try_acquire_or_renew_lease(lease, chrono::Utc::now())
                     .await
-                    .map_err(KubernetesCliError::Inspection)?;
+                {
+                    Ok(obs) => obs,
+                    Err(KubernetesError::ApiRejected(401))
+                        if args.watch
+                            && refresh_connection_if_token_rotated(
+                                &connection_args,
+                                &mut loaded_token,
+                                &mut source,
+                                &mut runtime,
+                                &mut protected,
+                                &mut redactor,
+                            )? =>
+                    {
+                        runtime
+                            .try_acquire_or_renew_lease(lease, chrono::Utc::now())
+                            .await
+                            .map_err(KubernetesCliError::Inspection)?
+                    }
+                    Err(err) => return Err(KubernetesCliError::Inspection(err)),
+                };
                 let completed_mono = mono_now_ms();
                 touch_ready_file(ready_file);
                 let acquired =
@@ -659,6 +688,14 @@ async fn warm_pool_controller(args: WarmPoolControllerArgs) -> Result<(), Kubern
         config_file
             .revalidate()
             .map_err(|_| KubernetesCliError::InvalidAuthority)?;
+        refresh_connection_if_token_rotated(
+            &connection_args,
+            &mut loaded_token,
+            &mut source,
+            &mut runtime,
+            &mut protected,
+            &mut redactor,
+        )?;
         source
             .revalidate()
             .map_err(|_| KubernetesCliError::InvalidAuthority)?;
@@ -666,10 +703,29 @@ async fn warm_pool_controller(args: WarmPoolControllerArgs) -> Result<(), Kubern
         let mut lease_auth = None;
         if let Some(lease) = lease_cfg.as_ref().filter(|_| !args.check_only) {
             let req_started_mono = mono_now_ms();
-            let obs = runtime
+            let obs = match runtime
                 .try_acquire_or_renew_lease(lease, chrono::Utc::now())
                 .await
-                .map_err(KubernetesCliError::Inspection)?;
+            {
+                Ok(obs) => obs,
+                Err(KubernetesError::ApiRejected(401))
+                    if args.watch
+                        && refresh_connection_if_token_rotated(
+                            &connection_args,
+                            &mut loaded_token,
+                            &mut source,
+                            &mut runtime,
+                            &mut protected,
+                            &mut redactor,
+                        )? =>
+                {
+                    runtime
+                        .try_acquire_or_renew_lease(lease, chrono::Utc::now())
+                        .await
+                        .map_err(KubernetesCliError::Inspection)?
+                }
+                Err(err) => return Err(KubernetesCliError::Inspection(err)),
+            };
             let completed_mono = mono_now_ms();
             touch_ready_file(ready_file);
             let acquired = crate::runtime::kubernetes::lease::LeaseAuthorityV1::from_observation(
@@ -864,6 +920,41 @@ struct LoadedConnection {
     source: PrivateFile,
     runtime: KubernetesRuntime,
     protected: Vec<String>,
+}
+
+fn read_bearer_token_bytes(args: &DoctorArgs) -> Result<Option<Vec<u8>>, KubernetesCliError> {
+    let Some(path) = args.token_file.as_deref() else {
+        return Ok(None);
+    };
+    let token = credential(path, MAX_TOKEN_BYTES)?;
+    Ok(Some(token.bytes().to_vec()))
+}
+
+fn refresh_connection_if_token_rotated(
+    args: &DoctorArgs,
+    loaded_token: &mut Option<Vec<u8>>,
+    source: &mut PrivateFile,
+    runtime: &mut KubernetesRuntime,
+    protected: &mut Vec<String>,
+    redactor: &mut Redactor,
+) -> Result<bool, KubernetesCliError> {
+    let Some(latest) = read_bearer_token_bytes(args)? else {
+        return Ok(false);
+    };
+    if loaded_token.as_deref() == Some(latest.as_slice()) {
+        return Ok(false);
+    }
+    let reloaded = load_connection(args.clone())?;
+    *source = reloaded.source;
+    *runtime = reloaded.runtime;
+    for secret in reloaded.protected {
+        if !protected.contains(&secret) {
+            protected.push(secret);
+        }
+    }
+    *redactor = Redactor::new(protected.clone());
+    *loaded_token = Some(latest);
+    Ok(true)
 }
 
 #[derive(Serialize)]
@@ -1327,3 +1418,7 @@ mod held_create_recovery_tests {
         assert!(!marker.exists());
     }
 }
+
+#[cfg(test)]
+#[path = "cldb_184_tests.rs"]
+mod cldb_184_tests;

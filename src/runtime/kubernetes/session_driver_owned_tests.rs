@@ -41,6 +41,9 @@ use std::{
 };
 use uuid::Uuid;
 
+#[path = "cldb_147_tests.rs"]
+mod cldb_147;
+
 const PEER_TOKEN: &str = "public-owned-session-driver-peer-token-0000000000000";
 const POLICY_UID: &str = "abababab-abab-4bab-8bab-abababababab";
 
@@ -281,7 +284,7 @@ fn deadline() -> KubernetesSessionDeadlineArmV2 {
     KubernetesSessionDeadlineArmV2 {
         version: 1,
         arm_id: Uuid::new_v4().to_string(),
-        deadline_at: "2026-11-21T19:10:00.000Z".into(),
+        deadline_at: "2099-11-21T19:10:00.000Z".into(),
         enforcer_receipt_sha256: "c".repeat(64),
     }
 }

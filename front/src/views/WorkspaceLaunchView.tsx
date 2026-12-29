@@ -378,7 +378,11 @@ export function WorkspaceLaunchView({
 
         const targetOrigin = validateWorkspaceOrigin(ticketRes.ui_origin);
         const launchPath =
-          ticketRes.launch_path && ticketRes.launch_path.startsWith("/ui-proxy/workspaces/")
+          ticketRes.launch_path &&
+          ticketRes.launch_path.startsWith("/ui-proxy/workspaces/") &&
+          ticketRes.launch_path.endsWith("/_auth/launch") &&
+          !/[?#\\]/.test(ticketRes.launch_path) &&
+          !ticketRes.launch_path.includes("..")
             ? ticketRes.launch_path
             : `/ui-proxy/workspaces/${encodeURIComponent(resolvedId)}/_auth/launch`;
 

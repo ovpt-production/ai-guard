@@ -842,7 +842,9 @@ impl OwnedHumanGateway {
             }
             #[cfg(feature = "mysql-storage")]
             TenantStore::Mysql(mysql) => self.mysql_read(index, |expected| {
-                mysql.owned_human_events(expected, scope, filter, after, upper, limit, redactor)
+                mysql.owned_human_events(
+                    expected, scope, filter, after, upper, limit, false, redactor,
+                )
             }),
         }
     }

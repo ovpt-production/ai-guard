@@ -142,6 +142,7 @@ fn sample_workspace_record(
             guardport_url: "https://gateway-mtls.ai-guard.svc.cluster.local:8443".into(),
             return_url: Some("https://hector.dev.ovpt.test/workspaces".into()),
             internal_ui_port: 3000,
+            relay_token: None,
         },
         latest_checkpoint_sha256: None,
         latest_checkpoint_bytes: None,
@@ -1028,6 +1029,7 @@ fn m55_persistent_workspace_request_and_c14_relay_validation_boundary_matrix() {
         guardport_url: "https://gateway-mtls.ai-guard.svc.cluster.local:8443".into(),
         return_url: Some("https://hector.dev.ovpt.test/workspaces".into()),
         internal_ui_port: 3000,
+        relay_token: None,
     };
     assert!(valid_relay.validate().is_ok());
 

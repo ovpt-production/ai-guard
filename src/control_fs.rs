@@ -82,13 +82,20 @@ pub fn absolute_path(path: &Path) -> Result<PathBuf> {
     for alias in ["var", "tmp", "etc"] {
         let prefix = Path::new("/").join(alias);
         if let Ok(suffix) = normalized.strip_prefix(&prefix) {
-            normalized = Path::new("/private").join(alias).join(suffix);
+            let mut mapped = Path::new("/private").join(alias);
+            if !suffix.as_os_str().is_empty() {
+                mapped.push(suffix);
+            }
+            normalized = mapped;
             break;
         }
     }
     validate_absolute(&normalized)?;
     Ok(normalized)
 }
+
+#[cfg(test)]
+mod cldb_510_tests;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Identity {
@@ -1369,3 +1376,6 @@ mod descriptor_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod cldut_036_tests;

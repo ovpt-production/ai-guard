@@ -521,3 +521,6 @@ pub(crate) fn publish(
         })?;
     Ok(plan.output.clone())
 }
+
+#[cfg(test)]
+mod cldut_048_tests;

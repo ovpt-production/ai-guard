@@ -9,6 +9,9 @@ use crate::oidc::{OidcClientKind, OidcError, TokenBundle};
 #[cfg(test)]
 #[path = "admission_tests.rs"]
 pub(super) mod admission_tests;
+#[cfg(test)]
+#[path = "cldut_024_gateway_tests.rs"]
+mod cldut_024_gateway_tests;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

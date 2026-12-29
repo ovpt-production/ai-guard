@@ -63,14 +63,19 @@ pub struct KubernetesSessionDeadlineArmV2 {
     pub arm_id: String,
     /// RFC 3339 UTC with milliseconds; an absolute bound for the enforcer.
     pub deadline_at: String,
-    /// Digest of the enforcer's durable acknowledgement of this arm.
+    /// Digest of the enforcer's durable acknowledgement of this arm; empty and
+    /// omitted from JSON when no independent deadline enforcer armed this step.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub enforcer_receipt_sha256: String,
 }
 impl KubernetesSessionDeadlineArmV2 {
     pub fn validate(&self) -> anyhow::Result<()> {
         require(self.version == 1 && exact_utc_millis(&self.deadline_at))?;
         uuid(&self.arm_id)?;
-        hash(&self.enforcer_receipt_sha256)
+        if !self.enforcer_receipt_sha256.is_empty() {
+            hash(&self.enforcer_receipt_sha256)?;
+        }
+        Ok(())
     }
 }
 
@@ -294,6 +299,9 @@ pub enum KubernetesSessionPodEndV2 {
     /// The Pod was deleted while its scheduling gate was still present: it
     /// was never scheduled, so no container ever started.
     NeverStarted,
+    /// The Pod reached terminal phase `Failed` without starting the `worker`
+    /// container (eviction, node admission rejection, or missing image).
+    FailedBeforeStart { reason: Option<String> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -336,6 +344,14 @@ impl KubernetesSessionTerminalV2 {
                     && started_at.as_deref().is_none_or(exact_utc_millis)
                     && finished_at.as_deref().is_none_or(exact_utc_millis),
             )?;
+        }
+        if let KubernetesSessionPodEndV2::FailedBeforeStart { reason } = &self.end {
+            require(reason.as_deref().is_none_or(|r| {
+                !r.is_empty()
+                    && r.len() <= 128
+                    && r.is_ascii()
+                    && !r.bytes().any(|b| b.is_ascii_control())
+            }))?;
         }
         Ok(())
     }
@@ -514,6 +530,8 @@ pub struct KubernetesSessionEffectStateV2 {
     pub export_pod_uid: Option<String>,
     pub session_terminal: bool,
     pub export_terminal: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub export_succeeded: bool,
     pub unresolved_uncertain_steps: u32,
     pub settled: bool,
 }

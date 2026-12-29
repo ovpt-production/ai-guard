@@ -110,3 +110,6 @@ pub const MAX_ANCHOR_BYTES: u64 = 256 * 1024;
 pub const MAX_PUBLIC_KEY_BYTES: u64 = 1024;
 /// Largest accepted proof bundle, in bytes.
 pub const MAX_BUNDLE_BYTES: u64 = 20 * 1024 * 1024;
+
+#[cfg(test)]
+mod cldut_042_tests;

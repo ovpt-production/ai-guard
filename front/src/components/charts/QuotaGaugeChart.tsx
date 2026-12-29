@@ -31,10 +31,9 @@ export function formatVcpuFromMillis(millis: string | number, locale: "fr" | "en
   const num = Number(millis);
   if (!Number.isFinite(num)) return `${millis} vCPU`;
   const vcpu = num / 1000;
-  // AUI-3207: Never round positive reservations (1..4 mCPU) down to "0 vCPU".
-  const maxDigits = num > 0 && num < 10 ? 3 : 2;
+  // AUI-3207 / HORS-217: Preserve exact millicore precision (never round positive reservations down).
   return `${vcpu.toLocaleString(locale === "fr" ? "fr-FR" : "en-US", {
-    maximumFractionDigits: maxDigits,
+    maximumFractionDigits: 3,
   })} vCPU`;
 }
 
@@ -138,7 +137,9 @@ export const QuotaGaugeChart = memo(function QuotaGaugeChart({ quota }: { quota:
               title={m.exactTitle ?? undefined}
             >
               <span className="whitespace-nowrap">{m.heldText}</span>
+              {" "}
               <span aria-hidden="true">/</span>
+              {" "}
               <span className="whitespace-nowrap">{m.maxText}</span>
             </p>
             {m.key === "memory" && m.exactTitle ? (

@@ -978,6 +978,7 @@ fn zero_secret_worker_invariant_enforced_in_rust_builders_and_all_k8s_manifests(
             guardport_url: "https://gateway-mtls.ai-guard.svc.cluster.local:8443".into(),
             return_url: None,
             internal_ui_port: 3000,
+            relay_token: None,
         },
         latest_checkpoint_sha256: None,
         latest_checkpoint_bytes: None,

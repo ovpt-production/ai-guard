@@ -15,6 +15,9 @@ use crate::{
 };
 use std::os::unix::fs::PermissionsExt;
 
+#[path = "cldb_145_tests.rs"]
+mod cldb_145;
+
 pub(crate) const TOKEN: &str = "public-session-claim-loopback-fixture-token-0000000000000";
 pub(crate) const CLAIM_UID: &str = "55555555-5555-4555-8555-555555555555";
 pub(crate) const CREATE: &str =
@@ -132,7 +135,7 @@ fn render_is_the_exact_rwop_filesystem_claim_for_the_attempt() {
          \"labels\":{{\"ai-guard/attempt\":\"{attempt}\",\"ai-guard/purpose\":\"workspace-v2\",\
          \"ai-guard/session\":\"{session}\",\"app.kubernetes.io/managed-by\":\"ai-guard\"}},\
          \"name\":\"{claim_name}\",\"namespace\":\"tenant-a\"}},\"spec\":{{\
-         \"accessModes\":[\"ReadWriteOncePod\"],\"resources\":{{\"requests\":{{\"storage\":\"1024Mi\"}}}},\
+         \"accessModes\":[\"ReadWriteOncePod\"],\"resources\":{{\"requests\":{{\"storage\":\"1Gi\"}}}},\
          \"storageClassName\":\"ai-guard-rwop\",\"volumeMode\":\"Filesystem\"}}}}",
         attempt = ids.attempt_id,
         session = ids.session_id,

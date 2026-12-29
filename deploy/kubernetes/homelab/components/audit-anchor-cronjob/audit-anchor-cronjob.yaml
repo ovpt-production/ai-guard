@@ -1,5 +1,8 @@
-# PNC-G8: Periodic audit anchor rotation CronJob (`ai-guard-audit-checkpoint advance-anchor`).
-# Opt-in Kustomize component requiring a dedicated external anchor volume/Secret (`ai-guard-audit-anchor`)
+# PNC-G8: Periodic audit checkpoint creation, anchor advancement, and atomic publication CronJob
+# (`ai-guard-audit-checkpoint create` -> `ai-guard-audit-checkpoint anchor advance` -> `container-init sync-file --once --optional`).
+# Distroless zero-shell (M299-B2): no `/bin/sh` or `/bin/bash`.
+# Opt-in Kustomize component requiring a dedicated external anchor volume (`ai-guard-audit-anchor`),
+# a checkpoint log volume (`ai-guard-audit-checkpoints`), and signing key Secret (`ai-guard-audit-signing-key`)
 # separated from the primary gateway SQLite volume so anchor verification survives primary volume tampering.
 apiVersion: batch/v1
 kind: CronJob
@@ -37,17 +40,24 @@ spec:
             fsGroup: 1000
             seccompProfile:
               type: RuntimeDefault
-          containers:
-            - name: audit-anchor-advance
+          initContainers:
+            - name: audit-checkpoint-create
               image: ghcr.io/ovpt-production/ai-guard-control:sha-placeholder
               imagePullPolicy: IfNotPresent
+              env:
+                - name: AUDIT_TENANT_ID
+                  value: "default"
               command:
                 - "ai-guard-audit-checkpoint"
-                - "advance-anchor"
-                - "--state-dir"
-                - "/data/installation"
-                - "--anchor-dir"
-                - "/var/lib/ai-guard-anchor"
+                - "create"
+                - "--data"
+                - "/data/installation/tenant-$(AUDIT_TENANT_ID).sqlite"
+                - "--tenant-id"
+                - "$(AUDIT_TENANT_ID)"
+                - "--key-dir"
+                - "/var/lib/ai-guard-audit-key"
+                - "--checkpoint-dir"
+                - "/var/lib/ai-guard-checkpoints"
               securityContext:
                 allowPrivilegeEscalation: false
                 readOnlyRootFilesystem: true
@@ -60,12 +70,97 @@ spec:
                 limits:
                   cpu: "250m"
                   memory: "128Mi"
-                  ephemeral-storage: "128Mi"
+                  ephemeral-storage: "64Mi"
               volumeMounts:
                 - name: data
                   mountPath: /data
                   subPath: private
                   readOnly: true
+                - name: audit-checkpoints
+                  mountPath: /var/lib/ai-guard-checkpoints
+                - name: audit-signing-key
+                  mountPath: /var/lib/ai-guard-audit-key
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+            - name: audit-anchor-advance
+              image: ghcr.io/ovpt-production/ai-guard-control:sha-placeholder
+              imagePullPolicy: IfNotPresent
+              env:
+                - name: AUDIT_TENANT_ID
+                  value: "default"
+                - name: POD_NAME
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.name
+              command:
+                - "ai-guard-audit-checkpoint"
+                - "anchor"
+                - "advance"
+                - "--anchor"
+                - "/var/lib/ai-guard-anchor/current.anchor.json"
+                - "--checkpoint-dir"
+                - "/var/lib/ai-guard-checkpoints"
+                - "--data"
+                - "/data/installation/tenant-$(AUDIT_TENANT_ID).sqlite"
+                - "--out"
+                - "/var/lib/ai-guard-anchor/anchor-$(POD_NAME).json"
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              resources:
+                requests:
+                  cpu: "50m"
+                  memory: "64Mi"
+                limits:
+                  cpu: "250m"
+                  memory: "128Mi"
+                  ephemeral-storage: "64Mi"
+              volumeMounts:
+                - name: data
+                  mountPath: /data
+                  subPath: private
+                  readOnly: true
+                - name: audit-anchor
+                  mountPath: /var/lib/ai-guard-anchor
+                - name: audit-checkpoints
+                  mountPath: /var/lib/ai-guard-checkpoints
+                - name: tmp
+                  mountPath: /tmp
+          containers:
+            - name: audit-anchor-publish
+              image: ghcr.io/ovpt-production/ai-guard-control:sha-placeholder
+              imagePullPolicy: IfNotPresent
+              env:
+                - name: POD_NAME
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.name
+              args:
+                - "container-init"
+                - "sync-file"
+                - "--once"
+                - "--optional"
+                - "--src"
+                - "/var/lib/ai-guard-anchor/anchor-$(POD_NAME).json"
+                - "--dst"
+                - "/var/lib/ai-guard-anchor/current.anchor.json"
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              resources:
+                requests:
+                  cpu: "25m"
+                  memory: "32Mi"
+                limits:
+                  cpu: "100m"
+                  memory: "64Mi"
+                  ephemeral-storage: "16Mi"
+              volumeMounts:
                 - name: audit-anchor
                   mountPath: /var/lib/ai-guard-anchor
                 - name: tmp
@@ -77,6 +172,13 @@ spec:
             - name: audit-anchor
               persistentVolumeClaim:
                 claimName: ai-guard-audit-anchor
+            - name: audit-checkpoints
+              persistentVolumeClaim:
+                claimName: ai-guard-audit-checkpoints
+            - name: audit-signing-key
+              secret:
+                secretName: ai-guard-audit-signing-key
+                defaultMode: 256
             - name: tmp
               emptyDir:
                 sizeLimit: 16Mi

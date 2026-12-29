@@ -223,10 +223,7 @@ function humanConversationProtocol(
 }
 
 function humanTargetProblem(problem: "target" | "revision", locale: "fr" | "en"): string {
-  if (locale === "fr") return TARGET_PROBLEM_TEXT[problem];
-  return problem === "target"
-    ? "Target must be the opaque UUID published by the control plane for this project."
-    : "Expected revision must be a positive integer published by the control plane.";
+  return TARGET_PROBLEM_TEXT[locale][problem];
 }
 
 function humanCloseReason(
@@ -1825,10 +1822,10 @@ export function SessionsView({
 
   const handlePrepare = async () => {
     if (!targetId || !revStr || launchBusy || launchJourney.sending) return;
-    // AUI-1592: Validate target & revision before BigInt conversion so invalid input never throws a raw SyntaxError.
+    // AUI-1592 / CLDB-020: Validate target & revision before BigInt conversion so invalid input never throws a raw SyntaxError.
     const problems = targetReferenceProblems(targetId, revStr);
     if (problems.length > 0) {
-      const msg = humanTargetProblem(problems[0]!, locale);
+      const msg = problems.map((problem) => humanTargetProblem(problem, locale)).join(" ");
       setLaunchError(msg);
       toast.error(msg);
       return;
@@ -5014,8 +5011,8 @@ export function SessionsView({
         }
         body={
           locale === "fr"
-            ? "Révoque immédiatement tous les espaces persistants, connexions temps réel actives et exécutions éphémères de cet espace métier sans affecter les autres espaces de l’organisation."
-            : "Immediately revokes all persistent workspaces, active WebSockets/SSE streams, and ephemeral runs in this business workspace without affecting sibling workspaces in the tenant."
+            ? "Action définitive et irréversible : révoque immédiatement tous les espaces persistants, connexions temps réel actives et exécutions éphémères de cet espace métier sans affecter les autres espaces de l’organisation. Aucun nouvel espace, aucune mission ni aucune action d’agent ne pourra plus être exécuté dans cet espace, y compris après redémarrage."
+            : "Permanent and irreversible action: immediately revokes all persistent workspaces, active WebSockets/SSE streams, and ephemeral runs in this business workspace without affecting sibling workspaces in the tenant. No new workspace, mission, or agent action will be allowed in this workspace afterwards, even after a restart."
         }
         confirmLabel={t("emergencyStopAction")}
         confirmVariant="danger"
@@ -5072,8 +5069,8 @@ export function SessionsView({
               data-testid="dws-kill-remove-volumes"
             />
             {locale === "fr"
-              ? "Supprimer définitivement les volumes persistants /workspace de cet espace"
-              : "Permanently delete persistent /workspace volumes for this workspace"}
+              ? "Supprimer définitivement les volumes persistants /workspace de cet espace (les conserver ne permet pas de remettre cet espace en service)"
+              : "Permanently delete persistent /workspace volumes for this workspace (keeping them does not allow re-enabling this workspace)"}
           </label>
         </div>
       </ConfirmDialog>

@@ -557,6 +557,8 @@ pub(crate) enum SessionContainerStateV2 {
         started_at: Option<DateTime<Utc>>,
         finished_at: Option<DateTime<Utc>>,
     },
+    /// Container entered `terminated` without ever starting (`startedAt` and `containerID` absent).
+    TerminatedNeverStarted,
 }
 /// Observed lifecycle position of the exact instance. A deletion request is
 /// not terminal; a missing Pod is an API answer handled by the caller.
@@ -582,12 +584,31 @@ pub(crate) struct SessionObservedV2 {
     state: SessionObservationStateV2,
     /// The scheduling gate was still present in this observation.
     gated: bool,
+    phase_failed: bool,
+    failed_reason: Option<String>,
 }
 impl SessionObservedV2 {
     /// True when this exact observation shows the gate still present: the
     /// Pod was never released, so it was never scheduled or started.
     pub(crate) fn gated(&self) -> bool {
         self.gated
+    }
+    pub(crate) fn failed_before_start(&self) -> bool {
+        self.phase_failed
+            && match &self.state {
+                SessionObservationStateV2::Held => false,
+                SessionObservationStateV2::ReleasedUnscheduled => true,
+                SessionObservationStateV2::Scheduled { container, .. }
+                | SessionObservationStateV2::Deleting { container } => matches!(
+                    container,
+                    SessionContainerStateV2::Absent
+                        | SessionContainerStateV2::Waiting
+                        | SessionContainerStateV2::TerminatedNeverStarted
+                ),
+            }
+    }
+    pub(crate) fn failed_reason(&self) -> Option<&str> {
+        self.failed_reason.as_deref()
     }
     pub(crate) fn pod_uid(&self) -> &str {
         &self.pod_uid
@@ -682,11 +703,20 @@ pub(crate) fn parse_session_observation(
         }
         SessionObservationStateV2::ReleasedUnscheduled
     };
+    let phase_failed = pod.pointer("/status/phase").and_then(Value::as_str) == Some("Failed");
+    let failed_reason = if phase_failed {
+        observation::optional_string(pod.pointer("/status/reason"), 128)
+            .map_err(KubernetesSessionRuntimeError::Kubernetes)?
+    } else {
+        None
+    };
     Ok(SessionObservedV2 {
         pod_uid: instance.pod_uid.clone(),
         resource_version,
         state,
         gated: held,
+        phase_failed,
+        failed_reason,
     })
 }
 
@@ -738,6 +768,9 @@ fn container_state(pod: &Value) -> Outcome<SessionContainerStateV2> {
                 .is_some_and(|(start, finish)| finish < start)
             {
                 return Err(INVALID);
+            }
+            if container_id.is_none() && started_at.is_none() {
+                return Ok(SessionContainerStateV2::TerminatedNeverStarted);
             }
             SessionContainerStateV2::Terminated {
                 container_id: container_id.ok_or(INVALID)?,

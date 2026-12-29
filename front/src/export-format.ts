@@ -63,14 +63,24 @@ export function eventCoverageLabel(coverage: HumanEvent["metadata"]["coverage"],
   return values[coverage] ?? "";
 }
 
-export function journalResourceIndex(events: readonly HumanEvent[]) {
+/** Retain only the current window. An active search must not follow a number to another resource. */
+export function journalResourceWindow(
+  events: readonly HumanEvent[],
+  previous?: { ordinals: ReadonlyMap<string, number>; next: number },
+) {
   const ordinals = new Map<string, number>();
+  let next = previous?.next ?? 0;
   const key = ({ metadata: { resource } }: HumanEvent) => resource.kind + ":" + resource.resource_id;
   for (const event of events) {
     const id = key(event);
-    if (!ordinals.has(id)) ordinals.set(id, ordinals.size);
+    if (!ordinals.has(id)) ordinals.set(id, previous?.ordinals.get(id) ?? next++);
   }
-  return (event: HumanEvent, fallback: number) => ordinals.get(key(event)) ?? fallback;
+  const index = (event: HumanEvent, fallback: number) => ordinals.get(key(event)) ?? fallback;
+  return { ordinals, next, index };
+}
+
+export function journalResourceIndex(events: readonly HumanEvent[]) {
+  return journalResourceWindow(events).index;
 }
 
 /** The downloaded subset keeps the workspace labels of the full journal window. */

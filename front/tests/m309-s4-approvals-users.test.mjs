@@ -1376,6 +1376,8 @@ test("AUI-1717, AUI-1718, AUI-1719, AUI-1720, AUI-1721 (P2/P3): page-scoped sort
     );
     ui.render();
     await ui.settle();
+    // Mirror controlled React parent commit of onNavigationChange({ limit: 10, cursors: [null] }) (BARB2-281)
+    ui.render({ navigation: navState });
 
     // AUI-1720: Controlled initial mount restores ?limit=10 from URL on F5!
     assert.equal(receivedCalls[0].limit, 10, "AUI-1720: F5 reload must restore limit=10 from URL even when controlled");

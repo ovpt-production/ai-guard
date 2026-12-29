@@ -241,6 +241,10 @@ fn map_service_error(
             "Persistent session store or audit is unavailable.".to_owned(),
             "retry",
         ),
+        PersistentSessionError::ExecTimedOut { .. } => (
+            "Command execution timed out; the command may still be running inside the container. Stop the session to terminate it.".to_owned(),
+            "none",
+        ),
         PersistentSessionError::Runtime(_) => {
             ("Container runtime operation failed.".to_owned(), "retry")
         }
@@ -270,6 +274,10 @@ fn map_service_error(
     };
     failure(status, code, &message, retry)
 }
+
+#[cfg(test)]
+#[path = "cldb_178_tests.rs"]
+mod cldb_178_tests;
 
 async fn resolve_caller(
     state: &GatewayState,

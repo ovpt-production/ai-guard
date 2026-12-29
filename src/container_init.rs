@@ -62,6 +62,20 @@ enum ContainerInitCommand {
         #[arg(long, default_value_t = 120)]
         max_age_secs: u64,
     },
+    /// Atomically mirror a source file (following kubelet `..data/` projection symlinks) to a
+    /// private mode-0600 destination file, either once (`--once`) or in a bounded polling loop.
+    SyncFile {
+        #[arg(long)]
+        src: PathBuf,
+        #[arg(long)]
+        dst: PathBuf,
+        #[arg(long, default_value_t = 300)]
+        interval_secs: u64,
+        #[arg(long)]
+        once: bool,
+        #[arg(long)]
+        optional: bool,
+    },
 }
 
 #[derive(Parser)]
@@ -91,6 +105,13 @@ pub fn execute(args: ContainerInitArgs) -> Result<()> {
         ContainerInitCommand::ProbeReadyFile { path, max_age_secs } => {
             probe_ready_file(&path, max_age_secs)
         }
+        ContainerInitCommand::SyncFile {
+            src,
+            dst,
+            interval_secs,
+            once,
+            optional,
+        } => run_sync_file(&src, &dst, interval_secs, once, optional),
     }
 }
 
@@ -383,4 +404,89 @@ pub fn probe_ready_file(path: &Path, max_age_secs: u64) -> Result<()> {
         max_age_secs
     );
     Ok(())
+}
+
+/// Atomically mirror `src` to `dst` at mode `0600` whenever content differs (or `dst` is absent).
+/// When `optional` is true and `src` does not exist, succeeds as a no-op.
+pub fn sync_file_once(src: &Path, dst: &Path, optional: bool) -> Result<bool> {
+    validate_clean_absolute(src, "sync source file")?;
+    validate_clean_absolute(dst, "sync destination file")?;
+    if optional {
+        match fs::metadata(src) {
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(err) => {
+                return Err(err)
+                    .with_context(|| format!("sync source unavailable: {}", src.display()));
+            }
+        }
+    }
+    let bytes = read_regular_bounded(src, MAX_STAGED_FILE_BYTES)?;
+    if let Ok(meta) = fs::symlink_metadata(dst) {
+        ensure!(
+            !meta.file_type().is_symlink() && meta.is_file(),
+            "refusing to overwrite symlink or non-regular destination: {}",
+            dst.display()
+        );
+        if let Ok(existing) = fs::read(dst)
+            && existing == bytes
+        {
+            #[cfg(unix)]
+            if (meta.mode() & 0o7777) == 0o600 {
+                return Ok(false);
+            }
+            #[cfg(not(unix))]
+            return Ok(false);
+        }
+    }
+    let parent = dst
+        .parent()
+        .context("sync destination requires a parent directory")?;
+    let parent_meta = fs::symlink_metadata(parent)
+        .with_context(|| format!("sync destination parent unavailable: {}", parent.display()))?;
+    ensure!(
+        !parent_meta.file_type().is_symlink() && parent_meta.is_dir(),
+        "sync destination parent must be a real directory: {}",
+        parent.display()
+    );
+    let file_name = dst
+        .file_name()
+        .and_then(|n| n.to_str())
+        .context("sync destination requires a valid UTF-8 filename")?;
+    let tmp_path = parent.join(format!(
+        ".{file_name}.tmp.{}.{}",
+        std::process::id(),
+        Uuid::new_v4().simple()
+    ));
+    let guard = TempFileGuard(tmp_path.clone());
+    write_private_file_0600(&tmp_path, &bytes)?;
+    fs::rename(&tmp_path, dst).with_context(|| {
+        format!(
+            "failed to atomically replace {} from {}",
+            dst.display(),
+            tmp_path.display()
+        )
+    })?;
+    std::mem::forget(guard);
+    Ok(true)
+}
+
+fn run_sync_file(
+    src: &Path,
+    dst: &Path,
+    interval_secs: u64,
+    once: bool,
+    optional: bool,
+) -> Result<()> {
+    ensure!(
+        once || interval_secs >= 1,
+        "sync-file --interval-secs must be >= 1 when looping"
+    );
+    loop {
+        sync_file_once(src, dst, optional)?;
+        if once {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_secs(interval_secs));
+    }
 }

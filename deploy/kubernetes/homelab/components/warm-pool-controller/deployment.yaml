@@ -87,6 +87,38 @@ spec:
               readOnly: true
             - name: private-inputs
               mountPath: /run/warm-pool-private
+        - name: refresh-sa-token
+          image: ghcr.io/ovpt-production/ai-guard-control:sha-placeholder
+          imagePullPolicy: IfNotPresent
+          restartPolicy: Always
+          args:
+            - "container-init"
+            - "sync-file"
+            - "--src"
+            - "/var/run/secrets/kubernetes.io/serviceaccount/token"
+            - "--dst"
+            - "/run/warm-pool-private/token"
+            - "--interval-secs"
+            - "300"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "16Mi"
+            limits:
+              cpu: "50m"
+              memory: "32Mi"
+              ephemeral-storage: "16Mi"
+          volumeMounts:
+            - name: kube-api-access
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+            - name: private-inputs
+              mountPath: /run/warm-pool-private
       containers:
         - name: controller
           image: ghcr.io/ovpt-production/ai-guard-control:sha-placeholder

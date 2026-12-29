@@ -218,6 +218,33 @@ pub(crate) fn validate_replay_event(db: &Connection, stored: &StoredEvent) -> an
                 );
                 projection["data_workspace_slug"] = json!(dws_slug);
             }
+            if let Some(ws_id) = stored
+                .event
+                .data
+                .get("persistent_workspace_id")
+                .and_then(Value::as_str)
+            {
+                anyhow::ensure!(
+                    uuid::Uuid::parse_str(ws_id)
+                        .ok()
+                        .is_some_and(|u| !u.is_nil() && u.to_string() == ws_id),
+                    "invalid GuardPort persistent_workspace_id event field"
+                );
+                projection["persistent_workspace_id"] = json!(ws_id);
+            }
+            if let Some(ws_owner) = stored
+                .event
+                .data
+                .get("persistent_workspace_owner")
+                .and_then(Value::as_str)
+            {
+                anyhow::ensure!(
+                    projection.get("persistent_workspace_id").is_some()
+                        && !ws_owner.trim().is_empty(),
+                    "invalid GuardPort persistent_workspace_owner event field"
+                );
+                projection["persistent_workspace_owner"] = json!(ws_owner);
+            }
             anyhow::ensure!(
                 stored.event.data == projection,
                 "guard_v1 evaluation projection differs from its event"
@@ -444,6 +471,8 @@ pub struct NewGuardEvaluation<'a> {
     pub agent_id: Option<&'a str>,
     pub data_workspace_id: Option<&'a str>,
     pub data_workspace_slug: Option<&'a str>,
+    pub persistent_workspace_id: Option<&'a str>,
+    pub persistent_workspace_owner: Option<&'a str>,
     pub observed_at_ms: i64,
     pub duration_us: Option<u64>,
 }
@@ -1150,6 +1179,12 @@ impl Store {
         }
         if let Some(dws_slug) = new_eval.data_workspace_slug {
             event.data["data_workspace_slug"] = json!(dws_slug);
+        }
+        if let Some(ws_id) = new_eval.persistent_workspace_id {
+            event.data["persistent_workspace_id"] = json!(ws_id);
+        }
+        if let Some(ws_owner) = new_eval.persistent_workspace_owner {
+            event.data["persistent_workspace_owner"] = json!(ws_owner);
         }
         let (event, payload) = prepare_guard_event(&self.redactor, event)?;
         let stored = self.append_in_transaction(&tx, event, payload)?;

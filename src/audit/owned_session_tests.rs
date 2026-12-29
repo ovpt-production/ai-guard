@@ -1838,6 +1838,8 @@ fn approval_decision_refuses_unauthorized_data_workspace() {
                     agent_id: Some("fake"),
                     data_workspace_id: Some(&ws_b),
                     data_workspace_slug: None,
+                    persistent_workspace_id: None,
+                    persistent_workspace_owner: None,
                     observed_at_ms: now_ms,
                     duration_us: Some(1),
                 },

@@ -1510,6 +1510,7 @@ async fn lot1bis_burst_10_ephemeral_surgical_kill_and_persistent_assistant_resta
             guardport_url: "https://gateway-mtls.ai-guard.svc.cluster.local:8443".into(),
             return_url: Some("https://ai-guard.dev.k8s.home.arpa".into()),
             internal_ui_port: 3000,
+            relay_token: None,
         },
         data_workspace_id: None,
         data_workspace_slug: None,

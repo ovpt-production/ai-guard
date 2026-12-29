@@ -350,7 +350,10 @@ pub(crate) fn valid_dns_subdomain(value: &str) -> bool {
 /// Retained static credential capabilities. No kubeconfig, exec plugin,
 /// ambient file lookup, automatic reload, serialization or credential Debug.
 pub struct KubernetesCredentials {
+    #[cfg(not(test))]
     ca: PrivateFile,
+    #[cfg(test)]
+    ca: Option<PrivateFile>,
     authentication: Authentication,
 }
 enum Authentication {
@@ -359,6 +362,8 @@ enum Authentication {
         certificate: PrivateFile,
         key: PrivateFile,
     },
+    #[cfg(test)]
+    TestLoopback,
 }
 impl std::fmt::Debug for KubernetesCredentials {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -368,28 +373,55 @@ impl std::fmt::Debug for KubernetesCredentials {
 impl KubernetesCredentials {
     pub fn bearer(ca: PrivateFile, token: PrivateFile) -> Self {
         Self {
+            #[cfg(not(test))]
             ca,
+            #[cfg(test)]
+            ca: Some(ca),
             authentication: Authentication::Bearer(token),
         }
     }
     pub fn mutual_tls(ca: PrivateFile, certificate: PrivateFile, key: PrivateFile) -> Self {
         Self {
+            #[cfg(not(test))]
             ca,
+            #[cfg(test)]
+            ca: Some(ca),
             authentication: Authentication::MutualTls { certificate, key },
         }
     }
+    #[cfg(test)]
+    pub(crate) fn test_loopback() -> Self {
+        Self {
+            ca: None,
+            authentication: Authentication::TestLoopback,
+        }
+    }
+    #[cfg(not(test))]
+    pub(super) fn ca_file(&self) -> &PrivateFile {
+        &self.ca
+    }
+    #[cfg(test)]
+    pub(super) fn ca_file(&self) -> &PrivateFile {
+        self.ca.as_ref().expect("real CA file")
+    }
     fn revalidate(&self) -> KubernetesResult<()> {
+        #[cfg(test)]
+        if matches!(self.authentication, Authentication::TestLoopback) {
+            return Ok(());
+        }
         let check = |file: &PrivateFile| {
             file.revalidate()
                 .map_err(|_| KubernetesError::InvalidCredentials)
         };
-        check(&self.ca)?;
+        check(self.ca_file())?;
         match &self.authentication {
             Authentication::Bearer(token) => check(token),
             Authentication::MutualTls { certificate, key } => {
                 check(certificate)?;
                 check(key)
             }
+            #[cfg(test)]
+            Authentication::TestLoopback => Ok(()),
         }
     }
 }

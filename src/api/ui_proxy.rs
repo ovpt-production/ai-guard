@@ -1,7 +1,7 @@
 //! Zero-Trust Web UI Reverse Proxy for Persistent Unleash Workspaces (Mandat 41).
 //!
 //! Surface mounted ONLY when Mode 2 AIFM is active (`state.aifm.is_some()`):
-//! - `POST /ui-proxy/workspaces/{workspace_id}/_auth/exchange`
+//! - `GET|POST /ui-proxy/workspaces/{workspace_id}/_auth/exchange` (launch page, ticket exchange)
 //! - `ANY      /ui-proxy/workspaces/{workspace_id}` with or without a trailing slash
 //! - `ANY      /ui-proxy/workspaces/{workspace_id}/{*rest}`
 //!
@@ -18,16 +18,18 @@
 //! - Strips all browser `Cookie`, `Authorization`, and client-supplied `x-aiguard-*` headers
 //!   before injecting HMAC-SHA256 signed `x-aiguard-*` identity headers for `unleash-web`.
 
+mod launch;
 mod lifetime;
 
 use super::GatewayState;
+use super::aifm::BODY_READ_TIMEOUT;
 use crate::aifm::persistent_workspaces::{
     UI_PROXY_COOKIE_NAME, UI_PROXY_PATH_PREFIX, UiProxyAccessError, VerifiedUiProxySessionV1,
     sign_proxy_identity_headers_scoped,
 };
 use crate::guard_v1::kill_switch::{KillSwitchRecord, KillSwitchScope};
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     body::Body,
     extract::{Path, Request, State},
     http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri, header},
@@ -47,6 +49,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::sync::Semaphore;
 use tokio_tungstenite::{
     WebSocketStream,
     tungstenite::{
@@ -213,9 +216,12 @@ const ASSET_APPLE_TOUCH_ICON_PNG: &[u8] = include_bytes!("ui_proxy/assets/apple-
 pub(super) const UI_PROXY_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'sha256-38RhXrc7EdReTKsOm23ZPOCUgniTUUcjky8QOOrQx6o='; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
 const MAX_EXCHANGE_BODY_BYTES: usize = 4 * 1024;
+/// CLDB-109: anonymous exchange bodies awaited at once, a quarter of the public listener.
+const MAX_PENDING_EXCHANGE_BODIES: usize = 64;
 const MAX_PROXY_BODY_BYTES: usize = 4 * 1024 * 1024;
 const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-const UPSTREAM_HTTP_TIMEOUT: Duration = Duration::from_secs(60);
+const UPSTREAM_HEADER_TIMEOUT: Duration = Duration::from_secs(30);
+const UPSTREAM_READ_TIMEOUT: Duration = Duration::from_secs(45);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -227,9 +233,12 @@ struct ExchangeTicketBody {
 
 pub(super) fn routes() -> Router<GatewayState> {
     Router::new()
-        // PISTE-GUARD-04: ticket exchange is strictly POST-only (no GET query-string ticket,
-        // no cross-site GET login-CSRF exemption).
-        .route(UI_PROXY_EXCHANGE_TEMPLATE, post(exchange_ticket_post))
+        // PISTE-GUARD-04: ticket exchange is strictly POST-only. `GET` serves the static page that
+        // sends this POST after a click; it never reads a ticket.
+        .route(
+            UI_PROXY_EXCHANGE_TEMPLATE,
+            post(exchange_ticket_post).get(launch::page),
+        )
         // UX-23: same-origin interstitial launch handoff on ws_origin (zero inline JS/CSS).
         .route(UI_PROXY_LAUNCH_TEMPLATE, get(launch_page_get))
         .route(UI_PROXY_LAUNCH_JS_TEMPLATE, get(launch_js_get))
@@ -239,6 +248,9 @@ pub(super) fn routes() -> Router<GatewayState> {
         .route(UI_PROXY_ROOT_TEMPLATE, any(proxy_workspace_root))
         .route(UI_PROXY_INDEX_TEMPLATE, any(proxy_workspace_root))
         .route(UI_PROXY_WILDCARD_TEMPLATE, any(proxy_workspace_subpath))
+        .layer(Extension(Arc::new(Semaphore::new(
+            MAX_PENDING_EXCHANGE_BODIES,
+        ))))
 }
 
 pub(super) fn is_ui_proxy_template(template: &str) -> bool {
@@ -933,7 +945,6 @@ fn shared_proxy_http_client() -> Option<&'static reqwest::Client> {
             reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(UPSTREAM_CONNECT_TIMEOUT)
-                .timeout(UPSTREAM_HTTP_TIMEOUT)
                 .build()
                 .ok()
         })
@@ -1019,6 +1030,7 @@ fn spawn_touch_workspace_activity(
 async fn exchange_ticket_post(
     State(state): State<GatewayState>,
     Path(workspace_raw): Path<String>,
+    Extension(pending_bodies): Extension<Arc<Semaphore>>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
@@ -1034,7 +1046,25 @@ async fn exchange_ticket_post(
             return (StatusCode::BAD_REQUEST, Json(json!({ "error": reason }))).into_response();
         }
     };
-    let Ok(bytes) = axum::body::to_bytes(body, MAX_EXCHANGE_BODY_BYTES).await else {
+    // CLDB-109: the ticket is in the body, so this read serves clients without any identity. Bound
+    // how many and how long, or unfinished bodies hold every connection of the shared listener.
+    let Ok(place) = pending_bodies.try_acquire() else {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "error": "capacity_exhausted" })),
+        )
+            .into_response();
+    };
+    let read = axum::body::to_bytes(body, MAX_EXCHANGE_BODY_BYTES);
+    let Ok(read) = tokio::time::timeout(BODY_READ_TIMEOUT, read).await else {
+        return (
+            StatusCode::REQUEST_TIMEOUT,
+            Json(json!({ "error": "request_timeout" })),
+        )
+            .into_response();
+    };
+    drop(place);
+    let Ok(bytes) = read else {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "invalid_request" })),
@@ -1457,6 +1487,23 @@ async fn wait_for_session_revocation(
     }
 }
 
+/// CLDB-109: a relayed upload may be slow as long as it moves, so only silence is bounded.
+async fn read_relayed_body(body: Body) -> Result<Vec<u8>, StatusCode> {
+    let mut chunks = body.into_data_stream();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = tokio::time::timeout(BODY_READ_TIMEOUT, chunks.next())
+        .await
+        .map_err(|_| StatusCode::REQUEST_TIMEOUT)?
+    {
+        let chunk = chunk.map_err(|_| StatusCode::BAD_REQUEST)?;
+        if chunk.len() > MAX_PROXY_BODY_BYTES - bytes.len() {
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
 async fn proxy_http_or_sse(
     endpoint: &str,
     signed_headers: Vec<(&'static str, String)>,
@@ -1491,10 +1538,11 @@ async fn proxy_http_or_sse(
     let body = tokio::select! {
         biased;
         _ = end.clone() => return access_error_response(UiProxyAccessError::Forbidden("workspace_revoked")),
-        body = axum::body::to_bytes(request.into_body(), MAX_PROXY_BODY_BYTES) => body,
+        body = read_relayed_body(request.into_body()) => body,
     };
-    let Ok(body_bytes) = body else {
-        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    let body_bytes = match body {
+        Ok(bytes) => bytes,
+        Err(status) => return status.into_response(),
     };
 
     let Some(client) = shared_proxy_http_client() else {
@@ -1531,9 +1579,10 @@ async fn proxy_http_or_sse(
         _ = end.clone() => {
             return access_error_response(UiProxyAccessError::Forbidden("workspace_revoked"));
         }
-        res = builder.send() => match res {
-            Ok(resp) => resp,
-            Err(_) => return StatusCode::BAD_GATEWAY.into_response(),
+        res = tokio::time::timeout(UPSTREAM_HEADER_TIMEOUT, builder.send()) => match res {
+            Ok(Ok(resp)) => resp,
+            Ok(Err(_)) => return StatusCode::BAD_GATEWAY.into_response(),
+            Err(_) => return StatusCode::GATEWAY_TIMEOUT.into_response(),
         }
     };
 
@@ -1559,10 +1608,10 @@ async fn proxy_http_or_sse(
                 _ = upstream_end.clone() => {
                     break;
                 }
-                chunk = upstream_stream.next() => chunk,
+                chunk = tokio::time::timeout(UPSTREAM_READ_TIMEOUT, upstream_stream.next()) => chunk,
             };
             match chunk {
-                Some(Ok(bytes)) => {
+                Ok(Some(Ok(bytes))) => {
                     if !bytes.is_empty() {
                         let now = service.now_unix();
                         if now != last_touch_unix {
@@ -1581,7 +1630,20 @@ async fn proxy_http_or_sse(
                         break;
                     }
                 }
-                Some(Err(_)) | None => break,
+                Ok(Some(Err(err))) => {
+                    let _ = tx.send(Err(std::io::Error::other(err))).await;
+                    break;
+                }
+                Err(_) => {
+                    let _ = tx
+                        .send(Err(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "upstream stream idle timeout",
+                        )))
+                        .await;
+                    break;
+                }
+                Ok(None) => break,
             }
         }
     });
@@ -2141,3 +2203,18 @@ mod m309v2_t1_tests {
         assert!(LAUNCH_JS_SOURCE.contains("errIncidentTitle"));
     }
 }
+
+#[cfg(test)]
+#[path = "cldb_063_tests.rs"]
+mod cldb_063_tests;
+
+#[cfg(test)]
+#[path = "cldb_109_tests.rs"]
+mod cldb_109_tests;
+
+#[cfg(test)]
+#[path = "cldb_182_tests.rs"]
+mod cldb_182_tests;
+
+#[cfg(test)]
+mod cldut_053_tests;

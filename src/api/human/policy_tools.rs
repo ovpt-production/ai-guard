@@ -1836,6 +1836,8 @@ fn evaluate_action_dry_run(
         project_id: None,
         data_workspace_id: None,
         data_workspace_slug: None,
+        persistent_workspace_id: None,
+        persistent_workspace_owner: None,
         resource_count: resources.len() as u64,
         resources,
         policy_digest: "dry-run".into(),

@@ -256,6 +256,8 @@ pub struct TerminalJobResultV1 {
     pub oom_killed: Option<bool>,
     pub changed_files: usize,
     pub manifest_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan_refused: Option<String>,
     pub output_captured: bool,
     pub result_audit_seq: i64,
     pub scan_audit_seq: i64,

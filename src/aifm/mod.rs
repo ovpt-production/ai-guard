@@ -44,11 +44,13 @@ pub use persistent_workspaces::{
     PersistentWorkspaceReadinessV1, PersistentWorkspaceRecordV1, PersistentWorkspaceResourcesV1,
     PersistentWorkspaceRuntimeKindV1, PersistentWorkspaceSkillsSyncResponseV1,
     PersistentWorkspaceStateV1, UI_PROXY_COOKIE_NAME, UI_PROXY_PATH_PREFIX, UiProxyAccessError,
-    UiTicketResponseV1, VerifiedUiProxySessionV1, build_docker_run_args,
+    UiTicketResponseV1, VerifiedUiProxySessionV1, WORKSPACE_GUARD_TOKEN_PREFIX,
+    build_docker_run_args, build_docker_run_args_with_workspace_creds,
     build_kubernetes_workspace_network_policy, build_kubernetes_workspace_network_policy_for_peers,
     build_kubernetes_workspace_pod, build_kubernetes_workspace_pvc,
     build_kubernetes_workspace_pvc_with_access_mode, build_zero_secret_worker_env,
-    derive_aifm_internal_urls, is_valid_workspace_pvc_access_mode, sign_proxy_identity_headers,
+    derive_aifm_internal_urls, derive_workspace_guard_credentials,
+    is_valid_workspace_pvc_access_mode, parse_workspace_guard_token, sign_proxy_identity_headers,
     sign_proxy_identity_headers_scoped, sign_ui_ticket_binding, verify_proxy_identity_signature,
     verify_proxy_identity_signature_scoped, verify_ui_ticket_binding, workspace_volume_name,
     workspace_workload_name,
@@ -60,7 +62,8 @@ pub use service::{
     BrowserEgressPermitRevokeResponseV1, C12EgressEvaluateRequestV1, DataWorkspacePolicyConfigV1,
     IssueBrowserEgressPermitRequestV1, KillSwitchMissionReport, MediatedConnectDecisionV1,
     MediatedConnectRequestV1, PersistentWorkspaceBackendConfigV1, SystemClock,
-    WarmPoolTerminateRequestV1, WebEgressMediatorConfigV1,
+    WarmPoolTerminateRequestV1, WebEgressMediatorConfigV1, WorkspaceGuardAuthError,
+    WorkspaceGuardIdentity,
 };
 pub use store::{AifmStore, AifmStoreError, MissionCreatePhaseV1};
 pub use warm_pool::{

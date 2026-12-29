@@ -14,6 +14,7 @@ const row = n => parseHumanEvent({
 async function journal(t) {
   let clock = Date.parse("2026-10-25T01:00:00Z");
   const pending = [], connections = [];
+  let silent = false;
   t.mock.method(Date, "now", () => clock);
   t.mock.method(globalThis, "setTimeout", (run,ms) => {
     const timer={run,ms}; pending.push(timer); return timer;
@@ -27,7 +28,7 @@ async function journal(t) {
     listen({cursor},signal,send,status) {
       const connection = Promise.withResolvers();
       connections.push({cursor,signal,send,status,reject:connection.reject});
-      status("live");
+      if (!silent) status("live");
       return connection.promise;
     },
   };
@@ -38,7 +39,7 @@ async function journal(t) {
   await ui.settle();
   const current=()=>connections.at(-1);
   return {
-    current,connections,
+    current,connections,mute:()=>{silent=true;},
     refresh: async () => {props.refreshSignal++; ui.render(); await ui.settle();},
     delays:()=>pending.map(t=>t.ms),
     stale:()=>ui.render().some(n=>n.children===ui.t("staleWarning")),
@@ -82,6 +83,12 @@ test("the backoff resets only at a full minute of stable connection", async t =>
   await ui.reconnect();
   await ui.fail(60000);
   assert.deepEqual(ui.delays(),[1000]);
+  ui.mute(); // le serveur ne repond plus : aucune connexion stable pendant ces attentes
+  for (const next of [2000,4000,8000]) {
+    await ui.reconnect();
+    await ui.fail(30000);
+    assert.deepEqual(ui.delays(),[next]);
+  }
 });
 
 test("interrupted partial batches remain stale until the next complete window", async t => {
@@ -123,6 +130,7 @@ test("refresh drops late notifications and pending attempts of the previous stre
   assert.ok(old.signal.aborted);
   old.status("retrying");
   old.send({items:[row(9)],has_more:false},"p9");
+  assert.deepEqual(ui.names(),["Project 1"], "lot tardif de l'ancien flux");
   old.reject(new HumanApiError(503,"unavailable","unavailable","retry"));
   await ui.fail(5);
   assert.deepEqual(ui.delays(),[1000]);
