@@ -508,9 +508,15 @@ pub struct AifmConfigV1 {
 impl AifmConfigV1 {
     pub fn load_private_file(path: &Path) -> Result<Self> {
         let abs = control_fs::absolute_path(path).context("AIFM config path is invalid")?;
-        let bytes = control_fs::read_trusted_projected_file(&abs, 256 * 1024)
-            .context("AIFM config file must be a trusted non-symlink projected file")?;
-        let value = crate::json::decode_unique(&bytes, 32)
+        let read = crate::secret_reload::read_secret_file(
+            &abs,
+            256 * 1024,
+            crate::secret_reload::SecretFilePolicy::ProjectedConfigOrK8sAtomicData,
+        )
+        .context(
+            "AIFM config file must be a trusted regular or Kubernetes ..data projected file",
+        )?;
+        let value = crate::json::decode_unique(read.bytes(), 32)
             .context("AIFM config JSON is invalid or has duplicate keys")?;
         let config: Self =
             serde_json::from_value(value).context("AIFM config schema validation failed")?;

@@ -15,8 +15,8 @@
 
 use agentsandbox::{
     aifm::{
-        AifmAuthError, AifmAuthenticator, AifmMachineCredentialConfig, AifmMachineRole,
-        MediatedConnectDecisionV1, PERSISTENT_WORKSPACE_SCHEMA_V1,
+        AifmAuthError, AifmAuthenticator, AifmConfigV1, AifmMachineCredentialConfig,
+        AifmMachineRole, MediatedConnectDecisionV1, PERSISTENT_WORKSPACE_SCHEMA_V1,
         PersistentWorkspaceC14RelayConfigV1, PersistentWorkspaceRecordV1,
         PersistentWorkspaceResourcesV1, PersistentWorkspaceRuntimeKindV1,
         PersistentWorkspaceStateV1, build_kubernetes_workspace_network_policy,
@@ -1327,4 +1327,159 @@ fn zero_secret_worker_invariant_enforced_in_rust_builders_and_all_k8s_manifests(
             }
         }
     }
+}
+
+#[test]
+fn m189_p2b_aifm_config_and_tls_server_identity_load_and_rotate_via_k8s_dot_data() {
+    let dir = private_tempdir("m189-p2b-aifm-tls-");
+    let cfg_mount = dir.path().join("aifm-cfg");
+    let example_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/examples/aifm-config.example.json");
+    let example_v1 = fs::read(&example_path).expect("read aifm-config.example.json");
+    let mut v2_val: serde_json::Value = serde_json::from_slice(&example_v1).unwrap();
+    v2_val["max_active_missions"] = json!(42);
+    let example_v2 = serde_json::to_vec_pretty(&v2_val).unwrap();
+
+    // (a) Initial load of AifmConfigV1 via K8s ..data mount (0440) succeeds.
+    write_k8s_dot_data_mount(
+        &cfg_mount,
+        "..2026_12_29_03_00_00.000000001",
+        &[("aifm-config.json", &example_v1, 0o440)],
+    );
+    let cfg1 = AifmConfigV1::load_private_file(&cfg_mount.join("aifm-config.json"))
+        .expect("AifmConfigV1 must load from K8s ..data projection");
+    assert!(cfg1.egress_policy.c12_control_endpoint.is_some());
+
+    // (b) Atomic K8s ..data swap to v2 -> load_private_file reads rotated config.
+    write_k8s_dot_data_mount(
+        &cfg_mount,
+        "..2026_12_29_03_05_00.000000002",
+        &[("aifm-config.json", &example_v2, 0o440)],
+    );
+    let cfg2 = AifmConfigV1::load_private_file(&cfg_mount.join("aifm-config.json"))
+        .expect("AifmConfigV1 must load rotated K8s ..data projection");
+    assert_eq!(cfg2.max_active_missions, 42);
+
+    // (c) Arbitrary symlink and unsafe 0666 mode fail closed.
+    let outside = dir.path().join("outside-aifm.json");
+    fs::write(&outside, &example_v1).unwrap();
+    fs::set_permissions(&outside, fs::Permissions::from_mode(0o600)).unwrap();
+    let bad_link = cfg_mount.join("bad-aifm.json");
+    symlink(&outside, &bad_link).unwrap();
+    assert!(AifmConfigV1::load_private_file(&bad_link).is_err());
+
+    let bad_mode_mount = dir.path().join("aifm-cfg-bad-mode");
+    write_k8s_dot_data_mount(
+        &bad_mode_mount,
+        "..2026_12_29_03_06_00.000000001",
+        &[("aifm-config.json", &example_v1, 0o666)],
+    );
+    assert!(AifmConfigV1::load_private_file(&bad_mode_mount.join("aifm-config.json")).is_err());
+
+    // (d) Real OpenSSL mTLS bundle mounted via K8s ..data works with ServerIdentity::from_files_with_client_ca.
+    let pki = dir.path().join("pki");
+    fs::create_dir(&pki).unwrap();
+    fs::set_permissions(&pki, fs::Permissions::from_mode(0o700)).unwrap();
+    let ca_key = pki.join("ca.key");
+    let ca_crt = pki.join("ca.crt");
+    let srv_key = pki.join("srv.key");
+    let srv_csr = pki.join("srv.csr");
+    let srv_crt = pki.join("srv.crt");
+    let srv_ext = pki.join("srv.ext");
+    fs::write(
+        &srv_ext,
+        "basicConstraints=CA:FALSE\nkeyUsage=digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost,IP:127.0.0.1\n",
+    )
+    .unwrap();
+    for args in [
+        vec![
+            "req",
+            "-x509",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:prime256v1",
+            "-nodes",
+            "-keyout",
+            ca_key.to_str().unwrap(),
+            "-out",
+            ca_crt.to_str().unwrap(),
+            "-days",
+            "2",
+            "-subj",
+            "/CN=m189-p2b-ca",
+            "-addext",
+            "basicConstraints=critical,CA:TRUE",
+            "-addext",
+            "keyUsage=critical,keyCertSign,cRLSign",
+        ],
+        vec![
+            "req",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:prime256v1",
+            "-nodes",
+            "-keyout",
+            srv_key.to_str().unwrap(),
+            "-out",
+            srv_csr.to_str().unwrap(),
+            "-subj",
+            "/CN=localhost",
+        ],
+        vec![
+            "x509",
+            "-req",
+            "-in",
+            srv_csr.to_str().unwrap(),
+            "-CA",
+            ca_crt.to_str().unwrap(),
+            "-CAkey",
+            ca_key.to_str().unwrap(),
+            "-CAcreateserial",
+            "-extfile",
+            srv_ext.to_str().unwrap(),
+            "-out",
+            srv_crt.to_str().unwrap(),
+            "-days",
+            "2",
+        ],
+    ] {
+        let out = Command::new("openssl").args(&args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "openssl failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let tls_mount = dir.path().join("local-llm");
+    write_k8s_dot_data_mount(
+        &tls_mount,
+        "..2026_12_29_03_00_00.000000001",
+        &[
+            ("ca.crt", &fs::read(&ca_crt).unwrap(), 0o444),
+            ("tls.crt", &fs::read(&srv_crt).unwrap(), 0o440),
+            ("tls.key", &fs::read(&srv_key).unwrap(), 0o400),
+        ],
+    );
+    let identity = ServerIdentity::from_files_with_client_ca(
+        &tls_mount.join("tls.crt"),
+        &tls_mount.join("tls.key"),
+        Some(&tls_mount.join("ca.crt")),
+    )
+    .expect("ServerIdentity must load mTLS bundle from K8s ..data projection");
+    assert!(identity.requires_client_auth());
+
+    // Arbitrary symlink to tls.key must fail closed.
+    let bad_key = tls_mount.join("evil.key");
+    symlink(&srv_key, &bad_key).unwrap();
+    assert!(
+        ServerIdentity::from_files_with_client_ca(
+            &tls_mount.join("tls.crt"),
+            &bad_key,
+            Some(&tls_mount.join("ca.crt")),
+        )
+        .is_err()
+    );
 }

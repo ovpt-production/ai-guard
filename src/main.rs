@@ -705,15 +705,21 @@ fn read_token(path: &Path) -> Result<String> {
     agentsandbox::human_authority::private_input::parse_private_token_file(token.as_bytes())
 }
 
-/// Read the gateway policy file using the canonical `control_fs` trusted-projection
-/// verifier: ancestor `O_DIRECTORY | O_NOFOLLOW` walk, root-or-euid ownership without
-/// group/other writes, leaf `O_NOFOLLOW | O_NONBLOCK`, regular single-link file
-/// (`nlink == 1`), filesystem permission + POSIX ACL checks, bounded 256 KiB read,
-/// and pre/post-read `(dev, ino, metadata)` revalidation (V07).
+/// Read the gateway policy file using the hardened `secret_reload` verifier
+/// (`ProjectedConfigOrK8sAtomicData`): accepts either a trusted regular single-link
+/// projected file (`control_fs::read_trusted_projected_file`, `mode & 0o7022 == 0`)
+/// OR a strictly verified Kubernetes `AtomicWriter` `..data/<name> -> ..<ts>/<name>`
+/// projection, while rejecting arbitrary symlinks, traversal, hardlinks, FIFOs,
+/// unsafe modes, oversized files (> 256 KiB), and TOCTOU races fail-closed (V07 / M189-P2B).
 #[cfg(unix)]
 fn read_trusted_policy_file(path: &Path) -> Result<Vec<u8>> {
-    agentsandbox::control_fs::read_trusted_projected_file(path, MAX_POLICY_BYTES)
-        .context("Politique locale invalide ou non fiable")
+    agentsandbox::secret_reload::read_secret_file(
+        path,
+        MAX_POLICY_BYTES,
+        agentsandbox::secret_reload::SecretFilePolicy::ProjectedConfigOrK8sAtomicData,
+    )
+    .map(|read| read.bytes().to_vec())
+    .context("Politique locale invalide ou non fiable")
 }
 
 #[cfg(not(unix))]
@@ -2743,6 +2749,148 @@ mod tests {
         std::fs::write(&in_unsafe_dir, br#"{"default":"allow"}"#).unwrap();
         std::fs::set_permissions(&in_unsafe_dir, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert!(read_trusted_policy_file(&in_unsafe_dir).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn m189_p2b_read_trusted_policy_file_supports_k8s_dot_data_hot_reload_and_rejects_arbitrary_symlinks()
+     {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+        fn write_k8s_mount(mount: &Path, rev: &str, entries: &[(&str, &[u8], u32)]) {
+            std::fs::create_dir_all(mount).unwrap();
+            std::fs::set_permissions(mount, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let rev_dir = mount.join(rev);
+            std::fs::create_dir_all(&rev_dir).unwrap();
+            std::fs::set_permissions(&rev_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+            for (name, bytes, mode) in entries {
+                let dst = rev_dir.join(name);
+                std::fs::write(&dst, bytes).unwrap();
+                std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(*mode)).unwrap();
+            }
+            let tmp = mount.join("..data_tmp");
+            let _ = std::fs::remove_file(&tmp);
+            symlink(rev, &tmp).unwrap();
+            std::fs::rename(&tmp, mount.join("..data")).unwrap();
+            for (name, _, _) in entries {
+                let link = mount.join(name);
+                if std::fs::symlink_metadata(&link).is_err() {
+                    symlink(format!("..data/{name}"), &link).unwrap();
+                }
+            }
+        }
+
+        let root = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap())
+            .unwrap();
+        let mount = root.path().join("aifm");
+        let policy_v1 = br#"{"default":"deny","version":1}"#;
+        let policy_v2 = br#"{"default":"allow","version":2}"#;
+
+        // (a) K8s AtomicWriter ..data projection works across 0400/0440/0444/0600/0644 modes.
+        for (idx, mode) in [0o400u32, 0o440, 0o444, 0o600, 0o644]
+            .into_iter()
+            .enumerate()
+        {
+            let rev = format!("..2026_12_29_03_00_0{idx}.000000001");
+            write_k8s_mount(&mount, &rev, &[("aifm-policy.json", policy_v1, mode)]);
+            let got = read_trusted_policy_file(&mount.join("aifm-policy.json"))
+                .unwrap_or_else(|err| panic!("mode {mode:o} should succeed: {err:#}"));
+            assert_eq!(got, policy_v1);
+        }
+
+        // (b) Atomic ..data swap immediately serves v2 both directly and via HotSecretFile.
+        let hot = agentsandbox::secret_reload::HotSecretFile::open(
+            "aifm-policy",
+            &mount.join("aifm-policy.json"),
+            MAX_POLICY_BYTES,
+            agentsandbox::secret_reload::SecretFilePolicy::ProjectedConfigOrK8sAtomicData,
+            |bytes| Ok(bytes.to_vec()),
+        )
+        .expect("HotSecretFile must open K8s ..data policy projection");
+        assert_eq!(hot.get().as_slice(), policy_v1);
+
+        write_k8s_mount(
+            &mount,
+            "..2026_12_29_03_01_00.000000002",
+            &[("aifm-policy.json", policy_v2, 0o440)],
+        );
+        assert_eq!(
+            read_trusted_policy_file(&mount.join("aifm-policy.json")).unwrap(),
+            policy_v2
+        );
+        assert_eq!(hot.get().as_slice(), policy_v2);
+
+        // (c) Fail-closed rejections: arbitrary symlinks, mismatched ..data target, traversal,
+        // unsafe modes, hardlinks, nested symlinks, and oversized payloads.
+        let outside = root.path().join("outside-policy.json");
+        std::fs::write(&outside, policy_v1).unwrap();
+        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let arbitrary = mount.join("arbitrary.json");
+        symlink(&outside, &arbitrary).unwrap();
+        assert!(read_trusted_policy_file(&arbitrary).is_err());
+
+        let mismatched = mount.join("other-name.json");
+        symlink("..data/aifm-policy.json", &mismatched).unwrap();
+        assert!(read_trusted_policy_file(&mismatched).is_err());
+
+        // Unsafe modes inside ..data (0666, 0620, 0602) must fail closed.
+        for bad_mode in [0o666u32, 0o620, 0o602] {
+            let bad_mount = root.path().join(format!("bad-mode-{bad_mode:o}"));
+            write_k8s_mount(
+                &bad_mount,
+                "..2026_12_29_03_02_00.000000001",
+                &[("aifm-policy.json", policy_v1, bad_mode)],
+            );
+            assert!(
+                read_trusted_policy_file(&bad_mount.join("aifm-policy.json")).is_err(),
+                "unsafe mode {bad_mode:o} inside ..data must be rejected"
+            );
+        }
+
+        // Hardlink inside ..data (nlink == 2) must fail closed.
+        let hard_mount = root.path().join("hard-mount");
+        write_k8s_mount(
+            &hard_mount,
+            "..2026_12_29_03_03_00.000000001",
+            &[("aifm-policy.json", policy_v1, 0o440)],
+        );
+        let real_in_rev = hard_mount
+            .join("..2026_12_29_03_03_00.000000001")
+            .join("aifm-policy.json");
+        std::fs::hard_link(&real_in_rev, hard_mount.join("hard-alias.json")).unwrap();
+        assert!(read_trusted_policy_file(&hard_mount.join("aifm-policy.json")).is_err());
+
+        // Malicious ..data pointing outside or to a non-`..*` directory must fail closed.
+        let escape_mount = root.path().join("escape-mount");
+        std::fs::create_dir(&escape_mount).unwrap();
+        std::fs::set_permissions(&escape_mount, std::fs::Permissions::from_mode(0o755)).unwrap();
+        symlink("..", escape_mount.join("..data")).unwrap();
+        symlink(
+            "..data/outside-policy.json",
+            escape_mount.join("outside-policy.json"),
+        )
+        .unwrap();
+        assert!(read_trusted_policy_file(&escape_mount.join("outside-policy.json")).is_err());
+
+        // Nested symlink inside timestamped directory must fail closed.
+        let nested_mount = root.path().join("nested-mount");
+        let nested_rev = nested_mount.join("..2026_12_29_03_04_00.000000001");
+        std::fs::create_dir_all(&nested_rev).unwrap();
+        symlink(&outside, nested_rev.join("aifm-policy.json")).unwrap();
+        symlink(
+            "..2026_12_29_03_04_00.000000001",
+            nested_mount.join("..data"),
+        )
+        .unwrap();
+        symlink(
+            "..data/aifm-policy.json",
+            nested_mount.join("aifm-policy.json"),
+        )
+        .unwrap();
+        assert!(read_trusted_policy_file(&nested_mount.join("aifm-policy.json")).is_err());
     }
 
     #[cfg(unix)]
