@@ -13,9 +13,9 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 
 const VARIANT_STYLES: Record<ButtonVariant, string> = {
   primary:
-    "bg-[var(--ovpt-accent)] text-[var(--ovpt-accent-ink)] border border-transparent hover:bg-[var(--ovpt-accent-hover)] shadow-[var(--ovpt-shadow-sm)]",
+    "bg-[var(--ovpt-accent)] text-[var(--ovpt-accent-ink)] border border-transparent hover:bg-[var(--ovpt-accent-hover)] hover:shadow-[0_0_0_2px_var(--ovpt-volt-ring)] shadow-[var(--ovpt-shadow-sm)]",
   accent:
-    "bg-[var(--ovpt-accent)] text-[var(--ovpt-accent-ink)] border border-transparent hover:bg-[var(--ovpt-accent-hover)] font-semibold shadow-[var(--ovpt-shadow-sm)]",
+    "bg-[var(--ovpt-volt)] text-[var(--ovpt-volt-ink)] border border-[var(--ovpt-volt-deep)] hover:bg-[var(--ovpt-volt-hover)] font-semibold shadow-[var(--ovpt-shadow-sm)]",
   secondary:
     "bg-[var(--ovpt-surface)] text-[var(--ovpt-text-primary)] border border-[var(--ovpt-border-control)] hover:bg-[var(--ovpt-surface-elevated)] hover:border-[var(--ovpt-control-border-hover)] shadow-[var(--ovpt-shadow-sm)]",
   ghost:
@@ -44,7 +44,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       aria-busy={loading || undefined}
       aria-disabled={isDisabled || undefined}
       className={cn(
-        "inline-flex items-center justify-center font-medium transition-colors select-none whitespace-nowrap",
+        "inline-flex items-center justify-center font-medium transition-[background-color,border-color,color,box-shadow] select-none whitespace-nowrap",
         loading ? "cursor-wait" : "cursor-pointer",
         "disabled:opacity-100 disabled:bg-[var(--ovpt-surface-muted)] disabled:text-[var(--ovpt-text-secondary)] disabled:border disabled:border-[var(--ovpt-border-control)] disabled:shadow-none disabled:cursor-not-allowed",
         VARIANT_STYLES[variant],

@@ -10,6 +10,7 @@ export type AppViewId =
   | "workspaces"
   | "workspace_detail"
   | "workspace_launch"
+  | "launch_unleash"
   | "overview"
   | "simulator"
   | "approvals"
@@ -70,6 +71,7 @@ const STATIC_PATHS: Readonly<Record<string, AppViewId>> = {
   "/auth/oidc/complete": "oidc_complete",
   "/contexts": "contexts",
   "/workspaces": "workspaces",
+  "/launch/unleash": "launch_unleash",
   "/overview": "overview",
   "/simulator": "simulator",
   "/approvals": "approvals",
@@ -174,6 +176,8 @@ export function routeToPath(
       return params?.workspaceId
         ? `/workspaces/${encodeURIComponent(params.workspaceId)}/launch`
         : "/workspaces";
+    case "launch_unleash":
+      return "/launch/unleash";
     case "overview":
       return "/overview";
     case "simulator":
@@ -328,6 +332,14 @@ function safeDecodeSegment(raw: string): string | null {
   }
 }
 
+/** True when the route requests direct 1-click confined Unleash handoff (UX-27 / M311). */
+export function isDirectUnleashLaunchRoute(route: ParsedRoute): boolean {
+  return (
+    route.view === "launch_unleash" ||
+    (route.view === "workspaces" && route.query.launch === "unleash")
+  );
+}
+
 /** True when the route requires an Administration context (strictly forbidden to role `user`). */
 export function isAdminOnlyView(view: AppViewId): boolean {
   return ADMIN_ONLY_VIEWS.has(view);
@@ -345,6 +357,7 @@ export function viewToNavDestination(view: AppViewId): NavDestination | null {
     case "workspaces":
     case "workspace_detail":
     case "workspace_launch":
+    case "launch_unleash":
       return "sessions";
     case "overview":
     case "approvals":

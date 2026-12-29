@@ -13,6 +13,7 @@ const UUID_1 = "11111111-1111-4111-8111-111111111111";
 const UUID_2 = "22222222-2222-4222-8222-222222222222";
 const UUID_3 = "33333333-3333-4333-8333-333333333333";
 const UUID_4 = "44444444-4444-4444-8444-444444444444";
+const UUID_5 = "55555555-5555-4555-8555-555555555555";
 const SHA_A = "a".repeat(64);
 const SHA_B = "b".repeat(64);
 const CTX_ADMIN = "c".repeat(64);
@@ -82,7 +83,8 @@ function sendJson(res, status, payload) {
   res.end(body);
 }
 
-export async function startStubControlServer() {
+export async function startStubControlServer(options = {}) {
+  const { emptyContexts = false, emptyWorkspaces = false, personalOnly = false } = options ?? {};
   if (!existsSync(join(DIST_DIR, "index.html"))) {
     throw new Error(`Missing built frontend at ${DIST_DIR}. Run 'npm run build' first.`);
   }
@@ -92,8 +94,45 @@ export async function startStubControlServer() {
   const buildRev = "e".repeat(40);
   const expiresIso = new Date(Date.now() + 3600_000).toISOString();
   const baseTime = new Date(Date.now() - 120_000).toISOString();
+  const nowUnix = Math.floor(Date.now() / 1000);
+  let baseUrl = "";
 
-  // Stateful in-memory fixtures mutated by approve/deny actions so reload persistence is real.
+  function makePersonalWorkspace(label = "Mon espace Unleash") {
+    const wsId = UUID_5;
+    return {
+      schema_version: "aifm.persistent-workspace.v1",
+      workspace_id: wsId,
+      installation_id: UUID_1,
+      tenant_id: UUID_3,
+      owner_principal_id: `local:${UUID_1}:${UUID_2}`,
+      owner_display_name: "Claire Moreau",
+      label,
+      state: "RUNNING",
+      generation: 1,
+      runtime_kind: "kubernetes",
+      image_digest: `sha256:${SHA_A}`,
+      image_ref: "registry.internal/ovpt/unleash:2.1.0",
+      volume_name: `pvc-ws-${wsId.slice(0, 8)}`,
+      workload_name: `ws-${wsId.slice(0, 8)}`,
+      ui_base_path: `/ui-proxy/workspaces/${wsId}/`,
+      resources: {
+        cpu_millicores: 1000,
+        memory_mib: 1024,
+        storage_gib: 1,
+        storage_mib: 512,
+        pids_limit: 256,
+      },
+      idle_sleep_secs: 1800,
+      ttl_secs: 7 * 24 * 3600,
+      storage_bytes_used: 48 * 1024 * 1024,
+      created_at: nowUnix - 120,
+      updated_at: nowUnix - 30,
+      last_active_at: nowUnix - 30,
+      expires_at: nowUnix + 7 * 24 * 3600,
+    };
+  }
+
+  // Stateful in-memory fixtures mutated by approve/deny/bootstrap/provision actions so reload persistence is real.
   const state = {
     approvals: [
       {
@@ -129,6 +168,10 @@ export async function startStubControlServer() {
         can_manage: true,
       },
     ],
+    workspaces: emptyWorkspaces ? [] : [makePersonalWorkspace()],
+    bootstrapRequests: 0,
+    ensureWorkspaceRequests: 0,
+    uiTicketRequests: 0,
     decisionRequests: 0,
   };
 
@@ -175,43 +218,50 @@ export async function startStubControlServer() {
     egress_summary_read: ["granted", "own_and_shared"],
   });
 
+  const adminContextObj = {
+    id: CTX_ADMIN,
+    tenant_id: "asterive-hermetic",
+    tenant_display_name: "Astérive Systèmes",
+    organization_scope: "asterive-org",
+    mode: "administration",
+    capabilities: [
+      "read_metadata", "read_content", "export", "read_tenant_metadata",
+      "manage_memberships", "manage_grants", "read_broker_registry", "read_worker_registry",
+      "approve_launch", "read_memberships", "read_configuration", "launch_session",
+      "send_session_message", "approve_egress", "stop_session",
+    ],
+    membership_revision: "1",
+    authorization_version: SHA_A,
+    expires_at: expiresIso,
+    operations: adminOps,
+  };
+
+  const personalContextObj = {
+    id: CTX_PERSONAL,
+    tenant_id: "asterive-hermetic",
+    tenant_display_name: "Astérive Systèmes",
+    organization_scope: "asterive-org",
+    mode: "personal",
+    capabilities: ["read_metadata", "launch_session", "send_session_message", "stop_session"],
+    membership_revision: "1",
+    authorization_version: SHA_A,
+    expires_at: expiresIso,
+    operations: personalOps,
+  };
+
+  state.contexts = emptyContexts
+    ? []
+    : personalOnly
+      ? [personalContextObj]
+      : [adminContextObj, personalContextObj];
+
   function identityPayload() {
     return {
       version: 1,
       principal,
       display_name: "Claire Moreau",
       authentication: { method: "local_credential", credential_id: UUID_2, expires_at: null },
-      contexts: [
-        {
-          id: CTX_ADMIN,
-          tenant_id: "asterive-hermetic",
-          tenant_display_name: "Astérive Systèmes",
-          organization_scope: "asterive-org",
-          mode: "administration",
-          capabilities: [
-            "read_metadata", "read_content", "export", "read_tenant_metadata",
-            "manage_memberships", "manage_grants", "read_broker_registry", "read_worker_registry",
-            "approve_launch", "read_memberships", "read_configuration", "launch_session",
-            "send_session_message", "approve_egress", "stop_session",
-          ],
-          membership_revision: "1",
-          authorization_version: SHA_A,
-          expires_at: expiresIso,
-          operations: adminOps,
-        },
-        {
-          id: CTX_PERSONAL,
-          tenant_id: "asterive-hermetic",
-          tenant_display_name: "Astérive Systèmes",
-          organization_scope: "asterive-org",
-          mode: "personal",
-          capabilities: ["read_metadata"],
-          membership_revision: "1",
-          authorization_version: SHA_A,
-          expires_at: expiresIso,
-          operations: personalOps,
-        },
-      ],
+      contexts: state.contexts,
       contexts_complete: true,
       read_profiles: {
         broker_registry: "human_broker_registry_owned_v1",
@@ -272,6 +322,34 @@ export async function startStubControlServer() {
 
       if (path === "/api/v1/human/identity") return sendJson(res, 200, identityPayload());
 
+      if (path === "/api/v1/human/contexts/personal" && method === "POST") {
+        if ([...urlObj.searchParams.keys()].length > 0) {
+          return sendJson(res, 400, {
+            error: { code: "invalid_request", message: "Query parameters are not allowed.", retry_action: "none" },
+          });
+        }
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch {
+          return sendJson(res, 400, {
+            error: { code: "invalid_request", message: "Invalid JSON body.", retry_action: "none" },
+          });
+        }
+        if (typeof body !== "object" || body === null || Array.isArray(body) || Object.keys(body).length > 0) {
+          return sendJson(res, 400, {
+            error: { code: "invalid_request", message: "Unknown fields are not permitted.", retry_action: "none" },
+          });
+        }
+        state.bootstrapRequests += 1;
+        const alreadyHasPersonal = state.contexts.some((c) => c.mode === "personal");
+        if (!alreadyHasPersonal) {
+          state.contexts.push(personalContextObj);
+          return sendJson(res, 201, identityPayload());
+        }
+        return sendJson(res, 200, identityPayload());
+      }
+
       if (path === "/api/v1/human/capabilities") {
         return sendJson(res, 200, {
           version: 1,
@@ -323,7 +401,7 @@ export async function startStubControlServer() {
       if (path === "/api/v1/human/summary") {
         const win = urlObj.searchParams.get("window") || "24h";
         const spanDays = win === "30d" ? 30 : win === "7d" ? 7 : 1;
-        const fromIso = new Date(Date.now() - spanDays * 86400_000).toISOString();
+        const fromIso = win === "all" ? null : new Date(Date.parse(evaluatedAt) - spanDays * 86400_000).toISOString();
         const none = { status: "not_granted" };
         return sendJson(res, 200, {
           ...anchors,
@@ -331,14 +409,14 @@ export async function startStubControlServer() {
           period: { window: win, from: fromIso, to: evaluatedAt },
           consistency: "transaction_snapshot",
           sections: {
-            resources: { status: "ready", coverage: "authorized_selection", data: { total: "1", by_kind: { session: "1", agent: "0", sandbox: "0", project: "0" } } },
-            decisions: { status: "ready", coverage: "verified_journal", data: { by_outcome: { allow: "42", deny: "3", review: "1" }, complete: true, oldest_counted_at: fromIso } },
-            workers: isPersonal ? none : { status: "ready", coverage: "tenant_worker_registry", data: { total: "1", by_state: { reserved: "0", running: "1", terminal: "0" } } },
-            brokers: isPersonal ? none : { status: "ready", coverage: "tenant_broker_registry", data: { total: "1", by_state: { unseen: "0", current: "1", stale: "0", expired: "0", revoked: "0", clock_uncertain: "0" } } },
-            quota: isPersonal ? none : { status: "ready", coverage: "tenant_worker_reservations", data: { max_active_workers: "100", max_cpu_millis: "200000", max_memory_bytes: "107374182400", held_workers: "1", held_cpu_millis: "2000", held_memory_bytes: "1073741824" } },
+            resources: { status: "ready", coverage: "authorized_selection", data: { by_kind: { session: "1", agent: "0", sandbox: "0", project: "0" } } },
+            decisions: { status: "ready", coverage: "verified_journal", data: { by_outcome: { allow: "42", deny: "3", review: "1" }, complete: true, oldest_counted_at: null } },
+            workers: isPersonal ? none : { status: "ready", coverage: "complete_registry", data: { by_state: { running: "1" }, quota_held: "1", groups: [], groups_complete: true, runtime_inventory: "unknown" } },
+            brokers: isPersonal ? none : { status: "ready", coverage: "complete_registry", data: { by_state: { unseen: "0", current: "1", stale: "0", expired: "0", revoked: "0", clock_uncertain: "0" } } },
+            quota: isPersonal ? none : { status: "ready", coverage: "complete_registry", data: { max_active_workers: "100", max_cpu_millis: "200000", max_memory_bytes: "107374182400", held_workers: "1", held_cpu_millis: "2000", held_memory_bytes: "1073741824" } },
             usage: none,
-            attention: { status: "ready", coverage: "authorized_selection", data: { total: "0", items: [] } },
-            memberships: isPersonal ? none : { status: "ready", coverage: "tenant_identity_memberships", data: { total: "2", active: "2", inactive: "0" } },
+            attention: { status: "ready", coverage: "authorized_selection", data: { by_kind: {}, items: [], has_more: false } },
+            memberships: isPersonal ? none : { status: "ready", coverage: "complete_registry", data: { by_state: { active: "2", inactive: "0" }, inactive_accounts: "0" } },
           },
         });
       }
@@ -536,11 +614,108 @@ export async function startStubControlServer() {
       if (path === "/api/v1/human/owned/sessions/targets") {
         return sendJson(res, 200, { version: 1, context_id: ctxId, authorization_version: SHA_A, evaluated_at: evaluatedAt, items: [], has_more: false, next_cursor: null, read_receipt: receipt() });
       }
-      if (path === "/api/v1/human/persistent-sessions" || path === "/api/v1/human/persistent-sessions/pages") {
-        return sendJson(res, 200, { schema_version: "ai-guard.persistent-sessions.v2", items: [], total_count: 0, limit: 25, offset: 0, has_more: false });
+      if (path === "/api/v1/human/persistent-sessions") {
+        return sendJson(res, 200, { version: 1, sessions: [] });
       }
-      if (path === "/api/v1/human/persistent-workspaces") {
-        return sendJson(res, 200, { schema_version: "aifm.persistent-workspace.v1", items: [] });
+      if (path === "/api/v1/human/persistent-sessions/pages") {
+        return sendJson(res, 200, {
+          version: 2,
+          max_bytes: 65536,
+          active: { items: [], has_more: false, next_cursor: null },
+          history: { items: [], has_more: false, next_cursor: null },
+        });
+      }
+      if (path === "/api/v1/human/persistent-workspaces" && method === "GET") {
+        return sendJson(res, 200, {
+          schema_version: "aifm.persistent-workspace.v1",
+          can_sync_skills: true,
+          can_start: true,
+          items: state.workspaces.map((w) => ({ ...w, ui_origin: baseUrl })),
+        });
+      }
+      if (path === "/api/v1/human/persistent-workspaces" && method === "POST") {
+        if ([...urlObj.searchParams.keys()].length > 0) {
+          return sendJson(res, 400, {
+            error: { code: "invalid_request", message: "Query parameters are not allowed.", retry_action: "none" },
+          });
+        }
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch {
+          return sendJson(res, 400, {
+            error: { code: "invalid_request", message: "Invalid JSON body.", retry_action: "none" },
+          });
+        }
+        if (typeof body !== "object" || body === null || Array.isArray(body)) {
+          return sendJson(res, 400, {
+            error: { code: "invalid_request", message: "Body must be a JSON object.", retry_action: "none" },
+          });
+        }
+        const keys = Object.keys(body);
+        if (keys.some((k) => k !== "label")) {
+          return sendJson(res, 400, {
+            error: { code: "invalid_request", message: "Unknown fields are not permitted.", retry_action: "none" },
+          });
+        }
+        let label = "Mon espace Unleash";
+        if (body.label !== undefined) {
+          if (typeof body.label !== "string" || body.label.trim().length === 0 || body.label.trim().length > 128) {
+            return sendJson(res, 400, {
+              error: { code: "invalid_request", message: "Invalid label.", retry_action: "none" },
+            });
+          }
+          label = body.label.trim();
+        }
+        state.ensureWorkspaceRequests += 1;
+        const existing = state.workspaces.find((w) => w.state !== "KILLED");
+        if (existing) {
+          return sendJson(res, 200, { ...existing, ui_origin: baseUrl });
+        }
+        const created = makePersonalWorkspace(label);
+        state.workspaces.push(created);
+        return sendJson(res, 201, { ...created, ui_origin: baseUrl });
+      }
+      const wsReadinessMatch = /^\/api\/v1\/human\/persistent-workspaces\/([^/]+)\/readiness$/.exec(path);
+      if (wsReadinessMatch && method === "GET") {
+        const ws = state.workspaces.find((w) => w.workspace_id === decodeURIComponent(wsReadinessMatch[1]));
+        if (!ws) {
+          return sendJson(res, 404, { error: { code: "not_found", message: "Workspace not found.", retry_action: "none" } });
+        }
+        return sendJson(res, 200, {
+          state: ws.state,
+          ready: ws.state === "RUNNING",
+          stage: ws.state === "RUNNING" ? "ready" : "ui_booting",
+          expired: false,
+          transition_active: false,
+        });
+      }
+      const wsStartMatch = /^\/api\/v1\/human\/persistent-workspaces\/([^/]+)\/start$/.exec(path);
+      if (wsStartMatch && method === "POST") {
+        const ws = state.workspaces.find((w) => w.workspace_id === decodeURIComponent(wsStartMatch[1]));
+        if (!ws) {
+          return sendJson(res, 404, { error: { code: "not_found", message: "Workspace not found.", retry_action: "none" } });
+        }
+        ws.state = "RUNNING";
+        ws.updated_at = Math.floor(Date.now() / 1000);
+        return sendJson(res, 200, { ...ws, ui_origin: baseUrl });
+      }
+      const wsUiTicketMatch = /^\/api\/v1\/human\/persistent-workspaces\/([^/]+)\/ui-ticket$/.exec(path);
+      if (wsUiTicketMatch && method === "POST") {
+        const ws = state.workspaces.find((w) => w.workspace_id === decodeURIComponent(wsUiTicketMatch[1]));
+        if (!ws) {
+          return sendJson(res, 404, { error: { code: "not_found", message: "Workspace not found.", retry_action: "none" } });
+        }
+        state.uiTicketRequests += 1;
+        return sendJson(res, 200, {
+          schema_version: "aifm.persistent-workspace.v1",
+          workspace_id: ws.workspace_id,
+          ticket: `stub-ui-ticket-${ws.workspace_id.slice(0, 8)}-${state.uiTicketRequests}`,
+          expires_at: Math.floor(Date.now() / 1000) + 120,
+          ui_base_path: ws.ui_base_path,
+          launch_path: `/ui-proxy/workspaces/${ws.workspace_id}/_auth/launch`,
+          ui_origin: baseUrl,
+        });
       }
       if (path === "/api/v1/human/ephemeral-sandboxes") {
         return sendJson(res, 200, { schema_version: "ai-guard.ephemeral-sandboxes.v1", enabled: true, active_count: 0, awaiting_approval_count: 0, destroyed_count: 0, residual_pods_total: 0, items: [] });
@@ -638,6 +813,17 @@ export async function startStubControlServer() {
       return sendJson(res, 404, { error: { code: "not_found", message: `Unhandled stub route: ${path}`, retry_action: "none" } });
     }
 
+    if (/^\/ui-proxy\/workspaces\/[^/]+\/_auth\/launch$/.test(path)) {
+      const html = `<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>OVPT · Unleash Launch Stub</title></head><body><main data-testid="stub-unleash-launch"><h1>Unleash Workspace Handoff Stub</h1></main></body></html>`;
+      res.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        "content-length": Buffer.byteLength(html),
+        "cache-control": "no-store",
+      });
+      res.end(html);
+      return;
+    }
+
     // Static asset serving from front/dist (SPA fallback to index.html)
     const cleanPath = path === "/" ? "/index.html" : path;
     let filePath = resolve(DIST_DIR, "." + cleanPath);
@@ -656,7 +842,7 @@ export async function startStubControlServer() {
 
   await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
   const addr = server.address();
-  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  baseUrl = `http://127.0.0.1:${addr.port}`;
   return {
     baseUrl,
     validToken: VALID_TOKEN,

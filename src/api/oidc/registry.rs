@@ -24,6 +24,11 @@ impl VerifiedRegistryTenants {
     pub fn keys(&self) -> impl Iterator<Item = RegistryTenantKey> + '_ {
         self.keys.iter().copied()
     }
+
+    #[cfg(test)]
+    pub(super) fn clear_for_test(&mut self) {
+        self.keys.clear();
+    }
 }
 
 pub(super) struct RegistryTenantLimits {

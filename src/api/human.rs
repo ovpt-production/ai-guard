@@ -824,9 +824,15 @@ const EGRESS_SIMULATE_ROUTE: &str = "/human/egress/simulate";
 const EGRESS_POLICY_INSPECT_ROUTE: &str = "/egress/policies/inspect";
 const EGRESS_POLICY_REPLACE_ROUTE: &str = "/egress/policies/replace";
 const EGRESS_POLICY_REVOKE_ROUTE: &str = "/egress/policies/revoke";
+pub(crate) const PERSONAL_CONTEXT_ROUTE: &str = "/human/contexts/personal";
 
-pub(super) const OWNED_OIDC_ROUTES: [(axum::http::Method, &str); 67] = [
+pub(in crate::api) fn is_personal_context_bootstrap_template(template: &str) -> bool {
+    template.strip_prefix(super::API_PREFIX) == Some(PERSONAL_CONTEXT_ROUTE)
+}
+
+pub(super) const OWNED_OIDC_ROUTES: [(axum::http::Method, &str); 69] = [
     (axum::http::Method::GET, IDENTITY_ROUTE),
+    (axum::http::Method::POST, PERSONAL_CONTEXT_ROUTE),
     (axum::http::Method::GET, RESOURCES_ROUTE),
     (axum::http::Method::GET, EVENTS_ROUTE),
     (axum::http::Method::GET, "/human/export"),
@@ -920,6 +926,10 @@ pub(super) const OWNED_OIDC_ROUTES: [(axum::http::Method, &str); 67] = [
     ),
     (
         axum::http::Method::GET,
+        persistent_workspaces::PERSISTENT_WORKSPACES_ROUTE,
+    ),
+    (
+        axum::http::Method::POST,
         persistent_workspaces::PERSISTENT_WORKSPACES_ROUTE,
     ),
     (
@@ -2180,6 +2190,10 @@ pub(super) fn routes() -> Router<GatewayState> {
     Router::new()
         .route(IDENTITY_ROUTE, get(identity))
         .route(
+            PERSONAL_CONTEXT_ROUTE,
+            post(bootstrap_personal_context).layer(axum::extract::DefaultBodyLimit::max(1024)),
+        )
+        .route(
             SESSION_PREPARE_ROUTE,
             post(session_launch_prepare).layer(axum::extract::DefaultBodyLimit::max(
                 SESSION_PREPARE_BODY_MAX_BYTES,
@@ -2318,6 +2332,135 @@ pub(super) fn routes() -> Router<GatewayState> {
         .route("/human/export", get(export))
         .route("/human/stream", get(stream))
 }
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BootstrapPersonalContextRequestV1 {}
+
+async fn bootstrap_personal_context(
+    VerifiedWriterHuman(proof): VerifiedWriterHuman,
+    State(state): State<GatewayState>,
+    request_uri: axum::http::Uri,
+    body: Body,
+) -> ApiResult<(StatusCode, Json<HumanIdentityV1>)> {
+    if request_uri.query().is_some() {
+        return Err(invalid_request());
+    }
+    let bytes = tokio::time::timeout(Duration::from_secs(10), axum::body::to_bytes(body, 1024))
+        .await
+        .map_err(|_| {
+            failure(
+                StatusCode::REQUEST_TIMEOUT,
+                "request_timeout",
+                "Request body timed out.",
+                "retry",
+            )
+        })?
+        .map_err(|_| {
+            failure(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "payload_too_large",
+                "Request body exceeds maximum allowed size.",
+                "retry",
+            )
+        })?;
+    if !bytes.is_empty() {
+        let val = crate::json::decode_unique(&bytes, 4).map_err(|_| invalid_request())?;
+        let _: BootstrapPersonalContextRequestV1 =
+            serde_json::from_value(val).map_err(|_| invalid_request())?;
+    }
+    run_human_writer(&state, &proof, None, move |state, proof| {
+        reauthenticate_for_writer(&state, &proof)?;
+        let target_index = match &proof.source {
+            HumanProofSource::Local(index) => {
+                if *index >= state.tenants.len() {
+                    return Err(human_sources::unavailable());
+                }
+                *index
+            }
+            HumanProofSource::Oidc(session) => {
+                if state.owned_human.is_some() {
+                    let candidates = state
+                        .oidc
+                        .as_ref()
+                        .ok_or_else(human_sources::unavailable)?
+                        .owned_identity_candidates(session)?;
+                    let matched: Vec<usize> = state
+                        .tenants
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(idx, tenant)| {
+                            candidates.contains(&tenant.tenant_id).then_some(idx)
+                        })
+                        .collect();
+                    if matched.len() == 1 {
+                        matched[0]
+                    } else {
+                        return Err(failure(
+                            StatusCode::FORBIDDEN,
+                            "permission_denied",
+                            "No unambiguous tenant is bound to this identity for personal context provisioning.",
+                            "review_permissions",
+                        ));
+                    }
+                } else {
+                    let matched: Vec<usize> = state
+                        .tenants
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(idx, tenant)| {
+                            tenant
+                                .store
+                                .sqlite()
+                                .ok()
+                                .and_then(|store| {
+                                    store.human_account(&proof.credential.principal).ok()
+                                })
+                                .flatten()
+                                .filter(|acc| acc.active)
+                                .map(|_| idx)
+                        })
+                        .collect();
+                    if matched.len() == 1 {
+                        matched[0]
+                    } else {
+                        return Err(failure(
+                            StatusCode::FORBIDDEN,
+                            "permission_denied",
+                            "No unambiguous tenant is bound to this identity for personal context provisioning.",
+                            "review_permissions",
+                        ));
+                    }
+                }
+            }
+        };
+        let store = state.tenants[target_index].store.sqlite_api()?;
+        let outcome = if let Some(owned) = &state.owned_human {
+            owned.bootstrap_personal_context(
+                target_index,
+                store,
+                &proof.credential.principal,
+                proof.ceiling(),
+            )?
+        } else {
+            store
+                .bootstrap_personal_membership(&proof.credential.principal, proof.ceiling())
+                .map_err(store_failure)?
+        };
+        reauthenticate_for_writer(&state, &proof)?;
+        let identity = identity_sync(proof, State(state))?;
+        let status = match outcome {
+            crate::audit::identity::PersonalContextBootstrapOutcomeV1::AlreadyPresent => {
+                StatusCode::OK
+            }
+            crate::audit::identity::PersonalContextBootstrapOutcomeV1::Created(_) => {
+                StatusCode::CREATED
+            }
+        };
+        Ok((status, identity))
+    })
+    .await
+}
+
 async fn identity(
     proof: VerifiedHuman,
     State(state): State<GatewayState>,

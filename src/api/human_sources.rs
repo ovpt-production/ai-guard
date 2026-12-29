@@ -1598,6 +1598,32 @@ impl OwnedHumanGateway {
         )
     }
 
+    pub(super) fn bootstrap_personal_context(
+        &self,
+        index: usize,
+        store: &Store,
+        principal: &PrincipalRefV1,
+        ceiling: Option<&std::collections::BTreeSet<HumanCapabilityV1>>,
+    ) -> ApiResult<crate::audit::identity::PersonalContextBootstrapOutcomeV1> {
+        self.change_delegated_identity(index, human::store_failure, |epoch, source, expected| {
+            store.modern_bootstrap_personal_membership(epoch, source, principal, ceiling, expected)
+        })
+    }
+
+    pub(super) fn human_display_name(
+        &self,
+        index: usize,
+        store: &Store,
+        principal: &PrincipalRefV1,
+    ) -> ApiResult<Option<String>> {
+        self.read(index, store, |access| {
+            Ok(store
+                .human_account_scoped(access, principal)?
+                .filter(|account| account.active)
+                .map(|account| account.display_name))
+        })
+    }
+
     pub(super) fn change_grant(
         &self,
         index: usize,
@@ -3201,6 +3227,9 @@ pub(super) async fn route_gate(
         return next.run(request).await;
     }
     if human::persistent_workspaces::is_persistent_workspace_human_template(template) {
+        return next.run(request).await;
+    }
+    if human::is_personal_context_bootstrap_template(template) {
         return next.run(request).await;
     }
     if human::enterprise_governance::is_enterprise_governance_template(template) {

@@ -101,6 +101,7 @@ export const persistentWorkspaceUrls = {
     }
     return "/api/v1/human/persistent-workspaces";
   },
+  ensurePersonal: () => "/api/v1/human/persistent-workspaces",
   action: (workspaceId: string, action: "pause" | "kill" | "ui-ticket") => {
     if (!uuid(workspaceId)) throw new HumanContractError();
     return `/api/v1/human/persistent-workspaces/${workspaceId}/${action}`;
@@ -420,6 +421,14 @@ export function isPersistentWorkspaceExpired(
     ws.expires_at > 0 &&
     nowMs >= ws.expires_at * 1000
   );
+}
+
+/** Pick the best active, non-KILLED, non-expired personal workspace suitable for direct Unleash handoff (prefers RUNNING). */
+export function pickOpenablePersonalWorkspace<
+  T extends Pick<PersistentWorkspaceRecordV1, "state" | "expires_at">,
+>(items: readonly T[], nowMs = Date.now()): T | null {
+  const openable = items.filter((ws) => ws.state !== "KILLED" && !isPersistentWorkspaceExpired(ws, nowMs));
+  return openable.find((ws) => ws.state === "RUNNING") ?? openable[0] ?? null;
 }
 
 export type SkillsSyncReceiptKind =

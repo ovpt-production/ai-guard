@@ -689,7 +689,7 @@ export function OverviewView({
             <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--ink)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]">
               {isAdmin ? t("overviewAdminTitle") : t("overviewPersonalTitle")}
             </h1>
-            <Badge tone={isAdmin ? "indigo" : "neutral"}>{tenantLabel}</Badge>
+            <Badge tone={isAdmin ? "accent" : "neutral"}>{tenantLabel}</Badge>
           </div>
           <p className="mt-1 text-sm text-[var(--ink-secondary)]">
             {isAdmin ? t("overviewAdminSub") : t("overviewPersonalSub")}
@@ -943,8 +943,7 @@ export function OverviewView({
       {loading && !summary ? (
         <KpiGridSkeleton count={4} />
       ) : (
-        <div data-testid="overview-kpi-grid" className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          {(() => {
+        (() => {
             const numTag = locale === "fr" ? "fr-FR" : "en-US";
             const cards: ReactNode[] = [];
             if (verdictData && totalVerdicts !== null) {
@@ -1182,9 +1181,21 @@ export function OverviewView({
                 />,
               );
             }
-            return cards.slice(0, 4);
-          })()}
-        </div>
+            const visibleCards = cards.slice(0, 4);
+            const kpiGridCols =
+              visibleCards.length === 1
+                ? "grid-cols-1"
+                : visibleCards.length === 2
+                  ? "grid-cols-1 sm:grid-cols-2"
+                  : visibleCards.length === 3
+                    ? "grid-cols-1 sm:grid-cols-2 xl:grid-cols-3"
+                    : "grid-cols-1 sm:grid-cols-2 xl:grid-cols-4";
+            return (
+              <div data-testid="overview-kpi-grid" className={cn("grid gap-4", kpiGridCols)}>
+                {visibleCards}
+              </div>
+            );
+          })()
       )}
 
       {workersSec ? (
@@ -1467,9 +1478,10 @@ export function OverviewView({
       </div>
 
       {/* Conditional Secondary Dataviz Row: Quotas Gauges + Egress/Kill-Switch + Attention */}
+      {quotaSec || (telemetry && egressOrKillSwitchesObserved) || attentionSec ? (
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         {quotaSec ? (
-          <Card className={cn(egressOrKillSwitchesObserved ? "lg:col-span-6" : "lg:col-span-7")}>
+          <Card className={cn(egressOrKillSwitchesObserved ? "lg:col-span-6" : attentionSec ? "lg:col-span-7" : "lg:col-span-12")}>
             <CardHeader
               title={t("quotasTitle")}
               subtitle={t("quotasSub")}
@@ -1620,6 +1632,7 @@ export function OverviewView({
           </Card>
         ) : null}
       </div>
+      ) : null}
     </div>
   );
 }
