@@ -58,6 +58,9 @@ function collectNodes(node, out = []) {
   if (!node || typeof node !== "object") return out;
   if (node.props) {
     out.push({ ...node.props, tag: typeof node.type === "string" ? node.type : String(node.type), key: node.key });
+    if (typeof node.type === "function") {
+      collectNodes(node.type(node.props), out);
+    }
     collectNodes(node.props.title, out);
     collectNodes(node.props.subtitle, out);
     collectNodes(node.props.description, out);
@@ -978,14 +981,14 @@ test("AUI-3579, AUI-4394, AUI-4716, AUI-4718, AUI-4777, AUI-4778, AUI-4843, AUI-
   emitBatch({ items: [mkEv(10)], has_more: false }, "cur-live-2");
   ui.render();
   assert.ok(textOf(ui.get("journal-live-counter")).includes("1 nouvel événement en direct"));
-  t.mock.timers.tick(500);
+  t.mock.timers.tick(15_000);
   ui.render();
   assert.equal(textOf(ui.get("journal-live-announcement")), "1 nouvel événement reçu en direct.");
 
   emitBatch({ items: [mkEv(11), mkEv(12)], has_more: false }, "cur-live-3");
   ui.render();
   assert.ok(textOf(ui.get("journal-live-counter")).includes("3 nouveaux événements en direct"));
-  t.mock.timers.tick(500);
+  t.mock.timers.tick(15_000);
   ui.render();
   assert.equal(textOf(ui.get("journal-live-announcement")), "2 nouveaux événements reçus en direct.");
   assert.ok(!textOf(ui.get("journal-live-announcement")).includes("nouvels"));

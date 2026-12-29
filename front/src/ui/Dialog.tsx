@@ -193,7 +193,17 @@ export function NativeDialog({
               <X className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
-          <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>
+          <div className="relative flex min-h-0 flex-1 flex-col">
+            <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>
+            <div
+              aria-hidden="true"
+              data-testid="dialog-scroll-hint"
+              className={cn(
+                "pointer-events-none absolute inset-x-0 bottom-0 h-5 bg-gradient-to-t to-transparent",
+                variant === "modal" ? "from-[var(--ovpt-popover)]" : "from-[var(--ovpt-surface)]",
+              )}
+            />
+          </div>
           {footer ? (
             <div className="flex flex-wrap items-center justify-end gap-2 px-5 py-3.5 border-t border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface-elevated)] rounded-b-[13px] shrink-0">
               {footer}

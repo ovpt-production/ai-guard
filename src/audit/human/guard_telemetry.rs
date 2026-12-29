@@ -1021,7 +1021,7 @@ impl Store {
                     "SELECT kind, payload
                        FROM events
                       WHERE kind IN (?1, ?2)
-                      ORDER BY seq ASC
+                      ORDER BY seq DESC
                       LIMIT ?3",
                 )?;
                 let mut rows = stmt.query(params![
@@ -1029,15 +1029,18 @@ impl Store {
                     crate::audit::egress_decisions::GRANT_REVOKED_KIND,
                     i64::try_from(MAX_TELEMETRY_EGRESS_GRANTS + 1)?
                 ])?;
-                let mut grant_rows_seen: usize = 0;
+                let mut recent_grant_rows: Vec<(String, String)> = Vec::new();
                 while let Some(row) = rows.next()? {
-                    grant_rows_seen += 1;
-                    if grant_rows_seen > MAX_TELEMETRY_EGRESS_GRANTS {
+                    if recent_grant_rows.len() >= MAX_TELEMETRY_EGRESS_GRANTS {
                         egress_grants_truncated = true;
                         break;
                     }
-                    let kind: String = row.get(0)?;
-                    let payload: String = row.get(1)?;
+                    recent_grant_rows.push((row.get(0)?, row.get(1)?));
+                }
+                // R2-V1-AUI-1741: Replay the 4,096 most recent grant movements in ascending
+                // chronological order so subsequent revocations clear earlier grants.
+                recent_grant_rows.reverse();
+                for (kind, payload) in recent_grant_rows {
                     let Ok(event) = serde_json::from_str::<Event>(&payload) else {
                         continue;
                     };
@@ -2513,16 +2516,21 @@ impl Store {
                     "SELECT kind, payload
                        FROM events
                       WHERE kind IN (?1, ?2)
-                      ORDER BY seq ASC
+                      ORDER BY seq DESC
                       LIMIT 4096",
                 )?;
                 let mut rows = stmt.query(params![
                     crate::audit::egress_decisions::GRANT_ISSUED_KIND,
                     crate::audit::egress_decisions::GRANT_REVOKED_KIND
                 ])?;
+                let mut recent_grant_rows: Vec<(String, String)> = Vec::new();
                 while let Some(row) = rows.next()? {
-                    let kind: String = row.get(0)?;
-                    let payload: String = row.get(1)?;
+                    recent_grant_rows.push((row.get(0)?, row.get(1)?));
+                }
+                // R2-V1-AUI-1741: Replay the 4,096 most recent grant movements in ascending
+                // chronological order so subsequent revocations clear earlier grants.
+                recent_grant_rows.reverse();
+                for (kind, payload) in recent_grant_rows {
                     let Ok(event) = serde_json::from_str::<Event>(&payload) else {
                         continue;
                     };
@@ -3351,6 +3359,115 @@ mod m309_coverage_tests {
         assert_eq!(
             grants_cov.sample_limit,
             Some(MAX_TELEMETRY_EGRESS_GRANTS as u64)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn r2_v1_aui_1741_egress_telemetry_reads_most_recent_4096_events() -> anyhow::Result<()> {
+        let (_temp, bundle, source_id, scope, redactor) = setup_store(
+            BTreeSet::from([
+                HumanCapabilityV1::ReadMetadata,
+                HumanCapabilityV1::ReadTenantMetadata,
+            ]),
+            ContextModeV1::Administration,
+        )?;
+        let now = Utc::now();
+        let store = &bundle.stores[&source_id];
+        let token = bundle.owner.source_token(source_id)?;
+
+        // Seed 4,096 older expired grants first (seqs 1..=4096), then 5 recent active grants
+        // (including 1 that is subsequently revoked so chronological replay order is also verified).
+        // Under the buggy `ORDER BY seq ASC LIMIT 4096`, the 5 most recent grant movements were
+        // cut off and active_grants was reported as 0 instead of 4.
+        let mut idx = 0usize;
+        while idx < MAX_TELEMETRY_EGRESS_GRANTS {
+            let chunk_end = (idx + 64).min(MAX_TELEMETRY_EGRESS_GRANTS);
+            let epoch = bundle.owner.try_write_epoch()?;
+            let access = HumanSourceAccess::write(&epoch, &token)?;
+            let mut db = store.db.lock().unwrap();
+            let tx = store.begin_checked_scoped(&mut db, &access, StoreOperationClass::Business)?;
+            for i in idx..chunk_end {
+                let mut event = Event::new(crate::audit::egress_decisions::GRANT_ISSUED_KIND);
+                event.source = "ai-guard-gateway".into();
+                event.provenance = "observed".into();
+                event.coverage = "native".into();
+                event.data = json!({
+                    "grant": {
+                        "grant_id": format!("old-expired-grant-{i}"),
+                        "not_before_ms": (now - TimeDelta::hours(4)).timestamp_millis(),
+                        "expires_at_ms": (now - TimeDelta::hours(2)).timestamp_millis(),
+                    }
+                });
+                let payload = serde_json::to_string(&event)?;
+                store.append_in_transaction(&tx, event, payload)?;
+            }
+            store.commit_checked(tx)?;
+            idx = chunk_end;
+        }
+
+        {
+            let epoch = bundle.owner.try_write_epoch()?;
+            let access = HumanSourceAccess::write(&epoch, &token)?;
+            let mut db = store.db.lock().unwrap();
+            let tx = store.begin_checked_scoped(&mut db, &access, StoreOperationClass::Business)?;
+            for i in 0..5 {
+                let mut event = Event::new(crate::audit::egress_decisions::GRANT_ISSUED_KIND);
+                event.source = "ai-guard-gateway".into();
+                event.provenance = "observed".into();
+                event.coverage = "native".into();
+                event.data = json!({
+                    "grant": {
+                        "grant_id": format!("recent-active-grant-{i}"),
+                        "not_before_ms": (now - TimeDelta::minutes(10)).timestamp_millis(),
+                        "expires_at_ms": (now + TimeDelta::hours(2)).timestamp_millis(),
+                    }
+                });
+                let payload = serde_json::to_string(&event)?;
+                store.append_in_transaction(&tx, event, payload)?;
+            }
+            // Revoke the last one (`recent-active-grant-4`) so we prove ascending chronological
+            // replay after `ORDER BY seq DESC LIMIT 4096` + `.reverse()` leaves exactly 4 active.
+            let mut revoke = Event::new(crate::audit::egress_decisions::GRANT_REVOKED_KIND);
+            revoke.source = "ai-guard-gateway".into();
+            revoke.provenance = "observed".into();
+            revoke.coverage = "native".into();
+            revoke.data = json!({ "grant_id": "recent-active-grant-4" });
+            let payload = serde_json::to_string(&revoke)?;
+            store.append_in_transaction(&tx, revoke, payload)?;
+            store.commit_checked(tx)?;
+        }
+
+        let epoch = bundle.owner.try_read_epoch()?;
+        let access = HumanSourceAccess::read(&epoch, &token)?;
+
+        let summary = store.modern_human_egress_summary(&access, &scope, &[], None, &redactor)?;
+        assert_eq!(
+            summary.active_grants, 4,
+            "R2-V1-AUI-1741: modern_human_egress_summary must keep the 4,096 most recent grant movements in chronological order"
+        );
+
+        let telemetry = store.modern_guard_telemetry_at(
+            &access,
+            &scope,
+            TrendWindow::Day,
+            &[],
+            None,
+            None,
+            &redactor,
+            Utc::now() + TimeDelta::seconds(5),
+        )?;
+        assert_eq!(
+            telemetry.egress.active_grants, 4,
+            "R2-V1-AUI-1741: modern_guard_telemetry_at must keep the 4,096 most recent grant movements in chronological order"
+        );
+        let grants_cov = telemetry
+            .coverage
+            .egress_grants
+            .expect("egress_grants coverage must be present");
+        assert!(
+            grants_cov.truncated,
+            "R2-V1-AUI-1741: truncated must be true when more than 4,096 grant events exist"
         );
         Ok(())
     }

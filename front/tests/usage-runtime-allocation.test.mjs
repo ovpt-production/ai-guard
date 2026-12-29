@@ -40,10 +40,12 @@ for (const [source, engine] of [[podman, "Podman"], [docker, "Docker"]]) {
         fr ? "1\u202f875,00000125 mCPU·s" : "1,875.00000125 mCPU·s",
         "the CPU cell tooltip must retain exact mCPU·s precision",
       );
-      const details = ui.nodes.find(n => n.entries?.some(e => e.label === "Attempt ID"));
+      const attemptLabel = fr ? "Identifiant de tentative" : "Attempt ID";
+      const workerLabel = fr ? "Identifiant d’exécution (worker)" : "Worker ID";
+      const details = ui.nodes.find(n => n.entries?.some(e => e.label === attemptLabel));
       const facts = Object.fromEntries(details.entries.map(e => [e.label, e.value]));
-      assert.equal(facts["Attempt ID"], source.items[0].attempt_id);
-      assert.equal(facts["Worker ID"], source.items[0].worker_id);
+      assert.equal(facts[attemptLabel], source.items[0].attempt_id);
+      assert.equal(facts[workerLabel], source.items[0].worker_id);
       assert.equal(facts[fr ? "Durée (ns)" : "Duration (ns)"], "1500000001");
       assert.equal(facts["CPU (mCPU·ns)"], "1875000001250");
       assert.equal(facts[fr ? "Mémoire (octet·ns)" : "Memory (byte·ns)"], "4831838211221225472");

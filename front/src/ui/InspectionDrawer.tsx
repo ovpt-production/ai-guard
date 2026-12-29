@@ -20,6 +20,9 @@ export interface InspectionSummaryCard {
   decisionLabel: string;
   decisionTone: BadgeTone;
   reason: string;
+  whoLabel?: string;
+  whatLabel?: string;
+  reasonLabel?: string;
   timestampIso?: string | null;
   primaryRefId?: string | null;
   extraBadges?: { label: string; tone?: BadgeTone }[];
@@ -92,7 +95,7 @@ export function InspectionDrawer({
           <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs">
             <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3">
               <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
-                {t("whoLabel")}
+                {summary.whoLabel ?? t("whoLabel")}
               </dt>
               <dd className="mt-1 font-semibold text-[var(--ovpt-text-primary)] break-words">
                 {stripBidiControls(summary.who)}
@@ -100,7 +103,7 @@ export function InspectionDrawer({
             </div>
             <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3">
               <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
-                {t("whatLabel")}
+                {summary.whatLabel ?? t("whatLabel")}
               </dt>
               <dd className="mt-1 font-semibold text-[var(--ovpt-text-primary)] break-words">
                 {stripBidiControls(summary.what)}
@@ -108,7 +111,7 @@ export function InspectionDrawer({
             </div>
             <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3 sm:col-span-2">
               <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
-                {t("reasonLabel")}
+                {summary.reasonLabel ?? t("reasonLabel")}
               </dt>
               <dd data-audit-user-text="true" className="mt-1 text-[var(--ovpt-text-secondary)] leading-relaxed break-words">
                 {stripBidiControls(summary.reason)}

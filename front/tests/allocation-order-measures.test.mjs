@@ -42,10 +42,12 @@ for (const locale of ["fr","en"]) {
         assert.equal(header.length,1);
         assert.ok(textOf(header[0]).startsWith(ui.t(key)));
         const prefix=locale==="fr"?"Exécution #":"Run #";
-        assert.deepEqual(cells("Worker"),expected.map(n=>prefix+n),key+" stable "+direction);
-        const facts=nodes.filter(n=>n.entries?.some(e=>e.label==="Attempt ID"))
+        const execLabel=locale==="fr"?"Exécution":"Execution";
+        const attemptLabel=locale==="fr"?"Identifiant de tentative":"Attempt ID";
+        assert.deepEqual(cells(execLabel),expected.map(n=>prefix+n),key+" stable "+direction);
+        const facts=nodes.filter(n=>n.entries?.some(e=>e.label===attemptLabel))
           .map(n=>Object.fromEntries(n.entries.map(e=>[e.label,e.value])));
-        assert.deepEqual(facts.map(f=>f["Attempt ID"]),expected.map(n=>items[n-1].attempt_id));
+        assert.deepEqual(facts.map(f=>f[attemptLabel]),expected.map(n=>items[n-1].attempt_id));
         assert.deepEqual(facts.map(f=>f["CPU (mCPU·ns)"]),expected.map(n=>items[n-1].cpu_millicore_nanoseconds));
         assert.deepEqual(facts.map(f=>f[locale==="fr"?"Mémoire (octet·ns)":"Memory (byte·ns)"]),
           expected.map(n=>items[n-1].memory_byte_nanoseconds));

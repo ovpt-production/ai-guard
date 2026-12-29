@@ -1030,7 +1030,11 @@ export function ProvidersAdminView({
     <div className="space-y-6" data-testid="providers-admin-view">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="space-y-1">
-          <h1 className="text-2xl font-semibold tracking-tight text-[var(--ovpt-text-primary)]">
+          <h1
+            data-view-heading
+            tabIndex={-1}
+            className="text-2xl font-semibold tracking-tight text-[var(--ovpt-text-primary)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]"
+          >
             {locale === "fr"
               ? "Fournisseurs IA & catalogue des modèles"
               : "AI Providers & Model Catalog"}
@@ -1871,7 +1875,7 @@ export function ProvidersAdminView({
                 spellCheck={false}
                 aria-invalid={Boolean(fieldErrors.secretRef) || undefined}
                 aria-describedby={fieldErrors.secretRef ? "provider-secret-ref-error" : undefined}
-                placeholder="openbao://secret/ovpt/..."
+                placeholder="openbao://secret/ovpt/…"
                 className="ovpt-input h-10 min-h-10 text-sm font-mono"
               />
               {fieldErrors.secretRef ? (

@@ -79,25 +79,40 @@ function formatFailureClock(iso: string | null, locale: "fr" | "en"): string {
   });
 }
 
-function stepShortLabel(step: LaunchStep, locale: "fr" | "en"): string {
+function stepShortLabel(step: LaunchStep, locale: "fr" | "en", autoResolveMode: boolean): string {
+  const stepNum = autoResolveMode
+    ? step === "resolve"
+      ? 1
+      : step === "prepare"
+        ? 2
+        : step === "ticket"
+          ? 3
+          : 4
+    : step === "prepare"
+      ? 1
+      : step === "ticket"
+        ? 2
+        : step === "redirect"
+          ? 3
+          : 1;
   if (step === "resolve") {
     return locale === "fr"
-      ? "étape 0 (préparation de votre espace personnel)"
-      : "step 0 (preparing your personal workspace)";
+      ? `étape ${stepNum} (préparation de votre espace personnel)`
+      : `step ${stepNum} (preparing your personal workspace)`;
   }
   if (step === "prepare") {
     return locale === "fr"
-      ? "étape 1 (vérification et démarrage)"
-      : "step 1 (verifying and starting)";
+      ? `étape ${stepNum} (vérification et démarrage)`
+      : `step ${stepNum} (verifying and starting)`;
   }
   if (step === "ticket") {
     return locale === "fr"
-      ? "étape 2 (émission du jeton)"
-      : "step 2 (issuing access ticket)";
+      ? `étape ${stepNum} (émission du jeton)`
+      : `step ${stepNum} (issuing access ticket)`;
   }
   return locale === "fr"
-    ? "étape 3 (ouverture d’Unleash)"
-    : "step 3 (opening Unleash)";
+    ? `étape ${stepNum} (ouverture d’Unleash)`
+    : `step ${stepNum} (opening Unleash)`;
 }
 
 function translateDetailStatus(
@@ -105,10 +120,11 @@ function translateDetailStatus(
   step: LaunchStep,
   failedAtIso: string | null,
   locale: "fr" | "en",
+  autoResolveMode: boolean,
 ): string {
   const clock = formatFailureClock(failedAtIso, locale);
   const atSuffix = clock ? (locale === "fr" ? ` à ${clock}` : ` at ${clock}`) : "";
-  const stepText = stepShortLabel(step, locale);
+  const stepText = stepShortLabel(step, locale, autoResolveMode);
   switch (code) {
     case "resolving_personal":
       return locale === "fr"
@@ -233,6 +249,7 @@ export function WorkspaceLaunchView({
   api,
   workspaceId,
   directUnleash = false,
+  hideBrandMark = false,
   onBack,
   maxWaitMs = 60_000,
   initialPollDelayMs = 750,
@@ -241,6 +258,7 @@ export function WorkspaceLaunchView({
   api: HumanApiClient;
   workspaceId?: string;
   directUnleash?: boolean;
+  hideBrandMark?: boolean;
   onBack: () => void;
   maxWaitMs?: number;
   initialPollDelayMs?: number;
@@ -416,15 +434,15 @@ export function WorkspaceLaunchView({
     return () => controller.abort();
   }, [api, workspaceId, attempt, maxWaitMs, initialPollDelayMs]);
 
-  const steps: { id: LaunchStep; label: string }[] = [
+  const rawSteps: { id: LaunchStep; label: string }[] = [
     ...(autoResolveMode
       ? [
           {
             id: "resolve" as const,
             label:
               locale === "fr"
-                ? "0. Préparation de votre espace personnel"
-                : "0. Preparing your personal workspace",
+                ? "Préparation de votre espace personnel"
+                : "Preparing your personal workspace",
           },
         ]
       : []),
@@ -432,24 +450,25 @@ export function WorkspaceLaunchView({
       id: "prepare",
       label:
         locale === "fr"
-          ? "1. Vérification et démarrage de l’espace"
-          : "1. Verifying and starting workspace",
+          ? "Vérification et démarrage de l’espace"
+          : "Verifying and starting workspace",
     },
     {
       id: "ticket",
       label:
         locale === "fr"
-          ? "2. Émission du jeton d’accès sécurisé"
-          : "2. Issuing secure access ticket",
+          ? "Émission du jeton d’accès sécurisé"
+          : "Issuing secure access ticket",
     },
     {
       id: "redirect",
-      label:
-        locale === "fr"
-          ? "3. Ouverture d’Unleash"
-          : "3. Opening Unleash",
+      label: locale === "fr" ? "Ouverture d’Unleash" : "Opening Unleash",
     },
   ];
+  const steps = rawSteps.map((item, idx) => ({
+    ...item,
+    label: `${idx + 1}. ${item.label}`,
+  }));
 
   // AUI-3212: Preserve reached step on failure/timeout/terminal state instead of resetting to -1.
   const reachedIdx = Math.max(
@@ -457,7 +476,7 @@ export function WorkspaceLaunchView({
     steps.findIndex((item) => item.id === step),
   );
   const isFailureState = outcome !== "in_progress";
-  const detailText = translateDetailStatus(detailCode, step, failedAtIso, locale);
+  const detailText = translateDetailStatus(detailCode, step, failedAtIso, locale, autoResolveMode);
   const errorMsg = translateErrorInfo(errorInfo, locale, t("unavailable"));
   // AUI-3213 & AUI-3832: Never show Retry for permanent closure (KILLED) or expired workspace.
   const canRetry = outcome === "error" || outcome === "timeout";
@@ -472,8 +491,12 @@ export function WorkspaceLaunchView({
       <Card className="w-full overflow-hidden border-[var(--ovpt-border-control)] shadow-[var(--ovpt-shadow-lg)]">
         <div className="h-1.5 w-full bg-[var(--ovpt-volt)]" aria-hidden="true" />
         <div className="flex flex-col items-center text-center space-y-3 border-b border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface-elevated)] px-6 py-6 sm:px-8">
-          <BrandMark size="md" />
-          <h1 className="text-xl font-semibold tracking-tight text-[var(--ovpt-text-primary)]">
+          {!hideBrandMark ? <BrandMark size="md" /> : null}
+          <h1
+            data-view-heading=""
+            tabIndex={-1}
+            className="text-xl font-semibold tracking-tight text-[var(--ovpt-text-primary)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]"
+          >
             {isConfinedDirectHandoff
               ? t("openingConfinedUnleash")
               : locale === "fr"

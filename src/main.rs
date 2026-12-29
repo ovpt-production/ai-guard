@@ -232,6 +232,12 @@ struct GatewayArgs {
     /// Optional Mode 2 AIFM-023 control plane configuration; omitted means Standalone Mode 1.
     #[arg(long)]
     aifm_config: Option<PathBuf>,
+    /// Optional override for `aifm_config.ui_proxy_origin` (dedicated isolated browser origin
+    /// serving `/ui-proxy/workspaces/*`, e.g. `https://ws-ai-guard.cloud.demo.ovpt.ai`).
+    /// When provided and non-empty, supersedes the JSON file value before validation and
+    /// `AifmService` construction while preserving OPUS-033 host isolation.
+    #[arg(long, env = "AI_GUARD_UI_PROXY_ORIGIN")]
+    ui_proxy_origin: Option<String>,
     /// Native TLS server certificate chain PEM (TLS 1.2+ / TLS 1.3 via rustls).
     #[arg(long, requires = "tls_key")]
     tls_cert: Option<PathBuf>,
@@ -802,6 +808,22 @@ async fn serve_http(
     Ok(())
 }
 
+fn effective_ui_proxy_origin_override(args: &GatewayArgs) -> Result<Option<&str>> {
+    match args
+        .ui_proxy_origin
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => {
+            agentsandbox::aifm::validate_ui_proxy_origin(raw)
+                .context("invalid --ui-proxy-origin / AI_GUARD_UI_PROXY_ORIGIN")?;
+            Ok(Some(raw))
+        }
+        None => Ok(None),
+    }
+}
+
 fn validate_removed_gateway_flags(args: &GatewayArgs) -> Result<()> {
     anyhow::ensure!(
         args.human_credentials_envelope.is_none(),
@@ -913,14 +935,18 @@ async fn serve_owned_human_gateway(
         Some(cfg) => redactor.union(&Redactor::new(cfg.redaction_secrets())),
         None => redactor,
     };
+    let ui_proxy_origin_override = effective_ui_proxy_origin_override(args)?;
     let aifm_attachment = match args.aifm_config.as_deref() {
-        Some(aifm_path) => Some(agentsandbox::aifm::AifmService::open_from_config(
-            aifm_path,
-            policy.clone(),
-            &policy_bytes,
-            Some(args.policy.clone()),
-            &redactor,
-        )?),
+        Some(aifm_path) => Some(
+            agentsandbox::aifm::AifmService::open_from_config_with_ui_proxy_origin(
+                aifm_path,
+                policy.clone(),
+                &policy_bytes,
+                Some(args.policy.clone()),
+                &redactor,
+                ui_proxy_origin_override,
+            )?,
+        ),
         None => None,
     };
     let redactor = match &aifm_attachment {
@@ -2221,6 +2247,267 @@ mod tests {
                 parsed.is_ok(),
                 "the gateway CLI must accept each explicit decision backend selection"
             );
+        }
+    }
+
+    #[test]
+    fn r2_vis_b_014_ui_proxy_origin_cli_env_override_and_isolation() {
+        use clap::CommandFactory;
+        use std::os::unix::fs::PermissionsExt;
+
+        // 1. Verify `--ui-proxy-origin` CLI flag AND `AI_GUARD_UI_PROXY_ORIGIN` env binding.
+        let cli_cmd = Cli::command();
+        let gw_cmd = cli_cmd
+            .find_subcommand("gateway")
+            .expect("gateway subcommand");
+        let ui_arg = gw_cmd
+            .get_arguments()
+            .find(|a| a.get_long() == Some("ui-proxy-origin"))
+            .expect("--ui-proxy-origin flag must exist on gateway");
+        assert_eq!(
+            ui_arg.get_env().and_then(|v| v.to_str()),
+            Some("AI_GUARD_UI_PROXY_ORIGIN"),
+            "R2-VIS-B-014: --ui-proxy-origin must bind env AI_GUARD_UI_PROXY_ORIGIN"
+        );
+
+        let args = gateway_arguments(&[
+            "--ui-proxy-origin",
+            "https://ws-ai-guard.cloud.demo.ovpt.ai",
+        ]);
+        assert_eq!(
+            effective_ui_proxy_origin_override(&args).unwrap(),
+            Some("https://ws-ai-guard.cloud.demo.ovpt.ai")
+        );
+        // Empty/whitespace value is treated as absent (falls back to aifm_config.json).
+        let empty_args = gateway_arguments(&["--ui-proxy-origin", "   "]);
+        assert_eq!(
+            effective_ui_proxy_origin_override(&empty_args).unwrap(),
+            None
+        );
+        // Invalid origins fail closed via `validate_ui_proxy_origin`.
+        for invalid in [
+            "http://ws-ai-guard.cloud.demo.ovpt.ai",
+            "https://ws-ai-guard.cloud.demo.ovpt.ai/ui-proxy",
+            "https://user:pass@ws-ai-guard.cloud.demo.ovpt.ai",
+        ] {
+            let bad = gateway_arguments(&["--ui-proxy-origin", invalid]);
+            assert!(
+                effective_ui_proxy_origin_override(&bad).is_err(),
+                "invalid --ui-proxy-origin `{invalid}` must fail closed"
+            );
+        }
+
+        // 2. Override supersedes `.home.arpa` in `aifm-config.json` BEFORE validation.
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("aifm-config.json");
+        let state_dir = dir.path().join("state");
+        let token_path = dir.path().join("aifm-token");
+        let ca_path = dir.path().join("k8s-ca.pem");
+        let sa_token_path = dir.path().join("sa.token");
+        std::fs::write(&token_path, "secret-token-r2-vis-b-014-value").unwrap();
+        std::fs::write(
+            &ca_path,
+            "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+        )
+        .unwrap();
+        std::fs::write(&sa_token_path, "k8s-sa-token-r2-vis-b-014").unwrap();
+        for p in [&token_path, &ca_path, &sa_token_path] {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let tenant_id = uuid::Uuid::new_v4();
+        let installation_id = uuid::Uuid::new_v4();
+        let digest = format!("sha256:{}", "a".repeat(64));
+        let authority = agentsandbox::runtime::kubernetes::KubernetesAuthorityV1::new(
+            uuid::Uuid::new_v4(),
+            "https://127.0.0.1:6443",
+            "11111111-1111-4111-8111-111111111111",
+            "ai-guard",
+            "22222222-2222-4222-8222-222222222222",
+            &"b".repeat(64),
+        )
+        .unwrap();
+        let cfg = agentsandbox::aifm::AifmConfigV1 {
+            schema_version: agentsandbox::aifm::AIFM_CONFIG_SCHEMA_V1.to_owned(),
+            tenant_id,
+            allowed_tenant_ids: Vec::new(),
+            human_tenant_aliases: std::collections::BTreeMap::new(),
+            installation_id,
+            state_dir,
+            checkpoint_budget_bytes: None,
+            max_active_missions: 4,
+            policy_freshness_window_seconds: 60,
+            watched_policy_file: None,
+            credentials: vec![agentsandbox::aifm::AifmMachineCredentialConfig {
+                credential_id: "cred-1".to_owned(),
+                principal_id: uuid::Uuid::new_v4(),
+                tenant_id,
+                installation_id,
+                role: agentsandbox::aifm::AifmMachineRole::MissionOperator,
+                token_file: token_path,
+                mtls_allowed_identities: Vec::new(),
+            }],
+            kubernetes: agentsandbox::aifm::AifmKubernetesConfigV1 {
+                cluster_id: "cluster-r2-vis-b-014".to_owned(),
+                authority,
+                ca_file: ca_path,
+                bearer_token_file: Some(sa_token_path),
+                client_cert_file: None,
+                client_key_file: None,
+                worker_service_account: "ai-guard-unleash-workspace-worker".to_owned(),
+                workload_issuer: "https://kubernetes.default.svc.cluster.local".to_owned(),
+                projected_token_audience: "ai-guard".to_owned(),
+                projected_token_expiration_seconds: 600,
+                gvisor_runtime_class_name: Some("gvisor".to_owned()),
+                gvisor_runtime_class_handler: Some("runsc".to_owned()),
+                worker_mtls_secret_name: None,
+                allowed_images: vec![agentsandbox::aifm::AifmAllowedImageV1 {
+                    image_digest: digest.clone(),
+                    image_ref: format!("docker.io/dolicorp/unleash@{digest}"),
+                }],
+            },
+            warm_pool: None,
+            egress_policy: agentsandbox::aifm::AifmServerEgressPolicyV1 {
+                c12_control_endpoint: Some(agentsandbox::egress::PinnedC12EndpointV1 {
+                    host: "engine-v1.ovpt-aifm.svc.cluster.local".to_owned(),
+                    port: 8447,
+                    require_mtls: true,
+                    pinned_ca_sha256: agentsandbox::egress::ids::DigestV1::parse(&"c".repeat(64))
+                        .unwrap(),
+                    allowed_channels: vec![
+                        agentsandbox::egress::C12ChannelV1::LlmRelayC14,
+                        agentsandbox::egress::C12ChannelV1::Events,
+                    ],
+                    zero_llm_keys_in_worker: true,
+                    pinned_ips: Vec::new(),
+                }),
+                ..agentsandbox::aifm::AifmServerEgressPolicyV1::default()
+            },
+            ui_proxy_origin: Some("https://ws-ai-guard.qa.k8s.home.arpa".to_owned()),
+            persistent_workspaces: None,
+            require_data_workspace: false,
+            max_active_missions_per_data_workspace: None,
+            max_persistent_workspaces_per_data_workspace: None,
+            max_total_workspace_storage_gib: None,
+            data_workspace_quotas: std::collections::BTreeMap::new(),
+        };
+        std::fs::write(&cfg_path, serde_json::to_vec(&cfg).unwrap()).unwrap();
+        std::fs::set_permissions(&cfg_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let lan_cfg = agentsandbox::aifm::AifmConfigV1::load_private_file(&cfg_path).unwrap();
+        assert_eq!(
+            lan_cfg.ui_proxy_origin.as_deref(),
+            Some("https://ws-ai-guard.qa.k8s.home.arpa")
+        );
+        let demo_cfg = agentsandbox::aifm::AifmConfigV1::load_private_file_with_ui_proxy_origin(
+            &cfg_path,
+            Some("https://ws-ai-guard.cloud.demo.ovpt.ai"),
+        )
+        .unwrap();
+        assert_eq!(
+            demo_cfg.ui_proxy_origin.as_deref(),
+            Some("https://ws-ai-guard.cloud.demo.ovpt.ai")
+        );
+
+        // 3. OPUS-033 host isolation rejects sharing the dashboard OIDC web_origin.
+        assert!(
+            agentsandbox::api::ensure_isolated_ui_proxy_origin_host(
+                "https://ai-guard.cloud.demo.ovpt.ai",
+                "https://ai-guard.cloud.demo.ovpt.ai",
+            )
+            .is_err(),
+            "R2-VIS-B-014: sharing dashboard OIDC web_origin must be rejected fail-closed"
+        );
+        assert!(
+            agentsandbox::api::ensure_isolated_ui_proxy_origin_host(
+                "https://ai-guard.cloud.demo.ovpt.ai",
+                demo_cfg.ui_proxy_origin.as_deref().unwrap(),
+            )
+            .is_ok()
+        );
+
+        // 4. Worker env receives demo UNLEASH_WEB_PUBLIC_ORIGIN and UNLEASH_RETURN_URL with
+        //    ZERO `.home.arpa` leak (both when record.return_url is None and when it was LAN).
+        let ws_id = uuid::Uuid::new_v4();
+        let make_record =
+            |return_url: Option<String>| agentsandbox::aifm::PersistentWorkspaceRecordV1 {
+                schema_version: agentsandbox::aifm::PERSISTENT_WORKSPACE_SCHEMA_V1.into(),
+                workspace_id: ws_id,
+                installation_id,
+                tenant_id,
+                data_workspace_id: None,
+                data_workspace_slug: None,
+                owner_principal_id: "user1-entreprisea".into(),
+                owner_display_name: "User 1".into(),
+                label: "Demo Workspace".into(),
+                state: agentsandbox::aifm::PersistentWorkspaceStateV1::Provisioning,
+                generation: 1,
+                runtime_kind: agentsandbox::aifm::PersistentWorkspaceRuntimeKindV1::Kubernetes,
+                image_digest: digest.clone(),
+                image_ref: format!("docker.io/dolicorp/unleash@{digest}"),
+                volume_name: agentsandbox::aifm::workspace_volume_name(tenant_id, ws_id),
+                workload_name: agentsandbox::aifm::workspace_workload_name(ws_id),
+                internal_ui_endpoint: None,
+                ui_base_path: format!("/ui-proxy/workspaces/{ws_id}"),
+                resources: agentsandbox::aifm::PersistentWorkspaceResourcesV1 {
+                    cpu_millicores: 1000,
+                    memory_mib: 1024,
+                    storage_gib: 1,
+                    storage_mib: Some(512),
+                    pids_limit: 256,
+                },
+                idle_sleep_secs: 1800,
+                ttl_secs: 86400,
+                c14_relay_config: agentsandbox::aifm::PersistentWorkspaceC14RelayConfigV1 {
+                    relay_url: "https://engine-v1.ovpt-aifm.svc.cluster.local:8447".into(),
+                    model_profile_id: "sovereign-default".into(),
+                    mtls_secret_name: Some("unleash-worker-mtls".into()),
+                    guardport_url: "https://gateway-mtls.ai-guard.svc.cluster.local:8443".into(),
+                    return_url,
+                    internal_ui_port: 3000,
+                    relay_token: None,
+                },
+                latest_checkpoint_sha256: None,
+                latest_checkpoint_bytes: None,
+                storage_bytes_used: 0,
+                created_at: 1_700_000_000,
+                updated_at: 1_700_000_000,
+                last_active_at: 1_700_000_000,
+                expires_at: 1_700_086_400,
+                killed_at: None,
+                kill_reason: None,
+            };
+
+        for (proxy_origin, expected_return) in [
+            (
+                "https://ws-ai-guard.cloud.demo.ovpt.ai",
+                "https://ai-guard.cloud.demo.ovpt.ai/workspaces",
+            ),
+            (
+                "https://ws-ai-guard.airgap.demo.ovpt.ai",
+                "https://ai-guard.airgap.demo.ovpt.ai/workspaces",
+            ),
+        ] {
+            for stored_return in [
+                None,
+                Some("https://ai-guard.qa.k8s.home.arpa/workspaces".to_owned()),
+            ] {
+                let rec = make_record(stored_return);
+                let env =
+                    agentsandbox::aifm::build_zero_secret_worker_env(&rec, Some(proxy_origin))
+                        .unwrap();
+                assert_eq!(
+                    env.get("UNLEASH_WEB_PUBLIC_ORIGIN").map(String::as_str),
+                    Some(proxy_origin)
+                );
+                assert_eq!(
+                    env.get("UNLEASH_RETURN_URL").map(String::as_str),
+                    Some(expected_return)
+                );
+                assert!(
+                    env.values().all(|v| !v.contains(".home.arpa")),
+                    "zero .home.arpa leak allowed in demo worker env: {env:?}"
+                );
+            }
         }
     }
 

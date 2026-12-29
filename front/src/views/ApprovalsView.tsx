@@ -110,8 +110,8 @@ export function ApprovalsView({
   api: HumanApiClient;
   context?: HumanContext | null;
   refreshSignal: number;
-  onCountChange?: (count: number) => void;
-  onApprovalsStateChange?: (state: { count: number; malformedCount: number }) => void;
+  onCountChange?: (count: number | null) => void;
+  onApprovalsStateChange?: (state: { count: number | null; malformedCount: number; error?: boolean }) => void;
   onOpenSimulator?: () => void;
   onNavigate?: (view: string) => void;
 }) {
@@ -124,6 +124,8 @@ export function ApprovalsView({
   const [inspectLookupState, setInspectLookupState] = useState<"idle" | "loading" | "found" | "missing" | "error">(
     initialUrl.inspectId ? "loading" : "idle",
   );
+  const [nextPageCursor, setNextPageCursor] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [items, setItems] = useState<PendingApprovalItem[]>([]);
   const itemsRef = useRef<PendingApprovalItem[]>(items);
   itemsRef.current = items;
@@ -203,12 +205,71 @@ export function ApprovalsView({
   const closeDecisionDialog = useCallback(() => {
     dialogGenerationRef.current += 1;
     activeDialogRef.current = null;
+    pendingDecisionOpRef.current = null;
     setDialogError(null);
     setDecisionUncertain(false);
     setReconcileOutcome(null);
     setReconciling(false);
     setDialog(null);
   }, []);
+
+  const resolveTargetedInspect = useCallback(
+    async (
+      targetId: string,
+      loadedItems: PendingApprovalItem[],
+      initialNextCursor: string | null,
+      signal: AbortSignal,
+    ): Promise<{ item: PendingApprovalItem | null; mergedItems: PendingApprovalItem[]; nextCursor: string | null }> => {
+      const direct = loadedItems.find((i) => i.approval_id === targetId) ?? null;
+      if (direct) return { item: direct, mergedItems: loadedItems, nextCursor: initialNextCursor };
+
+      // R2-V1-AUI-1726: Attempt targeted lookup by approval ID when exposed by the API client.
+      const extendedApi = api as HumanApiClient & {
+        pendingApprovalById?: (id: string, sig?: AbortSignal) => Promise<PendingApprovalItem | null>;
+        approvalById?: (id: string, sig?: AbortSignal) => Promise<PendingApprovalItem | null>;
+        pendingApprovals: (
+          sig?: AbortSignal,
+          opts?: { cursor?: string; approvalId?: string },
+        ) => Promise<{
+          items: PendingApprovalItem[];
+          malformed_count: number;
+          next_cursor?: string | null;
+          has_more?: boolean;
+        }>;
+      };
+      const lookupFn = extendedApi.pendingApprovalById ?? extendedApi.approvalById;
+      if (typeof lookupFn === "function") {
+        const found = await lookupFn.call(api, targetId, signal);
+        if (signal.aborted) return { item: null, mergedItems: loadedItems, nextCursor: initialNextCursor };
+        if (found) {
+          const merged = loadedItems.some((i) => i.approval_id === found.approval_id)
+            ? loadedItems
+            : [...loadedItems, found];
+          return { item: found, mergedItems: merged, nextCursor: initialNextCursor };
+        }
+      }
+
+      // R2-V1-AUI-1726: If the server returns a pagination cursor, scan up to 4 additional pages boundedly.
+      let cursor = initialNextCursor;
+      let merged = loadedItems;
+      const seenCursors = new Set<string>();
+      for (let pageIdx = 0; pageIdx < 4 && cursor && !seenCursors.has(cursor); pageIdx += 1) {
+        seenCursors.add(cursor);
+        if (extendedApi.pendingApprovals.length < 2) break;
+        const nextPage = await extendedApi.pendingApprovals(signal, { cursor });
+        if (signal.aborted) return { item: null, mergedItems: merged, nextCursor: cursor };
+        const existingIds = new Set(merged.map((i) => i.approval_id));
+        const additions = nextPage.items.filter((i) => !existingIds.has(i.approval_id));
+        if (additions.length > 0) merged = [...merged, ...additions];
+        cursor = typeof nextPage.next_cursor === "string" && nextPage.next_cursor ? nextPage.next_cursor : null;
+        const hit = merged.find((i) => i.approval_id === targetId) ?? null;
+        if (hit) return { item: hit, mergedItems: merged, nextCursor: cursor };
+      }
+
+      return { item: null, mergedItems: merged, nextCursor: cursor };
+    },
+    [api],
+  );
 
   const load = useCallback(
     async (force = false) => {
@@ -224,24 +285,39 @@ export function ApprovalsView({
         setInspectLookupState("loading");
       }
       try {
-        const page = await api.pendingApprovals(controller.signal);
+        const page = (await api.pendingApprovals(controller.signal)) as Awaited<
+          ReturnType<HumanApiClient["pendingApprovals"]>
+        > & { next_cursor?: string | null; has_more?: boolean };
         if (controller.signal.aborted || !mountedRef.current) return;
-        itemsRef.current = page.items;
-        malformedCountRef.current = page.malformed_count;
-        setItems(page.items);
-        setMalformedCount(page.malformed_count);
-        setHasLoaded(true);
+        let resolvedItems = page.items;
+        let resolvedNextCursor =
+          typeof page.next_cursor === "string" && page.next_cursor ? page.next_cursor : null;
         if (requestedInspectIdRef.current) {
-          const found = page.items.find((i) => i.approval_id === requestedInspectIdRef.current) ?? null;
-          if (found) {
-            setInspectItem(found);
+          const targetId = requestedInspectIdRef.current;
+          const resolution = await resolveTargetedInspect(
+            targetId,
+            resolvedItems,
+            resolvedNextCursor,
+            controller.signal,
+          );
+          if (controller.signal.aborted || !mountedRef.current) return;
+          resolvedItems = resolution.mergedItems;
+          resolvedNextCursor = resolution.nextCursor;
+          if (resolution.item) {
+            setInspectItem(resolution.item);
             setRequestedInspectId(null);
             setInspectLookupState("found");
           } else {
             setInspectLookupState("missing");
           }
         }
-        const pendingCount = page.items.filter((i) => i.status === "pending").length;
+        itemsRef.current = resolvedItems;
+        malformedCountRef.current = page.malformed_count;
+        setItems(resolvedItems);
+        setMalformedCount(page.malformed_count);
+        setNextPageCursor(resolvedNextCursor);
+        setHasLoaded(true);
+        const pendingCount = resolvedItems.filter((i) => i.status === "pending").length;
         onCountChangeRef.current?.(pendingCount);
         onApprovalsStateChangeRef.current?.({
           count: pendingCount,
@@ -250,10 +326,12 @@ export function ApprovalsView({
       } catch (err) {
         if (controller.signal.aborted || !mountedRef.current || err instanceof HumanSuperseded) return;
         // Clear any previously displayed items/dialogs on error or 403 refusal (AGENTS.md invariant).
+        // R2-V1-AUI-1558: Preserve pendingDecisionOpRef across transient load() errors so retries keep idempotency.
         itemsRef.current = [];
         malformedCountRef.current = 0;
         setItems([]);
         setMalformedCount(0);
+        setNextPageCursor(null);
         setHasLoaded(false);
         dialogGenerationRef.current += 1;
         activeDialogRef.current = null;
@@ -264,12 +342,12 @@ export function ApprovalsView({
         setReconciling(false);
         setInspectItem(null);
         setReason("");
-        pendingDecisionOpRef.current = null;
         if (requestedInspectIdRef.current) {
           setInspectLookupState("error");
         }
-        onCountChangeRef.current?.(0);
-        onApprovalsStateChangeRef.current?.({ count: 0, malformedCount: 0 });
+        // R2-V1-AUI-1560: Propagate explicit unavailable/error state (never 0) to parent badge.
+        onCountChangeRef.current?.(null);
+        onApprovalsStateChangeRef.current?.({ count: null, malformedCount: 0, error: true });
         if (err instanceof HumanApiError && err.status === 404) {
           setEndpointPending(true);
         } else {
@@ -280,8 +358,53 @@ export function ApprovalsView({
         if (!controller.signal.aborted && mountedRef.current) setLoading(false);
       }
     },
-    [api, t],
+    [api, resolveTargetedInspect, t],
   );
+
+  const loadMoreApprovals = useCallback(async () => {
+    if (!nextPageCursor || loadingMore || loading) return;
+    const extendedApi = api as HumanApiClient & {
+      pendingApprovals: (
+        sig?: AbortSignal,
+        opts?: { cursor?: string },
+      ) => Promise<{ items: PendingApprovalItem[]; malformed_count: number; next_cursor?: string | null }>;
+    };
+    setLoadingMore(true);
+    try {
+      const nextPage = await extendedApi.pendingApprovals(undefined, { cursor: nextPageCursor });
+      if (!mountedRef.current) return;
+      const existingIds = new Set(itemsRef.current.map((i) => i.approval_id));
+      const merged = [
+        ...itemsRef.current,
+        ...nextPage.items.filter((i) => !existingIds.has(i.approval_id)),
+      ];
+      itemsRef.current = merged;
+      setItems(merged);
+      const nextCursor =
+        typeof nextPage.next_cursor === "string" && nextPage.next_cursor ? nextPage.next_cursor : null;
+      setNextPageCursor(nextCursor);
+      if (requestedInspectIdRef.current) {
+        const hit = merged.find((i) => i.approval_id === requestedInspectIdRef.current) ?? null;
+        if (hit) {
+          setInspectItem(hit);
+          setRequestedInspectId(null);
+          setInspectLookupState("found");
+        }
+      }
+      const pendingCount = merged.filter((i) => i.status === "pending").length;
+      onCountChangeRef.current?.(pendingCount);
+      onApprovalsStateChangeRef.current?.({
+        count: pendingCount,
+        malformedCount: malformedCountRef.current + (nextPage.malformed_count ?? 0),
+      });
+    } catch (err) {
+      if (!(err instanceof HumanSuperseded)) {
+        toast.error(err instanceof Error ? err.message : t("unavailable"));
+      }
+    } finally {
+      if (mountedRef.current) setLoadingMore(false);
+    }
+  }, [api, loading, loadingMore, nextPageCursor, t, toast]);
 
   useEffect(() => {
     void load(true);
@@ -492,7 +615,11 @@ export function ApprovalsView({
     <div className="space-y-6" data-testid="approvals-view">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--ink)]">
+          <h1
+            data-view-heading
+            tabIndex={-1}
+            className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--ink)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]"
+          >
             {pageTitle}
           </h1>
           <p className="mt-1 text-sm text-[var(--ink-secondary)]">{t("approvalsSub")}</p>
@@ -506,6 +633,7 @@ export function ApprovalsView({
         <div
           role={inspectLookupState === "error" ? "alert" : "status"}
           data-testid="approval-inspect-lookup-notice"
+          data-target-approval-id={requestedInspectId}
           className={`rounded-2xl border px-5 py-3.5 text-xs flex flex-wrap items-center justify-between gap-3 ${
             inspectLookupState === "error"
               ? "border-[var(--rose-border)] bg-[var(--rose-bg)] text-[var(--rose-ink)]"
@@ -515,22 +643,34 @@ export function ApprovalsView({
           <span>
             {inspectLookupState === "loading"
               ? locale === "fr"
-                ? "Résolution de la demande de validation ciblée par le lien…"
-                : "Resolving the approval request referenced by this link…"
+                ? `Résolution de la demande de validation ciblée (${stripBidiControls(requestedInspectId)})…`
+                : `Resolving targeted approval request (${stripBidiControls(requestedInspectId)})…`
               : inspectLookupState === "missing"
                 ? locale === "fr"
-                  ? "La demande de validation ciblée par ce lien est introuvable ou n’est plus présente dans la file actuelle."
-                  : "The approval request referenced by this link was not found or is no longer present in the current queue."
+                  ? `La demande de validation ciblée (${stripBidiControls(requestedInspectId)}) est introuvable dans le lot chargé (${items.length} chargées)${nextPageCursor ? " — chargez la suite pour poursuivre la recherche." : " ou n’est plus présente dans la file actuelle."}`
+                  : `The targeted approval request (${stripBidiControls(requestedInspectId)}) was not found in the loaded batch (${items.length} loaded)${nextPageCursor ? " — load the next page to continue searching." : " or is no longer present in the current queue."}`
                 : locale === "fr"
-                  ? "Impossible de vérifier la demande ciblée par ce lien tant que la lecture de la file échoue."
-                  : "Unable to resolve the approval request referenced by this link while reading the queue fails."}
+                  ? `Impossible de vérifier la demande ciblée (${stripBidiControls(requestedInspectId)}) tant que la lecture de la file échoue.`
+                  : `Unable to resolve the targeted approval request (${stripBidiControls(requestedInspectId)}) while reading the queue fails.`}
           </span>
           <div className="flex flex-wrap items-center gap-2">
-            {inspectLookupState === "error" ? (
+            {inspectLookupState === "missing" && nextPageCursor ? (
+              <Button
+                variant="primary"
+                size="sm"
+                loading={loadingMore}
+                disabled={loading || loadingMore}
+                data-testid="approval-inspect-load-more"
+                onClick={() => void loadMoreApprovals()}
+              >
+                {locale === "fr" ? "Charger la suite" : "Load next page"}
+              </Button>
+            ) : null}
+            {inspectLookupState === "error" || inspectLookupState === "missing" ? (
               <Button
                 variant="secondary"
                 size="sm"
-                disabled={loading}
+                disabled={loading || loadingMore}
                 data-testid="approval-inspect-retry"
                 onClick={() => void load(true)}
               >

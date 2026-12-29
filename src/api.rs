@@ -682,6 +682,7 @@ impl GatewayState {
             let ks = Arc::clone(self.kill_switch());
             let _ = tokio::task::spawn_blocking(move || {
                 aifm.reap_expired_and_idle_persistent_workspaces(&ks);
+                aifm.reconcile_diverged_persistent_workspace_pods(&ks);
                 let _ = aifm.scan_and_reconcile_orphaned_k8s_resources();
             })
             .await;
@@ -1333,21 +1334,32 @@ pub async fn security_headers(request: Request, next: Next) -> Response {
 
 /// OPUS-033: the workspace UI origin never shares the admin/OIDC host (cookies are
 /// host-scoped, not port-scoped).
-fn ensure_isolated_ui_proxy_origin(
-    oidc: Option<&OidcGateway>,
-    aifm: Option<&crate::aifm::AifmService>,
+pub fn ensure_isolated_ui_proxy_origin_host(
+    oidc_web_origin: &str,
+    ui_proxy_origin: &str,
 ) -> anyhow::Result<()> {
     let host = |raw: &str| {
         reqwest::Url::parse(raw)
             .ok()
             .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
     };
-    let sample = aifm.and_then(|svc| svc.ui_proxy_origin_for(uuid::Uuid::nil()));
-    if let (Some(oidc), Some(ws)) = (oidc, sample.as_deref()) {
-        anyhow::ensure!(
-            host(ws).is_some() && host(ws) != host(&oidc.config.web_origin),
-            "ui_proxy_origin must use a host distinct from the OIDC web_origin"
-        );
+    let sample = crate::aifm::persistent_workspaces::derive_ui_proxy_origin(
+        ui_proxy_origin,
+        uuid::Uuid::nil(),
+    );
+    anyhow::ensure!(
+        host(&sample).is_some() && host(&sample) != host(oidc_web_origin),
+        "ui_proxy_origin must use a host distinct from the OIDC web_origin"
+    );
+    Ok(())
+}
+
+fn ensure_isolated_ui_proxy_origin(
+    oidc: Option<&OidcGateway>,
+    aifm: Option<&crate::aifm::AifmService>,
+) -> anyhow::Result<()> {
+    if let (Some(oidc), Some(ws)) = (oidc, aifm.and_then(|svc| svc.ui_proxy_origin())) {
+        ensure_isolated_ui_proxy_origin_host(&oidc.config.web_origin, ws)?;
     }
     Ok(())
 }
@@ -1423,10 +1435,101 @@ fn browser_api_path(path: &str) -> bool {
 fn dashboard_same_origin_path(method: &axum::http::Method, path: &str) -> bool {
     oidc::browser_post(method, path)
         || browser_api_path(path)
-        || (method == axum::http::Method::GET
+        || (matches!(method, &axum::http::Method::GET | &axum::http::Method::HEAD)
             && !path.starts_with("/api/")
             && !path.starts_with("/auth/")
             && !path.starts_with("/v1"))
+}
+
+/// R2-VIS-B-001: Public read-only static dashboard asset paths served without session state.
+/// Strictly excludes `/api/*`, `/auth/*`, `/v1*`, and any traversal or control sequences.
+fn dashboard_public_static_asset_path(method: &axum::http::Method, path: &str) -> bool {
+    if !matches!(method, &axum::http::Method::GET | &axum::http::Method::HEAD) {
+        return false;
+    }
+    if path.contains("..")
+        || path.contains('\\')
+        || path.chars().any(char::is_control)
+        || path.starts_with("/api/")
+        || path == "/api"
+        || path.starts_with("/auth/")
+        || path == "/auth"
+        || path.starts_with("/v1/")
+        || path == "/v1"
+    {
+        return false;
+    }
+    path.starts_with("/assets/")
+        || path.starts_with("/logos/")
+        || path.starts_with("/favicons/")
+        || path.starts_with("/favicon")
+        || path.starts_with("/apple-touch-icon")
+        || path.starts_with("/ovpt-")
+        || path == "/theme-init.js"
+        || path == "/theme-sync.js"
+}
+
+/// R2-VIS-B-001: For read-only public static dashboard assets only, admit a browser `Origin`
+/// header when it strictly matches the canonical `Host` header of the request (`https://<host>`
+/// or `http://<host>`), with zero wildcard, zero cross-host, and strict `Sec-Fetch-Site:
+/// same-origin` when present. `/api/*` and `/auth/*` stay strictly locked to `oidc_web_origin`.
+fn same_host_static_asset_origin(headers: &HeaderMap) -> bool {
+    let mut origins = headers.get_all(header::ORIGIN).iter();
+    let Some(origin_raw) = origins.next().and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    if origins.next().is_some() {
+        return false;
+    }
+    let Ok(parsed_origin) = reqwest::Url::parse(origin_raw) else {
+        return false;
+    };
+    if !matches!(parsed_origin.scheme(), "https" | "http")
+        || !parsed_origin.username().is_empty()
+        || parsed_origin.password().is_some()
+        || parsed_origin.path() != "/"
+        || parsed_origin.query().is_some()
+        || parsed_origin.fragment().is_some()
+        || origin_raw != parsed_origin.origin().ascii_serialization()
+    {
+        return false;
+    }
+    let mut hosts = headers.get_all(header::HOST).iter();
+    let Some(host_raw) = hosts.next().and_then(|v| v.to_str().ok()).map(str::trim) else {
+        return false;
+    };
+    if hosts.next().is_some()
+        || host_raw.is_empty()
+        || host_raw.chars().any(|c| {
+            c.is_whitespace() || c.is_control() || matches!(c, '@' | '/' | '?' | '#' | '\\')
+        })
+    {
+        return false;
+    }
+    let Ok(parsed_host) = reqwest::Url::parse(&format!("{}://{host_raw}", parsed_origin.scheme()))
+    else {
+        return false;
+    };
+    if !parsed_host.username().is_empty()
+        || parsed_host.password().is_some()
+        || parsed_host.path() != "/"
+        || parsed_host.query().is_some()
+        || parsed_host.fragment().is_some()
+        || parsed_origin.origin() != parsed_host.origin()
+    {
+        return false;
+    }
+    let mut sfs = headers.get_all("sec-fetch-site").iter();
+    let sfs_ok = sfs
+        .next()
+        .is_none_or(|v| v.to_str().is_ok_and(|s| s == "same-origin"))
+        && sfs.next().is_none();
+    let mut sfm = headers.get_all("sec-fetch-mode").iter();
+    let sfm_ok = sfm.next().is_none_or(|v| {
+        v.to_str()
+            .is_ok_and(|s| matches!(s, "cors" | "same-origin" | "no-cors"))
+    }) && sfm.next().is_none();
+    sfs_ok && sfm_ok
 }
 
 async fn gateway_security_headers(
@@ -3408,13 +3511,17 @@ async fn dashboard_security_headers(
             let mut values = request.headers().get_all(name).iter();
             values.next().is_some_and(|value| value == expected) && values.next().is_none()
         });
-    let trusted = state.oidc_web_origin.as_ref().is_some_and(|origin| {
-        dashboard_same_origin_path(request.method(), request.uri().path())
-            && oidc::same_origin(request.headers(), origin)
-            || request.method() == "GET"
-                && request.uri().path() == "/auth/oidc/status"
-                && oidc::public_status_origin(request.headers(), origin)
-    });
+    let trusted_static_same_host =
+        dashboard_public_static_asset_path(request.method(), request.uri().path())
+            && same_host_static_asset_origin(request.headers());
+    let trusted = trusted_static_same_host
+        || state.oidc_web_origin.as_ref().is_some_and(|origin| {
+            dashboard_same_origin_path(request.method(), request.uri().path())
+                && oidc::same_origin(request.headers(), origin)
+                || request.method() == "GET"
+                    && request.uri().path() == "/auth/oidc/status"
+                    && oidc::public_status_origin(request.headers(), origin)
+        });
     security_headers_inner(
         request,
         next,
@@ -5530,6 +5637,98 @@ mod dashboard_proxy_bounds_tests {
                 resp.status(),
                 expected,
                 "unexpected status for {method} {path} origin={origin} sfs={sfs}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn r2_vis_b_001_dashboard_allows_same_host_static_assets_and_blocks_foreign_api_auth() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("assets")).unwrap();
+        std::fs::write(dir.path().join("assets/index.js"), "console.log('ok');").unwrap();
+        std::fs::write(dir.path().join("favicon.svg"), "<svg/>").unwrap();
+        std::fs::write(dir.path().join("theme-init.js"), "/* theme */").unwrap();
+
+        let router = dashboard_router_with_human_mode(
+            "http://127.0.0.1:9",
+            None,
+            dir.path().to_path_buf(),
+            Some("https://ai-guard.cloud.demo.ovpt.ai".into()),
+            true,
+        )
+        .unwrap();
+
+        // 1. Public read-only static assets fetched with Origin strictly matching Host on LAN QA
+        //    must NEVER return 403 even when oidc_web_origin points to the public demo host.
+        for (method, path, expected_status) in [
+            ("GET", "/assets/index.js", StatusCode::OK),
+            ("HEAD", "/assets/index.js", StatusCode::OK),
+            ("GET", "/assets/missing.js", StatusCode::NOT_FOUND),
+            ("GET", "/favicon.svg", StatusCode::OK),
+            ("GET", "/theme-init.js", StatusCode::OK),
+        ] {
+            let req = axum::http::Request::builder()
+                .method(method)
+                .uri(path)
+                .header(header::HOST, "ai-guard.qa.k8s.home.arpa")
+                .header(header::ORIGIN, "https://ai-guard.qa.k8s.home.arpa")
+                .header("sec-fetch-site", "same-origin")
+                .header("sec-fetch-mode", "cors")
+                .body(Body::empty())
+                .unwrap();
+            let resp = router.clone().oneshot(req).await.unwrap();
+            assert_eq!(
+                resp.status(),
+                expected_status,
+                "R2-VIS-B-001: {method} {path} with same-host Origin must return {expected_status}, got {}",
+                resp.status()
+            );
+        }
+
+        // 2. Foreign Origin on static assets stays strictly forbidden (403).
+        for (origin, sfs) in [
+            ("https://evil.example", "same-origin"),
+            ("https://ai-guard.qa.k8s.home.arpa", "cross-site"),
+            ("https://other.qa.k8s.home.arpa", "same-site"),
+        ] {
+            let req = axum::http::Request::builder()
+                .method("GET")
+                .uri("/assets/index.js")
+                .header(header::HOST, "ai-guard.qa.k8s.home.arpa")
+                .header(header::ORIGIN, origin)
+                .header("sec-fetch-site", sfs)
+                .header("sec-fetch-mode", "cors")
+                .body(Body::empty())
+                .unwrap();
+            let resp = router.clone().oneshot(req).await.unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::FORBIDDEN,
+                "R2-VIS-B-001: foreign/cross-site asset fetch ({origin}, {sfs}) must stay 403"
+            );
+        }
+
+        // 3. /api/* and /auth/* remain strictly locked to oidc_web_origin even when Host == Origin.
+        for (method, path) in [
+            ("POST", "/auth/oidc/logout"),
+            ("POST", "/auth/oidc/start"),
+            ("GET", "/api/v1/human/identity"),
+            ("GET", "/api/v1/status"),
+        ] {
+            let req = axum::http::Request::builder()
+                .method(method)
+                .uri(path)
+                .header(header::HOST, "ai-guard.qa.k8s.home.arpa")
+                .header(header::ORIGIN, "https://ai-guard.qa.k8s.home.arpa")
+                .header("sec-fetch-site", "same-origin")
+                .header("sec-fetch-mode", "cors")
+                .body(Body::empty())
+                .unwrap();
+            let resp = router.clone().oneshot(req).await.unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::FORBIDDEN,
+                "R2-VIS-B-001: {method} {path} must remain strictly locked to oidc_web_origin (403)"
             );
         }
     }

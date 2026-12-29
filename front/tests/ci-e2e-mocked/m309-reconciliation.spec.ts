@@ -28,13 +28,11 @@ test("@ci-hermetic M309 P1/P2 browser proofs: AUI-1662/1663 path routing, AUI-15
     if (res.status() >= 500) serverErrors.push(`${res.status()} ${res.url()}`);
   });
 
-  // 1. AUI-1662 & AUI-1663: Deep-link arrival (/egress?lang=en) survives login and restores destination + locale
+  // 1. AUI-1662, AUI-1663 & R2-VIS-B-005: Deep-link arrival (/egress?lang=en) survives login and auto-selects compatible administration context
   await page.goto(`${server.baseUrl}/egress?lang=en`, { waitUntil: "domcontentloaded" });
   await expect(page.getByTestId("login-token-input")).toBeVisible();
   await page.getByTestId("login-token-input").fill(server.validToken);
   await page.getByTestId("login-token-submit").click();
-  await expect(page.getByTestId("context-enter-administration")).toBeVisible();
-  await page.getByTestId("context-enter-administration").click();
   await expect(page).toHaveURL(/\/egress(\?|$)/);
   expect(new URL(page.url()).hash).toBe("");
   await expect(page.locator("html")).toHaveAttribute("lang", "en");
@@ -167,13 +165,12 @@ test("@ci-hermetic M309 Post-V2 browser proofs: AUI-5182 P1 draft isolation, tem
     if (res.status() >= 500) serverErrors.push(`${res.status()} ${res.url()}`);
   });
 
-  // 1. Authenticate at 1280x720 in French (default) and verify AUI-5032 zero horizontal overflow
+  // 1. Authenticate at 1280x720 in French (default) and verify AUI-5032 zero horizontal overflow + R2-VIS-B-005 deep-link auto-context
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.goto(`${server.baseUrl}/overview?lang=fr`, { waitUntil: "domcontentloaded" });
   await page.getByTestId("login-token-input").fill(server.validToken);
   await page.getByTestId("login-token-submit").click();
-  await expect(page.getByTestId("context-enter-administration")).toBeVisible();
-  await page.getByTestId("context-enter-administration").click();
+  await expect(page).toHaveURL(/\/overview(\?|$)/);
   await expect(page.getByTestId("primary-nav")).toBeVisible();
 
   const metrics1280 = await page.evaluate(() => {
