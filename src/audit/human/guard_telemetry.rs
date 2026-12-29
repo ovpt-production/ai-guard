@@ -3079,67 +3079,71 @@ mod m309_coverage_tests {
                 || Ok(()),
             )?;
         }
-        let mut idx = 1usize;
-        while idx < count {
-            let chunk_end = (idx + 256).min(count);
-            let epoch = bundle.owner.try_write_epoch()?;
-            let access = HumanSourceAccess::write(&epoch, &token)?;
-            let mut db = store.db.lock().unwrap();
-            let tx = store.begin_checked_scoped(&mut db, &access, StoreOperationClass::Business)?;
-            for i in idx..chunk_end {
-                let req_id = format!("req-m309-{start_ms}-{i}");
-                let eval_id = format!("unleash:eval:m309:{start_ms}:{i}");
-                let req_hash =
-                    format!("sha256:{}", hex::encode(Sha256::digest(eval_id.as_bytes())));
-                let response_json = r#"{"decision":"allow","reason_code":"OK"}"#.to_owned();
-                let obs_ms = start_ms + i as i64;
-                let mut event = Event::new(EVALUATE_KIND);
-                event.source = "ai-guard-gateway".into();
-                event.provenance = "observed".into();
-                event.coverage = "native".into();
-                event.decision = Some(Decision {
-                    outcome: Outcome::Allow,
-                    engine: "guard_v1".into(),
-                    rule: "guard_v1:rev:1".into(),
-                    reason: "OK".into(),
-                });
-                event.data = json!({
-                    "request_id": &req_id,
-                    "evaluation_id": &eval_id,
-                    "decision": "allow",
-                    "observed_at_ms": obs_ms,
-                });
-                let payload = serde_json::to_string(&event)?;
-                let stored = store.append_in_transaction(&tx, event, payload)?;
-                tx.execute(
-                    "INSERT INTO guard_v1_evaluations(
-                        request_id,evaluation_id,action_id,request_hash,decision,reason_code,
-                        reason_message,policy_version,expires_at_ms,response_json,intent_digest,
-                        target_scope,audit_seq,audit_hash,observed_at_ms
-                     ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
-                    params![
-                        req_id,
-                        eval_id,
-                        "action-m309",
-                        req_hash,
-                        "allow",
-                        "OK",
-                        "m309",
-                        "1",
-                        Option::<i64>::None,
-                        response_json,
-                        "sha256:1111111111111111111111111111111111111111111111111111111111111111",
-                        "project:m309",
-                        stored.seq,
-                        stored.hash,
-                        obs_ms,
-                    ],
-                )?;
+        crate::human_authority::native_fixture::with_test_startup_io_slot(|| {
+            let mut idx = 1usize;
+            while idx < count {
+                // Keep each write epoch well below MAX_EPOCH_TIME (12s) even on loaded CI runners.
+                let chunk_end = (idx + 64).min(count);
+                let epoch = bundle.owner.try_write_epoch()?;
+                let access = HumanSourceAccess::write(&epoch, &token)?;
+                let mut db = store.db.lock().unwrap();
+                let tx =
+                    store.begin_checked_scoped(&mut db, &access, StoreOperationClass::Business)?;
+                for i in idx..chunk_end {
+                    let req_id = format!("req-m309-{start_ms}-{i}");
+                    let eval_id = format!("unleash:eval:m309:{start_ms}:{i}");
+                    let req_hash =
+                        format!("sha256:{}", hex::encode(Sha256::digest(eval_id.as_bytes())));
+                    let response_json = r#"{"decision":"allow","reason_code":"OK"}"#.to_owned();
+                    let obs_ms = start_ms + i as i64;
+                    let mut event = Event::new(EVALUATE_KIND);
+                    event.source = "ai-guard-gateway".into();
+                    event.provenance = "observed".into();
+                    event.coverage = "native".into();
+                    event.decision = Some(Decision {
+                        outcome: Outcome::Allow,
+                        engine: "guard_v1".into(),
+                        rule: "guard_v1:rev:1".into(),
+                        reason: "OK".into(),
+                    });
+                    event.data = json!({
+                        "request_id": &req_id,
+                        "evaluation_id": &eval_id,
+                        "decision": "allow",
+                        "observed_at_ms": obs_ms,
+                    });
+                    let payload = serde_json::to_string(&event)?;
+                    let stored = store.append_in_transaction(&tx, event, payload)?;
+                    tx.execute(
+                        "INSERT INTO guard_v1_evaluations(
+                            request_id,evaluation_id,action_id,request_hash,decision,reason_code,
+                            reason_message,policy_version,expires_at_ms,response_json,intent_digest,
+                            target_scope,audit_seq,audit_hash,observed_at_ms
+                         ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+                        params![
+                            req_id,
+                            eval_id,
+                            "action-m309",
+                            req_hash,
+                            "allow",
+                            "OK",
+                            "m309",
+                            "1",
+                            Option::<i64>::None,
+                            response_json,
+                            "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+                            "project:m309",
+                            stored.seq,
+                            stored.hash,
+                            obs_ms,
+                        ],
+                    )?;
+                }
+                store.commit_checked(tx)?;
+                idx = chunk_end;
             }
-            store.commit_checked(tx)?;
-            idx = chunk_end;
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     fn seed_egress_decisions(
@@ -3150,30 +3154,35 @@ mod m309_coverage_tests {
     ) -> anyhow::Result<()> {
         let store = &bundle.stores[&source_id];
         let token = bundle.owner.source_token(source_id)?;
-        let mut idx = 0usize;
-        while idx < count {
-            let chunk_end = (idx + 256).min(count);
-            let epoch = bundle.owner.try_write_epoch()?;
-            let access = HumanSourceAccess::write(&epoch, &token)?;
-            let mut db = store.db.lock().unwrap();
-            let tx = store.begin_checked_scoped(&mut db, &access, StoreOperationClass::Business)?;
-            for i in idx..chunk_end {
-                let mut event = Event::new(crate::audit::egress_decisions::DECISION_KIND);
-                event.timestamp = (received_at + TimeDelta::milliseconds(i as i64)).to_rfc3339();
-                event.source = "ai-guard-gateway".into();
-                event.provenance = "observed".into();
-                event.coverage = "native".into();
-                event.data = json!({
-                    "request": { "authority": "blocked.example:443" },
-                    "decision": { "outcome": "deny", "reason": "policy_denied" }
-                });
-                let payload = serde_json::to_string(&event)?;
-                store.append_in_transaction(&tx, event, payload)?;
+        crate::human_authority::native_fixture::with_test_startup_io_slot(|| {
+            let mut idx = 0usize;
+            while idx < count {
+                // Keep each write epoch well below MAX_EPOCH_TIME (12s) even on loaded CI runners.
+                let chunk_end = (idx + 64).min(count);
+                let epoch = bundle.owner.try_write_epoch()?;
+                let access = HumanSourceAccess::write(&epoch, &token)?;
+                let mut db = store.db.lock().unwrap();
+                let tx =
+                    store.begin_checked_scoped(&mut db, &access, StoreOperationClass::Business)?;
+                for i in idx..chunk_end {
+                    let mut event = Event::new(crate::audit::egress_decisions::DECISION_KIND);
+                    event.timestamp =
+                        (received_at + TimeDelta::milliseconds(i as i64)).to_rfc3339();
+                    event.source = "ai-guard-gateway".into();
+                    event.provenance = "observed".into();
+                    event.coverage = "native".into();
+                    event.data = json!({
+                        "request": { "authority": "blocked.example:443" },
+                        "decision": { "outcome": "deny", "reason": "policy_denied" }
+                    });
+                    let payload = serde_json::to_string(&event)?;
+                    store.append_in_transaction(&tx, event, payload)?;
+                }
+                store.commit_checked(tx)?;
+                idx = chunk_end;
             }
-            store.commit_checked(tx)?;
-            idx = chunk_end;
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     #[test]
@@ -3306,32 +3315,42 @@ mod m309_coverage_tests {
         let store = &bundle.stores[&source_id];
         let token = bundle.owner.source_token(source_id)?;
         let total_grants = MAX_TELEMETRY_EGRESS_GRANTS + 1;
-        let mut idx = 0usize;
-        while idx < total_grants {
-            // Keep each write epoch well below MAX_EPOCH_TIME (12s) even on loaded CI runners.
-            let chunk_end = (idx + 64).min(total_grants);
-            let epoch = bundle.owner.try_write_epoch()?;
-            let access = HumanSourceAccess::write(&epoch, &token)?;
-            let mut db = store.db.lock().unwrap();
-            let tx = store.begin_checked_scoped(&mut db, &access, StoreOperationClass::Business)?;
-            for i in idx..chunk_end {
-                let mut event = Event::new(crate::audit::egress_decisions::GRANT_ISSUED_KIND);
-                event.source = "ai-guard-gateway".into();
-                event.provenance = "observed".into();
-                event.coverage = "native".into();
-                event.data = json!({
-                    "grant": {
-                        "grant_id": format!("grant-m309-{i}"),
-                        "not_before_ms": (now - TimeDelta::minutes(10)).timestamp_millis(),
-                        "expires_at_ms": (now + TimeDelta::hours(1)).timestamp_millis(),
+        crate::human_authority::native_fixture::with_test_startup_io_slot(
+            || -> anyhow::Result<()> {
+                let mut idx = 0usize;
+                while idx < total_grants {
+                    // Keep each write epoch well below MAX_EPOCH_TIME (12s) even on loaded CI runners.
+                    let chunk_end = (idx + 64).min(total_grants);
+                    let epoch = bundle.owner.try_write_epoch()?;
+                    let access = HumanSourceAccess::write(&epoch, &token)?;
+                    let mut db = store.db.lock().unwrap();
+                    let tx = store.begin_checked_scoped(
+                        &mut db,
+                        &access,
+                        StoreOperationClass::Business,
+                    )?;
+                    for i in idx..chunk_end {
+                        let mut event =
+                            Event::new(crate::audit::egress_decisions::GRANT_ISSUED_KIND);
+                        event.source = "ai-guard-gateway".into();
+                        event.provenance = "observed".into();
+                        event.coverage = "native".into();
+                        event.data = json!({
+                            "grant": {
+                                "grant_id": format!("grant-m309-{i}"),
+                                "not_before_ms": (now - TimeDelta::minutes(10)).timestamp_millis(),
+                                "expires_at_ms": (now + TimeDelta::hours(1)).timestamp_millis(),
+                            }
+                        });
+                        let payload = serde_json::to_string(&event)?;
+                        store.append_in_transaction(&tx, event, payload)?;
                     }
-                });
-                let payload = serde_json::to_string(&event)?;
-                store.append_in_transaction(&tx, event, payload)?;
-            }
-            store.commit_checked(tx)?;
-            idx = chunk_end;
-        }
+                    store.commit_checked(tx)?;
+                    idx = chunk_end;
+                }
+                Ok(())
+            },
+        )?;
 
         let epoch = bundle.owner.try_read_epoch()?;
         let access = HumanSourceAccess::read(&epoch, &token)?;
@@ -3380,83 +3399,103 @@ mod m309_coverage_tests {
         // (including 1 that is subsequently revoked so chronological replay order is also verified).
         // Under the buggy `ORDER BY seq ASC LIMIT 4096`, the 5 most recent grant movements were
         // cut off and active_grants was reported as 0 instead of 4.
-        let mut idx = 0usize;
-        while idx < MAX_TELEMETRY_EGRESS_GRANTS {
-            let chunk_end = (idx + 64).min(MAX_TELEMETRY_EGRESS_GRANTS);
-            let epoch = bundle.owner.try_write_epoch()?;
-            let access = HumanSourceAccess::write(&epoch, &token)?;
-            let mut db = store.db.lock().unwrap();
-            let tx = store.begin_checked_scoped(&mut db, &access, StoreOperationClass::Business)?;
-            for i in idx..chunk_end {
-                let mut event = Event::new(crate::audit::egress_decisions::GRANT_ISSUED_KIND);
-                event.source = "ai-guard-gateway".into();
-                event.provenance = "observed".into();
-                event.coverage = "native".into();
-                event.data = json!({
-                    "grant": {
-                        "grant_id": format!("old-expired-grant-{i}"),
-                        "not_before_ms": (now - TimeDelta::hours(4)).timestamp_millis(),
-                        "expires_at_ms": (now - TimeDelta::hours(2)).timestamp_millis(),
+        crate::human_authority::native_fixture::with_test_startup_io_slot(
+            || -> anyhow::Result<()> {
+                let mut idx = 0usize;
+                while idx < MAX_TELEMETRY_EGRESS_GRANTS {
+                    let chunk_end = (idx + 64).min(MAX_TELEMETRY_EGRESS_GRANTS);
+                    let epoch = bundle.owner.try_write_epoch()?;
+                    let access = HumanSourceAccess::write(&epoch, &token)?;
+                    let mut db = store.db.lock().unwrap();
+                    let tx = store.begin_checked_scoped(
+                        &mut db,
+                        &access,
+                        StoreOperationClass::Business,
+                    )?;
+                    for i in idx..chunk_end {
+                        let mut event =
+                            Event::new(crate::audit::egress_decisions::GRANT_ISSUED_KIND);
+                        event.source = "ai-guard-gateway".into();
+                        event.provenance = "observed".into();
+                        event.coverage = "native".into();
+                        event.data = json!({
+                            "grant": {
+                                "grant_id": format!("old-expired-grant-{i}"),
+                                "not_before_ms": (now - TimeDelta::hours(4)).timestamp_millis(),
+                                "expires_at_ms": (now - TimeDelta::hours(2)).timestamp_millis(),
+                            }
+                        });
+                        let payload = serde_json::to_string(&event)?;
+                        store.append_in_transaction(&tx, event, payload)?;
                     }
-                });
-                let payload = serde_json::to_string(&event)?;
-                store.append_in_transaction(&tx, event, payload)?;
-            }
-            store.commit_checked(tx)?;
-            idx = chunk_end;
-        }
+                    store.commit_checked(tx)?;
+                    idx = chunk_end;
+                }
 
-        {
-            let epoch = bundle.owner.try_write_epoch()?;
-            let access = HumanSourceAccess::write(&epoch, &token)?;
-            let mut db = store.db.lock().unwrap();
-            let tx = store.begin_checked_scoped(&mut db, &access, StoreOperationClass::Business)?;
-            for i in 0..5 {
-                let mut event = Event::new(crate::audit::egress_decisions::GRANT_ISSUED_KIND);
-                event.source = "ai-guard-gateway".into();
-                event.provenance = "observed".into();
-                event.coverage = "native".into();
-                event.data = json!({
-                    "grant": {
-                        "grant_id": format!("recent-active-grant-{i}"),
-                        "not_before_ms": (now - TimeDelta::minutes(10)).timestamp_millis(),
-                        "expires_at_ms": (now + TimeDelta::hours(2)).timestamp_millis(),
+                {
+                    let epoch = bundle.owner.try_write_epoch()?;
+                    let access = HumanSourceAccess::write(&epoch, &token)?;
+                    let mut db = store.db.lock().unwrap();
+                    let tx = store.begin_checked_scoped(
+                        &mut db,
+                        &access,
+                        StoreOperationClass::Business,
+                    )?;
+                    for i in 0..5 {
+                        let mut event =
+                            Event::new(crate::audit::egress_decisions::GRANT_ISSUED_KIND);
+                        event.source = "ai-guard-gateway".into();
+                        event.provenance = "observed".into();
+                        event.coverage = "native".into();
+                        event.data = json!({
+                            "grant": {
+                                "grant_id": format!("recent-active-grant-{i}"),
+                                "not_before_ms": (now - TimeDelta::minutes(10)).timestamp_millis(),
+                                "expires_at_ms": (now + TimeDelta::hours(2)).timestamp_millis(),
+                            }
+                        });
+                        let payload = serde_json::to_string(&event)?;
+                        store.append_in_transaction(&tx, event, payload)?;
                     }
-                });
-                let payload = serde_json::to_string(&event)?;
-                store.append_in_transaction(&tx, event, payload)?;
-            }
-            // Revoke the last one (`recent-active-grant-4`) so we prove ascending chronological
-            // replay after `ORDER BY seq DESC LIMIT 4096` + `.reverse()` leaves exactly 4 active.
-            let mut revoke = Event::new(crate::audit::egress_decisions::GRANT_REVOKED_KIND);
-            revoke.source = "ai-guard-gateway".into();
-            revoke.provenance = "observed".into();
-            revoke.coverage = "native".into();
-            revoke.data = json!({ "grant_id": "recent-active-grant-4" });
-            let payload = serde_json::to_string(&revoke)?;
-            store.append_in_transaction(&tx, revoke, payload)?;
-            store.commit_checked(tx)?;
-        }
+                    // Revoke the last one (`recent-active-grant-4`) so we prove ascending chronological
+                    // replay after `ORDER BY seq DESC LIMIT 4096` + `.reverse()` leaves exactly 4 active.
+                    let mut revoke = Event::new(crate::audit::egress_decisions::GRANT_REVOKED_KIND);
+                    revoke.source = "ai-guard-gateway".into();
+                    revoke.provenance = "observed".into();
+                    revoke.coverage = "native".into();
+                    revoke.data = json!({ "grant_id": "recent-active-grant-4" });
+                    let payload = serde_json::to_string(&revoke)?;
+                    store.append_in_transaction(&tx, revoke, payload)?;
+                    store.commit_checked(tx)?;
+                }
+                Ok(())
+            },
+        )?;
 
-        let epoch = bundle.owner.try_read_epoch()?;
-        let access = HumanSourceAccess::read(&epoch, &token)?;
-
-        let summary = store.modern_human_egress_summary(&access, &scope, &[], None, &redactor)?;
+        let summary = {
+            let epoch = bundle.owner.try_read_epoch()?;
+            let access = HumanSourceAccess::read(&epoch, &token)?;
+            store.modern_human_egress_summary(&access, &scope, &[], None, &redactor)?
+        };
         assert_eq!(
             summary.active_grants, 4,
             "R2-V1-AUI-1741: modern_human_egress_summary must keep the 4,096 most recent grant movements in chronological order"
         );
 
-        let telemetry = store.modern_guard_telemetry_at(
-            &access,
-            &scope,
-            TrendWindow::Day,
-            &[],
-            None,
-            None,
-            &redactor,
-            Utc::now() + TimeDelta::seconds(5),
-        )?;
+        let telemetry = {
+            let epoch = bundle.owner.try_read_epoch()?;
+            let access = HumanSourceAccess::read(&epoch, &token)?;
+            store.modern_guard_telemetry_at(
+                &access,
+                &scope,
+                TrendWindow::Day,
+                &[],
+                None,
+                None,
+                &redactor,
+                Utc::now() + TimeDelta::seconds(5),
+            )?
+        };
         assert_eq!(
             telemetry.egress.active_grants, 4,
             "R2-V1-AUI-1741: modern_guard_telemetry_at must keep the 4,096 most recent grant movements in chronological order"
