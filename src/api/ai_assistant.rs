@@ -137,30 +137,90 @@ struct RawAiProposal {
     recommended_ttl_hours: Option<u32>,
 }
 
+fn is_forbidden_metadata_or_link_local_v4(v4: std::net::Ipv4Addr) -> bool {
+    let [a, b, c, d] = v4.octets();
+    a == 0
+        || (a == 169 && b == 254)
+        || a >= 224
+        || (a == 100 && b == 100 && c == 100 && d == 200)
+        || (a == 192 && b == 0 && c == 0 && d == 192)
+}
+
 fn is_forbidden_metadata_or_link_local(host: &str) -> bool {
     let lower = host.trim_end_matches('.').to_ascii_lowercase();
     if matches!(
         lower.as_str(),
-        "metadata.google.internal" | "metadata.goog" | "instance-data"
-    ) {
+        "metadata.google.internal"
+            | "metadata.goog"
+            | "metadata.azure.internal"
+            | "metadata"
+            | "instance-data"
+            | "instance-data.ec2.internal"
+    ) || lower.ends_with(".metadata.google.internal")
+        || lower.ends_with(".metadata.goog")
+    {
         return true;
     }
     let bare = lower.trim_matches(['[', ']']);
     if let Ok(ip) = bare.parse::<IpAddr>() {
         match ip {
             IpAddr::V4(v4) => {
-                let [a, b, _, _] = v4.octets();
-                return a == 0 || (a == 169 && b == 254) || a >= 224;
+                return is_forbidden_metadata_or_link_local_v4(v4);
             }
             IpAddr::V6(v6) => {
-                if let Some(v4) = v6.to_ipv4_mapped() {
-                    let [a, b, _, _] = v4.octets();
-                    if a == 0 || (a == 169 && b == 254) || a >= 224 {
+                if let Some(v4) = v6.to_ipv4_mapped()
+                    && is_forbidden_metadata_or_link_local_v4(v4)
+                {
+                    return true;
+                }
+                let segs = v6.segments();
+                if (segs[0] & 0xffc0) == 0xfe80
+                    || v6.is_unspecified()
+                    || v6.is_multicast()
+                    || segs == [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254]
+                {
+                    return true;
+                }
+                let embedded_tail = std::net::Ipv4Addr::new(
+                    (segs[6] >> 8) as u8,
+                    (segs[6] & 0xff) as u8,
+                    (segs[7] >> 8) as u8,
+                    (segs[7] & 0xff) as u8,
+                );
+                // Deprecated IPv4-compatible `::/96` (non-loopback)
+                if segs[0..6] == [0, 0, 0, 0, 0, 0]
+                    && (segs[6] != 0 || segs[7] > 1)
+                    && is_forbidden_metadata_or_link_local_v4(embedded_tail)
+                {
+                    return true;
+                }
+                // IPv4-translated `::ffff:0:0:0/96`
+                if segs[0..6] == [0, 0, 0, 0, 0xffff, 0]
+                    && is_forbidden_metadata_or_link_local_v4(embedded_tail)
+                {
+                    return true;
+                }
+                // NAT64 well-known `64:ff9b::/96` and local-use `64:ff9b:1::/48`
+                if (segs[0..6] == [0x0064, 0xff9b, 0, 0, 0, 0]
+                    || segs[0..3] == [0x0064, 0xff9b, 0x0001])
+                    && is_forbidden_metadata_or_link_local_v4(embedded_tail)
+                {
+                    return true;
+                }
+                // 6to4 `2002::/16` (embedded IPv4 in segments 1..=2)
+                if segs[0] == 0x2002 {
+                    let embedded_6to4 = std::net::Ipv4Addr::new(
+                        (segs[1] >> 8) as u8,
+                        (segs[1] & 0xff) as u8,
+                        (segs[2] >> 8) as u8,
+                        (segs[2] & 0xff) as u8,
+                    );
+                    if is_forbidden_metadata_or_link_local_v4(embedded_6to4) {
                         return true;
                     }
                 }
-                let [a, _, _, _, _, _, _, _] = v6.segments();
-                if (a & 0xffc0) == 0xfe80 || v6.is_unspecified() || v6.is_multicast() {
+                // Teredo `2001:0000::/32` transition tunnel
+                if segs[0] == 0x2001 && segs[1] == 0x0000 {
                     return true;
                 }
             }
