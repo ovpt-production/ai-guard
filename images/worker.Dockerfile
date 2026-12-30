@@ -31,7 +31,8 @@ FROM docker.io/library/node:24-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7
 ARG CODEX_VERSION=""
 ARG CLAUDE_CODE_VERSION=""
 ARG CLAUDE_ACTIVITY_PROFILE=""
-ENV NPM_CONFIG_UPDATE_NOTIFIER=false \
+ENV NPM_CONFIG_IGNORE_SCRIPTS=true \
+    NPM_CONFIG_UPDATE_NOTIFIER=false \
     NPM_CONFIG_AUDIT=false \
     NPM_CONFIG_FUND=false
 COPY --from=provider-build /build/target/release/ai-guard-provider /usr/local/bin/ai-guard-provider

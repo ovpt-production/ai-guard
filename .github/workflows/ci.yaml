@@ -21,6 +21,19 @@ jobs:
       commit_window: 20
       trufflehog_verified: true
 
+  dependency-diff-audit:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: ovpt-production/.github/.github/workflows/dependency-diff-audit.yml@15b52f2817c05d4fae62159344afb1c50f60bf56
+    with:
+      is_public: true
+      runs_on_github_hosted: true
+      min_age_hours: 72
+      run_guarddog: true
+      label_pr_on_review: true
+
   rust-check:
     runs-on: ${{ vars.CI_RUNS_ON && !github.event.pull_request.head.repo.fork && fromJSON(vars.CI_RUNS_ON) || 'ubuntu-24.04' }}
     timeout-minutes: 90
@@ -32,6 +45,11 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: '0'
       RUST_MIN_STACK: '8388608'
     steps:
+      - name: Harden Runner (audit egress & supply-chain telemetry)
+        if: runner.environment == 'github-hosted' && runner.os == 'Linux'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -101,6 +119,11 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: '0'
       RUST_MIN_STACK: '8388608'
     steps:
+      - name: Harden Runner (audit egress & supply-chain telemetry)
+        if: runner.environment == 'github-hosted' && runner.os == 'Linux'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -125,6 +148,11 @@ jobs:
       RUST_MIN_STACK: '8388608'
       CARGO_TERM_COLOR: never
     steps:
+      - name: Harden Runner (audit egress & supply-chain telemetry)
+        if: runner.environment == 'github-hosted' && runner.os == 'Linux'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -166,6 +194,11 @@ jobs:
       RUST_MIN_STACK: '8388608'
       CARGO_TERM_COLOR: never
     steps:
+      - name: Harden Runner (audit egress & supply-chain telemetry)
+        if: runner.environment == 'github-hosted' && runner.os == 'Linux'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -205,6 +238,11 @@ jobs:
     runs-on: ${{ vars.CI_RUNS_ON && !github.event.pull_request.head.repo.fork && fromJSON(vars.CI_RUNS_ON) || 'ubuntu-24.04' }}
     timeout-minutes: 20
     steps:
+      - name: Harden Runner (audit egress & supply-chain telemetry)
+        if: runner.environment == 'github-hosted' && runner.os == 'Linux'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -245,6 +283,11 @@ jobs:
       run:
         working-directory: front
     steps:
+      - name: Harden Runner (audit egress & supply-chain telemetry)
+        if: runner.environment == 'github-hosted' && runner.os == 'Linux'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -274,6 +317,11 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: '0'
       RUST_MIN_STACK: '8388608'
     steps:
+      - name: Harden Runner (audit egress & supply-chain telemetry)
+        if: runner.environment == 'github-hosted' && runner.os == 'Linux'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -305,7 +353,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m venv "$RUNNER_TEMP/pw-venv"
-          "$RUNNER_TEMP/pw-venv/bin/pip" install --quiet --disable-pip-version-check 'playwright==1.58.0'
+          "$RUNNER_TEMP/pw-venv/bin/pip" install --quiet --disable-pip-version-check --only-binary=:all: 'playwright==1.58.0'
           CHROMIUM_PATH="$(cd front && node -e 'import("@playwright/test").then(m => console.log(m.chromium.executablePath()))')"
           if [[ ! -x "$CHROMIUM_PATH" ]]; then
             echo "Expected executable Playwright Chromium at: $CHROMIUM_PATH" >&2

@@ -74,6 +74,9 @@ jobs:
     # AUD-GUARD-010: Never publish an OCI image unless the full CI workflow (fmt, clippy,
     # cargo-deny, sharded Rust integration tests, frontend unit/wire/Playwright E2E) is green
     # on this exact commit.
+    permissions:
+      contents: read
+      pull-requests: write
     uses: ./.github/workflows/ci.yaml
 
   publish-control-amd64:
@@ -90,6 +93,12 @@ jobs:
     env:
       LOCAL_SCAN_IMAGE: ai-guard-control-scan:${{ github.run_id }}-${{ github.run_attempt }}
     steps:
+      - name: Harden Runner (audit egress & supply-chain telemetry)
+        if: runner.environment == 'github-hosted' && runner.os == 'Linux'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+
       - name: Check out revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -43,6 +43,11 @@ jobs:
       notice_sha256: ${{ steps.gate.outputs.notice_sha256 }}
       release_workflow_blob: ${{ steps.gate.outputs.release_workflow_blob }}
     steps:
+      - name: Harden Runner (audit egress & supply-chain telemetry)
+        if: runner.environment == 'github-hosted' && runner.os == 'Linux'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
@@ -97,6 +102,11 @@ jobs:
       AI_GUARD_BUILD_REVISION: ${{ needs.verify.outputs.sha }}
       CARGO_BUILD_JOBS: '2'
     steps:
+      - name: Harden Runner (audit egress & supply-chain telemetry)
+        if: runner.environment == 'github-hosted' && runner.os == 'Linux'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
@@ -182,6 +192,11 @@ jobs:
       AI_GUARD_BUILD_REVISION: ${{ needs.verify.outputs.sha }}
       CARGO_BUILD_JOBS: '2'
     steps:
+      - name: Harden Runner (audit egress & supply-chain telemetry)
+        if: runner.environment == 'github-hosted' && runner.os == 'Linux'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
@@ -319,6 +334,11 @@ jobs:
       RELEASE_TAG: ${{ needs.verify.outputs.tag }}
       NATIVE_BINARIES: ${{ needs.verify.outputs.native_binaries }}
     steps:
+      - name: Harden Runner (audit egress & supply-chain telemetry)
+        if: runner.environment == 'github-hosted' && runner.os == 'Linux'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: archive-verifier
@@ -363,6 +383,11 @@ jobs:
       NOTICE_SHA256: ${{ needs.verify.outputs.notice_sha256 }}
       RELEASE_WORKFLOW_BLOB: ${{ needs.verify.outputs.release_workflow_blob }}
     steps:
+      - name: Harden Runner (audit egress & supply-chain telemetry)
+        if: runner.environment == 'github-hosted' && runner.os == 'Linux'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: release-*

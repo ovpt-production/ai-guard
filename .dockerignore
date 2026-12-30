@@ -23,6 +23,7 @@
 .worktrees
 .gitattributes
 .gitignore
+.npmrc
 target
 **/target
 node_modules
