@@ -92,19 +92,24 @@ fn expected_workspace_creds(
     proxy_hmac_key: &[u8],
     tenant_id: Uuid,
     workspace_id: Uuid,
+    generation: u64,
 ) -> (String, String) {
     let key = hmac::Key::new(hmac::HMAC_SHA256, proxy_hmac_key);
-    let mut tok_msg = b"aiguard.guardport.workspace_token.v1\0".to_vec();
+    let mut tok_msg = b"aiguard.guardport.workspace_token.v2\0".to_vec();
     tok_msg.extend_from_slice(tenant_id.to_string().as_bytes());
     tok_msg.push(b'\n');
     tok_msg.extend_from_slice(workspace_id.to_string().as_bytes());
+    tok_msg.push(b'\n');
+    tok_msg.extend_from_slice(generation.to_string().as_bytes());
     let tok_mac = hex::encode(hmac::sign(&key, &tok_msg).as_ref());
     let token = format!("aigw1.{tenant_id}.{workspace_id}.{tok_mac}");
 
-    let mut hmac_msg = b"aiguard.guardport.workspace_hmac.v1\0".to_vec();
+    let mut hmac_msg = b"aiguard.guardport.workspace_hmac.v2\0".to_vec();
     hmac_msg.extend_from_slice(tenant_id.to_string().as_bytes());
     hmac_msg.push(b'\n');
     hmac_msg.extend_from_slice(workspace_id.to_string().as_bytes());
+    hmac_msg.push(b'\n');
+    hmac_msg.extend_from_slice(generation.to_string().as_bytes());
     let signing_key_text = hex::encode(hmac::sign(&key, &hmac_msg).as_ref());
     (token, signing_key_text)
 }
@@ -210,8 +215,8 @@ async fn cldb_114_workspace_guard_identity_scopes_routes_signatures_quotas_and_p
 
     let key_a = [0x11u8; 32];
     let key_b = [0x22u8; 32];
-    let (tok_a, hmac_a) = expected_workspace_creds(&key_a, tenant_id, ws_a);
-    let (tok_b, hmac_b) = expected_workspace_creds(&key_b, tenant_id, ws_b);
+    let (tok_a, hmac_a) = expected_workspace_creds(&key_a, tenant_id, ws_a, 1);
+    let (tok_b, hmac_b) = expected_workspace_creds(&key_b, tenant_id, ws_b, 1);
 
     let service = AifmService::in_memory_for_test(
         tenant_id,

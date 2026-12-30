@@ -68,6 +68,16 @@ pub const DEFAULT_UI_SESSION_TTL_SECS: u64 = 8 * 3600;
 pub const MAX_WORKSPACE_SNAPSHOT_BYTES: u64 = 64 * 1024 * 1024;
 pub const PROXY_IDENTITY_HMAC_DOMAIN: &[u8] = b"aiguard.ui_proxy.identity.v1\0";
 const PROXY_IDENTITY_HMAC_DOMAIN_V2: &[u8] = b"aiguard.ui_proxy.identity.v2\0";
+/// Canonical v3 request-bound HMAC domain (`M315` `[6]` / `[56]`, aligned byte-for-byte with
+/// `Unleash/crates/unleash-web/src/auth/aiguard_proxy.rs`).
+pub const PROXY_REQUEST_HMAC_DOMAIN_V3: &[u8] = b"aiguard.ui_proxy.request.v3\0";
+/// Lowercase hex SHA-256 digest of the empty HTTP body (`b""`), also used for WebSocket GET upgrades.
+pub const EMPTY_BODY_SHA256_HEX: &str =
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+pub const HEADER_AIGUARD_AUTH_VERSION: &str = "x-aiguard-auth-version";
+pub const HEADER_AIGUARD_NONCE: &str = "x-aiguard-nonce";
+pub const HEADER_AIGUARD_BODY_SHA256: &str = "x-aiguard-body-sha256";
+pub const AIGUARD_PROXY_AUTH_VERSION_V3: &str = "3";
 pub const PROXY_TICKET_BINDING_HMAC_DOMAIN: &[u8] = b"aiguard.ui_proxy.ticket_binding.v1\0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -684,44 +694,66 @@ pub fn generate_proxy_hmac_key() -> Result<Vec<u8>, &'static str> {
 /// Prefix identifying per-workspace GuardPort v1.1 Bearer tokens (`CLDB-114`).
 pub const WORKSPACE_GUARD_TOKEN_PREFIX: &str = "aigw1.";
 
-const WORKSPACE_GUARD_TOKEN_DOMAIN: &[u8] = b"aiguard.guardport.workspace_token.v1\0";
-const WORKSPACE_GUARD_HMAC_DOMAIN: &[u8] = b"aiguard.guardport.workspace_hmac.v1\0";
+const WORKSPACE_GUARD_TOKEN_DOMAIN_V2: &[u8] = b"aiguard.guardport.workspace_token.v2\0";
+const WORKSPACE_GUARD_HMAC_DOMAIN_V2: &[u8] = b"aiguard.guardport.workspace_hmac.v2\0";
 
 /// Deterministically derive `(workspace-guard.token, workspace-guard-hmac.key)` from the
-/// workspace's per-workspace `proxy_hmac_key` (no SQLite migration required, `CLDB-114`).
+/// workspace's rotated `proxy_hmac_key` AND explicit `generation` (`M315` `[6]` + `CLDB-114`).
 ///
+/// Mixing `generation` together with key rotation on every pause/resume ensures that
+/// credentials compromised during generation `N` are immediately invalidated at generation `N+1`.
 /// The returned signing key is lowercase ASCII hex text whose raw UTF-8 bytes ARE the HMAC key
 /// (matching `workspace-guard-hmac.key` without hex decoding).
+pub fn derive_workspace_guard_credentials_for_generation(
+    proxy_hmac_key: &[u8],
+    tenant_id: Uuid,
+    workspace_id: Uuid,
+    generation: u64,
+) -> Result<(String, String), &'static str> {
+    if proxy_hmac_key.is_empty() {
+        return Err("empty_hmac_key");
+    }
+    if generation == 0 {
+        return Err("invalid_generation");
+    }
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, proxy_hmac_key);
+    let tenant_s = tenant_id.to_string();
+    let ws_s = workspace_id.to_string();
+    let gen_s = generation.to_string();
+
+    let mut tok_msg = Vec::with_capacity(
+        WORKSPACE_GUARD_TOKEN_DOMAIN_V2.len() + tenant_s.len() + ws_s.len() + gen_s.len() + 2,
+    );
+    tok_msg.extend_from_slice(WORKSPACE_GUARD_TOKEN_DOMAIN_V2);
+    tok_msg.extend_from_slice(tenant_s.as_bytes());
+    tok_msg.push(b'\n');
+    tok_msg.extend_from_slice(ws_s.as_bytes());
+    tok_msg.push(b'\n');
+    tok_msg.extend_from_slice(gen_s.as_bytes());
+    let tok_mac = hex::encode(ring::hmac::sign(&key, &tok_msg).as_ref());
+    let token = format!("{WORKSPACE_GUARD_TOKEN_PREFIX}{tenant_s}.{ws_s}.{tok_mac}");
+
+    let mut hmac_msg = Vec::with_capacity(
+        WORKSPACE_GUARD_HMAC_DOMAIN_V2.len() + tenant_s.len() + ws_s.len() + gen_s.len() + 2,
+    );
+    hmac_msg.extend_from_slice(WORKSPACE_GUARD_HMAC_DOMAIN_V2);
+    hmac_msg.extend_from_slice(tenant_s.as_bytes());
+    hmac_msg.push(b'\n');
+    hmac_msg.extend_from_slice(ws_s.as_bytes());
+    hmac_msg.push(b'\n');
+    hmac_msg.extend_from_slice(gen_s.as_bytes());
+    let signing_key = hex::encode(ring::hmac::sign(&key, &hmac_msg).as_ref());
+
+    Ok((token, signing_key))
+}
+
+/// Generation-1 convenience wrapper for [`derive_workspace_guard_credentials_for_generation`].
 pub fn derive_workspace_guard_credentials(
     proxy_hmac_key: &[u8],
     tenant_id: Uuid,
     workspace_id: Uuid,
 ) -> Result<(String, String), &'static str> {
-    if proxy_hmac_key.is_empty() {
-        return Err("empty_hmac_key");
-    }
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, proxy_hmac_key);
-    let tenant_s = tenant_id.to_string();
-    let ws_s = workspace_id.to_string();
-
-    let mut tok_msg =
-        Vec::with_capacity(WORKSPACE_GUARD_TOKEN_DOMAIN.len() + tenant_s.len() + ws_s.len() + 1);
-    tok_msg.extend_from_slice(WORKSPACE_GUARD_TOKEN_DOMAIN);
-    tok_msg.extend_from_slice(tenant_s.as_bytes());
-    tok_msg.push(b'\n');
-    tok_msg.extend_from_slice(ws_s.as_bytes());
-    let tok_mac = hex::encode(ring::hmac::sign(&key, &tok_msg).as_ref());
-    let token = format!("{WORKSPACE_GUARD_TOKEN_PREFIX}{tenant_s}.{ws_s}.{tok_mac}");
-
-    let mut hmac_msg =
-        Vec::with_capacity(WORKSPACE_GUARD_HMAC_DOMAIN.len() + tenant_s.len() + ws_s.len() + 1);
-    hmac_msg.extend_from_slice(WORKSPACE_GUARD_HMAC_DOMAIN);
-    hmac_msg.extend_from_slice(tenant_s.as_bytes());
-    hmac_msg.push(b'\n');
-    hmac_msg.extend_from_slice(ws_s.as_bytes());
-    let signing_key = hex::encode(ring::hmac::sign(&key, &hmac_msg).as_ref());
-
-    Ok((token, signing_key))
+    derive_workspace_guard_credentials_for_generation(proxy_hmac_key, tenant_id, workspace_id, 1)
 }
 
 /// Parse a `aigw1.<tenant_uuid>.<workspace_uuid>.<mac_hex>` per-workspace GuardPort token.
@@ -864,6 +896,162 @@ pub fn verify_proxy_identity_signature_scoped(
         data_workspace_id,
         generation,
         ts_unix,
+    ) else {
+        return false;
+    };
+    let expected_bytes = expected.as_bytes();
+    let presented_bytes = presented_sig_hex.as_bytes();
+    expected_bytes.len() == presented_bytes.len()
+        && crate::audit::constant_time_eq(expected_bytes, presented_bytes)
+}
+
+/// Generate a fresh 128-bit single-use lowercase hex nonce (`32` hex chars) for `x-aiguard-nonce`.
+pub fn generate_proxy_request_nonce() -> Result<String, &'static str> {
+    let rng = SystemRandom::new();
+    let mut buf = [0u8; 16];
+    rng.fill(&mut buf).map_err(|_| "csprng_failed")?;
+    Ok(hex::encode(buf))
+}
+
+/// Compute lowercase 64-char hex SHA-256 of raw HTTP request body bytes.
+pub fn sha256_hex_lowercase(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return EMPTY_BODY_SHA256_HEX.to_owned();
+    }
+    hex::encode(Sha256::digest(bytes))
+}
+
+fn is_valid_lowercase_hex(raw: &str, min_len: usize, max_len: usize) -> bool {
+    raw.len() >= min_len
+        && raw.len() <= max_len
+        && raw.len().is_multiple_of(2)
+        && raw.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Compute the canonical v3 request-bound HMAC-SHA256 signature (`aiguard.ui_proxy.request.v3\0`)
+/// attached by AI-Guard's UI proxy to every forwarded HTTP/SSE/WebSocket request toward
+/// `unleash-web` (`M315` `[6]` / `[56]`).
+///
+/// Exact canonical byte layout (11 fields separated by `"\n"`, no trailing `"\n"`):
+/// `b"aiguard.ui_proxy.request.v3\0"`
+/// `|| tenant_id || "\n"`
+/// `|| owner_principal_id || "\n"`
+/// `|| owner_display_name || "\n"`
+/// `|| workspace_id || "\n"`
+/// `|| data_workspace_id_or_empty || "\n"`
+/// `|| generation || "\n"`
+/// `|| ts_unix || "\n"`
+/// `|| nonce || "\n"`
+/// `|| method_upper || "\n"`
+/// `|| target || "\n"`
+/// `|| body_sha256_hex`
+#[allow(clippy::too_many_arguments)]
+pub fn sign_proxy_request_headers_v3(
+    hmac_key: &[u8],
+    tenant_id: Uuid,
+    owner_principal_id: &str,
+    owner_display_name: &str,
+    workspace_id: Uuid,
+    data_workspace_id: Option<Uuid>,
+    generation: u64,
+    ts_unix: i64,
+    nonce: &str,
+    method: &str,
+    target: &str,
+    body_sha256_hex: &str,
+) -> Result<String, &'static str> {
+    if hmac_key.len() < 32 {
+        return Err("invalid_hmac_key");
+    }
+    if generation == 0 {
+        return Err("invalid_generation");
+    }
+    if owner_principal_id.is_empty()
+        || owner_principal_id.chars().any(char::is_control)
+        || owner_display_name.chars().any(char::is_control)
+    {
+        return Err("invalid_identity_header");
+    }
+    if !is_valid_lowercase_hex(nonce, 32, 64) {
+        return Err("invalid_nonce");
+    }
+    let method_upper = method.to_ascii_uppercase();
+    if method_upper.is_empty()
+        || !method_upper
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b == b'-' || b.is_ascii_digit())
+    {
+        return Err("invalid_method");
+    }
+    if !target.starts_with('/') || target.chars().any(char::is_control) {
+        return Err("invalid_target");
+    }
+    if !is_valid_lowercase_hex(body_sha256_hex, 64, 64) {
+        return Err("invalid_body_sha256");
+    }
+
+    type HmacSha256 = Hmac<Sha256>;
+    let mut mac = HmacSha256::new_from_slice(hmac_key).map_err(|_| "invalid_hmac_key")?;
+    mac.update(PROXY_REQUEST_HMAC_DOMAIN_V3);
+    mac.update(tenant_id.to_string().as_bytes());
+    mac.update(b"\n");
+    mac.update(owner_principal_id.as_bytes());
+    mac.update(b"\n");
+    mac.update(owner_display_name.as_bytes());
+    mac.update(b"\n");
+    mac.update(workspace_id.to_string().as_bytes());
+    mac.update(b"\n");
+    if let Some(dws) = data_workspace_id {
+        mac.update(dws.to_string().as_bytes());
+    }
+    mac.update(b"\n");
+    mac.update(generation.to_string().as_bytes());
+    mac.update(b"\n");
+    mac.update(ts_unix.to_string().as_bytes());
+    mac.update(b"\n");
+    mac.update(nonce.as_bytes());
+    mac.update(b"\n");
+    mac.update(method_upper.as_bytes());
+    mac.update(b"\n");
+    mac.update(target.as_bytes());
+    mac.update(b"\n");
+    mac.update(body_sha256_hex.as_bytes());
+    Ok(hex::encode(mac.finalize().into_bytes()))
+}
+
+/// Verify a v3 request-bound `x-aiguard-auth-sig` header in constant time.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_proxy_request_signature_v3(
+    hmac_key: &[u8],
+    tenant_id: Uuid,
+    owner_principal_id: &str,
+    owner_display_name: &str,
+    workspace_id: Uuid,
+    data_workspace_id: Option<Uuid>,
+    generation: u64,
+    ts_unix: i64,
+    nonce: &str,
+    method: &str,
+    target: &str,
+    body_sha256_hex: &str,
+    presented_sig_hex: &str,
+) -> bool {
+    if !is_valid_lowercase_hex(presented_sig_hex, 64, 64) {
+        return false;
+    }
+    let Ok(expected) = sign_proxy_request_headers_v3(
+        hmac_key,
+        tenant_id,
+        owner_principal_id,
+        owner_display_name,
+        workspace_id,
+        data_workspace_id,
+        generation,
+        ts_unix,
+        nonce,
+        method,
+        target,
+        body_sha256_hex,
     ) else {
         return false;
     };
@@ -1097,6 +1285,10 @@ pub fn build_zero_secret_worker_env(
     env.insert(
         "AIGUARD_WORKSPACE_ID".into(),
         record.workspace_id.to_string(),
+    );
+    env.insert(
+        "AIGUARD_WORKSPACE_GENERATION".into(),
+        record.generation.max(1).to_string(),
     );
     env.insert("AIGUARD_TENANT_ID".into(), record.tenant_id.to_string());
     if let Some(dws_id) = record.data_workspace_id {
@@ -2293,10 +2485,11 @@ impl PersistentWorkspaceBackend for DockerPersistentWorkspaceBackend {
             .output();
         let key_path = self.write_proxy_key_file(record.workspace_id, proxy_hmac_key)?;
         let (guard_token_path, guard_hmac_path) = if self.guard_creds_volume.is_some() {
-            let (ws_tok, ws_hmac) = derive_workspace_guard_credentials(
+            let (ws_tok, ws_hmac) = derive_workspace_guard_credentials_for_generation(
                 proxy_hmac_key,
                 record.tenant_id,
                 record.workspace_id,
+                record.generation.max(1),
             )
             .map_err(|e| PersistentWorkspaceBackendError::new(e, false))?;
             let tok_p = self.write_private_workspace_file(
@@ -2690,6 +2883,7 @@ impl KubernetesPersistentWorkspaceBackend {
             })?;
         let mut actual_origin: Option<&str> = None;
         let mut actual_return_url: Option<&str> = None;
+        let mut actual_generation: Option<&str> = None;
         if let Some(env_list) = container["env"].as_array() {
             for entry in env_list {
                 match entry["name"].as_str() {
@@ -2699,6 +2893,9 @@ impl KubernetesPersistentWorkspaceBackend {
                     Some("UNLEASH_RETURN_URL") => {
                         actual_return_url = entry["value"].as_str();
                     }
+                    Some("AIGUARD_WORKSPACE_GENERATION") => {
+                        actual_generation = entry["value"].as_str();
+                    }
                     _ => {}
                 }
             }
@@ -2707,7 +2904,12 @@ impl KubernetesPersistentWorkspaceBackend {
             .get("UNLEASH_WEB_PUBLIC_ORIGIN")
             .map(String::as_str);
         let expected_return_url = expected_env.get("UNLEASH_RETURN_URL").map(String::as_str);
-        Ok(actual_origin != expected_origin || actual_return_url != expected_return_url)
+        let expected_generation = expected_env
+            .get("AIGUARD_WORKSPACE_GENERATION")
+            .map(String::as_str);
+        Ok(actual_origin != expected_origin
+            || actual_return_url != expected_return_url
+            || actual_generation != expected_generation)
     }
 
     async fn workload_env_diverges_async(
@@ -3076,12 +3278,14 @@ impl KubernetesPersistentWorkspaceBackend {
         let secret_name = format!("{}-hmac", record.workload_name);
         let encoded_key = base64::engine::general_purpose::STANDARD
             .encode(hex::encode(proxy_hmac_key).as_bytes());
-        let (ws_guard_token, ws_guard_hmac_key) = derive_workspace_guard_credentials(
-            proxy_hmac_key,
-            record.tenant_id,
-            record.workspace_id,
-        )
-        .map_err(|e| PersistentWorkspaceBackendError::new(e, false))?;
+        let (ws_guard_token, ws_guard_hmac_key) =
+            derive_workspace_guard_credentials_for_generation(
+                proxy_hmac_key,
+                record.tenant_id,
+                record.workspace_id,
+                record.generation.max(1),
+            )
+            .map_err(|e| PersistentWorkspaceBackendError::new(e, false))?;
         let encoded_ws_guard_token =
             base64::engine::general_purpose::STANDARD.encode(ws_guard_token.as_bytes());
         let encoded_ws_guard_hmac =

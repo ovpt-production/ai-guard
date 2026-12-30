@@ -142,16 +142,7 @@ async fn cldb_182_active_sse_stream_survives_past_60s_through_proxy_http_or_sse(
         .body(Body::empty())
         .unwrap();
     let end = lifetime::session_end(Duration::from_secs(600), std::future::pending());
-    let resp = proxy_http_or_sse(
-        &endpoint,
-        vec![],
-        "api/v1/events",
-        req,
-        end,
-        service,
-        session,
-    )
-    .await;
+    let resp = proxy_http_or_sse(&endpoint, "api/v1/events", req, end, service, session).await;
     assert_eq!(resp.status(), StatusCode::OK);
     let body = tokio::time::timeout(
         Duration::from_secs(120),
@@ -202,16 +193,7 @@ async fn cldb_182_mid_stream_upstream_truncation_propagates_error_instead_of_cle
         .body(Body::empty())
         .unwrap();
     let end = lifetime::session_end(Duration::from_secs(600), std::future::pending());
-    let resp = proxy_http_or_sse(
-        &endpoint,
-        vec![],
-        "download.txt",
-        req,
-        end,
-        service,
-        session,
-    )
-    .await;
+    let resp = proxy_http_or_sse(&endpoint, "download.txt", req, end, service, session).await;
     assert_eq!(resp.status(), StatusCode::OK);
     let body_res = tokio::time::timeout(
         Duration::from_secs(5),
@@ -247,7 +229,7 @@ async fn cldb_182_stalled_upstream_headers_still_time_out() {
     let end1 = lifetime::session_end(Duration::from_secs(600), std::future::pending());
     let resp1 = tokio::time::timeout(
         Duration::from_secs(75),
-        proxy_http_or_sse(&header_ep, vec![], "slow", req1, end1, svc1, sess1),
+        proxy_http_or_sse(&header_ep, "slow", req1, end1, svc1, sess1),
     )
     .await
     .expect("CLDB-182: stalled upstream headers must time out");
@@ -286,7 +268,7 @@ async fn cldb_182_idle_upstream_body_still_times_out() {
         .body(Body::empty())
         .unwrap();
     let end2 = lifetime::session_end(Duration::from_secs(600), std::future::pending());
-    let resp2 = proxy_http_or_sse(&idle_ep, vec![], "idle", req2, end2, svc2, sess2).await;
+    let resp2 = proxy_http_or_sse(&idle_ep, "idle", req2, end2, svc2, sess2).await;
     assert_eq!(resp2.status(), StatusCode::OK);
     let idle_res = tokio::time::timeout(
         Duration::from_secs(75),
