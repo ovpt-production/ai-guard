@@ -1849,6 +1849,7 @@ version = "26.12.29"
 dependencies = [
  "clap",
  "reqwest",
+ "rustix",
  "secrecy",
  "serde",
  "serde_json",

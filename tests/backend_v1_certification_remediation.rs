@@ -2487,34 +2487,35 @@ async fn pnc_g1_durable_revocation_spool_survives_cold_restart_and_pnc_g2_l7_rat
     assert_eq!(body_after["decision"], "deny");
     assert_eq!(body_after["reason_code"], "SUBJECT_REVOKED");
 
-    // 3. PNC-G2: Gateway L7 rate limit (max=3/s) allows requests 2 & 3, then returns 429 + Retry-After: 1 on #4!
-    for _ in 0..2 {
-        let r = app2
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri("/v1/health")
-                    .header(header::AUTHORIZATION, format!("Bearer {VIEWER_TOKEN}"))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
+    // 3. PNC-G2: Gateway L7 rate limit (max=3/s) allows 3 requests per client IP within a 1s
+    // window, then returns 429 + Retry-After: 1 on #4. Use an explicit ConnectInfo client IP
+    // so Step 2's SQLite-heavy POST /v1/evaluate (which can exceed 1s under CI disk/CPU load
+    // and cross a 1-second fixed-window boundary) cannot perturb Step 3's burst window, while
+    // also exercising the real ConnectInfo<SocketAddr> per-IP keying path on `app2`.
+    let rate_limit_peer = std::net::SocketAddr::from(([198, 51, 100, 10], 44321));
+    let other_peer = std::net::SocketAddr::from(([198, 51, 100, 11], 44322));
+    for _ in 0..3 {
+        let mut req = Request::builder()
+            .method(Method::GET)
+            .uri("/v1/health")
+            .header(header::AUTHORIZATION, format!("Bearer {VIEWER_TOKEN}"))
+            .body(Body::empty())
             .unwrap();
+        req.extensions_mut()
+            .insert(axum::extract::ConnectInfo(rate_limit_peer));
+        let r = app2.clone().oneshot(req).await.unwrap();
         assert_eq!(r.status(), StatusCode::OK);
     }
-    let throttled = app2
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/v1/health")
-                .header(header::AUTHORIZATION, format!("Bearer {VIEWER_TOKEN}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
+    let mut throttled_req = Request::builder()
+        .method(Method::GET)
+        .uri("/v1/health")
+        .header(header::AUTHORIZATION, format!("Bearer {VIEWER_TOKEN}"))
+        .body(Body::empty())
         .unwrap();
+    throttled_req
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(rate_limit_peer));
+    let throttled = app2.clone().oneshot(throttled_req).await.unwrap();
     assert_eq!(throttled.status(), StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(
         throttled
@@ -2524,17 +2525,29 @@ async fn pnc_g1_durable_revocation_spool_survives_cold_restart_and_pnc_g2_l7_rat
         Some("1")
     );
 
-    // `/healthz` stays exempted so Kubelet probes are never throttled by L7 rate limiting.
-    let probe = app2
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/healthz")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
+    // Distinct client IP retains its own independent rate-limit bucket (no cross-IP starvation).
+    let mut other_req = Request::builder()
+        .method(Method::GET)
+        .uri("/v1/health")
+        .header(header::AUTHORIZATION, format!("Bearer {VIEWER_TOKEN}"))
+        .body(Body::empty())
         .unwrap();
+    other_req
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(other_peer));
+    let other_resp = app2.clone().oneshot(other_req).await.unwrap();
+    assert_eq!(other_resp.status(), StatusCode::OK);
+
+    // `/healthz` stays exempted so Kubelet probes are never throttled by L7 rate limiting,
+    // even from the already-throttled client IP.
+    let mut probe_req = Request::builder()
+        .method(Method::GET)
+        .uri("/healthz")
+        .body(Body::empty())
+        .unwrap();
+    probe_req
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(rate_limit_peer));
+    let probe = app2.clone().oneshot(probe_req).await.unwrap();
     assert_eq!(probe.status(), StatusCode::OK);
 }

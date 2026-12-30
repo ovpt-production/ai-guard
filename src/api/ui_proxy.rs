@@ -24,8 +24,10 @@ mod lifetime;
 use super::GatewayState;
 use super::aifm::BODY_READ_TIMEOUT;
 use crate::aifm::persistent_workspaces::{
-    UI_PROXY_COOKIE_NAME, UI_PROXY_PATH_PREFIX, UiProxyAccessError, VerifiedUiProxySessionV1,
-    sign_proxy_identity_headers_scoped,
+    AIGUARD_PROXY_AUTH_VERSION_V3, HEADER_AIGUARD_AUTH_VERSION, HEADER_AIGUARD_BODY_SHA256,
+    HEADER_AIGUARD_NONCE, UI_PROXY_COOKIE_NAME, UI_PROXY_PATH_PREFIX, UiProxyAccessError,
+    VerifiedUiProxySessionV1, generate_proxy_request_nonce, sha256_hex_lowercase,
+    sign_proxy_request_headers_v3,
 };
 use crate::guard_v1::kill_switch::{KillSwitchRecord, KillSwitchScope};
 use axum::{
@@ -1188,11 +1190,16 @@ async fn proxy_workspace_subpath(
     proxy_workspace_inner(state, &workspace_raw, &rest, request).await
 }
 
-fn signed_identity_headers(
+fn signed_request_headers_v3(
     session: &VerifiedUiProxySessionV1,
     ts_unix: i64,
+    method: &str,
+    target: &str,
+    body_bytes: &[u8],
 ) -> Option<Vec<(&'static str, String)>> {
-    let sig = sign_proxy_identity_headers_scoped(
+    let nonce = generate_proxy_request_nonce().ok()?;
+    let body_sha256 = sha256_hex_lowercase(body_bytes);
+    let sig = sign_proxy_request_headers_v3(
         &session.proxy_hmac_key,
         session.tenant_id,
         &session.owner_principal_id,
@@ -1201,6 +1208,10 @@ fn signed_identity_headers(
         session.data_workspace_id,
         session.generation,
         ts_unix,
+        &nonce,
+        method,
+        target,
+        &body_sha256,
     )
     .ok()?;
     let mut out = vec![
@@ -1216,6 +1227,12 @@ fn signed_identity_headers(
         ("x-aiguard-workspace-id", session.workspace_id.to_string()),
         ("x-aiguard-generation", session.generation.to_string()),
         ("x-aiguard-auth-ts", ts_unix.to_string()),
+        (
+            HEADER_AIGUARD_AUTH_VERSION,
+            AIGUARD_PROXY_AUTH_VERSION_V3.to_owned(),
+        ),
+        (HEADER_AIGUARD_NONCE, nonce),
+        (HEADER_AIGUARD_BODY_SHA256, body_sha256),
         ("x-aiguard-auth-sig", sig),
     ];
     if let Some(dws_id) = session.data_workspace_id {
@@ -1399,11 +1416,6 @@ async fn proxy_workspace_inner(
         return response;
     }
 
-    let ts_unix = service.now_unix();
-    let Some(signed_headers) = signed_identity_headers(&verified, ts_unix) else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-
     let is_ws_upgrade = request
         .headers()
         .get(header::UPGRADE)
@@ -1427,7 +1439,6 @@ async fn proxy_workspace_inner(
     let mut response = if is_ws_upgrade {
         proxy_websocket(
             &endpoint,
-            signed_headers,
             rest,
             request,
             end,
@@ -1438,7 +1449,6 @@ async fn proxy_workspace_inner(
     } else {
         proxy_http_or_sse(
             &endpoint,
-            signed_headers,
             rest,
             request,
             end,
@@ -1506,7 +1516,6 @@ async fn read_relayed_body(body: Body) -> Result<Vec<u8>, StatusCode> {
 
 async fn proxy_http_or_sse(
     endpoint: &str,
-    signed_headers: Vec<(&'static str, String)>,
     rest: &str,
     request: Request,
     end: lifetime::SessionEnd,
@@ -1522,6 +1531,10 @@ async fn proxy_http_or_sse(
     if !matches!(parsed_url.scheme(), "http" | "https") {
         return StatusCode::BAD_GATEWAY.into_response();
     }
+    let wire_target = match parsed_url.query() {
+        Some(q) => format!("{}?{q}", parsed_url.path()),
+        None => parsed_url.path().to_owned(),
+    };
 
     let corr = crate::observability::correlation_from_request(&request);
     let method = request.method().clone();
@@ -1543,6 +1556,16 @@ async fn proxy_http_or_sse(
     let body_bytes = match body {
         Ok(bytes) => bytes,
         Err(status) => return status.into_response(),
+    };
+
+    let Some(signed_headers) = signed_request_headers_v3(
+        &activity_session,
+        service.now_unix(),
+        method.as_str(),
+        &wire_target,
+        &body_bytes,
+    ) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
 
     let Some(client) = shared_proxy_http_client() else {
@@ -1658,7 +1681,6 @@ async fn proxy_http_or_sse(
 
 async fn proxy_websocket(
     endpoint: &str,
-    signed_headers: Vec<(&'static str, String)>,
     rest: &str,
     request: Request,
     end: lifetime::SessionEnd,
@@ -1690,6 +1712,35 @@ async fn proxy_websocket(
         return StatusCode::BAD_GATEWAY.into_response();
     };
     let host_header = format!("{host}:{port}");
+    if host_header
+        .chars()
+        .any(|c| c == '\r' || c == '\n' || c.is_control() || c.is_whitespace())
+        || target_path
+            .chars()
+            .any(|c| c == '\r' || c == '\n' || c.is_control() || c.is_whitespace())
+    {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let Ok(validated_uri) = axum::http::Uri::builder()
+        .scheme("http")
+        .authority(host_header.as_str())
+        .path_and_query(target_path.as_str())
+        .build()
+    else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Some(safe_path_and_query) = validated_uri.path_and_query().map(|pq| pq.as_str()) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Some(signed_headers) = signed_request_headers_v3(
+        &activity_session,
+        service.now_unix(),
+        "GET",
+        safe_path_and_query,
+        b"",
+    ) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
 
     // CDX-GUARD-005: Cancel upstream TCP connect & WS handshake immediately on revocation.
     let tcp = tokio::select! {

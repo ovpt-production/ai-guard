@@ -326,7 +326,14 @@ fn cldut_053_ui_proxy_filtrage_en_tetes_location_confine_et_identite_signee() {
         data_workspace_id: Some(dws),
         data_workspace_slug: Some("equipe-a".into()),
     };
-    let signed = signed_identity_headers(&session, 1_700_000_000).unwrap();
+    let signed = signed_request_headers_v3(
+        &session,
+        1_700_000_000,
+        "POST",
+        "/api/v1/query?scope=a",
+        b"{\"q\":\"hello\"}",
+    )
+    .unwrap();
     assert!(
         signed
             .iter()
@@ -345,6 +352,92 @@ fn cldut_053_ui_proxy_filtrage_en_tetes_location_confine_et_identite_signee() {
     assert!(
         signed
             .iter()
-            .any(|(k, v)| *k == "x-aiguard-auth-sig" && !v.is_empty())
+            .any(|(k, v)| *k == HEADER_AIGUARD_AUTH_VERSION && v == AIGUARD_PROXY_AUTH_VERSION_V3)
+    );
+    let nonce = signed
+        .iter()
+        .find(|(k, _)| *k == HEADER_AIGUARD_NONCE)
+        .map(|(_, v)| v.as_str())
+        .expect("v3 nonce header");
+    assert_eq!(nonce.len(), 32);
+    let body_sha = signed
+        .iter()
+        .find(|(k, _)| *k == HEADER_AIGUARD_BODY_SHA256)
+        .map(|(_, v)| v.as_str())
+        .expect("v3 body sha256 header");
+    assert_eq!(body_sha, sha256_hex_lowercase(b"{\"q\":\"hello\"}"));
+    let sig = signed
+        .iter()
+        .find(|(k, _)| *k == "x-aiguard-auth-sig")
+        .map(|(_, v)| v.as_str())
+        .expect("v3 auth sig");
+    assert!(
+        crate::aifm::persistent_workspaces::verify_proxy_request_signature_v3(
+            &session.proxy_hmac_key,
+            tenant,
+            &session.owner_principal_id,
+            &session.owner_display_name,
+            session.workspace_id,
+            Some(dws),
+            session.generation,
+            1_700_000_000,
+            nonce,
+            "POST",
+            "/api/v1/query?scope=a",
+            body_sha,
+            sig,
+        )
+    );
+    // Changing method, target, or body digest MUST fail closed.
+    assert!(
+        !crate::aifm::persistent_workspaces::verify_proxy_request_signature_v3(
+            &session.proxy_hmac_key,
+            tenant,
+            &session.owner_principal_id,
+            &session.owner_display_name,
+            session.workspace_id,
+            Some(dws),
+            session.generation,
+            1_700_000_000,
+            nonce,
+            "DELETE",
+            "/api/v1/query?scope=a",
+            body_sha,
+            sig,
+        )
+    );
+    assert!(
+        !crate::aifm::persistent_workspaces::verify_proxy_request_signature_v3(
+            &session.proxy_hmac_key,
+            tenant,
+            &session.owner_principal_id,
+            &session.owner_display_name,
+            session.workspace_id,
+            Some(dws),
+            session.generation,
+            1_700_000_000,
+            nonce,
+            "POST",
+            "/api/v1/other",
+            body_sha,
+            sig,
+        )
+    );
+    assert!(
+        !crate::aifm::persistent_workspaces::verify_proxy_request_signature_v3(
+            &session.proxy_hmac_key,
+            tenant,
+            &session.owner_principal_id,
+            &session.owner_display_name,
+            session.workspace_id,
+            Some(dws),
+            session.generation,
+            1_700_000_000,
+            nonce,
+            "POST",
+            "/api/v1/query?scope=a",
+            crate::aifm::persistent_workspaces::EMPTY_BODY_SHA256_HEX,
+            sig,
+        )
     );
 }
