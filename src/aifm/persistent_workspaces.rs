@@ -1287,10 +1287,9 @@ pub(crate) fn derive_aifm_public_url_from_ui_proxy_origin(
         format!("aifm-{rest}")
     } else if let Some(rest) = host.strip_prefix("ai-guard.") {
         format!("aifm.{rest}")
-    } else if let Some(rest) = host.strip_prefix("ai-guard-") {
-        format!("aifm-{rest}")
     } else {
-        return None;
+        let rest = host.strip_prefix("ai-guard-")?;
+        format!("aifm-{rest}")
     };
     let authority = match parsed.port() {
         Some(port) => format!("{aifm_host}:{port}"),
