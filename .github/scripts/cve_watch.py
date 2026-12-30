@@ -71,7 +71,21 @@ PIP_AUDIT_VERSION = "2.10.1"
 ISSUE_TITLE = "[CVE-Watch] Vulnérabilités en attente d'action humaine"
 PR_BRANCH = "sec/cve-watch"
 PR_LABELS = ["security", "automated-cve"]
+QUARANTINE_LABEL = "supply-chain-review-required"
+URGENT_CVE_BYPASS_LABEL = "urgent-cve-bypass"
+QUARANTINE_MARKER = "<!-- ovpt-quarantine-72h -->"
+DEFAULT_MIN_RELEASE_AGE_HOURS = 72
 ISSUE_LABELS = ["security", "cve-watch"]
+SECRET_ENV_PREFIXES = (
+    "DOCKERHUB_",
+    "DOCKER_SCOUT_",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "CVE_BOT_TOKEN",
+    "OVPT_",
+    "ACTIONS_RUNTIME_",
+    "ACTIONS_ID_TOKEN_",
+)
 
 SEVERITY_ORDER = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1, "UNKNOWN": 0}
 OS_TYPES = {
@@ -79,19 +93,17 @@ OS_TYPES = {
     "alma", "amazon", "oracle", "suse", "opensuse", "photon", "cbl-mariner",
     "azurelinux", "chainguard", "distro",
 }
+CALVER_TAG_RE = re.compile(r"^v([0-9]{2})\.(0[1-9]|1[0-2])\.(0[1-9]|[12][0-9]|3[01])\.([0-9]+)$")
 SEMVER_TAG_RE = re.compile(r"^v([0-9]+)\.([0-9]+)\.([0-9]+)$")
-CALVER_TAG_RE = re.compile(
-    r"^v([0-9]{2})\.(0[1-9]|1[0-2])\.(0[1-9]|[12][0-9]|3[01])\.([0-9]+)$"
+FORBIDDEN_STAGE_PREFIXES = (
+    "target/",
+    "node_modules/",
+    "dist/",
+    "build/",
+    ".venv/",
+    "__pycache__/",
+    ".claude/",
 )
-FORBIDDEN_STAGE_PARTS = frozenset({
-    "target",
-    "node_modules",
-    "dist",
-    "build",
-    ".venv",
-    "__pycache__",
-    ".git",
-})
 SEMVER_CORE_RE = re.compile(r"^[vV=<>~^! ]*([0-9]+)(?:\.([0-9]+))?(?:\.([0-9]+))?")
 EPOCH_RE = re.compile(r"^epoch=([0-9]{10,14})$")
 ARG_REFRESH_RE = re.compile(r"^(ARG\s+CVE_BASE_REFRESH=)([^\s#]+)(.*)$", re.MULTILINE)
@@ -99,11 +111,9 @@ FROM_RE = re.compile(
     r"^\s*FROM\s+(?:--platform=(\S+)\s+)?(\S+?)(?:\s+AS\s+(\S+))?\s*$",
     re.IGNORECASE,
 )
-EXPECTED_RUNS_ON = (
-    "${{ vars.CI_RELEASE_RUNS_ON && !github.event.pull_request.head.repo.fork "
-    "&& fromJSON(vars.CI_RELEASE_RUNS_ON) || 'ubuntu-24.04' }}"
-)
-ALLOWED_MERGE_METHODS = frozenset({"MERGE", "SQUASH", "REBASE"})
+EXPECTED_RUNS_ON = "${{ vars.CI_RUNS_ON && !github.event.pull_request.head.repo.fork && fromJSON(vars.CI_RUNS_ON) || 'ubuntu-24.04' }}"
+EXPECTED_PRIVILEGED_RUNS_ON = "${{ vars.CI_RELEASE_RUNS_ON && !github.event.pull_request.head.repo.fork && fromJSON(vars.CI_RELEASE_RUNS_ON) || 'ubuntu-24.04' }}"
+ALLOWED_MERGE_METHODS = ("MERGE", "SQUASH", "REBASE")
 PINNED_IMAGE_RE = re.compile(r"^([^:@\s]+):([^@\s]+)@(sha256:[0-9a-f]{64})$")
 SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 USES_RE = re.compile(r"^\s*(?:-\s*)?uses:\s*([^\s#]+)")
@@ -282,19 +292,6 @@ def classify_finding(f: Finding) -> str:
     return f.category
 
 
-def is_safe_remediation_path(rel_path: str) -> bool:
-    """Return True iff rel_path is a clean repo-relative file path outside build artifact trees."""
-    norm = rel_path.replace("\\", "/").strip()
-    if not norm or norm.startswith("/") or norm.startswith(".."):
-        return False
-    parts = [p for p in norm.split("/") if p]
-    if not parts or ".." in parts:
-        return False
-    if any(p in FORBIDDEN_STAGE_PARTS for p in parts):
-        return False
-    return True
-
-
 def _calendar_version(tag: str) -> re.Match[str] | None:
     match = CALVER_TAG_RE.fullmatch(tag)
     if match:
@@ -306,26 +303,24 @@ def _calendar_version(tag: str) -> re.Match[str] | None:
 
 
 def compute_next_tag(tags: list[str], today_utc: dt.date | None = None) -> str:
-    """Compute the next aligned CalVer vYY.MM.DD.FIX tag (release-contract.md §0).
+    """Compute next aligned CalVer tag `vYY.MM.DD.FIX` (OVPT release-contract v1.1).
 
-    Returns NO_BASE_TAG when the repository has no stable base tag yet (neither CalVer nor legacy SemVer).
-    Solitary pushing is disabled; aligned release trains use ovtp-ops/scripts/release/align_ovpt_release_tags.py.
+    Returns `NO_BASE_TAG` when the repository has neither a CalVer nor a legacy SemVer
+    release tag yet (first aligned release tag is owned by `align_ovpt_release_tags.py`).
     """
+    has_base = False
     d = today_utc or dt.datetime.now(dt.timezone.utc).date()
     yy, mm, dd = d.year % 100, d.month, d.day
-    has_base = False
     max_fix = -1
     for raw in tags:
-        t = raw.strip()
-        cm = _calendar_version(t)
-        if cm:
+        s = raw.strip()
+        mc = _calendar_version(s)
+        if mc:
             has_base = True
-            if (int(cm.group(1)), int(cm.group(2)), int(cm.group(3))) == (yy, mm, dd):
-                fix = int(cm.group(4))
-                if fix > max_fix:
-                    max_fix = fix
+            if (int(mc.group(1)), int(mc.group(2)), int(mc.group(3))) == (yy, mm, dd):
+                max_fix = max(max_fix, int(mc.group(4)))
             continue
-        if SEMVER_TAG_RE.match(t):
+        if SEMVER_TAG_RE.match(s):
             has_base = True
     if not has_base:
         return "NO_BASE_TAG"
@@ -1075,25 +1070,6 @@ def select_best_tag(tags: list[str], prefixes: list[str]) -> str | None:
     return clean[0]
 
 
-REGISTRY_REPO_PATH_RE = re.compile(r"^[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*$")
-ALLOWED_REGISTRY_HOSTS = frozenset({"docker.io", "ghcr.io"})
-
-
-def _parse_registry_ref(base_ref: str) -> tuple[str, str] | None:
-    if not base_ref or "://" in base_ref or any(c in base_ref for c in ("?", "#", "@", "%", "\\", "\r", "\n", " ", "\t")):
-        return None
-    parsed = urllib.parse.urlparse(f"https://{base_ref}")
-    if parsed.port is not None or parsed.username is not None or parsed.password is not None:
-        return None
-    host = (parsed.hostname or "").lower()
-    if host not in ALLOWED_REGISTRY_HOSTS:
-        return None
-    repo_path = parsed.path.lstrip("/")
-    if not repo_path or ".." in repo_path.split("/") or not REGISTRY_REPO_PATH_RE.fullmatch(repo_path):
-        return None
-    return host, repo_path
-
-
 def resolve_registry_ref(
     base_ref: str,
     prefixes: list[str],
@@ -1111,12 +1087,16 @@ def resolve_registry_ref(
             return base_ref
         base_ref = base_ref[: -len(":auto")]
 
-    parsed_ref = _parse_registry_ref(base_ref)
-    if parsed_ref is None:
-        return base_ref
-    registry_host, repo_path = parsed_ref
+    registry, sep, repo_path = base_ref.partition("/")
+    if sep and registry in ("docker.io", "ghcr.io"):
+        if (
+            not repo_path
+            or not re.fullmatch(r"[a-z0-9._-]+(?:/[a-z0-9._-]+)*\Z", repo_path)
+            or any(seg in (".", "..") or ".." in seg for seg in repo_path.split("/"))
+        ):
+            return None
 
-    if registry_host == "docker.io":
+    if sep and registry == "docker.io":
         if "/" not in repo_path:
             repo_path = f"library/{repo_path}"
         url = f"https://hub.docker.com/v2/repositories/{repo_path}/tags?page_size=40&ordering=last_updated"
@@ -1134,7 +1114,7 @@ def resolve_registry_ref(
                 return None
         return None
 
-    if registry_host == "ghcr.io":
+    if sep and registry == "ghcr.io":
         tok_url = f"https://ghcr.io/token?service=ghcr.io&scope=repository:{repo_path}:pull"
         hdrs: dict[str, str] = {}
         if github_token:
@@ -1818,6 +1798,140 @@ def bump_python_requirement_line(req_path: Path, package: str, new_version: str)
     return False
 
 
+def build_sanitized_build_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
+    """Strip CI tokens/secrets before executing untrusted build scripts (build.rs / proc-macro)."""
+    src = base_env if base_env is not None else os.environ
+    cleaned = {
+        k: v
+        for k, v in src.items()
+        if not any(k == p or k.startswith(p) for p in SECRET_ENV_PREFIXES)
+    }
+    cleaned["CARGO_NET_OFFLINE"] = "true"
+    return cleaned
+
+
+def _detect_net_isolation_prefix(runner_env: str | None = None) -> tuple[list[str], str]:
+    """Return (command_prefix, mode_label) for network-cut build/check execution."""
+    wrapper = Path("/usr/local/bin/ovpt-net-isolated")
+    if wrapper.is_file() and os.access(wrapper, os.X_OK):
+        probe = subprocess.run([str(wrapper), "true"], capture_output=True, check=False)
+        if probe.returncode == 0:
+            return [str(wrapper)], "ovpt-net-isolated"
+    if shutil.which("unshare"):
+        probe = subprocess.run(["unshare", "-rn", "true"], capture_output=True, check=False)
+        if probe.returncode == 0:
+            return ["unshare", "-rn", "--"], "unshare-rn"
+    env_kind = (runner_env or os.environ.get("RUNNER_ENVIRONMENT") or "").strip().lower()
+    if env_kind == "github-hosted" and shutil.which("sudo") and shutil.which("unshare") and shutil.which("setpriv"):
+        uid, gid = os.getuid(), os.getgid()
+        prefix = [
+            "sudo", "-n", "unshare", "-n", "--",
+            "setpriv", f"--reuid={uid}", f"--regid={gid}", "--init-groups", "--",
+        ]
+        probe = subprocess.run([*prefix, "true"], capture_output=True, check=False)
+        if probe.returncode == 0:
+            return prefix, "sudo-unshare-setpriv"
+    return [], "offline-scrubbed-env"
+
+
+def run_net_isolated_cmd(
+    cmd: list[str],
+    *,
+    cwd: Path,
+    timeout: int = 600,
+) -> tuple[subprocess.CompletedProcess[str], str]:
+    """Run build/check command with secrets scrubbed and outbound network isolated."""
+    env = build_sanitized_build_env()
+    prefix, mode = _detect_net_isolation_prefix()
+    proc = subprocess.run(
+        [*prefix, *cmd],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+    return proc, mode
+
+
+def fetch_release_published_at(ecosystem: str, package: str, version: str, timeout: int = 10) -> dt.datetime | None:
+    """Best-effort lookup of package version publication timestamp (UTC) from official registry."""
+    eco = ecosystem.lower().strip()
+    headers = {"User-Agent": "ovpt-cve-watch/2.0 (+https://github.com/ovpt-production)", "Accept": "application/json"}
+
+    def _get(url: str) -> dict[str, Any] | None:
+        req = urllib.request.Request(url, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return json.loads(r.read().decode("utf-8", errors="replace")) if r.status == 200 else None
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
+            return None
+
+    def _parse_ts(raw: str | None) -> dt.datetime | None:
+        if not raw:
+            return None
+        try:
+            d = dt.datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+            return d.replace(tzinfo=dt.timezone.utc) if d.tzinfo is None else d.astimezone(dt.timezone.utc)
+        except ValueError:
+            return None
+
+    if eco == "rust":
+        meta = _get(f"https://crates.io/api/v1/crates/{urllib.parse.quote(package, safe='')}")
+        for v in (meta.get("versions") if isinstance(meta, dict) else []) or []:
+            if isinstance(v, dict) and str(v.get("num")) == version:
+                return _parse_ts(v.get("created_at"))
+    elif eco in ("npm", "pnpm"):
+        meta = _get(f"https://registry.npmjs.org/{urllib.parse.quote(package, safe='@/')}")
+        tmap = meta.get("time") if isinstance(meta, dict) and isinstance(meta.get("time"), dict) else {}
+        return _parse_ts(tmap.get(version))
+    elif eco == "python":
+        meta = _get(f"https://pypi.org/pypi/{urllib.parse.quote(package, safe='')}/{urllib.parse.quote(version, safe='')}/json")
+        urls = (meta.get("urls") if isinstance(meta, dict) else []) or []
+        parsed = [_parse_ts(u.get("upload_time_iso_8601")) for u in urls if isinstance(u, dict)]
+        valid = [p for p in parsed if p is not None]
+        return min(valid) if valid else None
+    return None
+
+
+def detect_quarantined_fixes(
+    fixed_findings: list[Finding],
+    *,
+    min_age_hours: int = DEFAULT_MIN_RELEASE_AGE_HOURS,
+    now_utc: dt.datetime | None = None,
+    lookup_fn: Any = None,
+) -> list[dict[str, Any]]:
+    """Return fixed packages younger than `min_age_hours` (supply-chain 72h quarantine)."""
+    if min_age_hours <= 0:
+        return []
+    now = now_utc or dt.datetime.now(dt.timezone.utc)
+    resolver = lookup_fn or fetch_release_published_at
+    hits: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for f in fixed_findings:
+        eco = f.ecosystem.lower().strip()
+        if eco not in ("rust", "npm", "pnpm", "python") or not f.fixed_version:
+            continue
+        key = (eco, f.package, f.fixed_version)
+        if key in seen:
+            continue
+        seen.add(key)
+        pub = resolver(eco, f.package, f.fixed_version)
+        if pub is None:
+            continue
+        age_h = (now - pub).total_seconds() / 3600.0
+        if age_h < min_age_hours:
+            hits.append({
+                "ecosystem": eco,
+                "package": f.package,
+                "version": f.fixed_version,
+                "age_hours": round(age_h, 1),
+                "published_utc": pub.strftime("%Y-%m-%d %H:%M UTC"),
+            })
+    return hits
+
+
 def remediate_and_rescan(
     config: dict[str, Any],
     before_findings: list[Finding],
@@ -1834,9 +1948,9 @@ def remediate_and_rescan(
         "actions": [],
         "failures": [],
         "reverted": False,
-        "touched_files": [],
         "fixed_findings": [],
         "remaining_findings": before_findings,
+        "touched_files": [],
     }
     if not fixable_before:
         return result
@@ -1894,48 +2008,39 @@ def remediate_and_rescan(
     for f in fixable_before:
         if f.ecosystem == "rust" and f.target in rust_by_lock and f.fixed_version:
             if is_semver_compatible(f.installed_version, f.fixed_version, "rust"):
-                key = (f.target, f.package)
-                prev = rust_targets.get(key)
-                if prev is None:
-                    rust_targets[key] = f.fixed_version
-                else:
-                    p_prev = parse_semver(prev)
-                    p_new = parse_semver(f.fixed_version)
-                    if p_new is not None and (p_prev is None or p_new > p_prev):
-                        rust_targets[key] = f.fixed_version
+                rust_targets[(f.target, f.package)] = f.fixed_version
     if rust_targets and not shutil.which("cargo"):
         result["failures"].append("Rust: cargo absent sur le runner (remédiation automatique impossible)")
         rust_targets.clear()
-    cargo_tmp_dir: Path | None = None
-    if rust_targets:
-        out_dir.mkdir(parents=True, exist_ok=True)
-        cargo_tmp_dir = Path(tempfile.mkdtemp(prefix="cve-cargo-target-", dir=str(out_dir)))
-    try:
-        for (lock_rel, crate), fixed in sorted(rust_targets.items()):
-            manifest_rel = rust_by_lock[lock_rel]
-            lock_path = repo_root / lock_rel
-            backup = lock_path.read_text() if lock_path.is_file() else None
-            upd = run_cmd(["cargo", "update", "--manifest-path", manifest_rel, "-p", crate, "--precise", fixed], cwd=repo_root, timeout=300)
-            if upd.returncode != 0:
-                if backup is not None:
-                    lock_path.write_text(backup)
-                result["failures"].append(f"Rust {crate} -> {fixed} ({lock_rel}): cargo update a échoué")
-                continue
-            chk_cmd = ["cargo", "check", "--manifest-path", manifest_rel, "--locked"]
-            if cargo_tmp_dir is not None:
-                chk_cmd.extend(["--target-dir", str(cargo_tmp_dir)])
-            chk = run_cmd(chk_cmd, cwd=repo_root, timeout=600)
-            if chk.returncode != 0:
-                if backup is not None:
-                    lock_path.write_text(backup)
-                result["failures"].append(f"Rust {crate} -> {fixed} ({lock_rel}): cargo check --locked a échoué (revert)")
-                continue
-            touched_files.add(lock_rel)
-            touched_ecos.add("rust")
-            result["actions"].append(f"Rust {lock_rel}: {crate} -> {fixed} (cargo check --locked OK)")
-    finally:
-        if cargo_tmp_dir is not None and cargo_tmp_dir.exists():
-            shutil.rmtree(cargo_tmp_dir, ignore_errors=True)
+    for (lock_rel, crate), fixed in sorted(rust_targets.items()):
+        manifest_rel = rust_by_lock[lock_rel]
+        lock_path = repo_root / lock_rel
+        backup = lock_path.read_text() if lock_path.is_file() else None
+        upd = run_cmd(["cargo", "update", "--manifest-path", manifest_rel, "-p", crate, "--precise", fixed], cwd=repo_root, timeout=300)
+        if upd.returncode != 0:
+            if backup is not None:
+                lock_path.write_text(backup)
+            result["failures"].append(f"Rust {crate} -> {fixed} ({lock_rel}): cargo update a échoué")
+            continue
+        fetch_proc = run_cmd(["cargo", "fetch", "--manifest-path", manifest_rel, "--locked"], cwd=repo_root, timeout=300)
+        if fetch_proc.returncode != 0:
+            if backup is not None:
+                lock_path.write_text(backup)
+            result["failures"].append(f"Rust {crate} -> {fixed} ({lock_rel}): cargo fetch --locked a échoué (revert)")
+            continue
+        chk, iso_mode = run_net_isolated_cmd(
+            ["cargo", "check", "--manifest-path", manifest_rel, "--locked", "--offline"],
+            cwd=repo_root,
+            timeout=600,
+        )
+        if chk.returncode != 0:
+            if backup is not None:
+                lock_path.write_text(backup)
+            result["failures"].append(f"Rust {crate} -> {fixed} ({lock_rel}): cargo check --offline ({iso_mode}) a échoué (revert)")
+            continue
+        touched_files.add(lock_rel)
+        touched_ecos.add("rust")
+        result["actions"].append(f"Rust {lock_rel}: {crate} -> {fixed} (cargo check --offline [{iso_mode}] OK)")
 
     # 3. Node remediation
     node_by_lock = {str(e["lockfile"]): e for e in (config.get("node") or [])}
@@ -1948,8 +2053,8 @@ def remediate_and_rescan(
         directory = repo_root / str(entry.get("directory") or ".")
         lock_path = repo_root / lock_rel
         backup = lock_path.read_text() if lock_path.is_file() else None
-        # NEVER use --force
-        proc = run_cmd(["npm", "audit", "fix", "--package-lock-only"], cwd=directory, timeout=300)
+        # NEVER use --force; enforce --ignore-scripts for supply-chain safety
+        proc = run_cmd(["npm", "audit", "fix", "--package-lock-only", "--ignore-scripts"], cwd=directory, timeout=300)
         if proc.returncode == 0 and backup is not None and lock_path.read_text() != backup:
             touched_files.add(lock_rel)
             touched_ecos.add("npm")
@@ -1995,8 +2100,7 @@ def remediate_and_rescan(
                 touched_ecos.add("python")
                 result["actions"].append(f"Python {f.target}: {f.package} -> {f.fixed_version}")
 
-    safe_touched = sorted(p for p in touched_files if is_safe_remediation_path(p))
-    if not safe_touched:
+    if not touched_files:
         return result
 
     # Mandatory re-scan of touched targets
@@ -2020,7 +2124,7 @@ def remediate_and_rescan(
 
     if len(fixable_after) >= len(fixable_before):
         # Revert everything cleanly — never push a broken or ineffective PR
-        run_cmd(["git", "checkout", "--", *safe_touched], cwd=repo_root, timeout=60)
+        run_cmd(["git", "checkout", "--", *sorted(touched_files)], cwd=repo_root, timeout=60)
         result["reverted"] = True
         result["failures"].append(
             f"Re-scan inefficace ({len(fixable_before)} -> {len(fixable_after)} fixables C/H) : revert complet, aucune PR ouverte."
@@ -2028,9 +2132,9 @@ def remediate_and_rescan(
         return result
 
     after_keys = {f.key() for f in after_all if f.category in ("fixable_critical", "fixable_high", "unfixable_critical", "unfixable_high", "manual_major")}
-    result["touched_files"] = safe_touched
     result["fixed_findings"] = [f for f in fixable_before if f.key() not in after_keys]
     result["remaining_findings"] = after_all
+    result["touched_files"] = sorted(touched_files)
     return result
 
 
@@ -2038,86 +2142,103 @@ def remediate_and_rescan(
 # Report, SARIF & Markdown rendering
 # ---------------------------------------------------------------------------
 def build_sarif(findings: list[Finding], *, actionable_only: bool = True) -> dict[str, Any]:
-    """Render CVE-Watch findings to SARIF v2.1.0 for GitHub Code Scanning.
-
-    When ``actionable_only=True`` (default), only actionable CRITICAL/HIGH findings
-    with a non-empty ``fixed_version`` and category in
-    ``{fixable_critical, fixable_high, manual_major, manual_binary}`` are exported.
-    Distinct severities for the same ``vuln_id`` receive separate rule IDs
-    (``<vuln_id>-<severity>``) to prevent severity bleed, and multi-image /
-    multi-scanner duplicates sharing the same SARIF location are aggregated into
-    a single result.
-    """
+    actionable_categories = {
+        "fixable_critical",
+        "fixable_high",
+        "manual_major",
+        "manual_binary",
+    }
     selected: list[tuple[Finding, str, str]] = []
     for f in findings:
         cat = f.category or classify_finding(f)
         sev = normalize_severity(f.severity)
+        fixed = (f.fixed_version or "").strip()
         if actionable_only:
             if sev not in ("CRITICAL", "HIGH"):
                 continue
-            if not (f.fixed_version or "").strip():
+            if not fixed:
                 continue
-            if cat not in ("fixable_critical", "fixable_high", "manual_major", "manual_binary"):
+            if cat not in actionable_categories:
                 continue
         selected.append((f, sev, cat))
 
     sevs_by_vuln: dict[str, set[str]] = {}
-    for f, sev, _ in selected:
+    for f, sev, _cat in selected:
         sevs_by_vuln.setdefault(f.vuln_id, set()).add(sev)
 
-    grouped: dict[tuple[str, str, str, str, str, str], list[tuple[Finding, str, str]]] = {}
-    for f, sev, cat in selected:
-        rule_id = f"{f.vuln_id}-{sev.lower()}" if len(sevs_by_vuln.get(f.vuln_id, set())) > 1 else f.vuln_id
-        uri = f.target if "/" in f.target or "." in f.target else ".github/cve-watch.json"
-        key = (rule_id, sev, f.package, f.installed_version, f.fixed_version, uri)
-        grouped.setdefault(key, []).append((f, sev, cat))
-
     rules: dict[str, dict[str, Any]] = {}
-    results: list[dict[str, Any]] = []
-    for (rule_id, sev, pkg, installed_ver, fixed_ver, uri), items in grouped.items():
-        first_f = items[0][0]
-        title = next((it[0].title for it in items if it[0].title), "")
-        url = next((it[0].url for it in items if it[0].url), "")
-        ecosystems = sorted({it[0].ecosystem for it in items if it[0].ecosystem})
-        level = "error" if sev in ("CRITICAL", "HIGH") else "warning" if sev == "MEDIUM" else "note"
-        sec_sev = "9.0" if sev == "CRITICAL" else "7.5" if sev == "HIGH" else "5.0" if sev == "MEDIUM" else "2.0"
-
+    grouped: dict[tuple[str, str, str, str, str, str], dict[str, Any]] = {}
+    for f, sev, cat in selected:
+        rule_id = f.vuln_id if len(sevs_by_vuln[f.vuln_id]) == 1 else f"{f.vuln_id}-{sev.lower()}"
+        fixed = (f.fixed_version or "").strip()
         if rule_id not in rules:
-            eco_label = "/".join(ecosystems) if ecosystems else first_f.ecosystem
             rules[rule_id] = {
                 "id": rule_id,
-                "name": first_f.vuln_id,
-                "shortDescription": {"text": title or f"{first_f.vuln_id} ({pkg})"},
-                "fullDescription": {"text": f"{first_f.vuln_id} in {pkg} ({eco_label}) — {title}"},
-                "helpUri": url or "https://nvd.nist.gov/",
+                "name": rule_id,
+                "shortDescription": {"text": f.title or f"{f.vuln_id} ({f.package})"},
+                "fullDescription": {"text": f"{f.vuln_id} in {f.package} ({f.ecosystem}) — {f.title}"},
+                "helpUri": f.url or "https://nvd.nist.gov/",
                 "properties": {
-                    "tags": ["security", "cve-watch", *ecosystems],
-                    "security-severity": sec_sev,
+                    "tags": ["security", "cve-watch", f.ecosystem],
+                    "security-severity": (
+                        "9.0"
+                        if sev == "CRITICAL"
+                        else "7.5"
+                        if sev == "HIGH"
+                        else "5.0"
+                        if sev == "MEDIUM"
+                        else "2.0"
+                    ),
                 },
             }
+        uri = f.target if "/" in f.target or "." in f.target else ".github/cve-watch.json"
+        key = (rule_id, sev, f.package, f.installed_version, fixed, uri)
+        entry = grouped.get(key)
+        if entry is None:
+            entry = {
+                "rule_id": rule_id,
+                "sev": sev,
+                "package": f.package,
+                "installed": f.installed_version,
+                "fixed": fixed,
+                "uri": uri,
+                "categories": set(),
+                "targets": set(),
+                "scanners": set(),
+            }
+            grouped[key] = entry
+        entry["categories"].add(cat)
+        if f.target:
+            entry["targets"].add(f.target)
+        for sc in (f.scanner or "").split("+"):
+            sc = sc.strip()
+            if sc:
+                entry["scanners"].add(sc)
 
-        cats = sorted({it[2] for it in items if it[2]})
-        targets = sorted({it[0].target for it in items if it[0].target})
-        scanners = sorted({s for it in items for s in it[0].scanner.split("+") if s})
-        cat_str = "+".join(cats)
-        target_str = ", ".join(targets) if targets else uri
-        scanner_str = "+".join(scanners)
+    results: list[dict[str, Any]] = []
+    for entry in grouped.values():
+        sev = entry["sev"]
+        level = "error" if sev in ("CRITICAL", "HIGH") else "warning" if sev == "MEDIUM" else "note"
+        cats_str = ",".join(sorted(entry["categories"]))
+        targets = sorted(entry["targets"])
+        targets_part = f", targets: {', '.join(targets)}" if targets else ""
+        scanners_str = "+".join(sorted(entry["scanners"])) or "unknown"
+        fixed_label = entry["fixed"] or "unfixed"
         results.append(
             {
-                "ruleId": rule_id,
+                "ruleId": entry["rule_id"],
                 "level": level,
                 "message": {
                     "text": (
-                        f"[{sev}] {pkg} {installed_ver} -> {fixed_ver or 'unfixed'} "
-                        f"({cat_str}, targets: {target_str}, via {scanner_str})"
+                        f"[{sev}] {entry['package']} {entry['installed']} -> {fixed_label} "
+                        f"({cats_str}{targets_part}, via {scanners_str})"
                     )
                 },
                 "locations": [
-                    {"physicalLocation": {"artifactLocation": {"uri": uri}}}
+                    {"physicalLocation": {"artifactLocation": {"uri": entry["uri"]}}}
                 ],
             }
         )
-
     return {
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
         "version": "2.1.0",
@@ -2367,11 +2488,41 @@ def validate_repo(repo_root: Path) -> list[str]:
             errors.append(f"{wf_rel} missing timeout-minutes")
         if "concurrency:" not in text:
             errors.append(f"{wf_rel} missing concurrency")
+        code_text = "\n".join(
+            ln for ln in text.splitlines() if not ln.lstrip().startswith("#")
+        )
+        if re.search(r"(?m)^\s*gh\s+", code_text) or re.search(
+            r"(?:[;&|`(])\s*gh\s+(?:pr|issue|api|workflow|release|repo|run|auth|label)\b",
+            code_text,
+        ):
+            errors.append(f"{wf_rel} must not depend on gh CLI (absent on NAS self-hosted runner)")
+        if (
+            re.search(r"push\s+[^\n]*(?:--delete|-d)\s+[^\n]*\b(?:refs/heads/)?(?:dev|main)(?:[\"']|\s|$)", code_text)
+            or re.search(r"push\s+[^\n]*\s+:(?:refs/heads/)?(?:dev|main)(?:[\"']|\s|$)", code_text)
+            or re.search(r"[\"']DELETE[\"'][^)]{0,200}git/refs/heads/(?:dev|main)(?:\b|[\"'/])", code_text)
+            or re.search(r"git/refs/heads/(?:dev|main)(?:\b|[\"'/])[^)]{0,300}[\"']DELETE[\"']", code_text)
+            or re.search(r"curl\b[^\n]*-X\s*DELETE[^\n]*git/refs/heads/(?:dev|main)(?:\b|[\"'/])", code_text)
+            or re.search(r"git\s+branch\s+-[dD]\s+[\"']?(?:dev|main)(?:[\"']|\s|$)", code_text)
+        ):
+            errors.append(f"{wf_rel} must never delete permanent branches 'dev' or 'main'")
+        if wf_rel.endswith("cve-watch.yml"):
+            if not re.search(r"^\s*actions:\s*read\b", text, re.MULTILINE):
+                errors.append(f"{wf_rel} missing 'actions: read' permission")
+            if re.search(r"\bgit\s+add\s+(?:-A|--all|\.)(?:\s|$)", code_text):
+                errors.append(f"{wf_rel} must not run blanket 'git add -A/.' (risk of staging build artifacts)")
+        if wf_rel.endswith("cve-auto-tag.yml"):
+            if (
+                "refs/tags/" in text
+                or "gh release create" in text
+                or re.search(r"push\s+origin\s+[\"']?refs/tags/", code_text)
+                or re.search(r"git/refs[\"'][^)]{0,200}refs/tags/", code_text)
+            ):
+                errors.append(f"{wf_rel} must not push solitary tags or GitHub Releases (use align_ovpt_release_tags.py)")
         for lineno, line in enumerate(text.splitlines(), 1):
             rm = RUNS_ON_RE.match(line)
             if rm:
                 val = rm.group(1).strip("'\"")
-                if val != EXPECTED_RUNS_ON:
+                if val not in (EXPECTED_PRIVILEGED_RUNS_ON, EXPECTED_RUNS_ON, "ubuntu-24.04"):
                     errors.append(f"{wf_rel}:{lineno} invalid runs-on: {val}")
             um = USES_RE.match(line)
             if um:
@@ -2383,31 +2534,6 @@ def validate_repo(repo_root: Path) -> list[str]:
             if wf_rel.endswith("cve-watch.yml") and re.search(r"secrets\.(CVE_BOT_TOKEN|DOCKERHUB_|DOCKER_SCOUT_)", line):
                 if "github.event_name != 'pull_request'" not in line:
                     errors.append(f"{wf_rel}:{lineno} secret must be guarded against pull_request")
-        code_lines = [ln for ln in text.splitlines() if not ln.lstrip().startswith("#")]
-        code_text = "\n".join(code_lines)
-        if re.search(r"(?m)^\s*gh\s+", code_text) or re.search(
-            r"(?:[;&|`(])\s*gh\s+(?:pr|issue|api|workflow|release|repo|run|auth)\b",
-            code_text,
-        ):
-            errors.append(f"{wf_rel} must not depend on gh CLI (absent on NAS self-hosted runner)")
-        if (
-            re.search(r"push\s+[^\n]*(?:--delete|-d)\s+[^\n]*\b(?:refs/heads/)?(?:dev|main)\b", code_text)
-            or re.search(r"push\s+[^\n]*\s+:(?:refs/heads/)?(?:dev|main)(?:\s|[\"']|$)", code_text)
-            or re.search(r"[\"']DELETE[\"'][^)]{0,200}git/refs/heads/(?:dev|main)\b", code_text)
-            or re.search(r"curl\b[^\n]*-X\s*DELETE[^\n]*git/refs/heads/(?:dev|main)\b", code_text)
-        ):
-            errors.append(f"{wf_rel} must never delete permanent branches dev or main")
-        if wf_rel.endswith("cve-watch.yml"):
-            if "actions: read" not in text:
-                errors.append(f"{wf_rel} missing 'actions: read' permission (required by upload-sarif)")
-            if re.search(r"(?m)^\s*git\s+add\s+(-A|--all|\.)(?:\s|$)", code_text):
-                errors.append(f"{wf_rel} must not use 'git add -A/.' (stage only explicit remediation files)")
-        if wf_rel.endswith("cve-auto-tag.yml"):
-            if (
-                re.search(r"push\s+origin\s+[\"']?refs/tags/", code_text)
-                or re.search(r"git/refs[\"'][^)]{0,200}refs/tags/", code_text)
-            ):
-                errors.append(f"{wf_rel} must not push solitary tags outside aligned CalVer release train")
 
     return errors
 
@@ -2460,7 +2586,6 @@ def cmd_run(args: argparse.Namespace) -> int:
             "actions": [],
             "failures": [],
             "reverted": False,
-            "touched_files": [],
             "fixed_findings": [],
             "remaining_findings": findings,
         }
@@ -2469,17 +2594,10 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     final_findings: list[Finding] = rem["remaining_findings"]
     fixed_findings: list[Finding] = rem["fixed_findings"]
-    touched_files: list[str] = [p for p in (rem.get("touched_files") or []) if is_safe_remediation_path(p)]
     counts = count_by_category(final_findings)
     fixed_c = sum(1 for f in fixed_findings if f.severity == "CRITICAL")
     fixed_h = sum(1 for f in fixed_findings if f.severity == "HIGH")
-    should_open_pr = (
-        (not args.dry_run)
-        and rem["attempted"]
-        and (not rem["reverted"])
-        and bool(touched_files)
-        and (rem["after_fixable"] < rem["before_fixable"])
-    )
+    should_open_pr = (not args.dry_run) and rem["attempted"] and (not rem["reverted"]) and (rem["after_fixable"] < rem["before_fixable"])
     manual_findings = [f for f in final_findings if f.category in ("unfixable_critical", "unfixable_high", "manual_major", "manual_binary")]
     should_open_issue = bool(manual_findings) or bool(rem["failures"])
     pr_title = f"fix(security): remédiation CVE automatique ({fixed_c}C/{fixed_h}H)"
@@ -2500,7 +2618,6 @@ def cmd_run(args: argparse.Namespace) -> int:
             "actions": rem["actions"],
             "failures": rem["failures"],
             "reverted": rem["reverted"],
-            "touched_files": touched_files,
             "fixed_count": len(fixed_findings),
         },
         "should_open_pr": should_open_pr,
@@ -2514,11 +2631,29 @@ def cmd_run(args: argparse.Namespace) -> int:
     (out_dir / "cve-report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
     (out_dir / "cve-summary.md").write_text(render_summary_md(report, final_findings))
     (out_dir / "cve-watch.sarif").write_text(json.dumps(build_sarif(final_findings), indent=2) + "\n")
-    (out_dir / "cve-touched-files.txt").write_text(
-        ("\n".join(touched_files) + "\n") if touched_files else ""
-    )
+    min_age_hours = int(config.get("min_release_age_hours", DEFAULT_MIN_RELEASE_AGE_HOURS))
+    quarantine_hits = detect_quarantined_fixes(fixed_findings, min_age_hours=min_age_hours) if should_open_pr else []
+
     if should_open_pr:
-        (out_dir / "cve-pr-body.md").write_text(render_pr_body(fixed_findings, rem, target_branch))
+        pr_body = render_pr_body(fixed_findings, rem, target_branch)
+        if quarantine_hits:
+            q_lines = [
+                QUARANTINE_MARKER,
+                f"> **⚠️ Quarantaine supply-chain ({min_age_hours}h) — Auto-merge bloqué**",
+                "> Au moins un correctif tiré a moins de "
+                f"`{min_age_hours}h` d'ancienneté. Le label `{QUARANTINE_LABEL}` est posé pour bloquer l'auto-merge jusqu'à revue du diff ou expiration du délai.",
+                f"> Pour un correctif CVE critique urgent vérifié manuellement, posez le label `{URGENT_CVE_BYPASS_LABEL}`.",
+                "",
+                "| Écosystème | Paquet | Version | Âge | Publié (UTC) |",
+                "| :--- | :--- | :--- | :---: | :--- |",
+            ]
+            for h in quarantine_hits:
+                q_lines.append(f"| `{h['ecosystem']}` | `{h['package']}` | `{h['version']}` | `{h['age_hours']}h` | `{h['published_utc']}` |")
+            pr_body = "\n".join(q_lines) + "\n\n" + pr_body
+        (out_dir / "cve-pr-body.md").write_text(pr_body)
+        (out_dir / "cve-touched-files.txt").write_text(
+            "".join(f"{p}\n" for p in sorted(rem.get("touched_files") or []))
+        )
     if should_open_issue:
         (out_dir / "cve-issue-body.md").write_text(render_issue_body(manual_findings, rem["failures"], target_branch))
 
@@ -2532,6 +2667,8 @@ def cmd_run(args: argparse.Namespace) -> int:
             "fixable_critical": str(counts["fixable_critical"]),
             "fixable_high": str(counts["fixable_high"]),
             "manual_count": str(len(manual_findings)),
+            "quarantine_72h": "true" if quarantine_hits else "false",
+            "quarantine_count": str(len(quarantine_hits)),
         },
     )
     print(f"CVE-Watch finished: counts={counts} should_open_pr={should_open_pr} should_open_issue={should_open_issue}")
@@ -2595,11 +2732,11 @@ def _enable_pr_auto_merge_graphql(
     api_base: str,
     token: str,
     pr_node_id: str,
-    merge_method: str = "SQUASH",
+    merge_method: str = "MERGE",
 ) -> bool:
     method = str(merge_method or "").strip().upper()
     if method not in ALLOWED_MERGE_METHODS:
-        raise ValueError(f"Unsupported GraphQL mergeMethod: {merge_method!r} (expected MERGE|SQUASH|REBASE)")
+        raise ValueError(f"Unsupported GraphQL merge_method: {merge_method!r} (expected MERGE|SQUASH|REBASE)")
     if not pr_node_id:
         return False
     query = (
@@ -2618,7 +2755,7 @@ def cmd_sync_promote_pr(args: argparse.Namespace) -> int:
     base_branch = args.base.strip()
     if not head_branch or not base_branch or head_branch == base_branch:
         print(
-            f"ERROR: invalid promote branches (head={head_branch!r}, base={base_branch!r})",
+            f"ERROR: invalid promotion branches (head={head_branch!r}, base={base_branch!r})",
             file=sys.stderr,
         )
         return 1
@@ -2628,13 +2765,19 @@ def cmd_sync_promote_pr(args: argparse.Namespace) -> int:
         return 1
     repo = args.repo.strip()
     if "/" not in repo:
-        print(f"ERROR: invalid repo format: {repo!r}", file=sys.stderr)
+        print(f"ERROR: invalid repo {repo!r} for sync-promote-pr", file=sys.stderr)
         return 1
+    auto_merge_raw = str(args.auto_merge or "false").strip().lower()
+    if auto_merge_raw not in ("true", "false"):
+        print(f"ERROR: invalid --auto-merge value {args.auto_merge!r} (expected true|false)", file=sys.stderr)
+        return 1
+
     owner = repo.split("/", 1)[0]
     api_base = args.api_url.strip()
-    promote_label = args.label.strip() or "automated-cve-promote"
+    promote_label = (args.label or "automated-cve-promote").strip() or "automated-cve-promote"
     title = args.title.strip() or f"chore(security): promote {head_branch} -> {base_branch} (CVE-Watch)"
-    body = Path(args.body_file).read_text(encoding="utf-8") if args.body_file and Path(args.body_file).is_file() else ""
+    body_path = Path(args.body_file) if args.body_file else None
+    body = body_path.read_text(encoding="utf-8") if (body_path is not None and body_path.is_file()) else ""
 
     base_q = urllib.parse.quote(base_branch, safe="")
     head_q = urllib.parse.quote(head_branch, safe="")
@@ -2644,13 +2787,13 @@ def cmd_sync_promote_pr(args: argparse.Namespace) -> int:
         return 1
     ahead_by = int(cmp_obj.get("ahead_by") or 0)
     if ahead_by <= 0:
-        print(f"No commits ahead ({head_branch} -> {base_branch}, ahead_by={ahead_by}) — no-op.")
+        print(f"No commits to promote ({head_branch} ahead_by={ahead_by} vs {base_branch}) — no-op.")
         return 0
 
     q = urllib.parse.urlencode({"state": "open", "base": base_branch, "head": f"{owner}:{head_branch}"})
     st, prs = _gh_rest("GET", api_base, f"repos/{repo}/pulls?{q}", token)
     if st != 200 or not isinstance(prs, list):
-        print(f"ERROR: list promote PRs failed HTTP {st}", file=sys.stderr)
+        print(f"ERROR: list promotion PRs failed HTTP {st}", file=sys.stderr)
         return 1
 
     existing = prs[0] if prs else None
@@ -2662,8 +2805,9 @@ def cmd_sync_promote_pr(args: argparse.Namespace) -> int:
             token,
             promote_label,
             "0e8a16",
-            "Automated CVE-Watch promotion PR (dev -> main)",
+            "Automated CVE-Watch dev -> main promotion PR",
         )
+    labels = list(dict.fromkeys(["security", promote_label]))
 
     if existing:
         pr_num = int(existing["number"])
@@ -2675,10 +2819,10 @@ def cmd_sync_promote_pr(args: argparse.Namespace) -> int:
             {"title": title, "body": body},
         )
         if st not in (200, 201) or not isinstance(pr_obj, dict):
-            print(f"ERROR: update promote PR #{pr_num} failed HTTP {st}", file=sys.stderr)
+            print(f"ERROR: update promotion PR #{pr_num} failed HTTP {st}", file=sys.stderr)
             return 1
         pr_node_id = str(pr_obj.get("node_id") or existing.get("node_id") or "")
-        print(f"Updated promote PR #{pr_num} ({head_branch} -> {base_branch})")
+        print(f"Updated promotion PR #{pr_num} ({head_branch} -> {base_branch})")
     else:
         st, pr_obj = _gh_rest(
             "POST",
@@ -2688,13 +2832,12 @@ def cmd_sync_promote_pr(args: argparse.Namespace) -> int:
             {"title": title, "head": head_branch, "base": base_branch, "body": body},
         )
         if st not in (200, 201) or not isinstance(pr_obj, dict):
-            print(f"ERROR: create promote PR failed HTTP {st}", file=sys.stderr)
+            print(f"ERROR: create promotion PR failed HTTP {st}", file=sys.stderr)
             return 1
         pr_num = int(pr_obj["number"])
         pr_node_id = str(pr_obj.get("node_id") or "")
-        print(f"Created promote PR #{pr_num} ({head_branch} -> {base_branch})")
+        print(f"Created promotion PR #{pr_num} ({head_branch} -> {base_branch})")
 
-    labels = list(dict.fromkeys(["security", promote_label]))
     _gh_rest(
         "POST",
         api_base,
@@ -2703,7 +2846,7 @@ def cmd_sync_promote_pr(args: argparse.Namespace) -> int:
         {"labels": labels},
     )
 
-    if args.auto_merge == "true":
+    if auto_merge_raw == "true":
         if not _enable_pr_auto_merge_graphql(api_base, token, pr_node_id, merge_method="MERGE"):
             print(
                 "::warning::Auto-merge (MERGE) indisponible pour la PR de promotion "
@@ -2718,12 +2861,16 @@ def cmd_sync_pr(args: argparse.Namespace) -> int:
         print("ERROR: GH_TOKEN absent for sync-pr", file=sys.stderr)
         return 1
     repo = args.repo.strip()
+    if "/" not in repo:
+        print(f"ERROR: invalid repo {repo!r} for sync-pr", file=sys.stderr)
+        return 1
     owner = repo.split("/", 1)[0]
     api_base = args.api_url.strip()
     base_branch = args.base.strip()
     head_branch = args.head.strip()
     title = args.title.strip()
-    body = Path(args.body_file).read_text(encoding="utf-8") if Path(args.body_file).is_file() else ""
+    body_path = Path(args.body_file) if args.body_file else None
+    body = body_path.read_text(encoding="utf-8") if (body_path is not None and body_path.is_file()) else ""
 
     q = urllib.parse.urlencode({"state": "open", "base": base_branch, "head": f"{owner}:{head_branch}"})
     st, prs = _gh_rest("GET", api_base, f"repos/{repo}/pulls?{q}", token)
@@ -2768,16 +2915,33 @@ def cmd_sync_pr(args: argparse.Namespace) -> int:
         pr_node_id = str(pr_obj.get("node_id") or "")
         print(f"Created PR #{pr_num}")
 
+    existing_labels = {
+        str(lb.get("name") or "").lower().strip()
+        for lb in ((existing or {}).get("labels") or [])
+        if isinstance(lb, dict)
+    }
+    quarantined = QUARANTINE_MARKER in body
+    has_urgent_bypass = URGENT_CVE_BYPASS_LABEL in existing_labels
+    pr_labels = ["security", "automated-cve"]
+    if quarantined and not has_urgent_bypass:
+        _ensure_gh_label(
+            api_base, repo, token, QUARANTINE_LABEL, "b60205",
+            "Blocks auto-merge: dependency <72h quarantine or behavioral capability escalation",
+        )
+        pr_labels.append(QUARANTINE_LABEL)
+
     _gh_rest(
         "POST",
         api_base,
         f"repos/{repo}/issues/{pr_num}/labels",
         token,
-        {"labels": ["security", "automated-cve"]},
+        {"labels": pr_labels},
     )
 
-    if args.auto_merge == "true":
-        if not _enable_pr_auto_merge_graphql(api_base, token, pr_node_id):
+    if str(args.auto_merge or "false").strip().lower() == "true":
+        if quarantined and not has_urgent_bypass:
+            print(f"::notice::Auto-merge bloqué sur PR #{pr_num} (quarantaine 72h active — label {QUARANTINE_LABEL}).")
+        elif not _enable_pr_auto_merge_graphql(api_base, token, pr_node_id, merge_method="SQUASH"):
             print("::warning::Auto-merge indisponible (activer Allow auto-merge et les checks requis).")
     return 0
 
@@ -2790,7 +2954,7 @@ def cmd_sync_issue(args: argparse.Namespace) -> int:
     repo = args.repo.strip()
     api_base = args.api_url.strip()
     title = args.title.strip() or ISSUE_TITLE
-    should_open = args.should_open == "true"
+    should_open = str(args.should_open or "false").strip().lower() == "true"
     body_path = Path(args.body_file) if args.body_file else None
 
     st, issues = _gh_rest("GET", api_base, f"repos/{repo}/issues?state=open&per_page=50", token)
@@ -2861,6 +3025,81 @@ def cmd_validate(args: argparse.Namespace) -> int:
     return 0
 
 
+def allowed_remediation_paths(config: dict[str, Any]) -> set[str]:
+    """Exact allowlist of files CVE-Watch remediation is permitted to stage."""
+    allowed: set[str] = {".github/cve-base-refresh.txt"}
+    for img in config.get("images") or []:
+        if img.get("dockerfile"):
+            allowed.add(str(img["dockerfile"]).lstrip("./"))
+    for r in config.get("rust") or []:
+        for k in ("manifest", "lockfile"):
+            if r.get(k):
+                allowed.add(str(r[k]).lstrip("./"))
+    for n in config.get("node") or []:
+        if n.get("lockfile"):
+            allowed.add(str(n["lockfile"]).lstrip("./"))
+        d = str(n.get("directory") or ".").strip("./")
+        pkg = f"{d}/package.json" if d else "package.json"
+        allowed.add(pkg)
+    for p in config.get("python") or []:
+        if p.get("path"):
+            allowed.add(str(p["path"]).lstrip("./"))
+    return allowed
+
+
+def _is_forbidden_artifact_path(rel_path: str) -> bool:
+    norm = rel_path.replace("\\", "/").lstrip("./")
+    if not norm or norm.startswith("..") or "/../" in norm:
+        return True
+    parts = norm.split("/")
+    if any(p in ("target", "node_modules", "dist", ".venv", "__pycache__", ".claude") for p in parts):
+        return True
+    return any(norm.startswith(pref) for pref in FORBIDDEN_STAGE_PREFIXES)
+
+
+def stage_remediation_files(
+    repo_root: Path,
+    config: dict[str, Any],
+    touched_file: Path | None = None,
+) -> list[str]:
+    """Stage strictly allowlisted remediation files; never stage build artifacts."""
+    allowed = allowed_remediation_paths(config)
+    candidates: set[str] = set()
+    if touched_file and touched_file.is_file():
+        for ln in touched_file.read_text(encoding="utf-8").splitlines():
+            p = ln.strip().lstrip("./")
+            if p:
+                candidates.add(p)
+    else:
+        st = run_cmd(["git", "status", "--porcelain", "-uall"], cwd=repo_root)
+        if st.returncode == 0:
+            for ln in st.stdout.splitlines():
+                if len(ln) >= 4:
+                    p = ln[3:].strip().split(" -> ")[-1].strip('"').lstrip("./")
+                    if p:
+                        candidates.add(p)
+
+    to_stage = sorted(
+        p for p in candidates
+        if p in allowed and not _is_forbidden_artifact_path(p) and (repo_root / p).is_file()
+    )
+    if to_stage:
+        proc = run_cmd(["git", "add", "--", *to_stage], cwd=repo_root)
+        if proc.returncode != 0:
+            raise RuntimeError(f"git add failed: {proc.stderr.strip()}")
+    return to_stage
+
+
+def cmd_stage_remediation(args: argparse.Namespace) -> int:
+    repo_root = Path(args.repo_root).resolve()
+    cfg_path = (repo_root / args.config).resolve() if not Path(args.config).is_absolute() else Path(args.config)
+    config = json.loads(cfg_path.read_text(encoding="utf-8"))
+    touched_path = Path(args.touched_file) if args.touched_file else None
+    staged = stage_remediation_files(repo_root, config, touched_file=touched_path)
+    print(len(staged))
+    return 0
+
+
 def cmd_diff_same(args: argparse.Namespace) -> int:
     same = is_diff_identical_to_branch(Path(args.repo_root).resolve(), args.head_ref, args.remote_ref)
     print("true" if same else "false")
@@ -2883,6 +3122,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     nt = sub.add_parser("next-tag", help="Compute next aligned CalVer vYY.MM.DD.FIX tag from stdin")
     nt.set_defaults(func=cmd_next_tag)
+
+    sr = sub.add_parser("stage-remediation", help="Stage strictly allowlisted CVE remediation files (zero build artifacts)")
+    sr.add_argument("--repo-root", default=".")
+    sr.add_argument("--config", default=".github/cve-watch.json")
+    sr.add_argument("--touched-file", default="")
+    sr.set_defaults(func=cmd_stage_remediation)
 
     v = sub.add_parser("validate", help="Validate .github/cve-watch.json and workflows")
     v.add_argument("--repo-root", default=".")
@@ -2907,7 +3152,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     spp = sub.add_parser(
         "sync-promote-pr",
-        help="Idempotently open/update dev -> main promotion PR via GitHub REST/GraphQL API (MERGE only, no gh CLI)",
+        help="Create or update idempotent dev -> main promotion PR with MERGE auto-merge (no gh CLI)",
     )
     spp.add_argument("--api-url", default="https://api.github.com")
     spp.add_argument("--repo", required=True)

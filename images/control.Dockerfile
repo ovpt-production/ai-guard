@@ -7,7 +7,7 @@
 # Update tag and digest together, never the digest alone.
 FROM docker.io/library/node:24-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6 AS front-build
 WORKDIR /build/front
-COPY front/package.json front/package-lock.json ./
+COPY front/package.json front/package-lock.json front/.npmrc ./
 RUN npm ci --no-audit --no-fund
 COPY front/ ./
 COPY --chown=0:0 --chmod=0644 front/public/ ./public/
