@@ -104,15 +104,38 @@ fn material(directory: &Path, file: &Path, max: usize) -> Result<PrivateFile> {
         .map_err(|_| anyhow!("cannot read a private MySQL material reference"))
 }
 
-fn main() -> Result<()> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+fn format_probe_error(error: &anyhow::Error) -> String {
+    let single_line = error
+        .to_string()
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!("Error: {single_line}")
+}
+
+fn main() -> std::process::ExitCode {
+    let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .map_err(|_| anyhow!("cannot start the MySQL probe runtime"))?;
+    {
+        Ok(runtime) => runtime,
+        Err(_) => {
+            eprintln!("Error: cannot start the MySQL probe runtime");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
     let result = runtime.block_on(run());
     // A failed DNS lookup can leave a blocking resolver task in Tokio.
     runtime.shutdown_timeout(Duration::from_millis(250));
-    result
+    match result {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{}", format_probe_error(&error));
+            std::process::ExitCode::FAILURE
+        }
+    }
 }
 
 async fn run() -> Result<()> {
@@ -604,5 +627,14 @@ mod tests {
         let decoded = decode_tenant_registry(&serde_json::to_vec(&fixture)?)?;
         assert!(select_mysql_target(&decoded, "b").is_err());
         Ok(())
+    }
+
+    #[test]
+    fn formats_probe_errors_as_single_line_without_caused_by_chain() {
+        let err = anyhow!("inner driver detail").context("cannot reach MySQL endpoint");
+        let formatted = format_probe_error(&err);
+        assert_eq!(formatted, "Error: cannot reach MySQL endpoint");
+        assert!(!formatted.contains('\n'));
+        assert!(!formatted.contains("Caused by:"));
     }
 }
