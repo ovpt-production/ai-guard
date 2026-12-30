@@ -369,9 +369,26 @@ async fn fixture_prefix(conn: &mut Conn, last_seq: i64) -> anyhow::Result<Vec<Ra
     .map_err(|_| anyhow::anyhow!("fixture prefix inspection failed"))
 }
 
-#[tokio::test]
+#[test]
 #[ignore = "requires the prepared private MySQL 8.4 QA schema"]
-async fn prepared_target_bootstrap_append_replay_and_capacity() -> anyhow::Result<()> {
+fn prepared_target_bootstrap_append_replay_and_capacity() -> anyhow::Result<()> {
+    // Run on a thread with an explicit 8 MiB stack so unoptimized dev builds do
+    // not overflow the default 2 MiB libtest thread stack across deep async
+    // sub-exercises (decision, capacity, worker_lifecycle, worker, events).
+    std::thread::Builder::new()
+        .name("prepared_target_bootstrap".into())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(prepared_target_bootstrap_append_replay_and_capacity_inner())
+        })?
+        .join()
+        .map_err(|_| anyhow::anyhow!("prepared_target_bootstrap thread panicked"))?
+}
+
+async fn prepared_target_bootstrap_append_replay_and_capacity_inner() -> anyhow::Result<()> {
     let path = PathBuf::from(
         std::env::var_os("AI_GUARD_MYSQL_QA_CONFIG")
             .expect("private QA configuration path required"),
