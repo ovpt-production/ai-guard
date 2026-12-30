@@ -1215,9 +1215,35 @@ export function PoliciesAdminView({
                         data-testid="policy-missing-allowed-models"
                         className="space-y-2 rounded-lg border border-[var(--amber-border)] bg-[var(--amber-bg)] p-3"
                       >
-                        <p className="text-xs font-semibold text-[var(--amber-ink)]">
-                          {t("PoliciesAdminView.allowed_models_not_in_curren_c405ec")}
-                        </p>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="text-xs font-semibold text-[var(--amber-ink)]">
+                            {t("PoliciesAdminView.allowed_models_not_in_curren_c405ec")}
+                          </p>
+                          {canManage && missingAllowedModels.some((id) => !modelIdEquals(id, draft.defaultModelId)) ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="secondary"
+                              disabled={formDisabled}
+                              data-testid="m321-policy-clean-obsolete"
+                              onClick={() => {
+                                const removable = missingAllowedModels.filter(
+                                  (id) => !modelIdEquals(id, draft.defaultModelId),
+                                );
+                                for (const id of removable) removeMissingAllowedModel(id);
+                                toast.success(
+                                  t("m321.gov.cleanObsoleteDone", { count: String(removable.length) }),
+                                );
+                              }}
+                            >
+                              {t("m321.gov.cleanObsoleteModels", {
+                                count: String(
+                                  missingAllowedModels.filter((id) => !modelIdEquals(id, draft.defaultModelId)).length,
+                                ),
+                              })}
+                            </Button>
+                          ) : null}
+                        </div>
                         <div className="flex flex-wrap gap-2">
                           {missingAllowedModels.map((id) => {
                             const isDefault = modelIdEquals(id, draft.defaultModelId);
@@ -1364,6 +1390,30 @@ export function PoliciesAdminView({
                     ? t("PoliciesAdminView.auto_sync_option_enabled_0b7b75")
                     : t("PoliciesAdminView.auto_sync_option_disabled_9e0a00")}
                 </Badge>
+              ) : null}
+              {canForceSkillsSync && workspaces && workspaces.some((w) => w.state !== "KILLED") ? (
+                <Button
+                  variant="accent"
+                  size="sm"
+                  data-testid="m321-policy-sync-all-aifm"
+                  onClick={async () => {
+                    const targets = workspaces.filter((w) => w.state !== "KILLED");
+                    let ok = 0;
+                    let failed = 0;
+                    for (const ws of targets) {
+                      try {
+                        await handleForceSkillsSync(ws.workspace_id);
+                        ok += 1;
+                      } catch {
+                        failed += 1;
+                      }
+                    }
+                    toast.success(t("m321.gov.bulkDone", { ok: String(ok), failed: String(failed) }));
+                  }}
+                >
+                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t("m321.gov.syncAllAifmPolicy")}</span>
+                </Button>
               ) : null}
               <Button
                 variant="secondary"

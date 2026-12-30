@@ -265,3 +265,308 @@ export function resolveOvptSuiteContext(options: {
     byId,
   };
 }
+
+// ============================================================================
+// M321 Canonical Deep-Link, Anti-Open-Redirect & Inbound Context Helpers (LEV-16 / LEV-09)
+// ============================================================================
+
+export const OVPT_ALLOWED_APP_IDS: ReadonlySet<OvptAppId> = new Set<OvptAppId>([
+  "dam",
+  "scribe",
+  "aifm",
+  "hector",
+  "ai-guard",
+  "unleash",
+  "ops-console",
+]);
+
+export const OVPT_ALLOWED_ACTIONS = [
+  "index",
+  "attach",
+  "review",
+  "quarantine",
+  "publish",
+  "escalate",
+  "approve",
+  "egress",
+  "quota",
+  "model",
+  "secret",
+  "simulate",
+  "kill",
+  "logs",
+  "health",
+  "compare",
+  "handoff",
+] as const;
+
+export type OvptSuiteAction = (typeof OVPT_ALLOWED_ACTIONS)[number];
+
+export const OVPT_ALLOWED_REASONS = [
+  "egress",
+  "approval",
+  "model",
+  "quota",
+  "secret",
+  "kill",
+] as const;
+
+export type OvptSuiteReason = (typeof OVPT_ALLOWED_REASONS)[number];
+
+const ALLOWED_ACTION_SET = new Set<string>(OVPT_ALLOWED_ACTIONS);
+const ALLOWED_REASON_SET = new Set<string>(OVPT_ALLOWED_REASONS);
+const MAX_RETURN_URL_LEN = 2048;
+
+export interface SuiteDeepLinkParams {
+  from?: OvptAppId;
+  return?: string | null;
+  ws?: string | null;
+  q?: string | null;
+  doc?: string | null;
+  ver?: string | null;
+  draft?: string | null;
+  action?: OvptSuiteAction | null;
+  inspect?: string | null;
+  domain?: string | null;
+  reason?: OvptSuiteReason | null;
+  auto_reask?: "0" | "1" | null;
+  from_ts?: string | null;
+  to_ts?: string | null;
+  trace?: string | null;
+  lang?: string | null;
+  tab?: string | null;
+  aiguard_resolved?: string | null;
+  aiguard_ref?: string | null;
+}
+
+export interface SuiteInboundContext {
+  from: OvptAppId | null;
+  returnUrl: string | null;
+  ws: string | null;
+  q: string | null;
+  doc: string | null;
+  ver: string | null;
+  draft: string | null;
+  action: OvptSuiteAction | null;
+  inspect: string | null;
+  domain: string | null;
+  reason: OvptSuiteReason | null;
+  autoReask: boolean;
+  fromTs: string | null;
+  toTs: string | null;
+  trace: string | null;
+  lang: string | null;
+  tab: string | null;
+}
+
+function cleanBoundedParam(raw: string | null | undefined, maxLen: number): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > maxLen) return null;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const code = trimmed.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return null;
+  }
+  return trimmed;
+}
+
+function allowedOriginsForSuite(suiteCtx: OvptSuiteResolution): Set<string> {
+  const origins = new Set<string>();
+  for (const app of suiteCtx.apps) {
+    if (suiteCtx.isPublicDemo && app.id === "ops-console") continue;
+    try {
+      const u = new URL(app.url);
+      if (u.protocol === "http:" || u.protocol === "https:") {
+        origins.add(u.origin);
+      }
+    } catch {
+      // Ignore malformed entry
+    }
+  }
+  if (suiteCtx.portalUrl) {
+    try {
+      const p = new URL(suiteCtx.portalUrl);
+      if (p.protocol === "http:" || p.protocol === "https:") {
+        origins.add(p.origin);
+      }
+    } catch {
+      // Ignore malformed portalUrl
+    }
+  }
+  return origins;
+}
+
+/**
+ * Fail-closed anti-open-redirect validator for `?return=` (M321 Contract Section 0.3).
+ * Accepts ONLY `http:`/`https:` URLs <= 2048 chars without userinfo whose exact origin belongs to
+ * `suiteCtx.apps` or `suiteCtx.portalUrl` (same lane, excluding Ops Console on `*.demo.*`).
+ */
+export function validateSuiteReturnUrl(
+  raw: string | null | undefined,
+  suiteCtx: OvptSuiteResolution,
+  fallbackApp?: OvptAppId | null,
+): string | null {
+  const fallback =
+    fallbackApp && !(suiteCtx.isPublicDemo && fallbackApp === "ops-console")
+      ? (suiteCtx.byId[fallbackApp] ?? null)
+      : null;
+
+  const cleaned = cleanBoundedParam(raw, MAX_RETURN_URL_LEN);
+  if (!cleaned) return fallback;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(cleaned);
+  } catch {
+    return fallback;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return fallback;
+  }
+  if (parsed.username || parsed.password) {
+    return fallback;
+  }
+
+  // Airgap strict isolation: never return to a cloud or non-airgap demo origin from airgap lane
+  const hostLower = parsed.hostname.toLowerCase();
+  if (
+    suiteCtx.lane === "airgap" &&
+    (hostLower.includes(".cloud.") || (hostLower.includes(".demo.") && !hostLower.includes("airgap")))
+  ) {
+    return fallback;
+  }
+
+  const allowed = allowedOriginsForSuite(suiteCtx);
+  if (!allowed.has(parsed.origin)) {
+    return fallback;
+  }
+  return parsed.toString();
+}
+
+/**
+ * Build a lane-safe, zero-hardcoded-domain inter-app deep-link (M321 Contract Section 1).
+ * Returns `null` when `targetApp` is unavailable in the active lane or excluded (e.g. Ops Console in public demo).
+ */
+export function buildSuiteDeepLink(
+  suiteCtx: OvptSuiteResolution,
+  targetApp: OvptAppId,
+  path = "/",
+  params: SuiteDeepLinkParams = {},
+): string | null {
+  if (suiteCtx.isPublicDemo && targetApp === "ops-console") return null;
+  if (suiteCtx.lane === "standalone" && targetApp !== "dam" && targetApp !== "scribe") return null;
+
+  const base = suiteCtx.byId[targetApp];
+  if (!base) return null;
+
+  const normalizedPath = path.trim() ? (path.startsWith("/") ? path : `/${path}`) : "/";
+  if (normalizedPath.startsWith("//") || normalizedPath.includes("..")) return null;
+
+  let url: URL;
+  try {
+    url = new URL(normalizedPath, `${base}/`);
+  } catch {
+    return null;
+  }
+  // Ensure resolved origin matches base origin (prevents host override via path)
+  try {
+    if (url.origin !== new URL(base).origin) return null;
+  } catch {
+    return null;
+  }
+
+  const sp = url.searchParams;
+  if (params.from && OVPT_ALLOWED_APP_IDS.has(params.from)) sp.set("from", params.from);
+  if (params.return) {
+    const validReturn = validateSuiteReturnUrl(params.return, suiteCtx, null);
+    if (validReturn) sp.set("return", validReturn);
+  }
+  const setBounded = (key: string, val: string | null | undefined, max: number) => {
+    const c = cleanBoundedParam(val, max);
+    if (c) sp.set(key, c);
+  };
+  setBounded("ws", params.ws, 128);
+  setBounded("q", params.q, 500);
+  setBounded("doc", params.doc, 128);
+  setBounded("ver", params.ver, 64);
+  setBounded("draft", params.draft, 128);
+  if (params.action && ALLOWED_ACTION_SET.has(params.action)) sp.set("action", params.action);
+  setBounded("inspect", params.inspect, 128);
+  setBounded("domain", params.domain, 253);
+  if (params.reason && ALLOWED_REASON_SET.has(params.reason)) sp.set("reason", params.reason);
+  if (params.auto_reask === "0" || params.auto_reask === "1") sp.set("auto_reask", params.auto_reask);
+  setBounded("from_ts", params.from_ts, 64);
+  setBounded("to_ts", params.to_ts, 64);
+  setBounded("trace", params.trace, 128);
+  setBounded("lang", params.lang, 16);
+  setBounded("tab", params.tab, 64);
+  setBounded("aiguard_resolved", params.aiguard_resolved, 64);
+  setBounded("aiguard_ref", params.aiguard_ref, 128);
+
+  return url.toString();
+}
+
+/**
+ * Append `&aiguard_resolved=<reason>&aiguard_ref=<id>` to an already-validated return URL (LEV-09).
+ */
+export function buildReturnUrlWithResolution(
+  validatedReturnUrl: string | null,
+  suiteCtx: OvptSuiteResolution,
+  resolution: { reason: string; ref?: string | null },
+): string | null {
+  const safeBase = validateSuiteReturnUrl(validatedReturnUrl, suiteCtx, null);
+  if (!safeBase) return null;
+  try {
+    const parsed = new URL(safeBase);
+    const reasonClean = cleanBoundedParam(resolution.reason, 64);
+    if (reasonClean) parsed.searchParams.set("aiguard_resolved", reasonClean);
+    const refClean = cleanBoundedParam(resolution.ref ?? null, 128);
+    if (refClean) parsed.searchParams.set("aiguard_ref", refClean);
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Parse and strictly sanitize inbound OVPT Suite URL parameters (M321 Contract Section 1 & 5).
+ */
+export function parseSuiteInboundContext(
+  search: string,
+  suiteCtx: OvptSuiteResolution,
+): SuiteInboundContext {
+  const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
+  const rawFrom = params.get("from")?.trim().toLowerCase() ?? "";
+  const from: OvptAppId | null = OVPT_ALLOWED_APP_IDS.has(rawFrom as OvptAppId)
+    ? (rawFrom as OvptAppId)
+    : null;
+  const returnUrl = validateSuiteReturnUrl(params.get("return"), suiteCtx, from);
+  const rawAction = params.get("action")?.trim().toLowerCase() ?? "";
+  const action: OvptSuiteAction | null = ALLOWED_ACTION_SET.has(rawAction)
+    ? (rawAction as OvptSuiteAction)
+    : null;
+  const rawReason = params.get("reason")?.trim().toLowerCase() ?? "";
+  const reason: OvptSuiteReason | null = ALLOWED_REASON_SET.has(rawReason)
+    ? (rawReason as OvptSuiteReason)
+    : null;
+
+  return {
+    from,
+    returnUrl,
+    ws: cleanBoundedParam(params.get("ws") ?? params.get("workspace"), 128),
+    q: cleanBoundedParam(params.get("q"), 500),
+    doc: cleanBoundedParam(params.get("doc"), 128),
+    ver: cleanBoundedParam(params.get("ver"), 64),
+    draft: cleanBoundedParam(params.get("draft"), 128),
+    action,
+    inspect: cleanBoundedParam(params.get("inspect"), 128),
+    domain: cleanBoundedParam(params.get("domain"), 253),
+    reason,
+    autoReask: params.get("auto_reask") === "1",
+    fromTs: cleanBoundedParam(params.get("from_ts"), 64),
+    toTs: cleanBoundedParam(params.get("to_ts"), 64),
+    trace: cleanBoundedParam(params.get("trace"), 128),
+    lang: cleanBoundedParam(params.get("lang"), 16),
+    tab: cleanBoundedParam(params.get("tab"), 64),
+  };
+}

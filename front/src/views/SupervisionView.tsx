@@ -1754,6 +1754,36 @@ export function SupervisionView({
             </Button>
           </div>
         ) : null}
+        {detail && onNavigate ? (
+          <div className="flex flex-wrap items-center gap-2" data-testid="m321-supervision-drawer-bridges">
+            {detail.kind !== "worker" && canJournal ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                data-testid="m321-supervision-open-journal"
+                onClick={() => {
+                  setDetail(null);
+                  onNavigate("journal");
+                }}
+              >
+                <span>{t("m321.bridge.openInJournal")}</span>
+              </Button>
+            ) : null}
+            {canConfiguration ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                data-testid="m321-supervision-open-config"
+                onClick={() => {
+                  setDetail(null);
+                  onNavigate("configuration");
+                }}
+              >
+                <span>{t("m321.bridge.openInConfig")}</span>
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
       </InspectionDrawer>
     </div>
   );

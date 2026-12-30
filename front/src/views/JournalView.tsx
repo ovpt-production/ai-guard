@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Activity, Download, FileSpreadsheet, FileText, Radio, RefreshCw, Search } from "lucide-react";
+import { Activity, Download, FileSpreadsheet, FileText, Radio, RefreshCw, Search, ShieldCheck } from "lucide-react";
 import { HumanApiError, HumanSuperseded, type HumanApiClient } from "../human-api.ts";
 import { HumanContractError, type HumanContext, type HumanEvent, type ReadReceipt } from "../human-model.ts";
 import { can } from "../access-model.ts";
@@ -367,10 +367,16 @@ export function JournalView({
   api,
   context,
   refreshSignal,
+  onOpenSimulator,
+  onNavigate,
+  inboundQuery = null,
 }: {
   api: HumanApiClient;
   context: HumanContext;
   refreshSignal: number;
+  onOpenSimulator?: (target?: string) => void;
+  onNavigate?: (view: string) => void;
+  inboundQuery?: string | null;
 }) {
   const { t, locale } = useI18n();
   const toast = useToast();
@@ -416,7 +422,14 @@ export function JournalView({
   const livePositionRef = useRef<string | null>(null);
   const startStreamRef = useRef<((fromCursor: string) => void) | null>(null);
   const suspendedByTab = useRef(false);
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(() => inboundQuery?.trim() ?? "");
+  const [serverQ, setServerQ] = useState(() => inboundQuery?.trim() ?? "");
+  const [serverTrace, setServerTrace] = useState("");
+  const [serverWs, setServerWs] = useState("");
+  const [serverSearchResults, setServerSearchResults] = useState<HumanEvent[] | null>(null);
+  const [serverSearching, setServerSearching] = useState(false);
+  const [integrityChecking, setIntegrityChecking] = useState(false);
+  const [integrityBanner, setIntegrityBanner] = useState<{ valid: boolean; text: string } | null>(null);
   const [decisionFilter, setDecisionFilter] = useState<JournalDecisionFilter>(initialUrl.decision);
   type Origin = JournalOrigin;
   type Kind = JournalKind;
@@ -1806,6 +1819,163 @@ export function JournalView({
         </div>
       </div>
 
+      {/* M321 (LEV-21 & LEV-12): Server-side filtered search (parallel to live SSE) + inline integrity verification */}
+      <div
+        data-testid="m321-journal-server-search"
+        className="rounded-2xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] p-3.5 space-y-2.5 text-xs"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="search"
+            value={serverQ}
+            onChange={(e) => setServerQ(e.target.value)}
+            placeholder={t("m321.journal.serverSearchPlaceholder")}
+            data-testid="m321-journal-server-q"
+            className="min-h-[36px] flex-1 min-w-[200px] rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface-elevated)] px-3 text-xs text-[var(--ovpt-text-primary)]"
+          />
+          <input
+            type="search"
+            value={serverTrace}
+            onChange={(e) => setServerTrace(e.target.value)}
+            placeholder={t("m321.journal.tracePlaceholder")}
+            data-testid="m321-journal-server-trace"
+            className="min-h-[36px] w-40 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface-elevated)] px-2.5 text-xs text-[var(--ovpt-text-primary)]"
+          />
+          <input
+            type="search"
+            value={serverWs}
+            onChange={(e) => setServerWs(e.target.value)}
+            placeholder={t("m321.journal.wsPlaceholder")}
+            data-testid="m321-journal-server-ws"
+            className="min-h-[36px] w-40 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface-elevated)] px-2.5 text-xs text-[var(--ovpt-text-primary)]"
+          />
+          <Button
+            size="sm"
+            variant="secondary"
+            loading={serverSearching}
+            data-testid="m321-journal-server-submit"
+            onClick={async () => {
+              if (typeof api.events !== "function") return;
+              setServerSearching(true);
+              try {
+                const page = await api.events({
+                  view: "metadata",
+                  limit: 50,
+                  resource: scope?.resource,
+                  q: serverQ.trim() || undefined,
+                  trace: serverTrace.trim() || undefined,
+                  ws: serverWs.trim() || undefined,
+                  decision: decisionFilter !== "all" ? decisionFilter : undefined,
+                });
+                setServerSearchResults(page.items);
+              } catch (err) {
+                toast.error(err instanceof Error ? err.message : t("unavailable"));
+              } finally {
+                setServerSearching(false);
+              }
+            }}
+          >
+            <Search className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t("m321.journal.applyServerFilter")}</span>
+          </Button>
+          {serverSearchResults !== null ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setServerQ("");
+                setServerTrace("");
+                setServerWs("");
+                setServerSearchResults(null);
+              }}
+            >
+              {t("m321.journal.resetServerFilter")}
+            </Button>
+          ) : null}
+          {context.mode === "administration" && typeof api.adminIntegrity === "function" ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={integrityChecking}
+              data-testid="m321-journal-verify-integrity"
+              onClick={async () => {
+                setIntegrityChecking(true);
+                try {
+                  const res = await api.adminIntegrity();
+                  setIntegrityBanner({
+                    valid: res.valid,
+                    text: res.valid
+                      ? t("m321.journal.integrityValid", {
+                          count: String(res.event_count),
+                          hash: res.head_hash.slice(0, 12),
+                        })
+                      : t("m321.journal.integrityInvalid", { error: res.error ?? "unknown" }),
+                  });
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : t("unavailable"));
+                } finally {
+                  setIntegrityChecking(false);
+                }
+              }}
+            >
+              <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{t("m321.journal.verifyIntegrityInline")}</span>
+            </Button>
+          ) : null}
+        </div>
+        {integrityBanner ? (
+          <div
+            role="status"
+            data-testid="m321-journal-integrity-result"
+            className={cn(
+              "rounded-lg border px-3 py-2 text-xs font-medium",
+              integrityBanner.valid
+                ? "border-[var(--emerald-border)] bg-[var(--emerald-bg)] text-[var(--emerald-ink)]"
+                : "border-[var(--rose-border)] bg-[var(--rose-bg)] text-[var(--rose-ink)]",
+            )}
+          >
+            {integrityBanner.text}
+          </div>
+        ) : null}
+        {serverSearchResults !== null ? (
+          <div className="space-y-2 border-t border-[var(--ovpt-border)] pt-2" data-testid="m321-journal-server-results">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Badge tone="indigo">
+                {serverSearchResults.length} · {t("m321.journal.applyServerFilter")}
+              </Badge>
+              {liveStatus === "live" ? (
+                <Badge tone="emerald" dot>
+                  {t("m321.journal.liveStreamPreserved")}
+                </Badge>
+              ) : null}
+            </div>
+            {serverSearchResults.length > 0 ? (
+              <ul className="divide-y divide-[var(--ovpt-border)] rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)]">
+                {serverSearchResults.slice(0, 15).map((ev) => (
+                  <li key={ev.metadata.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+                    <div className="min-w-0">
+                      <span className="font-semibold text-[var(--ovpt-text-primary)]">
+                        {humanEventKind(ev.metadata.kind, locale)}
+                      </span>{" "}
+                      <span className="font-mono text-[11px] text-[var(--ovpt-text-secondary)]">
+                        {ev.metadata.resource.resource_id}
+                      </span>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setSelectedEvent({ event: ev, index: 0 })}
+                    >
+                      {t("inspect")}
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+
       {!loading && !error && recentMatches.length > 0 && (
         <div className="flex flex-wrap items-center gap-3 text-sm">
           <p>{t("JournalView.latest_matching_rows_c62dac")} ({recentMatches.length})</p>
@@ -2146,24 +2316,73 @@ export function JournalView({
         rawJson={selectedEvent?.event.content ?? selectedEvent?.event.metadata ?? undefined}
       >
         {selectedEvent ? (
-          <section
-            aria-label={t("JournalView.source_and_provenance_231927")}
-            data-testid="journal-drawer-source-provenance"
-            className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] p-3.5 text-xs space-y-1.5"
-          >
-            <h2 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
-              {t("JournalView.source_and_provenance_231927")}
-            </h2>
-            <p className="text-[var(--ovpt-text-primary)]">
-              {humanEventSource(selectedEvent.event.metadata.source, locale)} · {provenanceText(selectedEvent.event.metadata.provenance)} ·{" "}
-              {eventCoverageLabel(selectedEvent.event.metadata.coverage, locale)}
-            </p>
-            <p className="text-[var(--ovpt-text-secondary)]">
-              {can(context, "events_read_content")
-                ? t("JournalView.metadata_only_view_no_decisi_42ec8d")
-                : t("JournalView.metadata_only_view_detailed_de5620")}
-            </p>
-          </section>
+          <div className="space-y-3">
+            {/* M321 (LEV-02): Contextual SPA cross-links from Audit Journal inspection drawer */}
+            <div className="flex flex-wrap items-center gap-2" data-testid="m321-journal-drawer-bridges">
+              {onOpenSimulator ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  data-testid="m321-journal-drawer-simulator"
+                  onClick={() => {
+                    const target = selectedEvent.event.metadata.resource.resource_id;
+                    setSelectedEvent(null);
+                    onOpenSimulator(target);
+                  }}
+                >
+                  {t("m321.bridge.replayInSimulator")}
+                </Button>
+              ) : null}
+              {onNavigate ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  data-testid="m321-journal-drawer-egress"
+                  onClick={() => {
+                    setSelectedEvent(null);
+                    onNavigate("egress");
+                  }}
+                >
+                  {t("m321.bridge.viewEgressRules")}
+                </Button>
+              ) : null}
+              <Button
+                size="sm"
+                variant="ghost"
+                data-testid="m321-journal-drawer-limit"
+                onClick={() => {
+                  setScope({
+                    resource: selectedEvent.event.metadata.resource,
+                    ...(selectedEvent.event.metadata.resource_display_name
+                      ? { display_name: selectedEvent.event.metadata.resource_display_name }
+                      : {}),
+                    index: selectedEvent.index,
+                  });
+                  setSelectedEvent(null);
+                }}
+              >
+                {t("m321.bridge.filterThisResource")}
+              </Button>
+            </div>
+            <section
+              aria-label={t("JournalView.source_and_provenance_231927")}
+              data-testid="journal-drawer-source-provenance"
+              className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] p-3.5 text-xs space-y-1.5"
+            >
+              <h2 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
+                {t("JournalView.source_and_provenance_231927")}
+              </h2>
+              <p className="text-[var(--ovpt-text-primary)]">
+                {humanEventSource(selectedEvent.event.metadata.source, locale)} · {provenanceText(selectedEvent.event.metadata.provenance)} ·{" "}
+                {eventCoverageLabel(selectedEvent.event.metadata.coverage, locale)}
+              </p>
+              <p className="text-[var(--ovpt-text-secondary)]">
+                {can(context, "events_read_content")
+                  ? t("JournalView.metadata_only_view_no_decisi_42ec8d")
+                  : t("JournalView.metadata_only_view_detailed_de5620")}
+              </p>
+            </section>
+          </div>
         ) : null}
       </InspectionDrawer>
     </div>

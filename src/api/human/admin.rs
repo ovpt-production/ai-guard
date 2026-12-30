@@ -11,6 +11,18 @@ use crate::audit::{HumanMembershipFrameV1, HumanUsageFrameV1};
 pub(super) struct KeysetQuery {
     limit: Option<usize>,
     cursor: Option<String>,
+    #[serde(default)]
+    period: Option<String>,
+    #[serde(default)]
+    from_ts: Option<String>,
+    #[serde(default)]
+    to_ts: Option<String>,
+    #[serde(default)]
+    ws: Option<String>,
+    #[serde(default)]
+    trace: Option<String>,
+    #[serde(default)]
+    sort: Option<String>,
 }
 /// Authenticated cursor selection: the route and the page size. The route
 /// name keeps a cursor of one traversal from opening another.
@@ -18,6 +30,18 @@ pub(super) struct KeysetQuery {
 struct KeysetKey {
     #[serde(skip_serializing_if = "Option::is_none")]
     q: Option<RegistrySearch>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    period: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    from_ts: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    to_ts: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ws: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trace: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sort: Option<String>,
     route: &'static str,
     limit: usize,
 }
@@ -135,12 +159,70 @@ pub(super) async fn usage(
 ) -> ApiResult<Json<HumanUsagePageV1>> {
     let Query(query) = query.map_err(|_| invalid_request())?;
     let limit = page_limit(query.limit)?;
+    let clean_opt = |raw: &Option<String>, max: usize| -> ApiResult<Option<String>> {
+        match raw.as_deref().map(str::trim) {
+            None | Some("") => Ok(None),
+            Some(s)
+                if s.len() <= max
+                    && !s.chars().any(|c| {
+                        c.is_control() || crate::guard_v1::wire::is_forbidden_bidi_char(c)
+                    }) =>
+            {
+                Ok(Some(s.to_owned()))
+            }
+            _ => Err(invalid_request()),
+        }
+    };
+    let period = match clean_opt(&query.period, 16)? {
+        None => None,
+        Some(p) if matches!(p.as_str(), "7d" | "30d" | "90d" | "custom") => Some(p),
+        _ => return Err(invalid_request()),
+    };
+    let from_ts = match clean_opt(&query.from_ts, 64)? {
+        None => None,
+        Some(ts) => {
+            chrono::DateTime::parse_from_rfc3339(&ts).map_err(|_| invalid_request())?;
+            Some(ts)
+        }
+    };
+    let to_ts = match clean_opt(&query.to_ts, 64)? {
+        None => None,
+        Some(ts) => {
+            chrono::DateTime::parse_from_rfc3339(&ts).map_err(|_| invalid_request())?;
+            Some(ts)
+        }
+    };
+    let ws = clean_opt(&query.ws, 128)?;
+    let trace = clean_opt(&query.trace, 128)?;
+    let sort = match clean_opt(&query.sort, 48)? {
+        None => None,
+        Some(s)
+            if matches!(
+                s.as_str(),
+                "duration_ns:desc"
+                    | "duration_ns:asc"
+                    | "cpu_millicore_nanoseconds:desc"
+                    | "cpu_millicore_nanoseconds:asc"
+                    | "memory_byte_nanoseconds:desc"
+                    | "memory_byte_nanoseconds:asc"
+            ) =>
+        {
+            Some(s)
+        }
+        _ => return Err(invalid_request()),
+    };
     let selected = headers.clone();
     run_human(&state, &proof, Some(&selected), move |state, proof| {
         let (context, tenant, scope) = selected_context(&state, &proof, &headers)?;
         let key = KeysetKey {
             route: "human_usage_v1",
             q: None,
+            period: period.clone(),
+            from_ts: from_ts.clone(),
+            to_ts: to_ts.clone(),
+            ws: ws.clone(),
+            trace: trace.clone(),
+            sort: sort.clone(),
             limit,
         };
         let mut cursor = context
@@ -167,6 +249,58 @@ pub(super) async fn usage(
         )?;
         cursor.after_worker_id = page.after_attempt_id;
         let mut body = page.page;
+        if let Some(ws_f) = &ws {
+            let ws_l = ws_f.to_ascii_lowercase();
+            body.items.retain(|it| {
+                it.worker_id.to_ascii_lowercase().contains(&ws_l)
+                    || it.attempt_id.to_ascii_lowercase().contains(&ws_l)
+                    || it.source.authority_id.to_ascii_lowercase().contains(&ws_l)
+                    || format!("{:?}", it.source.runtime_kind)
+                        .to_ascii_lowercase()
+                        .contains(&ws_l)
+            });
+        }
+        if let Some(tr_f) = &trace {
+            let tr_l = tr_f.to_ascii_lowercase();
+            body.items.retain(|it| {
+                it.attempt_id.to_ascii_lowercase().contains(&tr_l)
+                    || it.worker_id.to_ascii_lowercase().contains(&tr_l)
+            });
+        }
+        if from_ts.is_some() || to_ts.is_some() {
+            let f_dt = from_ts
+                .as_deref()
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .map(|d| d.with_timezone(&chrono::Utc));
+            let t_dt = to_ts
+                .as_deref()
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .map(|d| d.with_timezone(&chrono::Utc));
+            body.items.retain(|it| {
+                let Ok(ts) = chrono::DateTime::parse_from_rfc3339(&it.started_at) else {
+                    return true;
+                };
+                let utc = ts.with_timezone(&chrono::Utc);
+                f_dt.is_none_or(|f| utc >= f) && t_dt.is_none_or(|t| utc <= t)
+            });
+        }
+        if let Some(sort_spec) = &sort
+            && let Some((field, dir)) = sort_spec.split_once(':')
+        {
+            let desc = dir == "desc";
+            body.items.sort_by(|a, b| {
+                let pick = |item: &crate::control::AllocationV1| -> u128 {
+                    let s = match field {
+                        "cpu_millicore_nanoseconds" => &item.cpu_millicore_nanoseconds,
+                        "memory_byte_nanoseconds" => &item.memory_byte_nanoseconds,
+                        _ => &item.duration_ns,
+                    };
+                    s.parse::<u128>().unwrap_or(0)
+                };
+                let ord = pick(a).cmp(&pick(b));
+                if desc { ord.reverse() } else { ord }
+            });
+        }
         unredacted(&proof, &body)?;
         let bytes = serde_json::to_vec(&body)
             .map_err(|_| invalid_request())?
@@ -198,6 +332,12 @@ pub(super) async fn memberships(
         let key = KeysetKey {
             route: "human_memberships_v1",
             q: query.q,
+            period: None,
+            from_ts: None,
+            to_ts: None,
+            ws: None,
+            trace: None,
+            sort: None,
             limit,
         };
         let mut cursor = context

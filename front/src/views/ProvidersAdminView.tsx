@@ -36,6 +36,7 @@ import { TableSkeleton } from "../ui/Skeleton.tsx";
 import { useToast } from "../ui/Toast.tsx";
 import { isLoopbackHostname } from "../router.ts";
 import { translateMessage } from "../i18n/locales/index.ts";
+import { PROVIDER_TEMPLATE_PRESETS } from "../m321-suite-model.ts";
 
 export const PROVIDER_NAME_MAX_BYTES = 128;
 
@@ -423,9 +424,13 @@ function formatErrorForLocale(
 export function ProvidersAdminView({
   api,
   refreshSignal,
+  inboundQuery = null,
+  onSuiteResolved,
 }: {
   api: HumanApiClient;
   refreshSignal: number;
+  inboundQuery?: string | null;
+  onSuiteResolved?: (reason: string, ref?: string) => void;
 }) {
   const { locale, t } = useI18n();
   const toast = useToast();
@@ -454,6 +459,14 @@ export function ProvidersAdminView({
   // Pending states (AUI-3245 / AUI-3246)
   const [saving, setSaving] = useState(false);
   const [togglingProviderId, setTogglingProviderId] = useState<string | null>(null);
+  const [togglingModelId, setTogglingModelId] = useState<string | null>(null);
+  const [modelSearch, setModelSearch] = useState<string>(() => {
+    if (inboundQuery?.trim()) return inboundQuery.trim();
+    if (typeof window !== "undefined") {
+      return new URLSearchParams(window.location.search).get("q")?.trim() ?? "";
+    }
+    return "";
+  });
   const [confirmDisableTarget, setConfirmDisableTarget] =
     useState<EnterpriseProviderRecordV1 | null>(null);
 
@@ -885,8 +898,9 @@ export function ProvidersAdminView({
     // Clear write-only key from React state immediately before network handoff
     setFormValues((prev) => ({ ...prev, writeOnlyKey: "" }));
     try {
+      let savedAuditId = "";
       if (editing) {
-        await api.patchEnterpriseProvider(editing.id, {
+        const res = await api.patchEnterpriseProvider(editing.id, {
           display_name: cleanName,
           provider_kind: formValues.kind,
           endpoint: cleanEndpoint,
@@ -896,8 +910,9 @@ export function ProvidersAdminView({
           secret_ref: cleanSecretRef || undefined,
           ...(cleanKey ? { api_key_write_only: cleanKey } : {}),
         });
+        savedAuditId = res.audit_event_id;
       } else {
-        await api.createEnterpriseProvider({
+        const res = await api.createEnterpriseProvider({
           id: cleanId,
           display_name: cleanName,
           provider_kind: formValues.kind,
@@ -908,12 +923,18 @@ export function ProvidersAdminView({
           ...(cleanSecretRef ? { secret_ref: cleanSecretRef } : {}),
           ...(cleanKey ? { api_key_write_only: cleanKey } : {}),
         });
+        savedAuditId = res.audit_event_id;
       }
       closeEditorImmediately(true);
-      toast.success(
-        translateMessage(localeRef.current, "ProvidersAdminView.provider_saved_and_audited_75a751"),
-        translateMessage(localeRef.current, "ProvidersAdminView.secrets_remain_isolated_in_t_702afb"),
-      );
+      if (cleanKey && savedAuditId) {
+        toast.success(t("m321.gov.vaultCredUpdated", { auditId: savedAuditId }));
+      } else {
+        toast.success(
+          translateMessage(localeRef.current, "ProvidersAdminView.provider_saved_and_audited_75a751"),
+          translateMessage(localeRef.current, "ProvidersAdminView.secrets_remain_isolated_in_t_702afb"),
+        );
+      }
+      onSuiteResolved?.("provider_updated", editing?.id ?? cleanId);
       await loadAll();
     } catch (err) {
       setSaveError(
@@ -958,7 +979,64 @@ export function ProvidersAdminView({
     void executeToggleEnabled(rec, true);
   };
 
+  const handleToggleModelInPolicy = useCallback(
+    async (model: EnterpriseModelItemV1, nextAllowed: boolean, setAsDefault = false) => {
+      if (!canManage || togglingModelId || typeof api.togglePolicyModel !== "function") return;
+      setTogglingModelId(model.id);
+      try {
+        const res = await api.togglePolicyModel({
+          model_id: model.id,
+          provider_id: model.provider,
+          allowed: nextAllowed,
+          set_as_default: setAsDefault,
+        });
+        setModelsData((prev) =>
+          prev
+            ? {
+                ...prev,
+                default_model_id: res.policy.default_model_id,
+                policy_allowed_model_ids: res.policy.allowed_model_ids,
+                models: prev.models.map((item) => ({
+                  ...item,
+                  is_default: item.id === res.policy.default_model_id,
+                  allowed_by_policy:
+                    res.policy.allowed_model_ids.includes("*") ||
+                    res.policy.allowed_model_ids.includes(item.id),
+                })),
+              }
+            : prev,
+        );
+        if (setAsDefault) {
+          toast.success(t("m321.gov.modelSetDefault", { model: model.display_name, auditId: res.audit_event_id }));
+        } else {
+          toast.success(
+            t(nextAllowed ? "m321.gov.modelToggledOn" : "m321.gov.modelToggledOff", {
+              model: model.display_name,
+              auditId: res.audit_event_id,
+            }),
+          );
+        }
+        onSuiteResolved?.("model_policy_updated", model.id);
+      } catch (err) {
+        toast.error(formatControlErrorForLocale(err, localeRef.current, String(err)));
+      } finally {
+        setTogglingModelId(null);
+      }
+    },
+    [api, canManage, onSuiteResolved, t, toast, togglingModelId],
+  );
+
   const models: EnterpriseModelItemV1[] = modelsData?.models ?? [];
+  const filteredModels = useMemo(() => {
+    const q = modelSearch.trim().toLowerCase();
+    if (!q) return models;
+    return models.filter(
+      (m) =>
+        m.id.toLowerCase().includes(q) ||
+        m.display_name.toLowerCase().includes(q) ||
+        m.provider.toLowerCase().includes(q),
+    );
+  }, [modelSearch, models]);
   const providers: EnterpriseProviderRecordV1[] = providersData?.items ?? [];
 
   const isMixedCatalog = useMemo(() => {
@@ -1186,10 +1264,22 @@ export function ProvidersAdminView({
               {t("ProvidersAdminView.no_models_were_returned_by_t_a7335d")}
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              {models.map((model) => {
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="search"
+                  value={modelSearch}
+                  onChange={(e) => setModelSearch(e.target.value)}
+                  placeholder={t("m321.gov.searchModelsPlaceholder")}
+                  data-testid="m321-models-search"
+                  className="min-h-[38px] w-full max-w-sm rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-3 text-xs text-[var(--ovpt-text-primary)]"
+                />
+              </div>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              {filteredModels.map((model) => {
                 const statusMeta = modelStatusMeta(model.status, locale);
                 const provMeta = modelProvenanceMeta(model, modelsData.source, locale);
+                const isModelBusy = togglingModelId === model.id;
                 return (
                   <div
                     key={model.id}
@@ -1280,9 +1370,38 @@ export function ProvidersAdminView({
                         ))
                       )}
                     </div>
+
+                    {/* M321 (LEV-09 / LEV-18): Inline policy allow switch & 1-click failover/default without leaving /providers */}
+                    {canManage ? (
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--ovpt-border)] pt-2.5 text-xs">
+                        <label className="inline-flex items-center gap-2 text-[var(--ovpt-text-primary)] font-medium">
+                          <ToggleSwitch
+                            checked={model.allowed_by_policy}
+                            disabled={isModelBusy || model.is_default || togglingProviderId !== null || saving}
+                            onCheckedChange={(checked) => void handleToggleModelInPolicy(model, checked, false)}
+                            aria-label={`${t("m321.gov.allowInPolicy")} — ${model.display_name}`}
+                            data-testid={`m321-model-toggle-${model.id}`}
+                          />
+                          <span>{t("m321.gov.allowInPolicy")}</span>
+                        </label>
+                        {!model.is_default ? (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            loading={isModelBusy}
+                            disabled={togglingModelId !== null || togglingProviderId !== null || saving}
+                            data-testid={`m321-model-default-${model.id}`}
+                            onClick={() => void handleToggleModelInPolicy(model, true, true)}
+                          >
+                            {t("m321.gov.failoverFallback")}
+                          </Button>
+                        ) : null}
+                      </div>
+                    ) : null}
                   </div>
                 );
               })}
+              </div>
             </div>
           )}
         </div>
@@ -1490,6 +1609,19 @@ export function ProvidersAdminView({
                                 }
                               />
                               <Button
+                                variant="ghost"
+                                size="sm"
+                                disabled={mutationBusy}
+                                onClick={() => {
+                                  openEditModal(rec, "push");
+                                  setTimeout(() => apiKeyInputRef.current?.focus(), 60);
+                                }}
+                                data-testid={`m321-provider-rotate-${rec.id}`}
+                              >
+                                <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>{t("m321.gov.rotateVaultCred")}</span>
+                              </Button>
+                              <Button
                                 variant="secondary"
                                 size="sm"
                                 disabled={mutationBusy}
@@ -1572,6 +1704,39 @@ export function ProvidersAdminView({
               className="rounded-xl border border-[var(--ovpt-danger-border)] bg-[var(--ovpt-danger-bg)] px-3.5 py-2.5 text-xs text-[var(--ovpt-danger-ink)]"
             >
               {saveError}
+            </div>
+          ) : null}
+
+          {/* M321 (LEV-12): Pre-filled AI provider templates */}
+          {!editing ? (
+            <div className="space-y-1.5" data-testid="m321-provider-templates">
+              <span className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
+                {t("m321.providers.templatesLabel")}
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {PROVIDER_TEMPLATE_PRESETS.map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    data-testid={`m321-provider-tpl-${tpl.id}`}
+                    onClick={() => {
+                      setFormValues((prev) => ({
+                        ...prev,
+                        id: tpl.providerId,
+                        name: tpl.displayName,
+                        kind: tpl.kind,
+                        endpoint: tpl.endpoint,
+                        placement: tpl.placement,
+                        source: tpl.source,
+                      }));
+                      setFieldErrors({});
+                    }}
+                    className="rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface-elevated)] px-2.5 py-1 text-xs font-medium text-[var(--ovpt-text-primary)] hover:border-[var(--ovpt-control-border-hover)] cursor-pointer"
+                  >
+                    {t(tpl.labelKey)}
+                  </button>
+                ))}
+              </div>
             </div>
           ) : null}
 

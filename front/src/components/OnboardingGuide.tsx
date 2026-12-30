@@ -19,6 +19,7 @@ export function OnboardingGuide({
   onOpenEgressWizard,
   onOpenSimulator,
   onOpenSessions,
+  onOpenProviders,
   onStartTour,
   onDismiss,
 }: {
@@ -32,6 +33,7 @@ export function OnboardingGuide({
   onOpenEgressWizard: () => void;
   onOpenSimulator: () => void;
   onOpenSessions: () => void;
+  onOpenProviders?: () => void;
   onStartTour?: () => void;
   onDismiss: () => void;
 }) {
@@ -101,8 +103,9 @@ export function OnboardingGuide({
   ];
 
   const completedCount = steps.filter((step) => step.done).length;
-  // R2-VIS-B-009: Collapse onboarding checklist by default on all viewports once >= 1 step is completed.
-  const collapsedByDefault = completedCount >= 1;
+  const nextPendingStep = steps.find((step) => !step.done) ?? null;
+  // M321 (LEV-21 / UC-AIG-048): Keep J0 onboarding checklist accessible until all 3 steps are completed.
+  const collapsedByDefault = completedCount >= steps.length;
   const isExpanded = collapsedByDefault ? (collapsedOverrideExpanded ?? false) : mobileExpanded;
 
   return (
@@ -129,11 +132,24 @@ export function OnboardingGuide({
               </span>
             </div>
             <p className="hidden md:block text-xs text-[var(--ovpt-text-secondary)]">
-              {t("OnboardingGuide.quick_guided_checklist_to_ve_c8526c")}
+              {nextPendingStep
+                ? t("m321.onboarding.nextStepCue", { step: `${nextPendingStep.number} · ${nextPendingStep.title}` })
+                : t("OnboardingGuide.quick_guided_checklist_to_ve_c8526c")}
             </p>
           </div>
         </div>
         <div className="w-full md:w-auto flex flex-wrap items-center gap-2 shrink-0">
+          {onOpenProviders ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={onOpenProviders}
+              data-testid="m321-onboarding-providers-btn"
+              className="min-h-[44px] md:min-h-0"
+            >
+              <span>{t("m321.onboarding.openProviders")}</span>
+            </Button>
+          ) : null}
           {onStartTour ? (
             <Button
               variant="secondary"

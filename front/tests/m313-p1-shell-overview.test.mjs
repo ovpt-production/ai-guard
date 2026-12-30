@@ -852,8 +852,31 @@ test("R2-VIS-B-009: OverviewView places 4 KPIs immediately under page header, me
   const guideNodes = guideUi.render();
   const grid = guideNodes.find((n) => n["data-testid"] === "onboarding-steps-grid");
   assert.ok(
-    grid && String(grid.className).includes("hidden") && !String(grid.className).includes("md:grid"),
-    `OnboardingGuide with >=1 completed step must collapse by default even on desktop (got className: ${grid?.className})`,
+    grid && String(grid.className).includes("md:grid"),
+    `M321 LEV-21: OnboardingGuide with 1/3 completed steps must remain accessible on desktop until full completion (got className: ${grid?.className})`,
+  );
+
+  const completeGuideUi = shallowView(
+    "components/OnboardingGuide",
+    "OnboardingGuide",
+    {
+      versionsMatched: true,
+      egressPolicyStatus: "configured",
+      canManageEgress: true,
+      hasSimulatedAction: true,
+      onOpenHealth() {},
+      onOpenEgressWizard() {},
+      onOpenSimulator() {},
+      onOpenSessions() {},
+      onDismiss() {},
+    },
+    "fr",
+  );
+  t.after(() => completeGuideUi.close());
+  const completeGrid = completeGuideUi.render().find((n) => n["data-testid"] === "onboarding-steps-grid");
+  assert.ok(
+    completeGrid && String(completeGrid.className).includes("hidden") && !String(completeGrid.className).includes("md:grid"),
+    `M321 LEV-21: OnboardingGuide with 3/3 completed steps must auto-collapse even on desktop (got className: ${completeGrid?.className})`,
   );
 });
 

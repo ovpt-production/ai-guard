@@ -36,7 +36,13 @@ function dotTone(frontend: FrontendIdentity, reading: IdentityReading): "match" 
 }
 
 /** UX-20 / OVPT-VERSION-1: Admin build identity trigger & modal with real CalVer tag and 1-click copy. */
-export function BuildIdentityPill({ announce = true }: { announce?: boolean } = {}) {
+export function BuildIdentityPill({
+  announce = true,
+  onOpenConfiguration,
+}: {
+  announce?: boolean;
+  onOpenConfiguration?: () => void;
+} = {}) {
   const { t, locale } = useI18n();
   const storeRef = useRef<BuildIdentityStore | null>(null);
   const announcementsRef = useRef<BuildIdentityAnnouncements | null>(null);
@@ -170,6 +176,19 @@ export function BuildIdentityPill({ announce = true }: { announce?: boolean } = 
               <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
               {t("refresh")}
             </Button>
+            {onOpenConfiguration ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                data-testid="m321-open-config-from-build"
+                onClick={() => {
+                  setOpen(false);
+                  onOpenConfiguration();
+                }}
+              >
+                {t("m321.shell.openConfiguration")}
+              </Button>
+            ) : null}
           </div>
         }
       >

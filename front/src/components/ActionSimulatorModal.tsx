@@ -29,6 +29,20 @@ import { Card } from "../ui/Card.tsx";
 import { RadixSelect } from "../ui/RadixPrimitives.tsx";
 import { cn } from "../ui/cn.ts";
 import { pickLocalizedValue } from "../i18n/locales/index.ts";
+import { SIMULATOR_SCENARIO_PRESETS } from "../m321-suite-model.ts";
+
+function parseNetworkTargetForEgress(raw: string): { host: string; port: number; protocol: "https" | "http" | "tcp" } | null {
+  const clean = raw.trim().replace(/^https?:\/\//i, "").split("/")[0]?.trim() ?? "";
+  if (!clean) return null;
+  const lastColon = clean.lastIndexOf(":");
+  if (lastColon > 0 && /^\d+$/.test(clean.slice(lastColon + 1))) {
+    const port = Number(clean.slice(lastColon + 1));
+    const host = clean.slice(0, lastColon);
+    if (!host || port < 1 || port > 65535) return null;
+    return { host, port, protocol: port === 80 ? "http" : port === 443 ? "https" : "tcp" };
+  }
+  return { host: clean, port: 443, protocol: "https" };
+}
 
 const FALLBACK_ACTION_KINDS: readonly ActionKindOptionV1[] = [
   {
@@ -146,6 +160,7 @@ export interface PolicySimulatorWorkspaceProps {
   capabilities: HumanCapabilitiesV1 | null;
   syncUrl?: boolean;
   standalone?: boolean;
+  initialTarget?: string | null;
   onAfterApply?: () => void;
   onSimulated?: () => void;
   onOpenEgressWithHosts?: (hosts: { host: string; port: number; protocol: "https" | "http" | "tcp" }[]) => void;
@@ -162,6 +177,7 @@ export function PolicySimulatorWorkspace({
   capabilities,
   syncUrl = false,
   standalone = true,
+  initialTarget = null,
   onAfterApply,
   onSimulated,
   onOpenEgressWithHosts,
@@ -180,8 +196,11 @@ export function PolicySimulatorWorkspace({
 
   const initial = useMemo(() => readInitialSimulatorParams(syncUrl), [syncUrl]);
   const [actionKind, setActionKind] = useState(initial.actionKind);
-  const [target, setTarget] = useState(initial.target);
+  const [target, setTarget] = useState(() => initialTarget?.trim() || initial.target);
   const [isolationMode, setIsolationMode] = useState<"strict" | "standard">(initial.isolationMode);
+  const [history, setHistory] = useState<
+    Array<{ id: string; actionKind: string; target: string; isolationMode: "strict" | "standard"; verdict: PolicySimulationResultV1["verdict"] }>
+  >([]);
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<PolicySimulationResultV1 | null>(null);
   const [evaluatedSnapshot, setEvaluatedSnapshot] = useState<EvaluatedFormSnapshot | null>(null);
@@ -239,6 +258,13 @@ export function PolicySimulatorWorkspace({
       setIsolationMode(reset.isolationMode);
     }
   }, [api, syncUrl]);
+
+  useEffect(() => {
+    if (initialTarget && initialTarget.trim()) {
+      setActionKind("network_connect");
+      setTarget(initialTarget.trim());
+    }
+  }, [initialTarget]);
 
   useEffect(() => {
     onRunningChange?.(running);
@@ -362,6 +388,16 @@ export function PolicySimulatorWorkspace({
       }
       setResult(sim);
       setEvaluatedSnapshot(snapshot);
+      setHistory((prev) => [
+        {
+          id: `${snapshot.actionKind}-${snapshot.target}-${Date.now()}`,
+          actionKind: snapshot.actionKind,
+          target: snapshot.target,
+          isolationMode: snapshot.isolationMode,
+          verdict: sim.verdict,
+        },
+        ...prev.filter((h) => !(h.actionKind === snapshot.actionKind && h.target === snapshot.target)).slice(0, 5),
+      ]);
       const verdictText =
         sim.verdict === "allow"
           ? t("ActionSimulatorModal.action_allowed_4966ce")
@@ -454,6 +490,31 @@ export function PolicySimulatorWorkspace({
 
   const formContent = (
     <div className="space-y-4">
+      {/* M321 (LEV-12 / UC-AIG-017): Replayable scenario presets */}
+      <div className="space-y-1.5" data-testid="m321-simulator-presets">
+        <span className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
+          {t("m321.simulator.presetsTitle")}
+        </span>
+        <div className="flex flex-wrap gap-1.5">
+          {SIMULATOR_SCENARIO_PRESETS.map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              data-testid={`m321-sim-preset-${preset.id}`}
+              onClick={() => {
+                setActionKind(preset.actionKind);
+                setTarget(preset.target);
+                setIsolationMode(preset.isolationMode);
+                invalidateFormState();
+              }}
+              className="rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface-elevated)] px-2.5 py-1.5 text-xs font-medium text-[var(--ovpt-text-primary)] hover:border-[var(--ovpt-control-border-hover)] cursor-pointer"
+            >
+              {t(preset.labelKey)}
+            </button>
+          ))}
+        </div>
+      </div>
+
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="space-y-1.5">
           <label htmlFor="simulator-action-kind-trigger" className="block text-xs font-semibold text-[var(--ovpt-text-primary)]">
@@ -655,16 +716,34 @@ export function PolicySimulatorWorkspace({
                 <span className="text-xs font-medium text-[var(--ovpt-text-secondary)]">
                   {t("ActionSimulatorModal.need_help_understanding_this_213e50")}
                 </span>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  loading={explaining}
-                  onClick={() => void handleOptInExplain()}
-                  data-testid="simulator-ai-explain-btn"
-                >
-                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{t("aiExplainCta")}</span>
-                </Button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {isNetworkAction && onOpenEgressWithHosts && (() => {
+                    const parsed = parseNetworkTargetForEgress(evaluatedSnapshot?.target ?? target);
+                    return parsed ? (
+                      <Button
+                        variant="accent"
+                        size="sm"
+                        data-testid="m321-simulator-allow-host-btn"
+                        onClick={() => {
+                          onAfterApply?.();
+                          onOpenEgressWithHosts([parsed]);
+                        }}
+                      >
+                        <span>{t("m321.bridge.allowHostInEgress")}</span>
+                      </Button>
+                    ) : null;
+                  })()}
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    loading={explaining}
+                    onClick={() => void handleOptInExplain()}
+                    data-testid="simulator-ai-explain-btn"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{t("aiExplainCta")}</span>
+                  </Button>
+                </div>
               </div>
 
               {explainError ? (
@@ -789,6 +868,43 @@ export function PolicySimulatorWorkspace({
           ) : null}
         </div>
       ) : null}
+
+      {history.length > 0 ? (
+        <div
+          data-testid="m321-simulator-history"
+          className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3 space-y-2 text-xs"
+        >
+          <p className="font-semibold text-[var(--ovpt-text-secondary)]">
+            {t("m321.simulator.historyTitle", { count: String(history.length) })}
+          </p>
+          <ul className="space-y-1.5">
+            {history.map((item) => (
+              <li
+                key={item.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] px-2.5 py-1.5"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <Badge tone={verdictTone(item.verdict)}>{item.verdict}</Badge>
+                  <span className="font-mono text-[var(--ovpt-text-primary)] truncate">{item.target}</span>
+                </div>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  data-testid={`m321-sim-replay-${item.id}`}
+                  onClick={() => {
+                    setActionKind(item.actionKind);
+                    setTarget(item.target);
+                    setIsolationMode(item.isolationMode);
+                    invalidateFormState();
+                  }}
+                >
+                  {t("m321.simulator.replay")}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
     </div>
   );
 
@@ -814,6 +930,7 @@ export function ActionSimulatorModal({
   onClose,
   api,
   capabilities,
+  initialTarget = null,
   onOpenEgressWithHosts,
   onSimulated,
 }: {
@@ -821,6 +938,7 @@ export function ActionSimulatorModal({
   onClose: () => void;
   api: HumanApiClient;
   capabilities: HumanCapabilitiesV1 | null;
+  initialTarget?: string | null;
   onOpenEgressWithHosts?: (hosts: { host: string; port: number; protocol: "https" | "http" | "tcp" }[]) => void;
   onSimulated?: () => void;
 }) {
@@ -872,6 +990,7 @@ export function ActionSimulatorModal({
           capabilities={capabilities}
           standalone={false}
           syncUrl={false}
+          initialTarget={initialTarget}
           externalRunTrigger={runTrigger}
           onRunningChange={setRunning}
           onAfterApply={onClose}

@@ -681,14 +681,18 @@ export function EgressAttemptsPanel({
 
                       <td data-label={t("actions")} className="text-right">
                         <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                          {mode === "denied" &&
+                          {(mode === "denied" || (mode === "journal" && item.outcome !== "allow")) &&
                           canApprove &&
                           item.can_approve &&
                           !isSsrfOrFatalBlock(item) ? (
                             <Button
                               variant="secondary"
                               size="sm"
-                              data-testid="egress-denied-request-rule-btn"
+                              data-testid={
+                                mode === "denied"
+                                  ? "egress-denied-request-rule-btn"
+                                  : "m321-egress-journal-allow-btn"
+                              }
                               onClick={() => onApproveAttempt(item)}
                             >
                               <Plus className="h-3.5 w-3.5" aria-hidden="true" />

@@ -72,6 +72,7 @@ mod guard_v1;
 #[cfg(test)]
 mod held_policy_tests;
 mod human;
+pub use human::m321_suite::validate_suite_peer_url;
 mod human_sources;
 pub use human_sources::GatewayHumanRetirement;
 #[cfg(test)]
@@ -3184,7 +3185,19 @@ fn dashboard_router_with_bounds(
             .route(
                 HUMAN_ADMIN_WORKSPACE_POLICY_PATH,
                 get(dashboard_proxy).put(dashboard_proxy),
-            );
+            )
+            .route(HUMAN_M321_MFA_STEP_UP_PATH, post(dashboard_proxy))
+            .route(HUMAN_M321_APPROVALS_BATCH_DECIDE_PATH, post(dashboard_proxy))
+            .route(HUMAN_M321_SUITE_PENDING_SUMMARY_PATH, get(dashboard_proxy))
+            .route(HUMAN_M321_SUITE_APPROVALS_FEED_PATH, get(dashboard_proxy))
+            .route(HUMAN_M321_POLICIES_MODELS_TOGGLE_PATH, post(dashboard_proxy))
+            .route(HUMAN_M321_ME_REQUESTS_AND_BLOCKS_PATH, get(dashboard_proxy))
+            .route(HUMAN_M321_ME_EGRESS_REQUEST_PATH, post(dashboard_proxy))
+            .route(HUMAN_M321_EMERGENCY_CONTAIN_PATH, post(dashboard_proxy))
+            .route(HUMAN_M321_SUITE_PROVISION_WORKSPACE_PATH, post(dashboard_proxy))
+            .route(HUMAN_M321_SUITE_IDP_MAPPING_PREVIEW_PATH, get(dashboard_proxy))
+            .route(HUMAN_M321_SUITE_EMERGENCY_REVOKE_PATH, post(dashboard_proxy))
+            .route(HUMAN_M321_ADMIN_USAGE_EXPORT_PATH, get(dashboard_proxy));
         if persistent_sessions_enabled {
             owned_router
                 .route(
@@ -3817,6 +3830,18 @@ const HUMAN_ADMIN_PROVIDERS_PATH: &str = "/api/v1/human/admin/providers";
 const HUMAN_ADMIN_PROVIDER_ITEM_ROUTE: &str = "/api/v1/human/admin/providers/{provider_id}";
 const HUMAN_ADMIN_MODELS_PATH: &str = "/api/v1/human/admin/models";
 const HUMAN_ADMIN_WORKSPACE_POLICY_PATH: &str = "/api/v1/human/admin/workspace-policy";
+const HUMAN_M321_MFA_STEP_UP_PATH: &str = "/api/v1/human/auth/step-up";
+const HUMAN_M321_APPROVALS_BATCH_DECIDE_PATH: &str = "/api/v1/human/approvals/batch-decide";
+const HUMAN_M321_SUITE_PENDING_SUMMARY_PATH: &str = "/api/v1/human/suite/pending-summary";
+const HUMAN_M321_SUITE_APPROVALS_FEED_PATH: &str = "/api/v1/human/suite/approvals-feed";
+const HUMAN_M321_POLICIES_MODELS_TOGGLE_PATH: &str = "/api/v1/human/policies/models/toggle";
+const HUMAN_M321_ME_REQUESTS_AND_BLOCKS_PATH: &str = "/api/v1/human/me/requests-and-blocks";
+const HUMAN_M321_ME_EGRESS_REQUEST_PATH: &str = "/api/v1/human/me/egress-request";
+const HUMAN_M321_EMERGENCY_CONTAIN_PATH: &str = "/api/v1/human/emergency/contain";
+const HUMAN_M321_SUITE_PROVISION_WORKSPACE_PATH: &str = "/api/v1/human/suite/provision-workspace";
+const HUMAN_M321_SUITE_IDP_MAPPING_PREVIEW_PATH: &str = "/api/v1/human/suite/idp-mapping-preview";
+const HUMAN_M321_SUITE_EMERGENCY_REVOKE_PATH: &str = "/api/v1/human/suite/emergency-revoke";
+const HUMAN_M321_ADMIN_USAGE_EXPORT_PATH: &str = "/api/v1/human/admin/usage/export";
 
 #[derive(Clone, Copy)]
 enum DashboardPersistentSessionChange {
@@ -3910,6 +3935,7 @@ enum DashboardHumanChange<'a> {
     PersistentWorkspaceControl,
     PersonalContextBootstrap,
     EnterpriseGovernance,
+    M321Suite,
 }
 
 async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> ApiResult<Response> {
@@ -4033,6 +4059,20 @@ async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> A
                 DashboardHumanChange::PolicyExplain
             } else if matches!(
                 path,
+                HUMAN_M321_MFA_STEP_UP_PATH
+                    | HUMAN_M321_APPROVALS_BATCH_DECIDE_PATH
+                    | HUMAN_M321_POLICIES_MODELS_TOGGLE_PATH
+                    | HUMAN_M321_ME_EGRESS_REQUEST_PATH
+                    | HUMAN_M321_EMERGENCY_CONTAIN_PATH
+                    | HUMAN_M321_SUITE_PROVISION_WORKSPACE_PATH
+                    | HUMAN_M321_SUITE_EMERGENCY_REVOKE_PATH
+            ) {
+                if request.uri().query().is_some() {
+                    return Err(human::m321_suite::invalid_m321_request());
+                }
+                DashboardHumanChange::M321Suite
+            } else if matches!(
+                path,
                 EGRESS_POLICY_INSPECT_PATH | EGRESS_POLICY_REPLACE_PATH | EGRESS_POLICY_REVOKE_PATH
             ) {
                 if request.uri().query().is_some() {
@@ -4083,6 +4123,11 @@ async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> A
             HUMAN_ADMIN_PROVIDERS_PATH,
             HUMAN_ADMIN_MODELS_PATH,
             HUMAN_ADMIN_WORKSPACE_POLICY_PATH,
+            HUMAN_M321_SUITE_PENDING_SUMMARY_PATH,
+            HUMAN_M321_SUITE_APPROVALS_FEED_PATH,
+            HUMAN_M321_ME_REQUESTS_AND_BLOCKS_PATH,
+            HUMAN_M321_SUITE_IDP_MAPPING_PREVIEW_PATH,
+            HUMAN_M321_ADMIN_USAGE_EXPORT_PATH,
             HUMAN_PERSISTENT_SESSIONS_PATH,
             HUMAN_PERSISTENT_SESSIONS_PAGES_PATH,
             HUMAN_EPHEMERAL_SANDBOXES_PATH,
@@ -4198,7 +4243,8 @@ async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> A
             | DashboardHumanChange::PersistentSession(_)
             | DashboardHumanChange::PersistentWorkspaceControl
             | DashboardHumanChange::PersonalContextBootstrap
-            | DashboardHumanChange::EnterpriseGovernance,
+            | DashboardHumanChange::EnterpriseGovernance
+            | DashboardHumanChange::M321Suite,
         ) => {
             // The exact admitted path; a query was refused before admission.
             url.set_path(path);
@@ -4288,6 +4334,22 @@ async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> A
                 "Select a current authorized context.",
                 "select_context",
             ));
+        }
+        if let Some(step_up) = request
+            .headers()
+            .get(human::m321_suite::M321_STEP_UP_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| !v.is_empty() && v.len() <= 128 && v.is_ascii())
+        {
+            call = call.header(human::m321_suite::M321_STEP_UP_HEADER, step_up);
+        }
+        if let Some(corr_hdr) = request
+            .headers()
+            .get(human::m321_suite::M321_CORRELATION_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| !v.is_empty() && v.len() <= 128 && v.is_ascii())
+        {
+            call = call.header(human::m321_suite::M321_CORRELATION_HEADER, corr_hdr);
         }
     }
     if let Some(change) = change {
@@ -4416,6 +4478,14 @@ async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> A
                     request,
                     human::enterprise_governance::ENTERPRISE_GOV_BODY_MAX_BYTES,
                     human::enterprise_governance::invalid_enterprise_governance_request,
+                )
+                .await?
+            }
+            DashboardHumanChange::M321Suite => {
+                dashboard_json_change_body(
+                    request,
+                    human::m321_suite::M321_BODY_MAX_BYTES,
+                    human::m321_suite::invalid_m321_request,
                 )
                 .await?
             }
@@ -4671,6 +4741,11 @@ fn human_dashboard_path(path: &str) -> bool {
         "/api/human/admin/providers",
         "/api/human/admin/models",
         "/api/human/admin/workspace-policy",
+        "/api/human/admin/usage/export",
+        "/api/human/suite/pending-summary",
+        "/api/human/suite/approvals-feed",
+        "/api/human/suite/idp-mapping-preview",
+        "/api/human/me/requests-and-blocks",
         "/api/human/resources",
         "/api/human/events",
         "/api/human/events/recent",

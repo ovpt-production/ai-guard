@@ -89,6 +89,40 @@ pub(super) struct OidcHumanProof {
     pub ceiling: BTreeSet<HumanCapabilityV1>,
     pub mapping_revision: String,
     pub authorized_data_workspaces: Option<AuthorizedDataWorkspacesV1>,
+    /// Verified Unix timestamp when MFA/step-up was performed according to OIDC `amr`/`acr` + `auth_time`.
+    pub mfa_verified_at: Option<i64>,
+}
+
+/// Extract verified MFA timestamp strictly from server-verified OIDC JWT claims (`amr`/`acr` + `auth_time`).
+pub(super) fn extract_mfa_verified_at(claims: &Value) -> Option<i64> {
+    let amr_has_mfa = claims
+        .get("amr")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| {
+            arr.iter().filter_map(Value::as_str).any(|method| {
+                matches!(
+                    method.to_ascii_lowercase().as_str(),
+                    "mfa" | "otp" | "totp" | "hwk" | "webauthn" | "swk" | "fido" | "sms"
+                )
+            })
+        });
+    let acr_has_mfa = claims.get("acr").and_then(Value::as_str).is_some_and(|acr| {
+        let low = acr.to_ascii_lowercase();
+        low.contains("mfa")
+            || low.contains("aal2")
+            || low.contains("aal3")
+            || low.contains("loa2")
+            || low.contains("loa3")
+            || low == "2"
+            || low == "3"
+    });
+    if !(amr_has_mfa || acr_has_mfa) {
+        return None;
+    }
+    claims
+        .get("auth_time")
+        .and_then(Value::as_i64)
+        .or_else(|| claims.get("iat").and_then(Value::as_i64))
 }
 struct Session {
     proof: OidcHumanProof,
@@ -856,6 +890,39 @@ impl OidcGateway {
             .sessions
             .values()
             .any(|session| session.proof.digest == *digest && session_fresh(session)))
+    }
+
+    /// Terminate any active in-memory OIDC sessions whose verified subject or email claim matches `target_subject` (LEV-18).
+    pub(super) fn revoke_sessions_for_subject(&self, target_subject: &str) -> usize {
+        let Ok(mut reg) = self.registry.lock() else {
+            return 0;
+        };
+        let target_norm = target_subject.trim().to_ascii_lowercase();
+        if target_norm.is_empty() {
+            return 0;
+        }
+        let before = reg.sessions.len();
+        reg.sessions.retain(|_, session| {
+            let sub_matches = session
+                .access
+                .subject()
+                .trim()
+                .eq_ignore_ascii_case(&target_norm);
+            let email_matches = session
+                .access
+                .claims()
+                .get("email")
+                .and_then(Value::as_str)
+                .is_some_and(|e| e.trim().eq_ignore_ascii_case(&target_norm));
+            let pref_matches = session
+                .access
+                .claims()
+                .get("preferred_username")
+                .and_then(Value::as_str)
+                .is_some_and(|u| u.trim().eq_ignore_ascii_case(&target_norm));
+            !(sub_matches || email_matches || pref_matches)
+        });
+        before.saturating_sub(reg.sessions.len())
     }
 
     pub(super) fn authenticate(&self, token: &str) -> ApiResult<OidcHumanProof> {

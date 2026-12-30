@@ -21,6 +21,7 @@ pub(super) mod ephemeral_sandboxes;
 #[cfg(test)]
 pub(super) mod event_read_test_hook;
 pub(super) mod guard_telemetry;
+pub(super) mod m321_suite;
 pub(super) mod owned_session_actions;
 pub(super) mod persistent_sessions;
 pub(super) mod persistent_workspaces;
@@ -31,9 +32,19 @@ mod summary;
 mod trends;
 mod workers;
 
+#[derive(Clone)]
+struct MfaStepUpGrant {
+    proof_digest: [u8; 32],
+    context_id: String,
+    principal_key: String,
+    verified_at: i64,
+    expires_at: i64,
+}
+
 const CONTEXT_HEADER: &str = "x-aiguard-context";
 pub(super) struct HumanAccessState {
     contexts: ContextRegistry,
+    mfa_step_up: std::sync::Mutex<std::collections::HashMap<String, MfaStepUpGrant>>,
     #[cfg(test)]
     broker_publication_pause: std::sync::Mutex<Option<BrokerPublicationPause>>,
     #[cfg(test)]
@@ -74,9 +85,62 @@ impl HumanAccessState {
     pub(super) fn disabled() -> Self {
         Self::from_contexts(ContextRegistry::disabled())
     }
+    pub(super) fn issue_mfa_step_up(
+        &self,
+        proof_digest: [u8; 32],
+        context_id: &str,
+        principal_key: &str,
+        ttl_secs: i64,
+    ) -> (String, i64, i64) {
+        let now = chrono::Utc::now().timestamp();
+        let expires_at = now.saturating_add(ttl_secs);
+        let token = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
+        if let Ok(mut map) = self.mfa_step_up.lock() {
+            map.retain(|_, grant| grant.expires_at > now);
+            if map.len() >= 4096 {
+                map.clear();
+            }
+            map.insert(
+                token.clone(),
+                MfaStepUpGrant {
+                    proof_digest,
+                    context_id: context_id.to_owned(),
+                    principal_key: principal_key.to_owned(),
+                    verified_at: now,
+                    expires_at,
+                },
+            );
+        }
+        (token, now, expires_at)
+    }
+
+    pub(super) fn verify_mfa_step_up(
+        &self,
+        token: &str,
+        proof_digest: &[u8; 32],
+        context_id: &str,
+        principal_key: &str,
+    ) -> Option<i64> {
+        let now = chrono::Utc::now().timestamp();
+        let mut map = self.mfa_step_up.lock().ok()?;
+        map.retain(|_, grant| grant.expires_at > now);
+        let grant = map.get(token)?;
+        let digest_ok = crate::audit::constant_time_eq(&grant.proof_digest, proof_digest);
+        if digest_ok
+            && grant.context_id == context_id
+            && grant.principal_key == principal_key
+            && grant.expires_at > now
+        {
+            Some(grant.verified_at)
+        } else {
+            None
+        }
+    }
+
     fn from_contexts(contexts: ContextRegistry) -> Self {
         Self {
             contexts,
+            mfa_step_up: std::sync::Mutex::new(std::collections::HashMap::new()),
             #[cfg(test)]
             broker_publication_pause: std::sync::Mutex::new(None),
             #[cfg(test)]
@@ -830,7 +894,7 @@ pub(in crate::api) fn is_personal_context_bootstrap_template(template: &str) -> 
     template.strip_prefix(super::API_PREFIX) == Some(PERSONAL_CONTEXT_ROUTE)
 }
 
-pub(super) const OWNED_OIDC_ROUTES: [(axum::http::Method, &str); 69] = [
+pub(super) const OWNED_OIDC_ROUTES: [(axum::http::Method, &str); 81] = [
     (axum::http::Method::GET, IDENTITY_ROUTE),
     (axum::http::Method::POST, PERSONAL_CONTEXT_ROUTE),
     (axum::http::Method::GET, RESOURCES_ROUTE),
@@ -983,6 +1047,51 @@ pub(super) const OWNED_OIDC_ROUTES: [(axum::http::Method, &str); 69] = [
     (
         axum::http::Method::PUT,
         enterprise_governance::ADMIN_WORKSPACE_POLICY_ROUTE,
+    ),
+    (axum::http::Method::POST, m321_suite::M321_MFA_STEP_UP_ROUTE),
+    (
+        axum::http::Method::POST,
+        m321_suite::M321_APPROVALS_BATCH_DECIDE_ROUTE,
+    ),
+    (
+        axum::http::Method::GET,
+        m321_suite::M321_SUITE_PENDING_SUMMARY_ROUTE,
+    ),
+    (
+        axum::http::Method::GET,
+        m321_suite::M321_SUITE_APPROVALS_FEED_ROUTE,
+    ),
+    (
+        axum::http::Method::POST,
+        m321_suite::M321_POLICIES_MODELS_TOGGLE_ROUTE,
+    ),
+    (
+        axum::http::Method::GET,
+        m321_suite::M321_ME_REQUESTS_AND_BLOCKS_ROUTE,
+    ),
+    (
+        axum::http::Method::POST,
+        m321_suite::M321_ME_EGRESS_REQUEST_ROUTE,
+    ),
+    (
+        axum::http::Method::POST,
+        m321_suite::M321_EMERGENCY_CONTAIN_ROUTE,
+    ),
+    (
+        axum::http::Method::POST,
+        m321_suite::M321_SUITE_PROVISION_WORKSPACE_ROUTE,
+    ),
+    (
+        axum::http::Method::GET,
+        m321_suite::M321_SUITE_IDP_MAPPING_PREVIEW_ROUTE,
+    ),
+    (
+        axum::http::Method::POST,
+        m321_suite::M321_SUITE_EMERGENCY_REVOKE_ROUTE,
+    ),
+    (
+        axum::http::Method::GET,
+        m321_suite::M321_ADMIN_USAGE_EXPORT_ROUTE,
     ),
 ];
 fn owned_oidc_route(method: &axum::http::Method, matched: &str) -> bool {
@@ -1713,6 +1822,18 @@ struct PageQuery {
     resource_id: Option<String>,
     #[serde(default)]
     data_workspace_id: Option<String>,
+    #[serde(default)]
+    q: Option<String>,
+    #[serde(default)]
+    decision: Option<String>,
+    #[serde(default)]
+    from_ts: Option<String>,
+    #[serde(default)]
+    to_ts: Option<String>,
+    #[serde(default)]
+    trace: Option<String>,
+    #[serde(default)]
+    ws: Option<String>,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -1726,17 +1847,39 @@ enum Traversal {
 struct QueryKey {
     #[serde(skip_serializing_if = "Option::is_none")]
     q: Option<RegistrySearch>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    search_q: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    decision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    from_ts: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    to_ts: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trace: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ws: Option<String>,
     traversal: Traversal,
     limit: usize,
     view: HumanReadViewV1,
     resource: Option<ResourceRefV1>,
 }
 impl PageQuery {
+    fn has_server_search_filters(&self) -> bool {
+        self.q.is_some()
+            || self.decision.is_some()
+            || self.from_ts.is_some()
+            || self.to_ts.is_some()
+            || self.trace.is_some()
+            || self.ws.is_some()
+    }
+
     fn has_event_detail_filters(&self) -> bool {
         self.cursor.is_some()
             || self.resource_id.is_some()
             || self.resource_kind.is_some()
             || self.data_workspace_id.is_some()
+            || self.has_server_search_filters()
     }
 
     fn parsed_data_workspace_id(&self) -> ApiResult<Option<uuid::Uuid>> {
@@ -1770,8 +1913,53 @@ impl PageQuery {
         if traversal == Traversal::Resources && (resource.is_some() || self.view.is_some()) {
             return Err(invalid_request());
         }
+        if traversal == Traversal::Stream && self.has_server_search_filters() {
+            return Err(invalid_request());
+        }
+        let clean_opt = |raw: &Option<String>, max: usize| -> ApiResult<Option<String>> {
+            match raw.as_deref().map(str::trim) {
+                None | Some("") => Ok(None),
+                Some(s)
+                    if s.len() <= max
+                        && !s.chars().any(|c| {
+                            c.is_control() || crate::guard_v1::wire::is_forbidden_bidi_char(c)
+                        }) =>
+                {
+                    Ok(Some(s.to_owned()))
+                }
+                _ => Err(invalid_request()),
+            }
+        };
+        let search_q = clean_opt(&self.q, 128)?;
+        let decision = match clean_opt(&self.decision, 32)? {
+            None => None,
+            Some(d) if matches!(d.as_str(), "allow" | "deny" | "review" | "none") => Some(d),
+            _ => return Err(invalid_request()),
+        };
+        let from_ts = match clean_opt(&self.from_ts, 64)? {
+            None => None,
+            Some(ts) => {
+                chrono::DateTime::parse_from_rfc3339(&ts).map_err(|_| invalid_request())?;
+                Some(ts)
+            }
+        };
+        let to_ts = match clean_opt(&self.to_ts, 64)? {
+            None => None,
+            Some(ts) => {
+                chrono::DateTime::parse_from_rfc3339(&ts).map_err(|_| invalid_request())?;
+                Some(ts)
+            }
+        };
+        let trace = clean_opt(&self.trace, 128)?;
+        let ws = clean_opt(&self.ws, 128)?;
         Ok(QueryKey {
             q: None,
+            search_q,
+            decision,
+            from_ts,
+            to_ts,
+            trace,
+            ws,
             traversal,
             limit,
             view: self.view.unwrap_or(HumanReadViewV1::Metadata),
@@ -2238,6 +2426,7 @@ pub(super) fn routes() -> Router<GatewayState> {
         .merge(ephemeral_sandboxes::routes())
         .merge(persistent_workspaces::routes())
         .merge(enterprise_governance::routes())
+        .merge(m321_suite::routes())
         .route("/human/workers", get(workers::workers))
         .route(
             "/human/federation/workers",
@@ -2886,6 +3075,12 @@ fn resources_sync(
         view: HumanReadViewV1::Metadata,
         resource: None,
         q: query.q,
+        search_q: None,
+        decision: None,
+        from_ts: None,
+        to_ts: None,
+        trace: None,
+        ws: None,
     };
     let mut cursor = context
         .start(&key, query.cursor.as_deref())
@@ -2948,8 +3143,10 @@ async fn export(
 /// The owned stream admits the metadata view only. A content (or unreadable)
 /// stream query closes before authentication, context or any Store read.
 pub(super) fn owned_stream_query(uri: &axum::http::Uri) -> bool {
-    Query::<PageQuery>::try_from_uri(uri)
-        .is_ok_and(|Query(query)| matches!(query.view, None | Some(HumanReadViewV1::Metadata)))
+    Query::<PageQuery>::try_from_uri(uri).is_ok_and(|Query(query)| {
+        matches!(query.view, None | Some(HumanReadViewV1::Metadata))
+            && !query.has_server_search_filters()
+    })
 }
 pub(super) fn owned_event_detail_query(uri: &axum::http::Uri) -> bool {
     Query::<PageQuery>::try_from_uri(uri)
@@ -3022,6 +3219,95 @@ fn scope_event_items(
     });
     Ok(())
 }
+
+/// M321 LEV-21: server-side filtering for `/human/events` and `/human/export` without cutting the live stream.
+fn apply_server_event_filters(key: &QueryKey, items: &mut Vec<HumanEventItemV1>) {
+    let from_dt = key
+        .from_ts
+        .as_deref()
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|d| d.with_timezone(&chrono::Utc));
+    let to_dt = key
+        .to_ts
+        .as_deref()
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|d| d.with_timezone(&chrono::Utc));
+    let q_lower = key.search_q.as_deref().map(str::to_ascii_lowercase);
+    let trace_lower = key.trace.as_deref().map(str::to_ascii_lowercase);
+    let ws_lower = key.ws.as_deref().map(str::to_ascii_lowercase);
+    let decision_filter = key.decision.as_deref();
+
+    items.retain(|item| {
+        let m = &item.metadata;
+        if let Some(expected_dec) = decision_filter {
+            let actual = m
+                .decision
+                .as_ref()
+                .map(crate::model::Outcome::as_str)
+                .unwrap_or("none");
+            if actual != expected_dec {
+                return false;
+            }
+        }
+        if (from_dt.is_some() || to_dt.is_some())
+            && let Ok(ts) = chrono::DateTime::parse_from_rfc3339(&m.received_at)
+        {
+            let utc = ts.with_timezone(&chrono::Utc);
+            if from_dt.is_some_and(|f| utc < f) || to_dt.is_some_and(|t| utc > t) {
+                return false;
+            }
+        }
+        if let Some(ws) = &ws_lower {
+            let matches_ws = m
+                .data_workspace_slug
+                .as_deref()
+                .is_some_and(|s| s.to_ascii_lowercase().contains(ws))
+                || m.data_workspace_id
+                    .as_deref()
+                    .is_some_and(|s| s.to_ascii_lowercase().contains(ws))
+                || m.resource.resource_id.to_ascii_lowercase().contains(ws);
+            if !matches_ws {
+                return false;
+            }
+        }
+        if let Some(tr) = &trace_lower {
+            let matches_trace = m.id.to_ascii_lowercase().contains(tr)
+                || m.resource.resource_id.to_ascii_lowercase().contains(tr)
+                || item
+                    .content
+                    .as_ref()
+                    .and_then(|c| serde_json::to_string(c).ok())
+                    .is_some_and(|s| s.to_ascii_lowercase().contains(tr));
+            if !matches_trace {
+                return false;
+            }
+        }
+        if let Some(q) = &q_lower {
+            let haystack = format!(
+                "{} {} {} {} {} {}",
+                m.kind,
+                m.source,
+                m.id,
+                m.resource.resource_id,
+                m.decision
+                    .as_ref()
+                    .map(crate::model::Outcome::as_str)
+                    .unwrap_or(""),
+                m.data_workspace_slug.as_deref().unwrap_or("")
+            )
+            .to_ascii_lowercase();
+            let content_matches = item
+                .content
+                .as_ref()
+                .and_then(|c| serde_json::to_string(c).ok())
+                .is_some_and(|s| s.to_ascii_lowercase().contains(q));
+            if !haystack.contains(q) && !content_matches {
+                return false;
+            }
+        }
+        true
+    });
+}
 fn event_page_sync(
     proof: VerifiedHuman,
     state: GatewayState,
@@ -3089,6 +3375,9 @@ fn event_page_sync(
     };
     let mut page = poll.page.ok_or_else(invalid_request)?;
     scope_event_items(&proof, requested_dws, &mut page.items)?;
+    if query.has_server_search_filters() {
+        apply_server_event_filters(&key, &mut page.items);
+    }
     #[cfg(test)]
     event_read_test_hook::pause(&state.human)?;
     if id.is_some() && page.items.is_empty() {
