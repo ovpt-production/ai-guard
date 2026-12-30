@@ -1078,7 +1078,7 @@ async fn suspend_mission_for_approval(
         return Err(err_code(AifmErrorCodeV1::Forbidden));
     }
     let header_tenant = extract_optional_tenant_header(&headers)?;
-    let (identity, _effective_tenant) = resolve_request_tenant(&service, identity, header_tenant)?;
+    let (identity, effective_tenant) = resolve_request_tenant(&service, identity, header_tenant)?;
     let header_dws = extract_optional_data_workspace_header(&headers)?;
     let mut request: MissionSuspendForApprovalRequestV1 =
         decode_strict_json(&headers, body, MAX_CONTROL_JSON_BYTES).await?;
@@ -1113,13 +1113,13 @@ async fn suspend_mission_for_approval(
             Ok((status, Json(obs)).into_response())
         }
         Err(err) => {
-            if let Some((_, pod_uid, true)) =
-                service.lookup_operation_kill_switch_target(operation_id)
+            if let Some((_, pod_uid, true)) = service
+                .lookup_operation_kill_switch_target_for_tenant(operation_id, effective_tenant)
             {
                 state.kill_switch().activate(KillSwitchRecord {
                     revocation_id: format!("aifm-suspend-{req_id}"),
                     scope: KillSwitchScope::WorkerEgress {
-                        tenant_id: service.tenant_id().to_string(),
+                        tenant_id: effective_tenant.to_string(),
                         session_id: operation_id.to_string(),
                         worker_id: pod_uid.unwrap_or_default(),
                     },

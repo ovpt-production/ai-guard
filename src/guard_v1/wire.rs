@@ -979,10 +979,35 @@ pub fn validate_contract_schema(schema_version: &str) -> Result<(), WireValidati
     }
 }
 
+fn is_zero_width_or_ignorable(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'..='\u{200D}'
+            | '\u{2060}'..='\u{2065}'
+            | '\u{206A}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF0}'..='\u{FFF8}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E0FFF}'
+    )
+}
+
 fn split_identifier_tokens(key: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
-    let chars: Vec<char> = key.chars().collect();
+    let chars: Vec<char> = key
+        .chars()
+        .filter(|c| !is_zero_width_or_ignorable(*c))
+        .collect();
     for (idx, &ch) in chars.iter().enumerate() {
         if !ch.is_ascii_alphanumeric() {
             if !current.is_empty() {
@@ -1179,20 +1204,7 @@ fn inspect_json_value_for_secrets(val: &Value, depth: usize) -> Result<(), WireV
     }
 }
 
-fn check_no_sensitive_text_inner(value: &str, depth: usize) -> Result<(), WireValidationError> {
-    if value.len() > MAX_ATTRIBUTE_VALUE_LEN {
-        return Err(WireValidationError::InvalidRequest(
-            "field value exceeds maximum allowed byte length",
-        ));
-    }
-    if value
-        .chars()
-        .any(|c| (c.is_control() && c != '\t') || is_forbidden_bidi_char(c))
-    {
-        return Err(WireValidationError::InvalidRequest(
-            "forbidden control or bidi character detected",
-        ));
-    }
+fn has_sensitive_text_markers(value: &str) -> Result<(), WireValidationError> {
     if has_embedded_url_userinfo(value) {
         return Err(WireValidationError::SecretRejected(
             "embedded URL credentials are forbidden",
@@ -1223,6 +1235,31 @@ fn check_no_sensitive_text_inner(value: &str, depth: usize) -> Result<(), WireVa
             "secret material or credential marker detected in request",
         ));
     }
+    Ok(())
+}
+
+fn check_no_sensitive_text_inner(value: &str, depth: usize) -> Result<(), WireValidationError> {
+    if value.len() > MAX_ATTRIBUTE_VALUE_LEN {
+        return Err(WireValidationError::InvalidRequest(
+            "field value exceeds maximum allowed byte length",
+        ));
+    }
+    if value
+        .chars()
+        .any(|c| (c.is_control() && c != '\t') || is_forbidden_bidi_char(c))
+    {
+        return Err(WireValidationError::InvalidRequest(
+            "forbidden control or bidi character detected",
+        ));
+    }
+    has_sensitive_text_markers(value)?;
+    if value.chars().any(is_zero_width_or_ignorable) {
+        let stripped: String = value
+            .chars()
+            .filter(|c| !is_zero_width_or_ignorable(*c))
+            .collect();
+        has_sensitive_text_markers(&stripped)?;
+    }
     let trimmed = value.trim();
     if depth <= MAX_JSON_INSPECT_DEPTH
         && ((trimmed.starts_with('{') && trimmed.ends_with('}'))
@@ -1245,22 +1282,47 @@ pub fn check_no_sensitive_text(
             "sensitive literal detected by gateway redactor",
         ));
     }
+    if value.chars().any(is_zero_width_or_ignorable) {
+        let stripped: String = value
+            .chars()
+            .filter(|c| !is_zero_width_or_ignorable(*c))
+            .collect();
+        if redactor.text(&stripped) != stripped {
+            return Err(WireValidationError::SecretRejected(
+                "sensitive literal detected after stripping zero-width characters",
+            ));
+        }
+    }
     Ok(())
 }
 
-/// Inspect every incoming string before using an identifier in a reply or audit projection.
+/// Inspect every incoming string (including JSON object keys) before using an identifier in a reply or audit projection.
 pub(crate) fn check_document_text(
     value: &Value,
     redactor: &crate::redaction::Redactor,
 ) -> Result<(), WireValidationError> {
+    check_document_text_inner(value, redactor, 0)
+}
+
+fn check_document_text_inner(
+    value: &Value,
+    redactor: &crate::redaction::Redactor,
+    depth: usize,
+) -> Result<(), WireValidationError> {
+    if depth > MAX_JSON_INSPECT_DEPTH {
+        return Err(WireValidationError::InvalidRequest(
+            "nested JSON depth exceeds maximum allowed limit",
+        ));
+    }
     match value {
         Value::String(text) => check_no_sensitive_text(text, redactor),
         Value::Array(values) => values
             .iter()
-            .try_for_each(|v| check_document_text(v, redactor)),
-        Value::Object(object) => object
-            .values()
-            .try_for_each(|v| check_document_text(v, redactor)),
+            .try_for_each(|v| check_document_text_inner(v, redactor, depth + 1)),
+        Value::Object(object) => object.iter().try_for_each(|(k, v)| {
+            check_no_sensitive_text(k, redactor)?;
+            check_document_text_inner(v, redactor, depth + 1)
+        }),
         _ => Ok(()),
     }
 }

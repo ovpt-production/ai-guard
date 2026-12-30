@@ -1061,6 +1061,7 @@ async fn m41_full_lifecycle_http_sse_websocket_pause_resume_checkpoint_kill() {
         .get(format!(
             "{base}/ui-proxy/workspaces/{ws_id}/_auth/exchange?ticket={ticket}"
         ))
+        .header("host", "ws.aiguard.example.test")
         .header("origin", TEST_UI_PROXY_ORIGIN)
         .header("sec-fetch-site", "same-origin")
         .send()
@@ -1070,6 +1071,7 @@ async fn m41_full_lifecycle_http_sse_websocket_pause_resume_checkpoint_kill() {
 
     let cross_site_exch = client
         .post(format!("{base}/ui-proxy/workspaces/{ws_id}/_auth/exchange"))
+        .header("host", "ws.aiguard.example.test")
         .header("origin", TEST_UI_PROXY_ORIGIN)
         .header("sec-fetch-site", "cross-site")
         .json(&json!({ "ticket": ticket }))
@@ -1080,6 +1082,7 @@ async fn m41_full_lifecycle_http_sse_websocket_pause_resume_checkpoint_kill() {
 
     let evil_origin_exch = client
         .post(format!("{base}/ui-proxy/workspaces/{ws_id}/_auth/exchange"))
+        .header("host", "ws.aiguard.example.test")
         .header("origin", "https://evil.example")
         .header("sec-fetch-site", "same-origin")
         .json(&json!({ "ticket": ticket }))
@@ -1133,6 +1136,7 @@ async fn m41_full_lifecycle_http_sse_websocket_pause_resume_checkpoint_kill() {
     // 7. NEW-GUARD-01: Browser POST with foreign Origin -> 403; with exact Origin -> 200
     let evil_write = client
         .post(format!("{base}/ui-proxy/workspaces/{ws_id}/api/write"))
+        .header("host", "ws.aiguard.example.test")
         .header("origin", "https://evil.example")
         .header("sec-fetch-site", "same-origin")
         .header("cookie", format!("{UI_PROXY_COOKIE_NAME}={cookie_gen2}"))
@@ -1144,6 +1148,7 @@ async fn m41_full_lifecycle_http_sse_websocket_pause_resume_checkpoint_kill() {
 
     let admin_origin_write = client
         .post(format!("{base}/ui-proxy/workspaces/{ws_id}/api/write"))
+        .header("host", "ws.aiguard.example.test")
         .header("origin", "https://aiguard.example.test")
         .header("sec-fetch-site", "same-origin")
         .header("cookie", format!("{UI_PROXY_COOKIE_NAME}={cookie_gen2}"))
@@ -1155,6 +1160,7 @@ async fn m41_full_lifecycle_http_sse_websocket_pause_resume_checkpoint_kill() {
 
     let write_resp = client
         .post(format!("{base}/ui-proxy/workspaces/{ws_id}/api/write"))
+        .header("host", "ws.aiguard.example.test")
         .header("origin", TEST_UI_PROXY_ORIGIN)
         .header("sec-fetch-site", "same-origin")
         .header("sec-fetch-mode", "cors")
@@ -1271,6 +1277,7 @@ async fn m41_full_lifecycle_http_sse_websocket_pause_resume_checkpoint_kill() {
         .unwrap();
     let post_exch = client
         .post(format!("{base}/ui-proxy/workspaces/{ws_id}/_auth/exchange"))
+        .header("host", "ws.aiguard.example.test")
         .header("origin", TEST_UI_PROXY_ORIGIN)
         .header("sec-fetch-site", "same-origin")
         .json(&json!({ "ticket": ticket2["ticket"].as_str().unwrap() }))
@@ -1605,6 +1612,7 @@ async fn m41_red_team_security_matrix_zero_idor_zero_replay_zero_secret() {
             .post(format!(
                 "{base}/ui-proxy/workspaces/{ws_a_id}/_auth/exchange"
             ))
+            .header("host", "ws.aiguard.example.test")
             .header("origin", TEST_UI_PROXY_ORIGIN)
             .header("sec-fetch-site", "same-origin")
             .json(&json!({ "ticket": bob_raw_ticket }))
@@ -1620,6 +1628,7 @@ async fn m41_red_team_security_matrix_zero_idor_zero_replay_zero_secret() {
         .post(format!(
             "{base}/ui-proxy/workspaces/{ws_b_id}/_auth/exchange"
         ))
+        .header("host", "ws.aiguard.example.test")
         .header("origin", TEST_UI_PROXY_ORIGIN)
         .header("sec-fetch-site", "same-origin")
         .json(&json!({ "ticket": bob_raw_ticket }))
@@ -1643,6 +1652,7 @@ async fn m41_red_team_security_matrix_zero_idor_zero_replay_zero_secret() {
             .post(format!(
                 "{base}/ui-proxy/workspaces/{ws_b_id}/_auth/exchange"
             ))
+            .header("host", "ws.aiguard.example.test")
             .header("origin", TEST_UI_PROXY_ORIGIN)
             .header("sec-fetch-site", "same-origin")
             .json(&json!({ "ticket": bob_raw_ticket }))
@@ -1696,6 +1706,7 @@ async fn m41_red_team_security_matrix_zero_idor_zero_replay_zero_secret() {
             .post(format!(
                 "{base}/ui-proxy/workspaces/{ws_a_id}/_auth/exchange"
             ))
+            .header("host", "ws.aiguard.example.test")
             .header("origin", TEST_UI_PROXY_ORIGIN)
             .header("sec-fetch-site", "same-origin")
             .json(&json!({ "ticket": exp_ticket["ticket"].as_str().unwrap() }))
@@ -3765,11 +3776,16 @@ async fn opus_033_each_workspace_ui_has_its_own_origin() {
     let base = format!("http://{}", gw.addr);
     let (ws_b, _, ticket_b) = provision_workspace(&gw, &client).await;
     let origin_of = |id: Uuid| format!("https://w-{}.ws.aiguard.example.test", id.simple());
+    let own_host = format!(
+        "w-{}.ws.aiguard.example.test",
+        Uuid::parse_str(&ws_b).unwrap().simple()
+    );
     let own = origin_of(Uuid::parse_str(&ws_b).unwrap());
     let foreign = origin_of(Uuid::new_v4());
     let exchange = |origin: String| {
         client
             .post(format!("{base}/ui-proxy/workspaces/{ws_b}/_auth/exchange"))
+            .header("host", own_host.as_str())
             .header("origin", origin)
             .header("sec-fetch-site", "same-origin")
             .header("sec-fetch-mode", "cors")
@@ -3796,6 +3812,7 @@ async fn opus_033_each_workspace_ui_has_its_own_origin() {
     let write = |origin: String| {
         client
             .post(format!("{base}/ui-proxy/workspaces/{ws_b}/api/write"))
+            .header("host", own_host.as_str())
             .header("origin", origin)
             .header("sec-fetch-site", "same-origin")
             .header("sec-fetch-mode", "cors")

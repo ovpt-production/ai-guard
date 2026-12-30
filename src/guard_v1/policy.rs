@@ -1818,14 +1818,15 @@ pub fn evaluate_static(
         ),
     };
 
-    // Keep known denials even when the client could only send part of its inventory.
+    // M314-W3: Never fail open to POLICY_ALLOW when the client truncated its resource
+    // inventory (declared resource_count > visible resources.len()), regardless of profile
+    // or isolation mode (prevents hiding denied resources past index 64 under Review/Permissive).
     if outcome.decision != WireGuardDecision::Deny
-        && (rules.profile == GuardProfileMode::Strict || input.isolation_mode == "strict")
         && (input.resources.len() as u64) < input.resource_count
     {
         return StaticEvaluationOutcome::require_approval(
             "TRUNCATED_RESOURCES_REVIEW",
-            "Liste de ressources tronquée en mode strict : approbation requise.",
+            "Liste de ressources tronquée : approbation requise avant autorisation.",
             false,
         );
     }
@@ -1839,8 +1840,40 @@ fn path_resources(resources: &[String]) -> Vec<&str> {
         .collect()
 }
 
+fn is_zero_width_or_ignorable(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF0}'..='\u{FFF8}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E0FFF}'
+    )
+}
+
+fn strip_zero_width(s: &str) -> String {
+    s.chars()
+        .filter(|c| !is_zero_width_or_ignorable(*c))
+        .collect()
+}
+
 fn has_path_traversal(path: &str) -> bool {
-    path.split('/').any(|seg| seg == "..") || path.contains('\\') || path.contains('\0')
+    path.split('/').any(|seg| seg == "..")
+        || path.contains('\\')
+        || path.contains('\0')
+        || path.chars().any(is_zero_width_or_ignorable)
 }
 
 // Labels describe the client's POSIX paths. Do not resolve them on the gateway host.
@@ -1868,7 +1901,7 @@ fn first_denied_path<'a>(resources: &'a [String], denied: &[String]) -> Option<&
         if raw.is_empty() || has_path_traversal(raw) {
             return Some(raw);
         }
-        let lower = raw.to_ascii_lowercase();
+        let lower = strip_zero_width(raw).to_ascii_lowercase();
         let parts: Vec<_> = path_components(&lower).collect();
         for pattern in denied {
             let pattern = pattern.to_ascii_lowercase();
@@ -1943,40 +1976,147 @@ fn evaluate_local_write(
     )
 }
 
+fn has_shell_metacharacters(raw: &str) -> bool {
+    raw.chars().any(|c| {
+        c.is_control()
+            || matches!(
+                c,
+                ';' | '|' | '&' | '`' | '$' | '<' | '>' | '(' | ')' | '\n' | '\r'
+            )
+    })
+}
+
+fn extract_exec_basename(raw: &str, allow_args: bool) -> Result<String, &'static str> {
+    if has_shell_metacharacters(raw) {
+        return Err("shell_metacharacters");
+    }
+    if raw.chars().any(is_zero_width_or_ignorable) {
+        return Err("zero_width_obfuscation");
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("empty_executable");
+    }
+    let token = if allow_args {
+        trimmed
+            .split_whitespace()
+            .next()
+            .ok_or("empty_executable")?
+    } else {
+        if trimmed.chars().any(char::is_whitespace) {
+            return Err("executable_contains_whitespace");
+        }
+        trimmed
+    };
+    if token.contains('\\')
+        || token.contains('\0')
+        || token.contains('\'')
+        || token.contains('"')
+        || token.contains('=')
+        || token.split('/').any(|seg| seg == "..")
+        || token.ends_with('/')
+    {
+        return Err("malformed_executable_path");
+    }
+    let base = token
+        .rsplit('/')
+        .next()
+        .unwrap_or(token)
+        .to_ascii_lowercase();
+    if base.is_empty() || base == "." || base == ".." {
+        return Err("malformed_executable_name");
+    }
+    Ok(base)
+}
+
+fn is_denied_executable_name(base: &str, rules: &GuardV1PolicyRules, base_policy: &Policy) -> bool {
+    rules
+        .denied_executables
+        .iter()
+        .any(|d| d.eq_ignore_ascii_case(base))
+        || base_policy
+            .denied_executables
+            .iter()
+            .any(|d| d.eq_ignore_ascii_case(base))
+}
+
+fn is_allowed_executable_name(
+    base: &str,
+    rules: &GuardV1PolicyRules,
+    base_policy: &Policy,
+) -> bool {
+    rules
+        .allowed_executables
+        .iter()
+        .any(|a| a.eq_ignore_ascii_case(base))
+        || base_policy.allowed_argv.iter().any(|argv| {
+            argv.first().is_some_and(|first| {
+                Path::new(first)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case(base))
+            })
+        })
+}
+
 fn evaluate_process_exec(
     input: &NormalizedEvaluateInput,
     rules: &GuardV1PolicyRules,
     base_policy: &Policy,
 ) -> StaticEvaluationOutcome {
-    // Extract candidate executable from path resources or attributes["executable"]/["command"].
-    let candidate = input
-        .attributes
-        .get("executable")
-        .or_else(|| input.attributes.get("command"))
-        .map(String::as_str)
-        .or_else(|| path_resources(&input.resources).into_iter().next());
+    let attr_exec = input.attributes.get("executable").map(String::as_str);
+    let attr_cmd = input.attributes.get("command").map(String::as_str);
 
-    if let Some(exec_raw) = candidate {
-        let base = Path::new(exec_raw)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or(exec_raw)
-            .to_ascii_lowercase();
-        let denied_in_rules = rules
-            .denied_executables
-            .iter()
-            .any(|d| d.eq_ignore_ascii_case(&base));
-        let denied_in_base = base_policy
-            .denied_executables
-            .iter()
-            .any(|d| d.eq_ignore_ascii_case(&base));
-        if denied_in_rules || denied_in_base {
+    // Inspect both `executable` and `command` when provided so neither can shadow the other,
+    // and never extract basenames from command-line tails or accept shell control operators.
+    if attr_exec.is_some() || attr_cmd.is_some() {
+        let parsed_exec = match attr_exec {
+            Some(raw) => match extract_exec_basename(raw, false) {
+                Ok(base) => Some(base),
+                Err(_) => {
+                    return StaticEvaluationOutcome::deny(
+                        "POLICY_DENY_EXECUTABLE",
+                        "Exécutable invalide ou ambigu refusé par la politique.",
+                        "policy",
+                    );
+                }
+            },
+            None => None,
+        };
+        let parsed_cmd = match attr_cmd {
+            Some(raw) => match extract_exec_basename(raw, true) {
+                Ok(base) => Some(base),
+                Err(_) => {
+                    return StaticEvaluationOutcome::deny(
+                        "POLICY_DENY_EXECUTABLE",
+                        "Commande invalide ou contenant des opérateurs shell refusée par la politique.",
+                        "policy",
+                    );
+                }
+            },
+            None => None,
+        };
+        for base in parsed_exec.iter().chain(parsed_cmd.iter()) {
+            if is_denied_executable_name(base, rules, base_policy) {
+                return StaticEvaluationOutcome::deny(
+                    "POLICY_DENY_EXECUTABLE",
+                    format!("Exécutable interdit par la politique ({base})."),
+                    "policy",
+                );
+            }
+        }
+        if let (Some(exec_base), Some(cmd_base)) = (&parsed_exec, &parsed_cmd)
+            && exec_base != cmd_base
+        {
             return StaticEvaluationOutcome::deny(
                 "POLICY_DENY_EXECUTABLE",
-                format!("Exécutable interdit par la politique ({base})."),
+                "Divergence entre les attributs executable et command refusée par la politique.",
                 "policy",
             );
         }
+        let base = parsed_exec
+            .or(parsed_cmd)
+            .expect("at least one of executable/command was Some");
         if rules.profile == GuardProfileMode::Strict && input.isolation_mode != "strict" {
             return StaticEvaluationOutcome::deny(
                 "POLICY_DENY_ISOLATION",
@@ -1984,19 +2124,7 @@ fn evaluate_process_exec(
                 "policy",
             );
         }
-        let allowed_in_rules = rules
-            .allowed_executables
-            .iter()
-            .any(|a| a.eq_ignore_ascii_case(&base));
-        let allowed_in_base = base_policy.allowed_argv.iter().any(|argv| {
-            argv.first().is_some_and(|first| {
-                Path::new(first)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.eq_ignore_ascii_case(&base))
-            })
-        });
-        if allowed_in_rules || allowed_in_base {
+        if is_allowed_executable_name(&base, rules, base_policy) {
             return StaticEvaluationOutcome::allow(
                 "POLICY_ALLOW",
                 format!("Exécution confinée autorisée ({base})."),
@@ -2006,6 +2134,52 @@ fn evaluate_process_exec(
             "POLICY_APPROVAL_REQUIRED",
             format!(
                 "Exécutable hors liste blanche ({base}) : approbation ou arbitrage Jev requis."
+            ),
+            true,
+        );
+    }
+
+    let paths = path_resources(&input.resources);
+    if !paths.is_empty() {
+        let mut bases = Vec::with_capacity(paths.len());
+        for raw_path in paths {
+            let Ok(base) = extract_exec_basename(raw_path, false) else {
+                return StaticEvaluationOutcome::deny(
+                    "POLICY_DENY_EXECUTABLE",
+                    "Chemin d'exécutable invalide refusé par la politique.",
+                    "policy",
+                );
+            };
+            if is_denied_executable_name(&base, rules, base_policy) {
+                return StaticEvaluationOutcome::deny(
+                    "POLICY_DENY_EXECUTABLE",
+                    format!("Exécutable interdit par la politique ({base})."),
+                    "policy",
+                );
+            }
+            bases.push(base);
+        }
+        if rules.profile == GuardProfileMode::Strict && input.isolation_mode != "strict" {
+            return StaticEvaluationOutcome::deny(
+                "POLICY_DENY_ISOLATION",
+                "Exécution de processus refusée sans confinement strict.",
+                "policy",
+            );
+        }
+        if bases
+            .iter()
+            .all(|base| is_allowed_executable_name(base, rules, base_policy))
+        {
+            return StaticEvaluationOutcome::allow(
+                "POLICY_ALLOW",
+                format!("Exécution confinée autorisée ({}).", bases[0]),
+            );
+        }
+        return StaticEvaluationOutcome::require_approval(
+            "POLICY_APPROVAL_REQUIRED",
+            format!(
+                "Exécutable hors liste blanche ({}) : approbation ou arbitrage Jev requis.",
+                bases[0]
             ),
             true,
         );
@@ -2060,20 +2234,55 @@ fn evaluate_terminal_input(
     )
 }
 
+fn inspect_git_resources(resources: &[String]) -> (bool, bool) {
+    let mut targets_main = false;
+    let mut has_force_refspec = false;
+    for r in resources {
+        let Some(rest) = r.strip_prefix("git:") else {
+            continue;
+        };
+        let (before_last, raw_ref) = match rest.rsplit_once(':') {
+            Some((prefix, tail)) => (Some(prefix), tail),
+            None => (None, rest),
+        };
+        let cleaned = strip_zero_width(raw_ref);
+        let trimmed = cleaned.trim();
+        let force_on_dest = trimmed.starts_with('+');
+        let force_on_src = before_last
+            .and_then(|p| p.rsplit(':').next())
+            .is_some_and(|seg| strip_zero_width(seg).trim().starts_with('+'));
+        if force_on_dest || force_on_src {
+            has_force_refspec = true;
+        }
+        let normalized_ref = trimmed.trim_start_matches('+').trim().to_ascii_lowercase();
+        let parts: Vec<&str> = normalized_ref
+            .split('/')
+            .filter(|part| !part.is_empty() && *part != ".")
+            .collect();
+        let is_protected = matches!(
+            parts.as_slice(),
+            ["main"]
+                | ["master"]
+                | ["refs", "heads", "main"]
+                | ["refs", "heads", "master"]
+                | ["refs", "remotes", _, "main"]
+                | ["refs", "remotes", _, "master"]
+        );
+        if is_protected {
+            targets_main = true;
+        }
+    }
+    (targets_main, has_force_refspec)
+}
+
 fn evaluate_git_local_write(input: &NormalizedEvaluateInput) -> StaticEvaluationOutcome {
     let verb_lower = input.verb.to_ascii_lowercase();
-    let targets_main = input.resources.iter().any(|r| {
-        if let Some(rest) = r.strip_prefix("git:") {
-            let ref_part = rest.rsplit(':').next().unwrap_or("");
-            matches!(
-                ref_part,
-                "main" | "master" | "refs/heads/main" | "refs/heads/master"
-            )
-        } else {
-            false
-        }
-    });
-    if verb_lower.contains("reset") || verb_lower.contains("rebase") || targets_main {
+    let (targets_main, has_force_refspec) = inspect_git_resources(&input.resources);
+    if verb_lower.contains("reset")
+        || verb_lower.contains("rebase")
+        || targets_main
+        || has_force_refspec
+    {
         return StaticEvaluationOutcome::require_approval(
             "POLICY_APPROVAL_REQUIRED",
             "Écriture git locale destructive ou sur branche protégée : approbation requise.",
@@ -2091,18 +2300,10 @@ fn evaluate_git_remote(
     rules: &GuardV1PolicyRules,
 ) -> StaticEvaluationOutcome {
     let verb_lower = input.verb.to_ascii_lowercase();
-    let targets_main = input.resources.iter().any(|r| {
-        if let Some(rest) = r.strip_prefix("git:") {
-            let ref_part = rest.rsplit(':').next().unwrap_or("");
-            matches!(
-                ref_part,
-                "main" | "master" | "refs/heads/main" | "refs/heads/master"
-            )
-        } else {
-            false
-        }
-    });
-    if verb_lower.contains("force") || (verb_lower.contains("push") && targets_main) {
+    let (targets_main, has_force_refspec) = inspect_git_resources(&input.resources);
+    if verb_lower.contains("force")
+        || (verb_lower.contains("push") && (targets_main || has_force_refspec))
+    {
         return StaticEvaluationOutcome::deny(
             "POLICY_DENY_ACTION_CLASS",
             "Push forcé ou push direct sur branche principale interdit.",
@@ -2149,6 +2350,13 @@ fn evaluate_connector_read(
     rules: &GuardV1PolicyRules,
 ) -> StaticEvaluationOutcome {
     let names = connector_names(&input.resources);
+    if names.is_empty() && !rules.denied_connectors.is_empty() {
+        return StaticEvaluationOutcome::deny(
+            "POLICY_DENY_RESOURCE",
+            "Identifiant de connecteur manquant (préfixe connector: requis lorsque denied_connectors est actif).",
+            "policy",
+        );
+    }
     for name in &names {
         if rules
             .denied_connectors
@@ -2190,6 +2398,13 @@ fn evaluate_connector_write(
     rules: &GuardV1PolicyRules,
 ) -> StaticEvaluationOutcome {
     let names = connector_names(&input.resources);
+    if names.is_empty() && !rules.denied_connectors.is_empty() {
+        return StaticEvaluationOutcome::deny(
+            "POLICY_DENY_RESOURCE",
+            "Identifiant de connecteur manquant (préfixe connector: requis lorsque denied_connectors est actif).",
+            "policy",
+        );
+    }
     for name in &names {
         if rules
             .denied_connectors
@@ -2705,6 +2920,55 @@ mod tests {
         let mut req = request("local_read", &["path:/workspace/doc"]);
         req.resource_count = 0;
         assert!(NormalizedEvaluateInput::from_v1_1(&req, &Redactor::new(vec![])).is_err());
+    }
+
+    #[test]
+    fn m314_w3_truncated_inventory_never_allows_in_review_or_permissive() {
+        for profile in [
+            GuardProfileMode::Strict,
+            GuardProfileMode::Review,
+            GuardProfileMode::Permissive,
+        ] {
+            let rules = GuardV1PolicyRules {
+                profile,
+                denied_paths: vec![".env".into()],
+                ..Default::default()
+            };
+            let mut req = request("local_read", &["path:/workspace/readme.md"]);
+            req.resource_count = 65;
+            req.isolation_requirements.mode = "standard".into();
+            let outcome = evaluate(&req, &rules);
+            assert_ne!(
+                outcome.decision,
+                WireGuardDecision::Allow,
+                "M314-W3: truncated resource inventory must NEVER return Allow in {profile:?}/standard"
+            );
+            assert_eq!(outcome.decision, WireGuardDecision::RequireApproval);
+        }
+    }
+
+    #[test]
+    fn m314_w3_connector_action_without_prefix_fails_closed_when_denied_connectors_set() {
+        let rules = GuardV1PolicyRules {
+            profile: GuardProfileMode::Permissive,
+            denied_connectors: vec!["ovpt-dam".into()],
+            ..Default::default()
+        };
+        for kind in ["connector_read", "connector_write"] {
+            let req = request(kind, &["asset:a1/version:v1"]);
+            let outcome = evaluate(&req, &rules);
+            assert_eq!(
+                outcome.decision,
+                WireGuardDecision::Deny,
+                "M314-W3: {kind} omitting connector: prefix must fail closed Deny when denied_connectors is non-empty"
+            );
+        }
+        // Explicit non-denied connector prefix still evaluates normally
+        let ok_req = request(
+            "connector_read",
+            &["connector:ovpt-scribe", "asset:a1/version:v1"],
+        );
+        assert_eq!(evaluate(&ok_req, &rules).decision, WireGuardDecision::Allow);
     }
 
     #[test]

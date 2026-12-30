@@ -423,7 +423,7 @@ fn cldut_018_sanitize_log_text_and_http_path_prevent_secret_and_crlf_leaks() {
     );
 
     let sk_ok = format!("{}{}", "sk-", "0123456789abcdef"); // 19 >= 16
-    let sk_short = format!("{}{}", "sk-", "0123456789ab"); // 15 < 16
+    let sk_short = format!("{}{}", "sk-", "0123456789a"); // 14 < 15 (Redactor min)
     let gcp_ok = format!("{}{}", "AIza", "0123456789abcdef0123"); // 24 >= 20
     let gcp_short = format!("{}{}", "AIza", "0123456789abcde"); // 19 < 20
     let dckr_pat = format!("{}{}", "dckr_pat_", "abc123");
