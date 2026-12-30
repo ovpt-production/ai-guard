@@ -31,7 +31,7 @@ function RevocationProgression({ status }: { status: EgressGrantStatus }) {
   return (
     <ol
       className="flex flex-wrap items-center gap-1.5 text-[11px]"
-      aria-label={locale === "fr" ? "Progression de la révocation" : "Revocation progress"}
+      aria-label={t("egress.EgressGrantsPanel.revocation_progress_25b638")}
       data-testid="egress-revocation-stepper"
     >
       {[
@@ -42,16 +42,10 @@ function RevocationProgression({ status }: { status: EgressGrantStatus }) {
         const done = stage > item.step;
         const current = stage === item.step;
         const srState = done
-          ? locale === "fr"
-            ? " (étape terminée)"
-            : " (completed step)"
+          ? t("egress.EgressGrantsPanel.completed_step_c32c3a")
           : current
-            ? locale === "fr"
-              ? " (étape courante)"
-              : " (current step)"
-            : locale === "fr"
-              ? " (étape à venir)"
-              : " (upcoming step)";
+            ? t("egress.EgressGrantsPanel.current_step_494514")
+            : t("egress.EgressGrantsPanel.upcoming_step_5512b8");
         return (
           <li
             key={item.step}
@@ -184,22 +178,14 @@ export function EgressGrantsPanel({
     mode === "revocations" && statusFilter === "all" && baseGrants.length === 0 && grants.length > 0;
 
   const revocationsGeneralEmptyTitle =
-    locale === "fr"
-      ? "Aucune autorisation active, en révocation ou révoquée"
-      : "No active, revoking, or revoked authorizations";
+    t("egress.EgressGrantsPanel.no_active_revoking_or_revoke_e9ef4f");
 
   const grantsEmptyDescription = canApprove
-    ? locale === "fr"
-      ? "Aucune autorisation temporaire dans le dernier relevé. Cette vue reflète un relevé ponctuel : utilisez Actualiser après une création externe."
-      : "No temporary authorizations in the latest read. This view reflects a point-in-time snapshot: use Refresh after an external creation."
-    : locale === "fr"
-      ? `${t("readOnlyApproval")} Cette liste reflète le dernier relevé : utilisez Actualiser après une création par un administrateur ou opérateur d’approbation.`
-      : `${t("readOnlyApproval")} This list reflects the latest read: use Refresh after creation by an administrator or approval operator.`;
+    ? t("egress.EgressGrantsPanel.no_temporary_authorizations_1db90b")
+    : t("egress.EgressGrantsPanel.this_list_reflects_the_lates_976fdb", { v0: t("readOnlyApproval") });
 
   const revocationsEmptyDescription =
-    locale === "fr"
-      ? "Aucune autorisation active révocable, révocation en cours ni autorisation déjà révoquée dans ce relevé ponctuel. Utilisez Actualiser pour relire l’état côté contrôle."
-      : "No active revocable authorization, in-progress revocation, or already revoked authorization in this point-in-time snapshot. Use Refresh to re-read control-plane state.";
+    t("egress.EgressGrantsPanel.no_active_revocable_authoriz_5902c3");
 
   return (
     <div
@@ -261,13 +247,11 @@ export function EgressGrantsPanel({
           className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-3.5 py-2 text-xs text-[var(--ink-secondary)]"
         >
           <span data-testid={`egress-${mode}-loaded-at`}>
-            {locale === "fr"
-              ? "Relevé ponctuel (actualisation manuelle)"
-              : "Point-in-time snapshot (manual refresh)"}
+            {t("egress.EgressGrantsPanel.point_in_time_snapshot_manua_bb0508")}
             {loadedAt ? (
               <>
                 {" "}
-                · {locale === "fr" ? "Dernière lecture : " : "Last read: "}
+                · {t("egress.EgressGrantsPanel.last_read_b954d0")}
                 <RelativeTime iso={loadedAt} />
               </>
             ) : null}
@@ -281,7 +265,7 @@ export function EgressGrantsPanel({
               onClick={onRefresh}
             >
               <RefreshCw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>{locale === "fr" ? "Actualiser" : "Refresh"}</span>
+              <span>{t("refresh")}</span>
             </Button>
           ) : null}
         </div>
@@ -295,9 +279,7 @@ export function EgressGrantsPanel({
         >
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
           <span>
-            {locale === "fr"
-              ? `Liste plafonnée aux ${serverLimit} premières entrées retournées par le contrôle (politiques puis autorisations temporaires). Utilisez le filtre de statut ci-dessus pour interroger un état précis avant la coupure.`
-              : `List capped at the first ${serverLimit} entries returned by the control plane (policy scopes then temporary grants). Use the status filter above to query a specific status before server truncation.`}
+            {t("egress.EgressGrantsPanel.list_capped_at_the_first_ent_276d3d", { v0: serverLimit })}
           </span>
         </div>
       ) : null}
@@ -308,18 +290,21 @@ export function EgressGrantsPanel({
             className="[&_p]:text-balance"
             icon={mode === "grants" ? <Clock className="h-6 w-6" /> : <ShieldOff className="h-6 w-6" />}
             title={
-              locale === "fr"
-                ? `Aucune autorisation avec le statut « ${humanEgressStatus(statusFilter, "fr")} »`
-                : `No grants matching status "${humanEgressStatus(statusFilter, "en")}"`
+              t("egress.EgressGrantsPanel.no_grants_matching_status_493923", { v0: humanEgressStatus(statusFilter, locale) })
             }
             description={
-              locale === "fr"
-                ? baseGrants.length > 0
-                  ? `${formatCount(baseGrants.length, "fr", { fr: ["entrée chargée existe", "entrées chargées existent"], en: ["loaded entry exists", "loaded entries exist"] })} sous d’autres statuts dans ce relevé (plafond ${serverLimit} entrées).`
-                  : `Aucune correspondance retournée pour le filtre « ${humanEgressStatus(statusFilter, "fr")} » sur le relevé borné (${serverLimit} entrées max).`
-                : baseGrants.length > 0
-                  ? `${formatCount(baseGrants.length, "en", { fr: ["entrée", "entrées"], en: ["loaded entry exists", "loaded entries exist"] })} under other statuses in this read (cap ${serverLimit} entries).`
-                  : `No matching entries returned for status "${humanEgressStatus(statusFilter, "en")}" within the bounded read (max ${serverLimit} entries).`
+              baseGrants.length > 0
+                ? t("EgressGrantsPanel.otherStatusesExist", {
+                    v0: formatCount(baseGrants.length, locale, {
+                      fr: ["entrée chargée existe", "entrées chargées existent"],
+                      en: ["loaded entry exists", "loaded entries exist"],
+                    }),
+                    v1: serverLimit,
+                  })
+                : t("EgressGrantsPanel.noMatchingStatus", {
+                    v0: humanEgressStatus(statusFilter, locale),
+                    v1: serverLimit,
+                  })
             }
             action={
               <Button
@@ -328,7 +313,7 @@ export function EgressGrantsPanel({
                 data-testid="egress-grants-reset-filter-btn"
                 onClick={() => setStatusFilter("all")}
               >
-                <span>{locale === "fr" ? "Effacer le filtre de statut" : "Clear status filter"}</span>
+                <span>{t("egress.EgressGrantsPanel.clear_status_filter_64e5ce")}</span>
               </Button>
             }
           />
@@ -338,9 +323,12 @@ export function EgressGrantsPanel({
             icon={<ShieldOff className="h-6 w-6" />}
             title={revocationsGeneralEmptyTitle}
             description={
-              locale === "fr"
-                ? `${formatCount(grants.length, "fr", { fr: ["autre autorisation existe", "autres autorisations existent"], en: ["other grant exists", "other grants exist"] })} (expirées ou planifiées) dans l’onglet Autorisations temporaires.`
-                : `${formatCount(grants.length, "en", { fr: ["autre autorisation", "autres autorisations"], en: ["other grant exists", "other grants exist"] })} (expired or scheduled) in the Temporary grants tab.`
+              t("EgressGrantsPanel.otherGrantsInTab", {
+                v0: formatCount(grants.length, locale, {
+                  fr: ["autre autorisation existe", "autres autorisations existent"],
+                  en: ["other grant exists", "other grants exist"],
+                }),
+              })
             }
           />
         ) : (
@@ -359,7 +347,7 @@ export function EgressGrantsPanel({
                   onClick={onRefresh}
                 >
                   <RefreshCw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>{locale === "fr" ? "Actualiser la liste" : "Refresh list"}</span>
+                  <span>{t("egress.EgressGrantsPanel.refresh_list_d9e7d7")}</span>
                 </Button>
               ) : undefined
             }
@@ -400,12 +388,8 @@ export function EgressGrantsPanel({
                       </Badge>
                       <Badge tone="neutral">
                         {grant.source_kind === "temporary_grant"
-                          ? locale === "fr"
-                            ? "Autorisation temporaire"
-                            : "Temporary grant"
-                          : locale === "fr"
-                            ? "Politique bornée"
-                            : "Bounded policy"}
+                          ? t("egress.EgressGrantsPanel.temporary_grant_98a6d3")
+                          : t("egress.EgressGrantsPanel.bounded_policy_ad48a1")}
                       </Badge>
                     </div>
 
@@ -435,9 +419,7 @@ export function EgressGrantsPanel({
                         data-testid="egress-temp-grant-no-unitary-revoke"
                         className="text-xs text-[var(--ink-secondary)]"
                       >
-                        {locale === "fr"
-                          ? "Révocation unitaire non exposée par le contrat pour une autorisation temporaire : expiration automatique ou révocation de la politique du périmètre."
-                          : "Unitary revocation is not exposed by the API contract for temporary grants: wait for automatic expiry or revoke the scope policy."}
+                        {t("egress.EgressGrantsPanel.unitary_revocation_is_not_ex_a22908")}
                       </p>
                     ) : null}
 

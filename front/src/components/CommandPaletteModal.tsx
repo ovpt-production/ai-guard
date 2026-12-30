@@ -114,14 +114,10 @@ export function CommandPaletteModal({
   const statusAnnouncement = isEmpty
     ? t("noResults")
     : query.trim() || hadEmptyRef.current
-      ? locale === "fr"
-        ? `${filtered.length} commande${filtered.length > 1 ? "s" : ""} disponible${filtered.length > 1 ? "s" : ""}`
-        : `${filtered.length} command${filtered.length > 1 ? "s" : ""} available`
+      ? t("CommandPaletteModal.command_available_5e555f", { v0: filtered.length, v1: filtered.length > 1 ? "s" : "" })
       : "";
   const visibleCountLabel = query.trim()
-    ? locale === "fr"
-      ? `${filtered.length} sur ${formatCount(actions.length, "fr", { fr: ["commande", "commandes"], en: ["command", "commands"] })}`
-      : `${filtered.length} of ${formatCount(actions.length, "en", { fr: ["commande", "commandes"], en: ["command", "commands"] })}`
+    ? t("CommandPaletteModal.of_70e81f", { v0: filtered.length, v1: formatCount(actions.length, locale, { fr: ["commande", "commandes"], en: ["command", "commands"] }) })
     : formatCount(filtered.length, locale, {
         fr: ["commande", "commandes"],
         en: ["command", "commands"],
@@ -188,7 +184,7 @@ export function CommandPaletteModal({
             className="flex items-center justify-between gap-2 px-1 text-xs text-[var(--ovpt-text-secondary)] tabular-nums"
           >
             <span>{visibleCountLabel}</span>
-            <span>{locale === "fr" ? "↑↓ naviguer · Entrée ouvrir" : "↑↓ navigate · Enter open"}</span>
+            <span>{t("CommandPaletteModal.navigate_enter_open_74e08d")}</span>
           </div>
         ) : null}
 
@@ -268,9 +264,9 @@ export function CommandPaletteModal({
           >
             <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>
-              {locale === "fr"
-                ? `Défilez ou utilisez ↓ pour voir la suite (${formatCount(remainingBelow, "fr", { fr: ["autre", "autres"], en: ["more", "more"] })})`
-                : `Scroll or press ↓ to see more (${remainingBelow} more)`}
+              {t("CommandPaletteModal.scrollMore", {
+                v0: formatCount(remainingBelow, locale, { fr: ["autre", "autres"], en: ["more", "more"] }),
+              })}
             </span>
           </div>
         ) : null}

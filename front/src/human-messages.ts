@@ -1,5 +1,6 @@
-// French presentation helpers for control-plane error messages, context expiry countdowns, and plain-text bidi isolation.
+// Presentation helpers for control-plane error messages, context expiry countdowns, and plain-text bidi isolation.
 // Pure: no DOM, no CSS, no network, no clock.
+import { pickLocalizedValue, translateMessage, type Locale } from "./i18n/locales/index.ts";
 
 export const CONVERSATION_INCOMPATIBLE = "Le profil, le protocole ou la révision du client diffère du choix retenu pour cette cible.";
 export const CONVERSATION_UNAVAILABLE = "Le broker n’a pas annoncé un adaptateur conversationnel compatible.";
@@ -88,6 +89,23 @@ export function translateControlMessage(message: string, code?: string): string 
     return CODE_FALLBACKS[code];
   }
   return message;
+}
+
+/** Localizes a control-plane error for the active locale without hardcoding locale conditionals. */
+export function formatControlErrorForLocale(error: unknown, locale: Locale, fallback?: string): string {
+  const enMsg = error instanceof Error ? error.message : (fallback ?? translateMessage(locale, "unavailable"));
+  return pickLocalizedValue(locale, {
+    fr: translateControlError(error),
+    en: enMsg,
+  });
+}
+
+/** Localizes a control-plane message/code pair for the active locale without hardcoding locale conditionals. */
+export function formatControlMessageForLocale(message: string, code: string | undefined, locale: Locale): string {
+  return pickLocalizedValue(locale, {
+    fr: translateControlMessage(message, code),
+    en: message,
+  });
 }
 
 /** Formats remaining lifetime of an active context for the fixed header bar. */

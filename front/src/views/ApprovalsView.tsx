@@ -15,6 +15,7 @@ import {
   humanApprovalStatus,
   humanApprovalSummary,
   humanGuardScopeLabel,
+  isPlural,
   stripBidiControls,
 } from "../human-display.ts";
 import { useI18n } from "../i18n/index.tsx";
@@ -27,6 +28,7 @@ import { TableSkeleton } from "../ui/Skeleton.tsx";
 import { RelativeTime } from "../ui/RelativeTime.tsx";
 import { InspectionDrawer } from "../ui/InspectionDrawer.tsx";
 import { useToast } from "../ui/Toast.tsx";
+import { getLocaleDefinition, translateMessage } from "../i18n/locales/index.ts";
 
 const EGRESS_READ_OPERATIONS = [
   "egress_policies_read",
@@ -53,15 +55,12 @@ function isDefinitiveDecisionError(err: unknown): boolean {
 }
 
 function formatMalformedNotice(count: number, locale: "fr" | "en"): string {
-  const formatted = count.toLocaleString(locale === "fr" ? "fr-FR" : "en-US");
-  if (locale === "fr") {
-    return count <= 1
-      ? `${formatted} demande d’approbation au format non conforme a été isolée sans bloquer le reste de la liste.`
-      : `${formatted} demandes d’approbation au format non conforme ont été isolées sans bloquer le reste de la liste.`;
-  }
-  return count === 1
-    ? `${formatted} malformed approval entry was isolated without blocking the rest of the list.`
-    : `${formatted} malformed approval entries were isolated without blocking the rest of the list.`;
+  const formatted = count.toLocaleString(getLocaleDefinition(locale).intlTag);
+  return translateMessage(
+    locale,
+    isPlural(count, locale) ? "ApprovalsView.malformedMany" : "ApprovalsView.malformedOne",
+    { v0: formatted },
+  );
 }
 
 function statusTone(status: PendingApprovalItem["status"]): BadgeTone {
@@ -445,9 +444,7 @@ export function ApprovalsView({
             setReason("");
           }
           toast.info(
-            locale === "fr"
-              ? `Réconciliation effectuée : cette demande est désormais « ${humanApprovalStatus(matched.status, locale)} ».`
-              : `Reconciled: this request is now "${humanApprovalStatus(matched.status, locale)}".`,
+            t("ApprovalsView.reconciled_this_request_is_n_9f6450", { v0: humanApprovalStatus(matched.status, locale) }),
           );
         } else if (isSameDialog()) {
           setReconcileOutcome({
@@ -585,30 +582,24 @@ export function ApprovalsView({
 
   const badgeLabel =
     loading && !hasLoaded
-      ? locale === "fr"
-        ? "Lecture en cours…"
-        : "Loading…"
+      ? t("ApprovalsView.loading_80f6c0")
       : error || endpointPending
-        ? locale === "fr"
-          ? "Compteur indisponible"
-          : "Count unavailable"
+        ? t("ApprovalsView.count_unavailable_051709")
         : malformedCount > 0
           ? pendingItems.length > 0
             ? `${formatCount(pendingItems.length, locale, {
                 fr: ["validation en attente", "validations en attente"],
                 en: ["pending approval", "pending approvals"],
-              })} · ${locale === "fr" ? "couverture partielle" : "partial coverage"}`
-            : locale === "fr"
-              ? "Couverture partielle · entrées illisibles"
-              : "Partial coverage · unreadable entries"
+              })} · ${t("ApprovalsView.partial_coverage_11b160")}`
+            : t("ApprovalsView.partial_coverage_unreadable_91c43c")
           : formatCount(pendingItems.length, locale, {
               fr: ["validation en attente", "validations en attente"],
               en: ["pending approval", "pending approvals"],
             });
 
-  const historyDateHeader = locale === "fr" ? "Demandé le" : "Requested at";
-  const pageTitle = locale === "fr" ? "Validations" : "Approvals";
-  const pendingQueueHeading = locale === "fr" ? "File en attente" : "Pending queue";
+  const historyDateHeader = t("ApprovalsView.requested_at_b72ef8");
+  const pageTitle = t("navApprovals");
+  const pendingQueueHeading = t("ApprovalsView.pending_queue_723e0d");
   const blockingLoad = loading && !hasLoaded;
 
   return (
@@ -642,16 +633,13 @@ export function ApprovalsView({
         >
           <span>
             {inspectLookupState === "loading"
-              ? locale === "fr"
-                ? `Résolution de la demande de validation ciblée (${stripBidiControls(requestedInspectId)})…`
-                : `Resolving targeted approval request (${stripBidiControls(requestedInspectId)})…`
+              ? t("ApprovalsView.resolving_targeted_approval_0760bb", { v0: stripBidiControls(requestedInspectId) })
               : inspectLookupState === "missing"
-                ? locale === "fr"
-                  ? `La demande de validation ciblée (${stripBidiControls(requestedInspectId)}) est introuvable dans le lot chargé (${items.length} chargées)${nextPageCursor ? " — chargez la suite pour poursuivre la recherche." : " ou n’est plus présente dans la file actuelle."}`
-                  : `The targeted approval request (${stripBidiControls(requestedInspectId)}) was not found in the loaded batch (${items.length} loaded)${nextPageCursor ? " — load the next page to continue searching." : " or is no longer present in the current queue."}`
-                : locale === "fr"
-                  ? `Impossible de vérifier la demande ciblée (${stripBidiControls(requestedInspectId)}) tant que la lecture de la file échoue.`
-                  : `Unable to resolve the targeted approval request (${stripBidiControls(requestedInspectId)}) while reading the queue fails.`}
+                ? t(nextPageCursor ? "ApprovalsView.targetedMissingMore" : "ApprovalsView.targetedMissingEnd", {
+                    v0: stripBidiControls(requestedInspectId),
+                    v1: items.length,
+                  })
+                : t("ApprovalsView.unable_to_resolve_the_target_a3c9d2", { v0: stripBidiControls(requestedInspectId) })}
           </span>
           <div className="flex flex-wrap items-center gap-2">
             {inspectLookupState === "missing" && nextPageCursor ? (
@@ -663,7 +651,7 @@ export function ApprovalsView({
                 data-testid="approval-inspect-load-more"
                 onClick={() => void loadMoreApprovals()}
               >
-                {locale === "fr" ? "Charger la suite" : "Load next page"}
+                {t("ApprovalsView.load_next_page_4cd805")}
               </Button>
             ) : null}
             {inspectLookupState === "error" || inspectLookupState === "missing" ? (
@@ -687,7 +675,7 @@ export function ApprovalsView({
                   setInspectLookupState("idle");
                 }}
               >
-                {locale === "fr" ? "Revenir à la file" : "Back to queue"}
+                {t("ApprovalsView.back_to_queue_0a9f24")}
               </Button>
             ) : null}
           </div>
@@ -735,11 +723,9 @@ export function ApprovalsView({
         <div data-testid="approvals-unreadable-state">
           <EmptyState
             icon={<ShieldAlert className="h-6 w-6 text-[var(--amber-solid)]" />}
-            title={locale === "fr" ? "Aucune demande exploitable" : "No readable approval entries"}
+            title={t("ApprovalsView.no_readable_approval_entries_36809d")}
             description={
-              locale === "fr"
-                ? "Toutes les demandes retournées présentaient un format non conforme et ont été isolées. L’état complet de la file ne peut pas être confirmé."
-                : "All returned entries were malformed and isolated. The approval queue cannot be confirmed as empty."
+              t("ApprovalsView.all_returned_entries_were_ma_b5b916")
             }
             action={
               <Button variant="secondary" size="sm" disabled={loading} onClick={() => void load(false)}>
@@ -760,7 +746,7 @@ export function ApprovalsView({
               <div className="flex flex-wrap items-center justify-center gap-2.5">
                 {onOpenSimulator ? (
                   <Button variant="primary" size="sm" onClick={onOpenSimulator} data-testid="approvals-empty-sim-btn">
-                    {locale === "fr" ? "Tester une action sensible" : "Simulate a sensitive action"}
+                    {t("ApprovalsView.simulate_a_sensitive_action_795bfd")}
                   </Button>
                 ) : null}
                 {onNavigate && canReadEgress ? (
@@ -771,12 +757,8 @@ export function ApprovalsView({
                     onClick={() => onNavigate("egress")}
                   >
                     {canConfigureEgress
-                      ? locale === "fr"
-                        ? "Configurer l’accès réseau"
-                        : "Configure network access"
-                      : locale === "fr"
-                        ? "Consulter l’accès réseau"
-                        : "View network access"}
+                      ? t("OnboardingGuide.configure_network_access_470087")
+                      : t("ApprovalsView.view_network_access_9900fb")}
                   </Button>
                 ) : null}
               </div>
@@ -787,27 +769,21 @@ export function ApprovalsView({
             {[
               {
                 step: "01",
-                title: locale === "fr" ? "Interception avant effet" : "Pre-effect interception",
+                title: t("ApprovalsView.pre_effect_interception_177559"),
                 body:
-                  locale === "fr"
-                    ? "Toute commande critique, sortie réseau non listée ou action jugée sensible par le moteur de décision met la session en pause."
-                    : "Any critical command, unlisted network egress, or sensitive action flagged by the decision engine pauses execution cleanly.",
+                  t("ApprovalsView.any_critical_command_unliste_301011"),
               },
               {
                 step: "02",
-                title: locale === "fr" ? "Décision nominative auditée" : "Audited human decision",
+                title: t("ApprovalsView.audited_human_decision_54b2fd"),
                 body:
-                  locale === "fr"
-                    ? "Un opérateur autorisé relit le contexte sans JSON brut, saisit un motif explicite et valide ou refuse avant tout effet."
-                    : "An authorized operator reviews the structured context without raw JSON, records a reason, and approves or denies before effect.",
+                  t("ApprovalsView.an_authorized_operator_revie_9e80b8"),
               },
               {
                 step: "03",
-                title: locale === "fr" ? "Consommation unique & traçabilité" : "Single-use resume & traceability",
+                title: t("ApprovalsView.single_use_resume_traceabili_5fcfc6"),
                 body:
-                  locale === "fr"
-                    ? "Chaque approbation est liée à son empreinte canonique, valable une seule fois et immédiatement annulable en cas d’arrêt d’urgence."
-                    : "Every approval is bound to its canonical digest, single-use only, and immediately invalidated on emergency stop.",
+                  t("ApprovalsView.every_approval_is_cryptograp_2f4cfe"),
               },
             ].map((card) => (
               <Card key={card.step} className="p-5 space-y-2">
@@ -830,13 +806,13 @@ export function ApprovalsView({
           data-testid="approvals-workspace-filter-bar"
         >
           <span className="text-xs font-medium text-[var(--ovpt-text-secondary)]">
-            {locale === "fr" ? "Espace :" : "Workspace:"}
+            {t("EphemeralSandboxesPanel.workspace_483400")}
           </span>
           <span
             data-testid="approvals-filter-scope-note"
             className="text-[11px] text-[var(--ovpt-text-secondary)]"
           >
-            {locale === "fr" ? "(toutes demandes : file et historique)" : "(all requests: queue and history)"}
+            {t("ApprovalsView.all_requests_queue_and_histo_37a3ff")}
           </span>
           <button
             type="button"
@@ -849,7 +825,7 @@ export function ApprovalsView({
                 : "border-[var(--border)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:text-[var(--ink)]"
             }`}
           >
-            {locale === "fr" ? `Tous (${items.length})` : `All (${items.length})`}
+            {t("EphemeralSandboxesPanel.all_a2dc89", { v0: items.length })}
           </button>
           {workspaceOptions.map((opt) => (
             <button
@@ -874,15 +850,13 @@ export function ApprovalsView({
         <div data-testid="approvals-filter-empty-state">
           <EmptyState
             icon={<ShieldCheck className="h-6 w-6 text-[var(--ink-muted)]" />}
-            title={locale === "fr" ? "Aucune demande dans cet espace" : "No requests in this workspace"}
+            title={t("ApprovalsView.no_requests_in_this_workspac_41d8a2")}
             description={
-              locale === "fr"
-                ? "D’autres demandes existent en dehors de l’espace sélectionné."
-                : "Other requests exist outside the currently selected workspace."
+              t("ApprovalsView.other_requests_exist_outside_b71fc9")
             }
             action={
               <Button variant="secondary" size="sm" onClick={() => setWorkspaceFilter("all")}>
-                {locale === "fr" ? "Afficher tous les espaces" : "Show all workspaces"}
+                {t("ApprovalsView.show_all_workspaces_58c18f")}
               </Button>
             }
           />
@@ -905,9 +879,7 @@ export function ApprovalsView({
               locale,
             );
             const pendingInspectAria =
-              locale === "fr"
-                ? `${t("inspect")} : ${actionLabel}${workspaceLabel ? ` (${workspaceLabel})` : ""} · ${humanApprovalStatus(item.status, locale)} · ${requesterLabel}`
-                : `${t("inspect")}: ${actionLabel}${workspaceLabel ? ` (${workspaceLabel})` : ""} · ${humanApprovalStatus(item.status, locale)} · ${requesterLabel}`;
+              t("ApprovalsView.msg_904856", { v0: t("inspect"), v1: actionLabel, v2: workspaceLabel ? ` (${workspaceLabel})` : "", v3: humanApprovalStatus(item.status, locale), v4: requesterLabel });
             return (
               <Card key={item.approval_id} data-testid="approval-pending-card" className="p-5 space-y-4">
                 <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
@@ -1027,9 +999,7 @@ export function ApprovalsView({
                     const isExpanded = Boolean(expandedSummaries[item.approval_id]);
                     const historyStatusLabel = humanApprovalStatus(item.status, locale);
                     const historyInspectAria =
-                      locale === "fr"
-                        ? `${t("inspect")} : ${actionLabel}${historyWorkspaceLabel ? ` (${historyWorkspaceLabel})` : ""} · ${historyStatusLabel} · ${requesterLabel}`
-                        : `${t("inspect")}: ${actionLabel}${historyWorkspaceLabel ? ` (${historyWorkspaceLabel})` : ""} · ${historyStatusLabel} · ${requesterLabel}`;
+                      t("ApprovalsView.msg_904856", { v0: t("inspect"), v1: actionLabel, v2: historyWorkspaceLabel ? ` (${historyWorkspaceLabel})` : "", v3: historyStatusLabel, v4: requesterLabel });
                     return (
                       <tr key={item.approval_id}>
                         <td data-label={t("actions")}>
@@ -1065,12 +1035,8 @@ export function ApprovalsView({
                                 className="text-[11px] font-medium text-[var(--ovpt-accent-subtle-ink)] underline underline-offset-2 cursor-pointer"
                               >
                                 {isExpanded
-                                  ? locale === "fr"
-                                    ? "Réduire le résumé"
-                                    : "Show less"
-                                  : locale === "fr"
-                                    ? "Lire tout le résumé"
-                                    : "Read full summary"}
+                                  ? t("ApprovalsView.show_less_b1f96b")
+                                  : t("ApprovalsView.read_full_summary_cf3a14")}
                               </button>
                             ) : null}
                           </div>
@@ -1086,7 +1052,7 @@ export function ApprovalsView({
                             <RelativeTime iso={item.requested_at} className="text-xs text-[var(--ink-muted)]" />
                             {recordedDecidedAt ? (
                               <p className="text-[11px] text-[var(--ink-secondary)]">
-                                {locale === "fr" ? "Décidé : " : "Decided: "}
+                                {t("ApprovalsView.decided_e1b8df")}
                                 <RelativeTime iso={recordedDecidedAt} />
                               </p>
                             ) : null}
@@ -1147,14 +1113,14 @@ export function ApprovalsView({
           inspectItem
             ? [
                 {
-                  label: locale === "fr" ? "Demande soumise au contrôle" : "Request submitted to control plane",
+                  label: t("ApprovalsView.request_submitted_to_control_34ab88"),
                   at: inspectItem.requested_at,
                   detail: inspectItem.action_summary,
                 },
                 ...(decidedAtById[inspectItem.approval_id]
                   ? [
                       {
-                        label: locale === "fr" ? "Décision enregistrée dans cette session" : "Decision recorded in this session",
+                        label: t("ApprovalsView.decision_recorded_in_this_se_b8ec7d"),
                         at: decidedAtById[inspectItem.approval_id],
                       },
                     ]
@@ -1162,7 +1128,7 @@ export function ApprovalsView({
                 ...(inspectItem.expires_at
                   ? [
                       {
-                        label: locale === "fr" ? "Échéance de validation" : "Approval deadline",
+                        label: t("ApprovalsView.approval_deadline_2f9da4"),
                         at: inspectItem.expires_at,
                       },
                     ]
@@ -1174,17 +1140,17 @@ export function ApprovalsView({
           inspectItem
             ? [
                 {
-                  label: locale === "fr" ? "Identifiant d'approbation" : "Approval ID",
+                  label: t("ApprovalsView.approval_id_5e07fc"),
                   value: inspectItem.approval_id,
                 },
                 {
-                  label: locale === "fr" ? "Identifiant d'évaluation" : "Evaluation ID",
+                  label: t("ApprovalsView.evaluation_id_eb93a0"),
                   value: inspectItem.evaluation_id,
                 },
                 ...(inspectItem.data_workspace_id
                   ? [
                       {
-                        label: locale === "fr" ? "Identifiant d'espace de données" : "Data Workspace ID",
+                        label: t("ApprovalsView.data_workspace_id_2540da"),
                         value: inspectItem.data_workspace_slug
                           ? `${inspectItem.data_workspace_slug} (${inspectItem.data_workspace_id})`
                           : inspectItem.data_workspace_id,
@@ -1192,19 +1158,19 @@ export function ApprovalsView({
                     ]
                   : []),
                 {
-                  label: locale === "fr" ? "Version de politique" : "Policy Version",
+                  label: t("ApprovalsView.policy_version_b87a64"),
                   value: inspectItem.policy_version,
                 },
                 {
-                  label: locale === "fr" ? "Code motif" : "Reason Code",
+                  label: t("egress.EgressSimulatorCard.reason_code_8bb2cb"),
                   value: inspectItem.reason_code,
                 },
                 {
-                  label: locale === "fr" ? "Empreinte d'intention" : "Intent Digest",
+                  label: t("ApprovalsView.intent_digest_4f4cbe"),
                   value: inspectItem.intent_digest,
                 },
                 {
-                  label: locale === "fr" ? "Empreinte d'audit (SHA-256)" : "Audit Hash (SHA-256)",
+                  label: t("ApprovalsView.audit_hash_sha_256_7085f6"),
                   value: inspectItem.audit_hash,
                 },
               ]
@@ -1264,7 +1230,7 @@ export function ApprovalsView({
                 {formatDataWorkspaceLabel(dialog.item.data_workspace_slug, dialog.item.data_workspace_id, locale) ? (
                   <div>
                     <dt className="font-semibold uppercase tracking-wider text-[10px] text-[var(--ovpt-text-secondary)]">
-                      {locale === "fr" ? "Espace métier" : "Workspace"}
+                      {t("data.workspace.display.workspace_63064b")}
                     </dt>
                     <dd className="mt-0.5 font-medium text-[var(--ovpt-text-primary)] break-words">
                       {formatDataWorkspaceLabel(dialog.item.data_workspace_slug, dialog.item.data_workspace_id, locale)}
@@ -1278,11 +1244,7 @@ export function ApprovalsView({
                   <dd className="mt-0.5 font-medium text-[var(--ovpt-text-primary)]">
                     {dialog.item.expires_at ? (
                       <RelativeTime iso={dialog.item.expires_at} />
-                    ) : locale === "fr" ? (
-                      "Aucune échéance annoncée"
-                    ) : (
-                      "No expiration specified"
-                    )}
+                    ) : t("ApprovalsView.no_expiration_specified_ccb9f3")}
                   </dd>
                 </div>
               </div>
@@ -1295,9 +1257,7 @@ export function ApprovalsView({
               className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3.5 py-2.5 text-xs text-[var(--amber-ink)] space-y-2"
             >
               <p>
-                {locale === "fr"
-                  ? "Résultat incertain : impossible de confirmer si la décision précédente a été enregistrée. Un nouvel essai avec le même motif réutilise le même identifiant d’opération."
-                  : "Uncertain outcome: unable to confirm whether the previous decision was recorded. Retrying with the same reason reuses the same operation identifier."}
+                {t("ApprovalsView.uncertain_outcome_unable_to_98a680")}
               </p>
               <Button
                 variant="secondary"
@@ -1313,7 +1273,7 @@ export function ApprovalsView({
                 }
               >
                 <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{locale === "fr" ? "Vérifier l’état" : "Check status"}</span>
+                <span>{t("ApprovalsView.check_status_b8255f")}</span>
               </Button>
               {reconcileOutcome && reconcileOutcome.approvalId === dialog.item.approval_id ? (
                 <div
@@ -1323,25 +1283,19 @@ export function ApprovalsView({
                 >
                   {reconcileOutcome.status === "still_pending" ? (
                     <>
-                      {locale === "fr"
-                        ? "Dernière vérification : la demande est toujours en attente. La référence d’opération est conservée pour réessayer. ("
-                        : "Last check: this request is still pending. The operation identifier is preserved for retry. ("}
+                      {t("ApprovalsView.last_check_this_request_is_s_52c18d")}
                       <RelativeTime iso={reconcileOutcome.checkedAt} />
                       {")"}
                     </>
                   ) : reconcileOutcome.status === "missing" ? (
                     <>
-                      {locale === "fr"
-                        ? "Dernière vérification : la demande ne figure plus dans la file retournée ; son issue reste non confirmée et la référence d’opération est conservée. ("
-                        : "Last check: this request is no longer in the returned queue; its outcome remains unconfirmed and the operation identifier is preserved. ("}
+                      {t("ApprovalsView.last_check_this_request_is_n_432326")}
                       <RelativeTime iso={reconcileOutcome.checkedAt} />
                       {")"}
                     </>
                   ) : (
                     <>
-                      {locale === "fr"
-                        ? `Dernière vérification : lecture impossible${reconcileOutcome.detail ? ` (${reconcileOutcome.detail})` : ""}. La référence d’opération est conservée. (`
-                        : `Last check: unable to read queue${reconcileOutcome.detail ? ` (${reconcileOutcome.detail})` : ""}. The operation identifier is preserved. (`}
+                      {t("ApprovalsView.last_check_unable_to_read_qu_df4112", { v0: reconcileOutcome.detail ? ` (${reconcileOutcome.detail})` : "" })}
                       <RelativeTime iso={reconcileOutcome.checkedAt} />
                       {")"}
                     </>

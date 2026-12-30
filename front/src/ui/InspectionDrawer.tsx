@@ -73,7 +73,7 @@ export function InspectionDrawer({
       <div className="space-y-5">
         {/* Top Human Summary Card */}
         <section
-          aria-label={locale === "fr" ? "Résumé lisible" : "Human summary"}
+          aria-label={t("InspectionDrawer.human_summary_393922")}
           className="rounded-2xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] p-4 shadow-[var(--ovpt-shadow-sm)] space-y-4"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -129,9 +129,9 @@ export function InspectionDrawer({
 
         {/* Optional Human Timeline */}
         {timeline && timeline.length > 0 ? (
-          <section aria-label={locale === "fr" ? "Chronologie" : "Timeline"} className="space-y-2.5">
+          <section aria-label={t("InspectionDrawer.timeline_4e72dc")} className="space-y-2.5">
             <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
-              {locale === "fr" ? "Chronologie" : "Timeline"}
+              {t("InspectionDrawer.timeline_4e72dc")}
             </h2>
             <ol className="space-y-2 border-l-2 border-[var(--ovpt-border)] pl-4">
               {timeline.map((step, i) => (
@@ -165,9 +165,7 @@ export function InspectionDrawer({
             <p className="flex items-center gap-1.5 text-[11px] text-[var(--ovpt-text-secondary)]">
               <ShieldCheck className="h-3.5 w-3.5 text-[var(--ovpt-ok-solid)] shrink-0" aria-hidden="true" />
               <span>
-                {locale === "fr"
-                  ? "Identifiants et détails techniques d’audit disponibles dans la section repliée ci-dessus."
-                  : "Technical identifiers and audit details remain available in the collapsed section above."}
+                {t("InspectionDrawer.technical_identifiers_and_au_8e13bd")}
               </span>
             </p>
           </>

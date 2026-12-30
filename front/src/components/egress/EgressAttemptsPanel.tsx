@@ -210,20 +210,14 @@ export function EgressAttemptsPanel({
       const connLabel = humanEgressConnectionStatus(item.connection_status, locale);
       const directLabel =
         item.kind === "direct_drop"
-          ? locale === "fr"
-            ? "Sortie directe non médiée"
-            : "Direct unmediated attempt"
+          ? t("egress.EgressAttemptsPanel.direct_unmediated_attempt_624606")
           : "";
       const permitLabel =
         item.kind === "direct_drop"
           ? t("observed")
           : item.grant_id
-            ? locale === "fr"
-              ? "Avec permis"
-              : "Permit bound"
-            : locale === "fr"
-              ? "Sans permis"
-              : "No permit";
+            ? t("egress.EgressAttemptsPanel.permit_bound_b7b9ba")
+            : t("egress.EgressAttemptsPanel.no_permit_59ae9f");
       const haystack = normalizeSearchText(
         `${item.destination} ${item.host} ${item.protocol} ${item.session_label} ${scopeLabel} ${formattedScopeLabel} ${reasonText} ${item.outcome} ${outcomeLabel} ${item.connection_status} ${connLabel} ${directLabel} ${permitLabel}`,
       );
@@ -249,14 +243,15 @@ export function EgressAttemptsPanel({
           className="[&_p]:text-balance"
           icon={<Search className="h-6 w-6" />}
           title={
-            locale === "fr"
-              ? "Aucun résultat pour les filtres actifs"
-              : "No results match the active filters"
+            t("egress.EgressAttemptsPanel.no_results_match_the_active_50e7c9")
           }
           description={
-            locale === "fr"
-              ? `Recherche appliquée aux ${formatCount(modeItems.length, "fr", { fr: ["entrée chargée", "entrées chargées"], en: ["loaded entry", "loaded entries"] })}${hasMore ? " (des entrées plus anciennes restent disponibles sur le serveur)" : ""}.`
-              : `Filtered across ${formatCount(modeItems.length, "en", { fr: ["entrée", "entrées"], en: ["loaded entry", "loaded entries"] })}${hasMore ? " (older server pages remain available)" : ""}.`
+            t(hasMore ? "EgressAttemptsPanel.filteredAcrossMore" : "EgressAttemptsPanel.filteredAcross", {
+              v0: formatCount(modeItems.length, locale, {
+                fr: ["entrée chargée", "entrées chargées"],
+                en: ["loaded entry", "loaded entries"],
+              }),
+            })
           }
           action={
             <div className="flex flex-wrap items-center justify-center gap-2">
@@ -266,7 +261,7 @@ export function EgressAttemptsPanel({
                 data-testid="egress-attempts-reset-filters-btn"
                 onClick={resetFilters}
               >
-                {locale === "fr" ? "Réinitialiser les filtres" : "Reset filters"}
+                {t("resetFilters")}
               </Button>
               {hasMore ? (
                 <Button
@@ -291,14 +286,15 @@ export function EgressAttemptsPanel({
           className="[&_p]:text-balance"
           icon={<AlertTriangle className="h-6 w-6 text-[var(--amber-solid)]" />}
           title={
-            locale === "fr"
-              ? "Aucune correspondance sur la page chargée"
-              : "No matching entries on the loaded page"
+            t("egress.EgressAttemptsPanel.no_matching_entries_on_the_l_04bb8e")
           }
           description={
-            locale === "fr"
-              ? `${formatCount(attempts.length, "fr", { fr: ["tentative chargée", "tentatives chargées"], en: ["attempt loaded", "attempts loaded"] })} sans élément pour cette vue ; d’autres pages plus anciennes sont disponibles sur le contrôle.`
-              : `${formatCount(attempts.length, "en", { fr: ["tentative", "tentatives"], en: ["loaded attempt", "loaded attempts"] })} with no entries for this view; older server pages remain available.`
+            t("EgressAttemptsPanel.partialNoEntries", {
+              v0: formatCount(attempts.length, locale, {
+                fr: ["tentative chargée", "tentatives chargées"],
+                en: ["loaded attempt", "loaded attempts"],
+              }),
+            })
           }
           action={
             <Button
@@ -345,28 +341,16 @@ export function EgressAttemptsPanel({
   const searchInputId = `egress-${mode}-search-input`;
   const searchFieldLabel =
     mode === "pending"
-      ? locale === "fr"
-        ? "Filtrer les demandes chargées"
-        : "Filter loaded requests"
+      ? t("egress.EgressAttemptsPanel.filter_loaded_requests_c35845")
       : mode === "denied"
-        ? locale === "fr"
-          ? "Filtrer les refus chargés"
-          : "Filter loaded denials"
-        : locale === "fr"
-          ? "Filtrer les tentatives chargées"
-          : "Filter loaded attempts";
+        ? t("egress.EgressAttemptsPanel.filter_loaded_denials_845271")
+        : t("egress.EgressAttemptsPanel.filter_loaded_attempts_127711");
   const searchFieldPlaceholder =
     mode === "pending"
-      ? locale === "fr"
-        ? "Domaine, portée ou motif (ex. api.github.com)…"
-        : "Host, scope, or reason (e.g. api.github.com)…"
+      ? t("egress.EgressAttemptsPanel.host_scope_or_reason_e_g_api_e7ed72")
       : mode === "denied"
-        ? locale === "fr"
-          ? "Domaine, portée ou motif (ex. ssrf, api.github.com)…"
-          : "Host, scope, or reason (e.g. ssrf, api.github.com)…"
-        : locale === "fr"
-          ? "Domaine, portée, motif ou décision (ex. api.github.com)…"
-          : "Host, scope, reason, or decision (e.g. api.github.com)…";
+        ? t("egress.EgressAttemptsPanel.host_scope_or_reason_e_g_ssr_b64bfd")
+        : t("egress.EgressAttemptsPanel.host_scope_reason_or_decisio_a5f910");
 
   if (mode === "pending") {
     return (
@@ -475,9 +459,7 @@ export function EgressAttemptsPanel({
                       data-testid="egress-pending-row-busy"
                       className="rounded-lg border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3 py-1.5 text-xs text-[var(--ovpt-text-secondary)]"
                     >
-                      {locale === "fr"
-                        ? "Enregistrement durable du maintien du refus en cours…"
-                        : "Recording durable keep-denied decision…"}
+                      {t("egress.EgressAttemptsPanel.recording_durable_keep_denie_4197ee")}
                     </p>
                   ) : null}
                   {rowError ? (
@@ -569,10 +551,10 @@ export function EgressAttemptsPanel({
               value={connFilter}
               onChange={(e) => setConnFilter(e.target.value as "all" | EgressConnectionStatus)}
               data-testid="egress-journal-conn-filter"
-              aria-label={locale === "fr" ? "Statut de connexion" : "Connection status"}
+              aria-label={t("egress.EgressAttemptsPanel.connection_status_f1d7a0")}
               className="min-h-[44px] rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-3 py-2 text-xs leading-tight text-[var(--ovpt-text-primary)]"
             >
-              <option value="all">{locale === "fr" ? "Toutes connexions" : "All connections"}</option>
+              <option value="all">{t("egress.EgressAttemptsPanel.all_connections_e7d629")}</option>
               <option value="connected">{humanEgressConnectionStatus("connected", locale)}</option>
               <option value="closed">{humanEgressConnectionStatus("closed", locale)}</option>
               <option value="failed">{humanEgressConnectionStatus("failed", locale)}</option>
@@ -590,9 +572,13 @@ export function EgressAttemptsPanel({
           </p>
           {modeItems.length > 0 ? (
             <span data-testid="egress-journal-scope-count" className="tabular-nums">
-              {locale === "fr"
-                ? `${filtered.length} sur ${formatCount(modeItems.length, "fr", { fr: ["tentative chargée", "tentatives chargées"], en: ["loaded attempt", "loaded attempts"] })}${hasMore ? " (page partielle)" : ""}`
-                : `${filtered.length} of ${formatCount(modeItems.length, "en", { fr: ["tentative chargée", "tentatives chargées"], en: ["loaded attempt", "loaded attempts"] })}${hasMore ? " (partial page)" : ""}`}
+              {t(hasMore ? "EgressAttemptsPanel.scopeCountPartial" : "EgressAttemptsPanel.scopeCount", {
+                v0: filtered.length,
+                v1: formatCount(modeItems.length, locale, {
+                  fr: ["tentative chargée", "tentatives chargées"],
+                  en: ["loaded attempt", "loaded attempts"],
+                }),
+              })}
             </span>
           ) : null}
         </div>
@@ -611,10 +597,10 @@ export function EgressAttemptsPanel({
             <table className="ag-table ag-table-stack" data-testid={`egress-${mode}-table`}>
               <thead>
                 <tr>
-                  <th>{locale === "fr" ? "Destination" : "Destination"}</th>
+                  <th>{t("egress.EgressAttemptsPanel.destination_383c74")}</th>
                   <th>{t("scope")}</th>
                   <th>{t("decisionLabel")}</th>
-                  <th>{mode === "denied" ? t("reasonLabel") : locale === "fr" ? "Connexion observée" : "Observed connection"}</th>
+                  <th>{mode === "denied" ? t("reasonLabel") : t("egress.EgressAttemptsPanel.observed_connection_784bc7")}</th>
                   <th>{t("date")}</th>
                   <th className="text-right">{t("actions")}</th>
                 </tr>
@@ -631,9 +617,7 @@ export function EgressAttemptsPanel({
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="break-all">
                             {item.kind === "direct_drop"
-                              ? locale === "fr"
-                                ? "Sortie directe non médiée"
-                                : "Direct unmediated attempt"
+                              ? t("egress.EgressAttemptsPanel.direct_unmediated_attempt_624606")
                               : item.destination}
                           </span>
                           <Badge tone="neutral">{item.protocol.toUpperCase()}</Badge>
@@ -648,7 +632,7 @@ export function EgressAttemptsPanel({
                       <td data-label={t("scope")} className="text-xs text-[var(--ink-secondary)]">
                         <div>{formatEgressScopeLabel(item.session_label, locale)}</div>
                         <span className="text-[11px] text-[var(--ink-muted)]">
-                          {item.kind === "direct_drop" ? t("observed") : item.grant_id ? (locale === "fr" ? "Avec permis" : "Permit bound") : (locale === "fr" ? "Sans permis" : "No permit")}
+                          {item.kind === "direct_drop" ? t("observed") : item.grant_id ? (t("egress.EgressAttemptsPanel.permit_bound_b7b9ba")) : (t("egress.EgressAttemptsPanel.no_permit_59ae9f"))}
                         </span>
                       </td>
 
@@ -662,9 +646,7 @@ export function EgressAttemptsPanel({
                         data-label={
                           mode === "denied"
                             ? t("reasonLabel")
-                            : locale === "fr"
-                              ? "Connexion observée"
-                              : "Observed connection"
+                            : t("egress.EgressAttemptsPanel.observed_connection_784bc7")
                         }
                         className="text-xs text-[var(--ink-secondary)]"
                       >

@@ -24,7 +24,7 @@ import {
   PROVIDER_ID_MAX_LEN,
   validProviderId,
 } from "../human-api.ts";
-import { translateControlError } from "../human-messages.ts";
+import { translateControlError, formatControlErrorForLocale } from "../human-messages.ts";
 import { useI18n } from "../i18n/index.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
 import { Badge, type BadgeTone } from "../ui/Badge.tsx";
@@ -35,6 +35,7 @@ import { RelativeTime } from "../ui/RelativeTime.tsx";
 import { TableSkeleton } from "../ui/Skeleton.tsx";
 import { useToast } from "../ui/Toast.tsx";
 import { isLoopbackHostname } from "../router.ts";
+import { translateMessage } from "../i18n/locales/index.ts";
 
 export const PROVIDER_NAME_MAX_BYTES = 128;
 
@@ -66,13 +67,13 @@ export function utf8ByteLength(value: string): number {
 function providerKindLabel(kind: string, locale: "fr" | "en"): string {
   switch (kind) {
     case "aifm_c14_relay":
-      return locale === "fr" ? "Relais souverain C14 / AIFM" : "Sovereign C14 / AIFM Relay";
+      return translateMessage(locale, "ProvidersAdminView.sovereign_c14_aifm_relay_c52166");
     case "openai_compatible":
-      return locale === "fr" ? "API compatible OpenAI" : "OpenAI-compatible API";
+      return translateMessage(locale, "ProvidersAdminView.openai_compatible_api_d4dd92");
     case "anthropic":
       return "Anthropic";
     case "local_openai":
-      return locale === "fr" ? "Inférence locale interne" : "Internal local inference";
+      return translateMessage(locale, "ProvidersAdminView.internal_local_inference_a4a097");
     default:
       return kind;
   }
@@ -81,13 +82,13 @@ function providerKindLabel(kind: string, locale: "fr" | "en"): string {
 function placementLabel(placement: string, locale: "fr" | "en"): string {
   switch (placement) {
     case "sovereign_c14":
-      return locale === "fr" ? "Souverain C14" : "Sovereign C14";
+      return translateMessage(locale, "ProvidersAdminView.sovereign_c14_65d5af");
     case "internal_inference":
-      return locale === "fr" ? "Inférence interne" : "Internal inference";
+      return translateMessage(locale, "ProvidersAdminView.internal_inference_5a320b");
     case "cloud_external":
-      return locale === "fr" ? "Cloud externe" : "External cloud";
+      return translateMessage(locale, "ProvidersAdminView.external_cloud_e1f504");
     case "local_confined":
-      return locale === "fr" ? "Local confiné" : "Confined local";
+      return translateMessage(locale, "ProvidersAdminView.confined_local_e242ef");
     default:
       return placement;
   }
@@ -98,9 +99,9 @@ function secretSourceLabel(source: string, locale: "fr" | "en"): string {
     case "openbao":
       return "OpenBao";
     case "k8s_secret":
-      return locale === "fr" ? "Secret Kubernetes" : "Kubernetes Secret";
+      return translateMessage(locale, "ProvidersAdminView.kubernetes_secret_577e8c");
     case "managed_relay":
-      return locale === "fr" ? "Relais managé OVPT" : "OVPT Managed Relay";
+      return translateMessage(locale, "ProvidersAdminView.ovpt_managed_relay_52d544");
     default:
       return source;
   }
@@ -117,9 +118,9 @@ export function healthTone(health: string): BadgeTone {
  * never a live network availability probe.
  */
 export function healthLabel(health: string, locale: "fr" | "en"): string {
-  if (health === "healthy") return locale === "fr" ? "Configuré" : "Configured";
-  if (health === "disabled") return locale === "fr" ? "Désactivé" : "Disabled";
-  return locale === "fr" ? "À configurer" : "Unconfigured";
+  if (health === "healthy") return translateMessage(locale, "egress.EgressCoveragePanel.configured_150595");
+  if (health === "disabled") return translateMessage(locale, "ProvidersAdminView.disabled_8f0b1f");
+  return translateMessage(locale, "ProvidersAdminView.unconfigured_6054ee");
 }
 
 /** AUI-3240 & AUI-3571: Explicitly classify catalog source without calling fallback "verified/live". */
@@ -132,31 +133,25 @@ export function describeCatalogSource(
     if (mixedWithBuiltin) {
       return {
         label:
-          locale === "fr"
-            ? "Source mixte · Passerelle C14 + catalogue intégré"
-            : "Mixed source · C14 Gateway + built-in catalog",
+          translateMessage(locale, "ProvidersAdminView.mixed_source_c14_gateway_bui_4c898b"),
         tone: "amber",
       };
     }
     return {
       label:
-        locale === "fr"
-          ? "Découverte en direct · Passerelle C14"
-          : "Live discovery · C14 Gateway",
+        translateMessage(locale, "ProvidersAdminView.live_discovery_c14_gateway_922f39"),
       tone: "emerald",
     };
   }
   if (source === "sovereign_catalog_fallback") {
     return {
       label:
-        locale === "fr"
-          ? "Repli catalogue intégré (passerelle C14 indisponible)"
-          : "Built-in fallback catalog (C14 gateway unavailable)",
+        translateMessage(locale, "ProvidersAdminView.built_in_fallback_catalog_c1_8f95f9"),
       tone: "amber",
     };
   }
   return {
-    label: locale === "fr" ? `Source inconnue (${source})` : `Unknown source (${source})`,
+    label: translateMessage(locale, "ProvidersAdminView.unknown_source_a2d1b0", { v0: source }),
     tone: "neutral",
   };
 }
@@ -169,24 +164,24 @@ export function modelProvenanceMeta(
 ): { label: string; tone: BadgeTone } {
   if (model.model_source === "live_discovered") {
     return {
-      label: locale === "fr" ? "Découvert en direct" : "Live discovered",
+      label: translateMessage(locale, "ProvidersAdminView.live_discovered_4f7936"),
       tone: "emerald",
     };
   }
   if (model.model_source === "builtin_sovereign") {
     return {
-      label: locale === "fr" ? "Catalogue intégré" : "Built-in catalog",
+      label: translateMessage(locale, "ProvidersAdminView.built_in_catalog_dcc1cc"),
       tone: "amber",
     };
   }
   if (catalogSource === "sovereign_catalog_fallback") {
     return {
-      label: locale === "fr" ? "Catalogue intégré" : "Built-in catalog",
+      label: translateMessage(locale, "ProvidersAdminView.built_in_catalog_dcc1cc"),
       tone: "amber",
     };
   }
   return {
-    label: locale === "fr" ? "Origine non précisée" : "Origin unspecified",
+    label: translateMessage(locale, "ProvidersAdminView.origin_unspecified_7e96da"),
     tone: "neutral",
   };
 }
@@ -198,11 +193,11 @@ export function modelStatusMeta(
 ): { label: string; tone: BadgeTone } {
   switch (status.toLowerCase()) {
     case "active":
-      return { label: locale === "fr" ? "Actif" : "Active", tone: "emerald" };
+      return { label: translateMessage(locale, "active"), tone: "emerald" };
     case "preview":
-      return { label: locale === "fr" ? "Préversion" : "Preview", tone: "indigo" };
+      return { label: translateMessage(locale, "ProvidersAdminView.preview_ed1bfe"), tone: "indigo" };
     case "deprecated":
-      return { label: locale === "fr" ? "Déprécié" : "Deprecated", tone: "rose" };
+      return { label: translateMessage(locale, "ProvidersAdminView.deprecated_5d3f97"), tone: "rose" };
     default:
       return { label: status, tone: "neutral" };
   }
@@ -217,13 +212,13 @@ function formatContextWindow(tokens: number): string {
 function capabilityLabel(cap: string, locale: "fr" | "en"): string {
   switch (cap.toLowerCase()) {
     case "text":
-      return locale === "fr" ? "Texte" : "Text";
+      return translateMessage(locale, "ProvidersAdminView.text_d9ff06");
     case "streaming":
       return "Streaming";
     case "tools":
-      return locale === "fr" ? "Outils" : "Tools";
+      return translateMessage(locale, "ProvidersAdminView.tools_40a2f4");
     case "reasoning":
-      return locale === "fr" ? "Raisonnement" : "Reasoning";
+      return translateMessage(locale, "ProvidersAdminView.reasoning_9a7fea");
     case "vision":
       return "Vision";
     default:
@@ -271,27 +266,21 @@ export function validateProviderFormFields(
 
   if (!editing && !validProviderId(cleanId)) {
     errors.id =
-      locale === "fr"
-        ? `Identifiant invalide : 1 à ${PROVIDER_ID_MAX_LEN} caractères (minuscules, chiffres, « - », « _ » ou « . »), commençant par une lettre ou un chiffre, sans « .. » consécutifs.`
-        : `Invalid provider ID: 1 to ${PROVIDER_ID_MAX_LEN} characters (lowercase letters, digits, “-”, “_”, or “.”), starting with a letter or digit, without consecutive “..”.`;
+      translateMessage(locale, "ProvidersAdminView.invalid_provider_id_1_to_cha_cad3f3", { v0: PROVIDER_ID_MAX_LEN });
   }
 
   const nameBytes = utf8ByteLength(cleanName);
   if (!cleanName) {
     errors.name =
-      locale === "fr" ? "Saisissez un nom de fournisseur." : "Enter a provider display name.";
+      translateMessage(locale, "ProvidersAdminView.enter_a_provider_display_nam_769f16");
   } else if (nameBytes > PROVIDER_NAME_MAX_BYTES) {
     errors.name =
-      locale === "fr"
-        ? `Le nom affiché dépasse le plafond de ${PROVIDER_NAME_MAX_BYTES} octets UTF-8 (${nameBytes} octets saisis).`
-        : `Display name exceeds the ${PROVIDER_NAME_MAX_BYTES} UTF-8 byte limit (${nameBytes} bytes entered).`;
+      translateMessage(locale, "ProvidersAdminView.display_name_exceeds_the_utf_0780ab", { v0: PROVIDER_NAME_MAX_BYTES, v1: nameBytes });
   }
 
   if (!isValidEndpoint(cleanEndpoint)) {
     errors.endpoint =
-      locale === "fr"
-        ? "Adresse de terminaison HTTPS valide requise (sans identifiants, paramètres ni fragment)."
-        : "A valid HTTPS endpoint URL is required (without credentials, query parameters, or fragment).";
+      translateMessage(locale, "ProvidersAdminView.a_valid_https_endpoint_url_i_e8b2ed");
   }
 
   if (
@@ -303,16 +292,12 @@ export function validateProviderFormFields(
     )
   ) {
     errors.secretRef =
-      locale === "fr"
-        ? "La référence coffre doit commencer par openbao://, k8s:// ou vault://."
-        : "Secret reference must start with openbao://, k8s://, or vault://.";
+      translateMessage(locale, "ProvidersAdminView.secret_reference_must_start_d20ea2");
   }
 
   if (cleanKey && cleanKey.length < 8) {
     errors.apiKey =
-      locale === "fr"
-        ? "La clé API écriture seule doit contenir au moins 8 caractères."
-        : "Write-only API key must be at least 8 characters long.";
+      translateMessage(locale, "ProvidersAdminView.write_only_api_key_must_be_a_87d89a");
   }
 
   const order: ProviderFieldKey[] = ["id", "name", "endpoint", "secretRef", "apiKey"];
@@ -419,17 +404,15 @@ function formatErrorForLocale(
 ): string {
   if (isStorageUnavailableError(err)) {
     if (subject === "providers") {
-      return locale === "fr"
-        ? "Inventaire des fournisseurs indisponible avec le backend de stockage actuel (MySQL) — la gouvernance des fournisseurs requiert un stockage SQLite natif."
-        : "Providers inventory is unavailable with the current storage backend (MySQL) — provider governance requires native SQLite storage.";
+      return translateMessage(locale, "ProvidersAdminView.providers_inventory_is_unava_3c6671");
     }
-    return locale === "fr"
-      ? "Catalogue des modèles indisponible avec le backend de stockage actuel (MySQL) — cette lecture requiert un stockage SQLite natif."
-      : "Model catalog is unavailable with the current storage backend (MySQL) — this endpoint requires native SQLite storage.";
+    return translateMessage(locale, "ProvidersAdminView.model_catalog_is_unavailable_b194b9");
   }
-  if (locale === "fr") return translateControlError(err);
-  if (err instanceof Error && err.message.trim()) return err.message;
-  return fallback;
+  return formatControlErrorForLocale(
+    err,
+    locale,
+    err instanceof Error && err.message.trim() ? err.message : fallback,
+  );
 }
 
 /**
@@ -697,9 +680,7 @@ export function ProvidersAdminView({
         openEditModal(found, "none", fromListFlag);
       } else {
         setDeepLinkNotice(
-          localeRef.current === "fr"
-            ? `Le fournisseur demandé (« ${target.providerId} ») est introuvable dans cet inventaire.`
-            : `The requested provider (“${target.providerId}”) was not found in this inventory.`,
+          translateMessage(localeRef.current, "ProvidersAdminView.the_requested_provider_was_n_0be29d", { v0: target.providerId }),
         );
         syncHistoryUrl(null, "replace");
       }
@@ -781,9 +762,7 @@ export function ProvidersAdminView({
       openEditModal(found, "none", false);
     } else {
       setDeepLinkNotice(
-        localeRef.current === "fr"
-          ? `Le fournisseur demandé (« ${target.providerId} ») est introuvable dans cet inventaire.`
-          : `The requested provider (“${target.providerId}”) was not found in this inventory.`,
+        translateMessage(localeRef.current, "ProvidersAdminView.the_requested_provider_was_n_0be29d", { v0: target.providerId }),
       );
       syncHistoryUrl(null, "replace");
     }
@@ -932,19 +911,13 @@ export function ProvidersAdminView({
       }
       closeEditorImmediately(true);
       toast.success(
-        localeRef.current === "fr" ? "Fournisseur enregistré et audité" : "Provider saved and audited",
-        localeRef.current === "fr"
-          ? "Les clés restent isolées côté coffre et ne sont jamais exposées aux espaces."
-          : "Secrets remain isolated in the backend vault and are never exposed to workspaces.",
+        translateMessage(localeRef.current, "ProvidersAdminView.provider_saved_and_audited_75a751"),
+        translateMessage(localeRef.current, "ProvidersAdminView.secrets_remain_isolated_in_t_702afb"),
       );
       await loadAll();
     } catch (err) {
       setSaveError(
-        localeRef.current === "fr"
-          ? translateControlError(err)
-          : err instanceof Error
-            ? err.message
-            : t("unavailable"),
+        formatControlErrorForLocale(err, localeRef.current, t("unavailable")),
       );
     } finally {
       savingRef.current = false;
@@ -961,21 +934,13 @@ export function ProvidersAdminView({
       setConfirmDisableTarget(null);
       toast.success(
         nextEnabled
-          ? localeRef.current === "fr"
-            ? `Fournisseur « ${rec.display_name} » activé pour l’organisation`
-            : `Provider “${rec.display_name}” enabled organization-wide`
-          : localeRef.current === "fr"
-            ? `Fournisseur « ${rec.display_name} » désactivé pour l’organisation`
-            : `Provider “${rec.display_name}” disabled organization-wide`,
+          ? translateMessage(localeRef.current, "ProvidersAdminView.provider_enabled_organizatio_7bb03f", { v0: rec.display_name })
+          : translateMessage(localeRef.current, "ProvidersAdminView.provider_disabled_organizati_67e4fe", { v0: rec.display_name }),
       );
       await loadAll();
     } catch (err) {
       toast.error(
-        localeRef.current === "fr"
-          ? translateControlError(err)
-          : err instanceof Error
-            ? err.message
-            : String(err),
+        formatControlErrorForLocale(err, localeRef.current, String(err)),
       );
     } finally {
       togglingRef.current = false;
@@ -1021,9 +986,7 @@ export function ProvidersAdminView({
   // AUI-5166: Derive client validation summary dynamically from remaining per-field errors.
   const validationSummary =
     Object.keys(fieldErrors).length > 0
-      ? locale === "fr"
-        ? "Corrigez les champs signalés avant d’enregistrer le fournisseur."
-        : "Fix the highlighted fields before saving the provider."
+      ? t("ProvidersAdminView.fix_the_highlighted_fields_b_239824")
       : null;
 
   return (
@@ -1035,14 +998,10 @@ export function ProvidersAdminView({
             tabIndex={-1}
             className="text-2xl font-semibold tracking-tight text-[var(--ovpt-text-primary)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]"
           >
-            {locale === "fr"
-              ? "Fournisseurs IA & catalogue des modèles"
-              : "AI Providers & Model Catalog"}
+            {t("ProvidersAdminView.ai_providers_model_catalog_243522")}
           </h1>
           <p className="text-sm text-[var(--ovpt-text-secondary)]">
-            {locale === "fr"
-              ? "Catalogue des modèles IA (découverte C14 ou repli intégré) et gouvernance centralisée des fournisseurs (zéro secret dans Unleash)."
-              : "AI model catalog (C14 live discovery or built-in fallback) and centralized provider governance (zero secrets in Unleash)."}
+            {t("ProvidersAdminView.ai_model_catalog_c14_live_di_463743")}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -1054,7 +1013,7 @@ export function ProvidersAdminView({
             data-testid="providers-refresh-btn"
           >
             <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{locale === "fr" ? "Actualiser tout" : "Refresh all"}</span>
+            <span>{t("ProvidersAdminView.refresh_all_a34fb7")}</span>
           </Button>
           {canManage ? (
             <Button
@@ -1065,7 +1024,7 @@ export function ProvidersAdminView({
               data-testid="providers-add-btn"
             >
               <Plus className="h-4 w-4" aria-hidden="true" />
-              <span>{locale === "fr" ? "Ajouter un fournisseur" : "Add provider"}</span>
+              <span>{t("ProvidersAdminView.add_provider_56bc64")}</span>
             </Button>
           ) : null}
         </div>
@@ -1079,9 +1038,7 @@ export function ProvidersAdminView({
         >
           <Lock className="h-4 w-4 shrink-0" aria-hidden="true" />
           <span>
-            {locale === "fr"
-              ? "Mode lecture seule (Auditeur) — la modification des fournisseurs et du coffre de secrets est réservée aux administrateurs d’organisation."
-              : "Read-only mode (Auditor) — modifying AI providers and vault secrets requires organization administrator privileges."}
+            {t("ProvidersAdminView.read_only_mode_auditor_modif_b5b1e4")}
           </span>
         </div>
       ) : null}
@@ -1103,7 +1060,7 @@ export function ProvidersAdminView({
       <Card data-testid="providers-models-card">
         <CardHeader
           icon={<Sparkles className="h-4 w-4" aria-hidden="true" />}
-          title={locale === "fr" ? "Catalogue des modèles" : "Model catalog"}
+          title={t("ProvidersAdminView.model_catalog_8a6970")}
           subtitle={
             modelsData && catalogSourceMeta ? (
               <span className="inline-flex flex-wrap items-center gap-2" data-testid="models-source-meta">
@@ -1112,7 +1069,7 @@ export function ProvidersAdminView({
                 </Badge>
                 <span className="hidden sm:inline" aria-hidden="true">·</span>
                 <span>
-                  {locale === "fr" ? "Dernière lecture : " : "Last read: "}
+                  {t("egress.EgressGrantsPanel.last_read_b954d0")}
                   <RelativeTime iso={modelsData.fetched_at} />
                 </span>
               </span>
@@ -1122,7 +1079,7 @@ export function ProvidersAdminView({
             <div className="flex flex-wrap items-center gap-2">
               {modelsData ? (
                 <Badge tone="indigo">
-                  {locale === "fr" ? "Défaut : " : "Default: "}
+                  {t("ProvidersAdminView.default_9a2681")}
                   {modelsData.default_model_id}
                 </Badge>
               ) : null}
@@ -1134,7 +1091,7 @@ export function ProvidersAdminView({
                 data-testid="models-retry-btn"
               >
                 <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{locale === "fr" ? "Actualiser les modèles" : "Refresh models"}</span>
+                <span>{t("ProvidersAdminView.refresh_models_bc67a0")}</span>
               </Button>
             </div>
           }
@@ -1148,9 +1105,7 @@ export function ProvidersAdminView({
               className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3.5 py-2.5 text-xs text-[var(--amber-ink)]"
             >
               <span>
-                {locale === "fr"
-                  ? "Actualisation du catalogue échouée — affichage de la dernière lecture ("
-                  : "Catalog refresh failed — showing last read ("}
+                {t("ProvidersAdminView.catalog_refresh_failed_showi_020c86")}
                 <RelativeTime iso={modelsData.fetched_at} />
                 {`) : ${modelsErrorText}`}
               </span>
@@ -1160,7 +1115,7 @@ export function ProvidersAdminView({
                 onClick={() => void loadModels()}
                 loading={modelsLoading}
               >
-                {locale === "fr" ? "Réessayer" : "Retry"}
+                {t("retry")}
               </Button>
             </div>
           ) : null}
@@ -1173,9 +1128,7 @@ export function ProvidersAdminView({
             >
               <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
               <span>
-                {locale === "fr"
-                  ? "Catalogue mixte : des entrées du catalogue intégré coexistent avec les modèles découverts en direct (voir la provenance indiquée sur chaque carte)."
-                  : "Mixed catalog: built-in fallback entries coexist with live-discovered models (check the provenance badge on each card)."}
+                {t("ProvidersAdminView.mixed_catalog_built_in_fallb_f3f48e")}
               </span>
             </div>
           ) : null}
@@ -1188,9 +1141,14 @@ export function ProvidersAdminView({
             >
               <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
               <span>
-                {locale === "fr"
-                  ? `Couverture partielle : le catalogue affiché est tronqué à la limite de découverte de ${modelsData.discovery_limit ?? 128} entrées${modelsData.total_discovered ? ` (${modelsData.total_discovered} détectées au total)` : ""}. Les modèles au-delà de cette limite n’apparaissent pas.`
-                  : `Partial coverage: the displayed catalog is truncated at the discovery limit of ${modelsData.discovery_limit ?? 128} entries${modelsData.total_discovered ? ` (${modelsData.total_discovered} total detected)` : ""}. Models beyond this limit do not appear.`}
+                {modelsData.total_discovered
+                  ? t("ProvidersAdminView.partialCoverageTotal", {
+                      v0: modelsData.discovery_limit ?? 128,
+                      v1: modelsData.total_discovered,
+                    })
+                  : t("ProvidersAdminView.partialCoverage", {
+                      v0: modelsData.discovery_limit ?? 128,
+                    })}
               </span>
             </div>
           ) : null}
@@ -1207,9 +1165,7 @@ export function ProvidersAdminView({
                 <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
                 <span>
                   {modelsErrorText ??
-                    (locale === "fr"
-                      ? "Catalogue des modèles indisponible."
-                      : "Model catalog unavailable.")}
+                    (t("ProvidersAdminView.model_catalog_unavailable_67a2c0"))}
                 </span>
               </div>
               <Button
@@ -1219,7 +1175,7 @@ export function ProvidersAdminView({
                 loading={modelsLoading}
                 data-testid="models-error-retry-btn"
               >
-                {locale === "fr" ? "Réessayer" : "Retry"}
+                {t("retry")}
               </Button>
             </div>
           ) : models.length === 0 ? (
@@ -1227,9 +1183,7 @@ export function ProvidersAdminView({
               data-testid="models-empty-state"
               className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-4 py-4 text-xs text-[var(--ovpt-text-secondary)]"
             >
-              {locale === "fr"
-                ? "Aucun modèle n’a été retourné par la source pour cette organisation."
-                : "No models were returned by the source for this organization."}
+              {t("ProvidersAdminView.no_models_were_returned_by_t_a7335d")}
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -1250,7 +1204,7 @@ export function ProvidersAdminView({
                           </h3>
                           {model.is_default ? (
                             <Badge tone="accent">
-                              {locale === "fr" ? "Modèle par défaut" : "Default model"}
+                              {t("ProvidersAdminView.default_model_a87811")}
                             </Badge>
                           ) : null}
                         </div>
@@ -1271,12 +1225,8 @@ export function ProvidersAdminView({
                           data-testid={`model-policy-${model.id}`}
                         >
                           {model.allowed_by_policy
-                            ? locale === "fr"
-                              ? "Autorisé par politique"
-                              : "Allowed by policy"
-                            : locale === "fr"
-                              ? "Restreint par politique"
-                              : "Restricted by policy"}
+                            ? t("ProvidersAdminView.allowed_by_policy_37cbcf")
+                            : t("ProvidersAdminView.restricted_by_policy_310a77")}
                         </Badge>
                       </div>
                     </div>
@@ -1297,16 +1247,14 @@ export function ProvidersAdminView({
                         >
                           <Cpu className="h-3 w-3" aria-hidden="true" />
                           <span>
-                            {locale === "fr"
-                              ? `Contexte : non déclaré (valeur par défaut supposée ${formatContextWindow(model.context_window)})`
-                              : `Context: undeclared (assumed default ${formatContextWindow(model.context_window)})`}
+                            {t("ProvidersAdminView.context_undeclared_assumed_d_b74393", { v0: formatContextWindow(model.context_window) })}
                           </span>
                         </Badge>
                       ) : (
                         <Badge tone="neutral" data-testid={`model-context-${model.id}`}>
                           <Cpu className="h-3 w-3" aria-hidden="true" />
                           <span>
-                            {locale === "fr" ? "Contexte " : "Context "}
+                            {t("ProvidersAdminView.context_677a8a")}
                             {formatContextWindow(model.context_window)}
                           </span>
                         </Badge>
@@ -1318,13 +1266,11 @@ export function ProvidersAdminView({
                           tone="amber"
                           data-testid={`model-caps-undeclared-${model.id}`}
                         >
-                          {locale === "fr"
-                            ? "Capacités : non déclarées par la source"
-                            : "Capabilities: not declared by source"}
+                          {t("ProvidersAdminView.capabilities_not_declared_by_3edd7a")}
                         </Badge>
                       ) : model.capabilities.length === 0 ? (
                         <Badge tone="neutral">
-                          {locale === "fr" ? "Aucune capacité déclarée" : "No capabilities declared"}
+                          {t("ProvidersAdminView.no_capabilities_declared_5bbe3f")}
                         </Badge>
                       ) : (
                         model.capabilities.map((cap) => (
@@ -1346,19 +1292,17 @@ export function ProvidersAdminView({
       <Card data-testid="providers-list-card">
         <CardHeader
           icon={<Server className="h-4 w-4" aria-hidden="true" />}
-          title={locale === "fr" ? "Fournisseurs IA configurés" : "Configured AI providers"}
+          title={t("ProvidersAdminView.configured_ai_providers_7ead2d")}
           subtitle={
             <span className="inline-flex flex-wrap items-center gap-2">
               <span>
-                {locale === "fr"
-                  ? "Aucune clé secrète n’est jamais renvoyée au navigateur ni injectée dans les espaces Unleash. L’activation s’applique à toute l’organisation."
-                  : "No secret key is ever returned to the browser or injected into Unleash workspaces. Enable/disable applies organization-wide."}
+                {t("ProvidersAdminView.no_secret_key_is_ever_return_110402")}
               </span>
               {providersData?.evaluated_at ? (
                 <>
                   <span aria-hidden="true">·</span>
                   <span data-testid="providers-last-read">
-                    {locale === "fr" ? "Dernière lecture : " : "Last read: "}
+                    {t("egress.EgressGrantsPanel.last_read_b954d0")}
                     <RelativeTime iso={providersData.evaluated_at} />
                   </span>
                 </>
@@ -1374,7 +1318,7 @@ export function ProvidersAdminView({
               data-testid="providers-retry-btn"
             >
               <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{locale === "fr" ? "Actualiser les fournisseurs" : "Refresh providers"}</span>
+              <span>{t("ProvidersAdminView.refresh_providers_3b2fbc")}</span>
             </Button>
           }
         />
@@ -1387,9 +1331,7 @@ export function ProvidersAdminView({
               className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3.5 py-2.5 text-xs text-[var(--amber-ink)]"
             >
               <span>
-                {locale === "fr"
-                  ? "Actualisation des fournisseurs échouée — inventaire potentiellement périmé ("
-                  : "Providers refresh failed — inventory may be stale ("}
+                {t("ProvidersAdminView.providers_refresh_failed_inv_3ea887")}
                 <RelativeTime iso={providersData.evaluated_at} />
                 {`) : ${providersErrorText}`}
               </span>
@@ -1399,7 +1341,7 @@ export function ProvidersAdminView({
                 onClick={() => void loadProviders()}
                 loading={providersLoading}
               >
-                {locale === "fr" ? "Réessayer" : "Retry"}
+                {t("retry")}
               </Button>
             </div>
           ) : null}
@@ -1420,9 +1362,7 @@ export function ProvidersAdminView({
                 <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
                 <span>
                   {providersErrorText ??
-                    (locale === "fr"
-                      ? "Inventaire des fournisseurs indisponible."
-                      : "Providers inventory unavailable.")}
+                    (t("ProvidersAdminView.providers_inventory_unavaila_59956a"))}
                 </span>
               </div>
               <Button
@@ -1432,7 +1372,7 @@ export function ProvidersAdminView({
                 loading={providersLoading}
                 data-testid="providers-error-retry-btn"
               >
-                {locale === "fr" ? "Réessayer" : "Retry"}
+                {t("retry")}
               </Button>
             </div>
           ) : providers.length === 0 ? (
@@ -1440,31 +1380,29 @@ export function ProvidersAdminView({
               data-testid="providers-empty-state"
               className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-4 py-4 text-xs text-[var(--ovpt-text-secondary)]"
             >
-              {locale === "fr"
-                ? "Aucun fournisseur IA n’est encore configuré pour cette organisation."
-                : "No AI providers are configured yet for this organization."}
+              {t("ProvidersAdminView.no_ai_providers_are_configur_f38bc3")}
             </div>
           ) : (
             <div
               className="ag-table-wrap"
               tabIndex={0}
               role="region"
-              aria-label={locale === "fr" ? "Fournisseurs IA" : "AI providers"}
+              aria-label={t("ProvidersAdminView.ai_providers_0ffaa3")}
             >
               <table className="ag-table ag-table-stack">
                 <thead>
                   <tr>
-                    <th>{locale === "fr" ? "Fournisseur" : "Provider"}</th>
-                    <th>{locale === "fr" ? "Placement" : "Placement"}</th>
-                    <th>{locale === "fr" ? "Coffre de secrets" : "Secret vault"}</th>
+                    <th>{t("ProvidersAdminView.provider_83ed1e")}</th>
+                    <th>{t("ProvidersAdminView.placement_859208")}</th>
+                    <th>{t("ProvidersAdminView.secret_vault_2e116b")}</th>
                     <th>
                       <span>
-                        {locale === "fr" ? "État de configuration" : "Configuration state"}
+                        {t("ProvidersAdminView.configuration_state_dd284a")}
                       </span>
                     </th>
                     {canManage ? (
                       <th className="text-right">
-                        {locale === "fr" ? "Actions (organisation)" : "Actions (organization)"}
+                        {t("ProvidersAdminView.actions_organization_fb830c")}
                       </th>
                     ) : null}
                   </tr>
@@ -1474,7 +1412,7 @@ export function ProvidersAdminView({
                     const isRowToggling = togglingProviderId === rec.id;
                     return (
                       <tr key={rec.id} data-testid={`provider-row-${rec.id}`}>
-                        <td data-label={locale === "fr" ? "Fournisseur" : "Provider"}>
+                        <td data-label={t("ProvidersAdminView.provider_83ed1e")}>
                           <div className="flex flex-col items-end sm:items-start min-w-0 flex-1 max-w-full text-right sm:text-left gap-0.5">
                             <p className="font-semibold text-[var(--ovpt-text-primary)] break-words max-w-full">
                               {rec.display_name}
@@ -1490,22 +1428,18 @@ export function ProvidersAdminView({
                             </p>
                           </div>
                         </td>
-                        <td data-label={locale === "fr" ? "Placement" : "Placement"}>
+                        <td data-label={t("ProvidersAdminView.placement_859208")}>
                           <Badge tone="neutral">{placementLabel(rec.placement_class, locale)}</Badge>
                         </td>
-                        <td data-label={locale === "fr" ? "Coffre de secrets" : "Secret vault"}>
+                        <td data-label={t("ProvidersAdminView.secret_vault_2e116b")}>
                           <div className="flex flex-col items-end sm:items-start gap-1 min-w-0 flex-1 max-w-full text-right sm:text-left">
                             <Badge
                               tone={rec.secret_status === "configured_in_vault" ? "emerald" : "amber"}
                               dot
                             >
                               {rec.secret_status === "configured_in_vault"
-                                ? locale === "fr"
-                                  ? "Configuré dans le coffre"
-                                  : "Configured in vault"
-                                : locale === "fr"
-                                  ? "Manquant"
-                                  : "Missing"}
+                                ? t("ProvidersAdminView.configured_in_vault_4e2e83")
+                                : t("ProvidersAdminView.missing_0aa525")}
                             </Badge>
                             <p className="text-xs text-[var(--ovpt-text-secondary)] break-all max-w-full">
                               {secretSourceLabel(rec.source, locale)}
@@ -1515,7 +1449,7 @@ export function ProvidersAdminView({
                         </td>
                         <td
                           data-label={
-                            locale === "fr" ? "État de configuration" : "Configuration state"
+                            t("ProvidersAdminView.configuration_state_dd284a")
                           }
                         >
                           <div className="flex flex-col items-end sm:items-start gap-0.5">
@@ -1524,29 +1458,27 @@ export function ProvidersAdminView({
                               dot
                               data-testid={`provider-health-${rec.id}`}
                               title={
-                                locale === "fr"
-                                  ? "État déduit de la configuration (aucune sonde réseau temps réel)"
-                                  : "Derived from configuration (no live network probe)"
+                                t("ProvidersAdminView.derived_from_configuration_n_45a82f")
                               }
                             >
                               {healthLabel(rec.health, locale)}
                             </Badge>
                             <span className="text-[11px] text-[var(--ovpt-text-secondary)]">
-                              {locale === "fr" ? "Configuration seule" : "Config state only"}
+                              {t("ProvidersAdminView.config_state_only_d7ee5e")}
                             </span>
                           </div>
                         </td>
                         {canManage ? (
                           <td
                             data-label={
-                              locale === "fr" ? "Actions (organisation)" : "Actions (organization)"
+                              t("ProvidersAdminView.actions_organization_fb830c")
                             }
                             className="text-right"
                           >
                             <div className="inline-flex items-center justify-end gap-2">
                               {isRowToggling ? (
                                 <Badge tone="indigo" data-testid={`provider-toggling-${rec.id}`}>
-                                  {locale === "fr" ? "Mise à jour…" : "Updating…"}
+                                  {t("ProvidersAdminView.updating_2ed5d6")}
                                 </Badge>
                               ) : null}
                               <ToggleSwitch
@@ -1554,9 +1486,7 @@ export function ProvidersAdminView({
                                 disabled={mutationBusy}
                                 onCheckedChange={() => handleRequestToggleEnabled(rec)}
                                 aria-label={
-                                  locale === "fr"
-                                    ? `${rec.display_name} (${rec.enabled ? t("active") : t("inactive")}) — portée organisation`
-                                    : `${rec.display_name} (${rec.enabled ? t("active") : t("inactive")}) — organization-wide`
+                                  t("ProvidersAdminView.organization_wide_d83fe2", { v0: rec.display_name, v1: rec.enabled ? t("active") : t("inactive") })
                                 }
                               />
                               <Button
@@ -1566,7 +1496,7 @@ export function ProvidersAdminView({
                                 onClick={() => openEditModal(rec, "push")}
                                 data-testid={`provider-edit-${rec.id}`}
                               >
-                                {locale === "fr" ? "Modifier" : "Edit"}
+                                {t("ProvidersAdminView.edit_0fd8e3")}
                               </Button>
                             </div>
                           </td>
@@ -1588,17 +1518,11 @@ export function ProvidersAdminView({
         onClose={requestCloseEditor}
         title={
           editing
-            ? locale === "fr"
-              ? `Modifier ${editing.display_name}`
-              : `Edit ${editing.display_name}`
-            : locale === "fr"
-              ? "Ajouter un fournisseur IA"
-              : "Add AI provider"
+            ? t("ProvidersAdminView.edit_4b3a83", { v0: editing.display_name })
+            : t("ProvidersAdminView.add_ai_provider_337e26")
         }
         subtitle={
-          locale === "fr"
-            ? "Configuration auditée avant effet · secrets stockés en écriture seule dans le coffre sécurisé."
-            : "Audited before effect · secrets stored write-only in the secure vault."
+          t("ProvidersAdminView.audited_before_effect_secret_40492e")
         }
         dataTestId="provider-editor-dialog"
         footer={
@@ -1655,7 +1579,7 @@ export function ProvidersAdminView({
             <div className="ovpt-field">
               <div className="flex items-center justify-between gap-2">
                 <label htmlFor="provider-id-input" className="ovpt-label">
-                  {locale === "fr" ? "Identifiant technique" : "Provider ID"}
+                  {t("ProvidersAdminView.provider_id_186b99")}
                 </label>
                 {!editing ? (
                   <span className="text-[11px] font-mono text-[var(--ovpt-text-secondary)]">
@@ -1676,13 +1600,11 @@ export function ProvidersAdminView({
                 aria-describedby={
                   fieldErrors.id ? "provider-id-help provider-id-error" : "provider-id-help"
                 }
-                placeholder={locale === "fr" ? "ex. internal-vllm" : "e.g. internal-vllm"}
+                placeholder={t("ProvidersAdminView.e_g_internal_vllm_1b24d0")}
                 className="ovpt-input h-10 min-h-10 text-sm"
               />
               <p id="provider-id-help" className="ovpt-help">
-                {locale === "fr"
-                  ? `1 à ${PROVIDER_ID_MAX_LEN} car. : minuscules, chiffres, « - », « _ » ou « . », sans « .. ».`
-                  : `1 to ${PROVIDER_ID_MAX_LEN} chars: lowercase, digits, “-”, “_”, or “.”, without “..”.`}
+                {t("ProvidersAdminView.1_to_chars_lowercase_digits_f1a864", { v0: PROVIDER_ID_MAX_LEN })}
               </p>
               {fieldErrors.id ? (
                 <p
@@ -1699,7 +1621,7 @@ export function ProvidersAdminView({
             <div className="ovpt-field">
               <div className="flex items-center justify-between gap-2">
                 <label htmlFor="provider-name-input" className="ovpt-label">
-                  {locale === "fr" ? "Nom affiché" : "Display name"}
+                  {t("ProvidersAdminView.display_name_1311ab")}
                 </label>
                 <span
                   data-testid="provider-name-bytes"
@@ -1709,9 +1631,7 @@ export function ProvidersAdminView({
                       : "text-[11px] font-mono text-[var(--ovpt-text-secondary)]"
                   }
                 >
-                  {locale === "fr"
-                    ? `${nameByteLength}/${PROVIDER_NAME_MAX_BYTES} octets`
-                    : `${nameByteLength}/${PROVIDER_NAME_MAX_BYTES} bytes`}
+                  {t("ProvidersAdminView.bytes_8ca129", { v0: nameByteLength, v1: PROVIDER_NAME_MAX_BYTES })}
                 </span>
               </div>
               <input
@@ -1727,14 +1647,12 @@ export function ProvidersAdminView({
                   fieldErrors.name ? "provider-name-help provider-name-error" : "provider-name-help"
                 }
                 placeholder={
-                  locale === "fr" ? "ex. Inférence interne GPU" : "e.g. Internal GPU inference"
+                  t("ProvidersAdminView.e_g_internal_gpu_inference_3513ff")
                 }
                 className="ovpt-input h-10 min-h-10 text-sm"
               />
               <p id="provider-name-help" className="ovpt-help">
-                {locale === "fr"
-                  ? `Maximum ${PROVIDER_NAME_MAX_BYTES} octets UTF-8 (les caractères accentués comptent pour plusieurs octets).`
-                  : `Maximum ${PROVIDER_NAME_MAX_BYTES} UTF-8 bytes (multi-byte characters use more than 1 byte).`}
+                {t("ProvidersAdminView.maximum_utf_8_bytes_multi_by_aa81e0", { v0: PROVIDER_NAME_MAX_BYTES })}
               </p>
               {fieldErrors.name ? (
                 <p
@@ -1752,7 +1670,7 @@ export function ProvidersAdminView({
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="ovpt-field">
               <label htmlFor="provider-kind-select" className="ovpt-label">
-                {locale === "fr" ? "Protocole fournisseur" : "Provider protocol"}
+                {t("ProvidersAdminView.provider_protocol_b00308")}
               </label>
               <RadixSelect
                 id="provider-kind-select"
@@ -1760,7 +1678,7 @@ export function ProvidersAdminView({
                 disabled={saving}
                 onValueChange={(v) => updateField("kind", v)}
                 placeholder={
-                  locale === "fr" ? "API compatible OpenAI" : "OpenAI-compatible API"
+                  t("ProvidersAdminView.openai_compatible_api_d4dd92")
                 }
                 className="w-full h-10"
                 options={[
@@ -1777,14 +1695,14 @@ export function ProvidersAdminView({
 
             <div className="ovpt-field">
               <label htmlFor="provider-placement-select" className="ovpt-label">
-                {locale === "fr" ? "Classe d’hébergement" : "Placement class"}
+                {t("ProvidersAdminView.placement_class_342843")}
               </label>
               <RadixSelect
                 id="provider-placement-select"
                 value={formValues.placement}
                 disabled={saving}
                 onValueChange={(v) => updateField("placement", v)}
-                placeholder={locale === "fr" ? "Souverain C14" : "Sovereign C14"}
+                placeholder={t("ProvidersAdminView.sovereign_c14_65d5af")}
                 className="w-full h-10"
                 options={[
                   { value: "sovereign_c14", label: placementLabel("sovereign_c14", locale) },
@@ -1801,7 +1719,7 @@ export function ProvidersAdminView({
 
           <div className="ovpt-field">
             <label htmlFor="provider-endpoint-input" className="ovpt-label">
-              {locale === "fr" ? "URL sécurisée du point de terminaison" : "Secure endpoint URL"}
+              {t("ProvidersAdminView.secure_endpoint_url_683b76")}
             </label>
             <input
               ref={endpointInputRef}
@@ -1816,9 +1734,7 @@ export function ProvidersAdminView({
               aria-invalid={Boolean(fieldErrors.endpoint) || undefined}
               aria-describedby={fieldErrors.endpoint ? "provider-endpoint-error" : undefined}
               placeholder={
-                locale === "fr"
-                  ? "URL HTTPS du relais ou fournisseur"
-                  : "HTTPS URL of relay or provider"
+                t("ProvidersAdminView.https_url_of_relay_or_provid_5ee7a7")
               }
               className="ovpt-input h-10 min-h-10 text-sm font-mono"
             />
@@ -1837,7 +1753,7 @@ export function ProvidersAdminView({
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="ovpt-field">
               <label htmlFor="provider-source-select" className="ovpt-label">
-                {locale === "fr" ? "Source du secret" : "Secret source"}
+                {t("ProvidersAdminView.secret_source_a4d17c")}
               </label>
               <RadixSelect
                 id="provider-source-select"
@@ -1850,11 +1766,11 @@ export function ProvidersAdminView({
                   { value: "openbao", label: "OpenBao" },
                   {
                     value: "k8s_secret",
-                    label: locale === "fr" ? "Secret Kubernetes" : "Kubernetes Secret",
+                    label: t("ProvidersAdminView.kubernetes_secret_577e8c"),
                   },
                   {
                     value: "managed_relay",
-                    label: locale === "fr" ? "Relais managé OVPT" : "OVPT Managed Relay",
+                    label: t("ProvidersAdminView.ovpt_managed_relay_52d544"),
                   },
                 ]}
               />
@@ -1862,7 +1778,7 @@ export function ProvidersAdminView({
 
             <div className="ovpt-field">
               <label htmlFor="provider-secret-ref-input" className="ovpt-label">
-                {locale === "fr" ? "Référence coffre (optionnel)" : "Vault reference (optional)"}
+                {t("ProvidersAdminView.vault_reference_optional_92f3bc")}
               </label>
               <input
                 ref={secretRefInputRef}
@@ -1898,9 +1814,7 @@ export function ProvidersAdminView({
             >
               <KeyRound className="h-3.5 w-3.5 text-[var(--ovpt-text-secondary)]" aria-hidden="true" />
               <span>
-                {locale === "fr"
-                  ? "Clé API (écriture seule — jamais relue)"
-                  : "API key (write-only — never read back)"}
+                {t("ProvidersAdminView.api_key_write_only_never_rea_b0577b")}
               </span>
             </label>
             <input
@@ -1918,9 +1832,7 @@ export function ProvidersAdminView({
               }
               placeholder={
                 editing
-                  ? locale === "fr"
-                    ? "Laisser vide pour conserver le secret existant"
-                    : "Leave blank to keep existing secret"
+                  ? t("ProvidersAdminView.leave_blank_to_keep_existing_bc4d0b")
                   : "••••••••••••"
               }
               className="ovpt-input h-10 min-h-10 text-sm"
@@ -1938,24 +1850,20 @@ export function ProvidersAdminView({
             <p id="provider-api-key-help" className="ovpt-help flex items-center gap-1.5">
               <ShieldCheck className="h-3.5 w-3.5 text-[var(--ovpt-ok-solid)] shrink-0" aria-hidden="true" />
               <span>
-                {locale === "fr"
-                  ? "Transmise directement au coffre sécurisé et immédiatement effacée de la mémoire navigateur."
-                  : "Sent directly to the secure vault and immediately cleared from browser memory."}
+                {t("ProvidersAdminView.sent_directly_to_the_secure_39fc24")}
               </span>
             </p>
           </div>
 
           <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3.5 py-2.5">
             <span className="text-xs font-medium text-[var(--ovpt-text-primary)]">
-              {locale === "fr"
-                ? "Fournisseur actif pour toute l’organisation"
-                : "Provider enabled for the entire organization"}
+              {t("ProvidersAdminView.provider_enabled_for_the_ent_d610a4")}
             </span>
             <ToggleSwitch
               checked={formValues.enabled}
               disabled={mutationBusy}
               onCheckedChange={(checked) => updateField("enabled", checked)}
-              aria-label={locale === "fr" ? "Activer le fournisseur" : "Enable provider"}
+              aria-label={t("ProvidersAdminView.enable_provider_18c4cb")}
             />
           </div>
         </form>
@@ -1977,20 +1885,16 @@ export function ProvidersAdminView({
         }
         title={
           confirmDisableTarget
-            ? locale === "fr"
-              ? `Désactiver « ${confirmDisableTarget.display_name} » ?`
-              : `Disable “${confirmDisableTarget.display_name}”?`
+            ? t("ProvidersAdminView.disable_0e3724", { v0: confirmDisableTarget.display_name })
             : ""
         }
         body={
           confirmDisableTarget
-            ? locale === "fr"
-              ? `Cette action désactive le fournisseur « ${confirmDisableTarget.display_name} » (${confirmDisableTarget.id}) pour toute l’organisation. Les nouveaux appels vers ce fournisseur seront refusés jusqu’à réactivation.`
-              : `This disables provider “${confirmDisableTarget.display_name}” (${confirmDisableTarget.id}) for the entire organization. New requests to this provider will be rejected until re-enabled.`
+            ? t("ProvidersAdminView.this_disables_provider_for_t_59dd04", { v0: confirmDisableTarget.display_name, v1: confirmDisableTarget.id })
             : ""
         }
         confirmLabel={
-          locale === "fr" ? "Désactiver pour l’organisation" : "Disable organization-wide"
+          t("ProvidersAdminView.disable_organization_wide_bedb6f")
         }
         confirmVariant="danger"
         dataTestId="provider-disable-confirm"
@@ -2034,16 +1938,12 @@ export function ProvidersAdminView({
           }
         }}
         title={
-          locale === "fr"
-            ? "Abandonner les modifications du fournisseur ?"
-            : "Discard unsaved provider changes?"
+          t("ProvidersAdminView.discard_unsaved_provider_cha_0ab300")
         }
         body={
-          locale === "fr"
-            ? "Les champs modifiés dans l’éditeur de fournisseur ne sont pas enregistrés et seront perdus."
-            : "Unsaved changes in the provider editor will be discarded."
+          t("ProvidersAdminView.unsaved_changes_in_the_provi_756301")
         }
-        confirmLabel={locale === "fr" ? "Abandonner les modifications" : "Discard changes"}
+        confirmLabel={t("ProvidersAdminView.discard_changes_107474")}
         confirmVariant="danger"
         dataTestId="provider-discard-confirm"
       />

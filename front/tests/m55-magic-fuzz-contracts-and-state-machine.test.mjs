@@ -209,7 +209,11 @@ test("M55-03 human-messages: translates known error codes, formats remaining TTL
 // ============================================================================
 
 test("M55-04 i18n dictionaries: 0 banned internal jargon leaked across all FR & EN UI keys", () => {
-  const i18nSrc = readFileSync(resolve(import.meta.dirname, "../src/i18n/index.tsx"), "utf8");
+  const i18nFiles = [
+    "../src/i18n/index.tsx",
+    "../src/i18n/locales/fr.json",
+    "../src/i18n/locales/en.json",
+  ];
   const banned = [
     /\bowned_sources\b/,
     /\bmtls_allowed_identities\b/,
@@ -218,8 +222,11 @@ test("M55-04 i18n dictionaries: 0 banned internal jargon leaked across all FR & 
     /\bbearer-only\b/i,
     /\bkill-switch\b/i,
   ];
-  for (const rx of banned) {
-    assert.ok(!rx.test(i18nSrc), `Banned jargon ${rx} found in front/src/i18n/index.tsx`);
+  for (const rel of i18nFiles) {
+    const i18nSrc = readFileSync(resolve(import.meta.dirname, rel), "utf8");
+    for (const rx of banned) {
+      assert.ok(!rx.test(i18nSrc), `Banned jargon ${rx} found in ${rel}`);
+    }
   }
 });
 

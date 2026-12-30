@@ -1,3 +1,4 @@
+import { loadI18nMessages, createTestI18n } from "./i18n-test-helper.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -27,14 +28,7 @@ afterEach(() => {
   }
 });
 
-function loadI18nMessages() {
-  const file = new URL("../src/i18n/index.tsx", import.meta.url);
-  const src = readFileSync(file, "utf8");
-  const start = src.indexOf("const MESSAGES =");
-  const end = src.indexOf("} as const;", start);
-  const expr = src.slice(start + "const MESSAGES =".length, end + 1);
-  return compileFunction(`return (${expr});`, [])();
-}
+// i18n messages loaded via ./i18n-test-helper.mjs
 
 const I18N_MESSAGES = loadI18nMessages();
 const COMPILED_CACHE = new Map();
@@ -148,7 +142,7 @@ function mountView(viewPath, exportName, initialProps, locale = "fr") {
     }
   }
 
-  const labels = { locale, t: (key) => I18N_MESSAGES[locale][key] ?? key };
+  const labels = createTestI18n(locale);
   const exportsObj = {};
   compiled(exportsObj, (spec) => {
     if (spec === "react") {

@@ -51,6 +51,7 @@ import { EgressKillSwitchPanel } from "../components/charts/EgressKillSwitchPane
 import { OnboardingGuide, type OnboardingEgressPolicyStatus } from "../components/OnboardingGuide.tsx";
 import { readOverviewPref, writeOverviewPref } from "../router.ts";
 import { cn } from "../ui/cn.ts";
+import { formatNumberForLocale, getLocaleDefinition, pickLocalizedValue, translateMessage } from "../i18n/locales/index.ts";
 
 export type OverviewPeriod = "1h" | "24h" | "7d" | "30d";
 
@@ -69,11 +70,11 @@ const ACTIVE_REGISTRY_WORKER_STATES = [
 function joinLocalizedList(items: readonly string[], locale: "fr" | "en"): string {
   if (items.length <= 1) return items[0] ?? "";
   if (items.length === 2) {
-    return locale === "fr" ? `${items[0]} et ${items[1]}` : `${items[0]} and ${items[1]}`;
+    return translateMessage(locale, "OverviewView.and_f20f04", { v0: items[0] ?? "", v1: items[1] ?? "" });
   }
   const head = items.slice(0, -1).join(", ");
-  const tail = items[items.length - 1];
-  return locale === "fr" ? `${head} et ${tail}` : `${head}, and ${tail}`;
+  const tail = items[items.length - 1] ?? "";
+  return translateMessage(locale, "OverviewView.and_6721b6", { v0: head, v1: tail });
 }
 
 const PERIOD_TO_SUMMARY: Record<OverviewPeriod, SummaryWindow> = {
@@ -100,13 +101,13 @@ const PERIOD_TO_GUARD: Record<OverviewPeriod, GuardTelemetryWindow> = {
 function formatBucketTick(iso: string, period: OverviewPeriod | TrendWindow, locale: "fr" | "en"): string {
   const d = new Date(iso);
   if (period === "7d" || period === "30d") {
-    return new Intl.DateTimeFormat(locale === "fr" ? "fr-FR" : "en-US", {
+    return new Intl.DateTimeFormat(getLocaleDefinition(locale).intlTag, {
       day: "2-digit",
       month: "short",
       timeZone: "UTC",
     }).format(d);
   }
-  return new Intl.DateTimeFormat(locale === "fr" ? "fr-FR" : "en-US", {
+  return new Intl.DateTimeFormat(getLocaleDefinition(locale).intlTag, {
     hour: "2-digit",
     minute: "2-digit",
     timeZone: "UTC",
@@ -171,6 +172,7 @@ export function OverviewView({
   onOpenSimulator,
   onOpenHealth,
   onOpenEgressWizard,
+  onStartTour,
   onNavigate,
   onAccessDoubt,
   onPendingApprovalsCount,
@@ -190,6 +192,7 @@ export function OverviewView({
   onOpenSimulator?: () => void;
   onOpenHealth?: () => void;
   onOpenEgressWizard?: () => void;
+  onStartTour?: () => void;
   onNavigate: (view: string, target?: AttentionTarget) => void;
   onAccessDoubt: () => void;
   onPendingApprovalsCount?: (count: number | null) => void;
@@ -400,9 +403,7 @@ export function OverviewView({
       setTimedOut(true);
       setTransientServiceUnavailable(false);
       setError(
-        localeRef.current === "fr"
-          ? "Le chargement de la synthèse a dépassé le délai maximal de 12 s."
-          : "Overview loading exceeded the 12-second timeout.",
+        translateMessage(localeRef.current, "OverviewView.overview_loading_exceeded_th_29c87a"),
       );
       if (lastGoodSummaryRef.current) {
         setSummary(lastGoodSummaryRef.current);
@@ -548,9 +549,7 @@ export function OverviewView({
         setOperatorRetrying(false);
         setTimedOut(true);
         setError(
-          localeRef.current === "fr"
-            ? "Le chargement de la synthèse a dépassé le délai maximal de 12 s."
-            : "Overview loading exceeded the 12-second timeout.",
+          translateMessage(localeRef.current, "OverviewView.overview_loading_exceeded_th_29c87a"),
         );
         if (lastGoodSummaryRef.current) setSummary(lastGoodSummaryRef.current);
         setLoading(false);
@@ -655,21 +654,21 @@ export function OverviewView({
   if (telemetry !== null) {
     if (!verdictsObserved) {
       missingTelemetryCategories.push(
-        locale === "fr" ? "décisions et latences de télémétrie" : "telemetry decisions and latencies",
+        t("OverviewView.telemetry_decisions_and_late_f012c7"),
       );
     }
     if (!egressObserved) {
       missingTelemetryCategories.push(
-        locale === "fr" ? "sorties réseau et autorisations temporaires" : "network egress and temporary grants",
+        t("OverviewView.network_egress_and_temporary_dc2eb6"),
       );
     } else if (!egressGrantsObserved) {
       missingTelemetryCategories.push(
-        locale === "fr" ? "autorisations réseau temporaires" : "temporary network grants",
+        t("OverviewView.temporary_network_grants_d07968"),
       );
     }
     if (!killSwitchesObserved) {
       missingTelemetryCategories.push(
-        locale === "fr" ? "arrêts d’urgence" : "emergency stops",
+        t("OverviewView.emergency_stops_b28fff"),
       );
     }
   }
@@ -689,14 +688,12 @@ export function OverviewView({
     ? t("activityOnlySub")
     : activityTelemetry.buckets.some((b) => b.p50_ms != null || b.p95_ms != null)
       ? t("activityLatencySub")
-      : locale === "fr"
-        ? "Aucune mesure de latence sur ces tranches"
-        : "No latency measurements in these buckets";
-  const windowLabel = (win: string) => locale === "fr" ? win.replace("d", "j") : win;
+      : t("OverviewView.no_latency_measurements_in_t_5c0be8");
+  const windowLabel = (win: string) => win.replace("d", t("unit.daySuffix"));
 
   // Build trend points for Recharts ComposedChart
   const activityPoints = useMemo<ActivityLatencyPoint[]>(() => {
-    const tag = locale === "fr" ? "fr-FR" : "en-US";
+    const tag = getLocaleDefinition(locale).intlTag;
     const formatBucketRange = (startIso: string, endIso: string): string => {
       const start = new Date(startIso);
       const end = new Date(endIso);
@@ -765,7 +762,7 @@ export function OverviewView({
   const measuredScope = telemetry?.buckets.reduce((n, b) => n + b.count, 0) ?? 0;
   const latencyCoverage =
     telemetry && telemetry.latency_ms.samples > 0 && telemetry.latency_ms.samples < measuredScope
-      ? `${telemetry.latency_ms.samples}/${measuredScope}${locale === "fr" ? " durées mesurées" : " measured durations"}`
+      ? `${telemetry.latency_ms.samples}/${measuredScope}${t("OverviewView.measured_durations_79a07e")}`
       : null;
   const resourcesSec = summary?.sections.resources.status === "ready" ? summary.sections.resources.data : null;
   const membershipsSec = summary?.sections.memberships.status === "ready" ? summary.sections.memberships.data : null;
@@ -790,7 +787,7 @@ export function OverviewView({
       if (sec.status === "unavailable") {
         out.push({
           key: entry.key,
-          label: locale === "fr" ? entry.labelFr : entry.labelEn,
+          label: pickLocalizedValue(locale, { fr: entry.labelFr, en: entry.labelEn }),
           code: sec.code,
         });
       }
@@ -820,7 +817,7 @@ export function OverviewView({
   const renderWorkerCounts = (states: Readonly<Record<string, string>>, held: string) =>
     [
       ...Object.entries(states).map(([state, n]) => `${humanWorkerState(state, locale)} ${formatGroupedInteger(n, locale)}`),
-      `${locale === "fr" ? "Réservations " : "Reservations "}${formatGroupedInteger(held, locale)}`,
+      `${t("OverviewView.reservations_909d0e")}${formatGroupedInteger(held, locale)}`,
     ].join(" · ");
 
   const activeWorkersCount = useMemo(() => {
@@ -864,21 +861,13 @@ export function OverviewView({
     const hasJournalTrendsFallback = !verdictsObserved && Boolean(trends && trends.buckets.length > 0);
     const fallbackNote =
       hasJournalDecisionsFallback && hasJournalTrendsFallback
-        ? locale === "fr"
-          ? " Source de remplacement active : le journal vérifié alimente la répartition et les tendances de décisions (sans mesure de latence)."
-          : " Active fallback source: the verified journal supplies decision counts and activity trends (without latency measurements)."
+        ? t("OverviewView.active_fallback_source_the_v_351893")
         : hasJournalDecisionsFallback
-          ? locale === "fr"
-            ? " Source de remplacement active : le journal vérifié alimente les totaux et la répartition des décisions (sans mesure de latence)."
-            : " Active fallback source: the verified journal supplies decision totals and distribution (without latency measurements)."
+          ? t("OverviewView.active_fallback_source_the_v_4d1cb1")
           : hasJournalTrendsFallback
-            ? locale === "fr"
-              ? " Source de remplacement active : les tendances du journal alimentent le graphique d’activité (sans mesure de latence)."
-              : " Active fallback source: journal trends supply the activity chart (without latency measurements)."
+            ? t("OverviewView.active_fallback_source_journ_a7a902")
             : "";
-    return locale === "fr"
-      ? `Couverture télémétrie partielle — catégories non mesurées sur ce périmètre : ${missingList}. Ces compteurs restent indiqués comme non mesurés ; les autres indicateurs restent actifs.${fallbackNote}`
-      : `Partial telemetry coverage — categories not measured for this scope: ${missingList}. Those counters remain marked as not measured; other available indicators remain active.${fallbackNote}`;
+    return t("OverviewView.partial_telemetry_coverage_c_00e5c2", { v0: missingList, v1: fallbackNote });
   }, [locale, missingTelemetryCategories, telemetrySectionsUnavailable, trends, verdictData, verdictsObserved]);
 
   return (
@@ -909,24 +898,24 @@ export function OverviewView({
                       {error
                         ? t("staleWarning")
                         : unavailableSections.length > 0
-                          ? locale === "fr"
-                            ? "Instantané partiel"
-                            : "Partial snapshot"
+                          ? t("OverviewView.partial_snapshot_3a4a5f")
                           : t("snapshotVerified")}
                     </Badge>
                     {telemetrySectionsUnavailable ? (
                       <span className="rounded-full border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--ovpt-warn-ink)]">
-                        {locale === "fr" ? "Télémétrie partielle" : "Partial telemetry"}
+                        {t("OverviewView.partial_telemetry_1dcc83")}
                       </span>
                     ) : null}
-                    <span className="inline-flex items-center gap-1 text-[var(--ink-muted)]">
-                      <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
-                      <RelativeTime iso={summary.evaluated_at} />
+                    <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                      <span className="inline-flex items-center gap-1 text-[var(--ink-muted)]">
+                        <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <RelativeTime iso={summary.evaluated_at} />
+                      </span>
+                      <ChevronDown
+                        className={cn("h-3.5 w-3.5 shrink-0 transition-transform", freshnessExpanded && "rotate-180")}
+                        aria-hidden="true"
+                      />
                     </span>
-                    <ChevronDown
-                      className={cn("h-3.5 w-3.5 shrink-0 transition-transform", freshnessExpanded && "rotate-180")}
-                      aria-hidden="true"
-                    />
                   </button>
                 </div>
               ) : null}
@@ -945,7 +934,7 @@ export function OverviewView({
                 data-testid="overview-open-workspaces-btn"
                 onClick={() => navigateSpa("/workspaces")}
               >
-                <span>{locale === "fr" ? "Ouvrir mon espace Unleash" : "Open my Unleash workspace"}</span>
+                <span>{t("OverviewView.open_my_unleash_workspace_f065be")}</span>
                 <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
               </Button>
             ) : null}
@@ -955,6 +944,7 @@ export function OverviewView({
                 size="sm"
                 onClick={onOpenSimulator}
                 data-testid="open-action-simulator"
+                data-tour="open-action-simulator"
               >
                 <Play className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{t("simulateActionCta")}</span>
@@ -984,7 +974,7 @@ export function OverviewView({
                       : "text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]",
                   )}
                 >
-                  {win === "7d" && locale === "fr" ? "7j" : win === "30d" && locale === "fr" ? "30j" : win}
+                  {windowLabel(win)}
                 </button>
               ))}
             </div>
@@ -992,7 +982,7 @@ export function OverviewView({
             <RadixSelect
               value={String(cadenceMs)}
               onValueChange={(v) => setCadenceMs(Number(v))}
-              ariaLabel={`${locale === "fr" ? "Actualisation" : "Refresh interval"} · ${cadenceLabel ?? t("autoRefresh")}`}
+              ariaLabel={`${t("OverviewView.refresh_interval_e0e182")} · ${cadenceLabel ?? t("autoRefresh")}`}
               placeholder={t("autoRefresh")}
               className="h-9 text-xs"
               options={cadenceOptions}
@@ -1013,7 +1003,7 @@ export function OverviewView({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2 text-[var(--ovpt-text-secondary)]">
                 <span>
-                  {locale === "fr" ? "Dernier instantané vérifié" : "Last verified snapshot"}{" "}
+                  {t("OverviewView.last_verified_snapshot_local_bcdeec")}{" "}
                   <RelativeTime iso={summary.evaluated_at} />
                 </span>
                 {workersSec?.runtime_inventory === "unknown" ? (
@@ -1026,13 +1016,13 @@ export function OverviewView({
               <TechDetailsButton
                 label={t("techDetailsShort")}
                 entries={[
-                  { label: locale === "fr" ? "Identifiant locataire" : "Tenant ID", value: context.tenant_id },
-                  { label: locale === "fr" ? "Périmètre d’organisation" : "Organization Scope", value: context.organization_scope },
-                  { label: locale === "fr" ? "Identifiant de requête (preuve)" : "Read Receipt Request ID", value: summary.read_receipt.request_id },
-                  { label: locale === "fr" ? "Identifiant d’événement d’audit" : "Audit Event ID", value: summary.read_receipt.audit_event_id },
-                  { label: locale === "fr" ? "Version d’autorisation" : "Authorization Version", value: summary.authorization_version },
+                  { label: t("ContextsView.tenant_id_b534ed"), value: context.tenant_id },
+                  { label: t("ContextsView.organization_scope_f2a22f"), value: context.organization_scope },
+                  { label: t("OverviewView.read_receipt_request_id_d7eb32"), value: summary.read_receipt.request_id },
+                  { label: t("OverviewView.audit_event_id_3d3526"), value: summary.read_receipt.audit_event_id },
+                  { label: t("ContextsView.authorization_version_69e542"), value: summary.authorization_version },
                   ...(telemetry
-                    ? [{ label: locale === "fr" ? "Identifiant de preuve télémétrie" : "Telemetry Receipt ID", value: telemetry.read_receipt.request_id }]
+                    ? [{ label: t("OverviewView.telemetry_receipt_id_d8f84c"), value: telemetry.read_receipt.request_id }]
                     : []),
                 ]}
               />
@@ -1048,9 +1038,7 @@ export function OverviewView({
             ) : null}
             {telemetryUnavailable && !telemetry && trends ? (
               <p role="status" className="text-xs text-[var(--ovpt-warn-ink)]">
-                {locale === "fr"
-                  ? "Télémétrie indisponible. Le graphique présente les événements du journal sans mesure de latence."
-                  : "Telemetry unavailable. The chart shows journal events without latency measurements."}
+                {t("OverviewView.telemetry_unavailable_the_ch_a3a4c6")}
               </p>
             ) : null}
           </div>
@@ -1087,12 +1075,8 @@ export function OverviewView({
             <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span className="font-medium">
               {transientServiceUnavailable
-                ? locale === "fr"
-                  ? "Données de la dernière lecture · Service momentanément indisponible (503)"
-                  : "Showing last successful read · Service temporarily unavailable (503)"
-                : locale === "fr"
-                  ? "Données de la dernière lecture"
-                  : "Showing last successful read"}
+                ? t("OverviewView.showing_last_successful_read_24c1b4")
+                : t("OverviewView.showing_last_successful_read_b7ee94")}
             </span>
             {error && !transientServiceUnavailable ? (
               <>
@@ -1127,12 +1111,8 @@ export function OverviewView({
               <div className="space-y-1 min-w-0">
                 <h2 className="text-base font-semibold text-[var(--ovpt-text-primary)]">
                   {timedOut
-                    ? locale === "fr"
-                      ? "Délai de chargement dépassé"
-                      : "Overview load timed out"
-                    : locale === "fr"
-                      ? "Synthèse momentanément indisponible"
-                      : "Overview temporarily unavailable"}
+                    ? t("OverviewView.overview_load_timed_out_f5e23f")
+                    : t("OverviewView.overview_temporarily_unavail_2e9c00")}
                 </h2>
                 <p className="text-sm text-[var(--ovpt-text-secondary)]">
                   {error || t("unavailable")}
@@ -1157,7 +1137,7 @@ export function OverviewView({
         <KpiGridSkeleton count={4} />
       ) : !summary && (error || timedOut) ? null : (
         (() => {
-            const numTag = locale === "fr" ? "fr-FR" : "en-US";
+            const numTag = getLocaleDefinition(locale).intlTag;
             const cards: ReactNode[] = [];
             if (verdictData && totalVerdicts !== null) {
               const breakdownParts: string[] = [];
@@ -1189,9 +1169,7 @@ export function OverviewView({
               }
               if (verdictDistributionTruncated) {
                 breakdownParts.push(
-                  locale === "fr"
-                    ? `échantillon max ${verdictsSampleLimit.toLocaleString("fr-FR")}`
-                    : `max ${verdictsSampleLimit.toLocaleString("en-US")} sample`,
+                  t("OverviewView.max_sample_9d9470", { v0: formatNumberForLocale(verdictsSampleLimit, locale) }),
                 );
               }
               cards.push(
@@ -1220,16 +1198,10 @@ export function OverviewView({
               // with inclusive wording at equality and adaptive precision near the 250 ms boundary.
               const thresholdText =
                 p95 > 250
-                  ? locale === "fr"
-                    ? "Au-dessus du seuil de 250 ms"
-                    : "Above 250 ms threshold"
+                  ? t("OverviewView.above_250_ms_threshold_805fc2")
                   : p95 === 250
-                    ? locale === "fr"
-                      ? "Au seuil de 250 ms (≤ 250 ms)"
-                      : "At 250 ms threshold (≤ 250 ms)"
-                    : locale === "fr"
-                      ? "Sous le seuil de 250 ms (≤ 250 ms)"
-                      : "Within 250 ms threshold (≤ 250 ms)";
+                    ? t("OverviewView.at_250_ms_threshold_250_ms_abba4b")
+                    : t("OverviewView.within_250_ms_threshold_250_00ddc2");
               const p50Part =
                 telemetry.latency_ms.p50 != null
                   ? `p50 ${telemetry.latency_ms.p50.toLocaleString(numTag, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} ms · `
@@ -1283,16 +1255,12 @@ export function OverviewView({
               }
               if (telemetry.window !== period) {
                 egressSubParts.push(
-                  locale === "fr"
-                    ? `fenêtre max ${windowLabel(telemetry.window)}`
-                    : `${windowLabel(telemetry.window)} max window`,
+                  t("OverviewView.max_window_18014d", { v0: windowLabel(telemetry.window) }),
                 );
               }
               if (egressDecisionsTruncated) {
                 egressSubParts.push(
-                  locale === "fr"
-                    ? `décisions plafonnées à ${egressDecisionsSampleLimit.toLocaleString("fr-FR")}`
-                    : `decisions capped at ${egressDecisionsSampleLimit.toLocaleString("en-US")}`,
+                  t("OverviewView.decisions_capped_at_8392d8", { v0: formatNumberForLocale(egressDecisionsSampleLimit, locale) }),
                 );
               }
               cards.push(
@@ -1336,7 +1304,7 @@ export function OverviewView({
                 <div key="workers" className="flex flex-col gap-1">
                   <KpiCard
                     key="workers-kpi"
-                    label={locale === "fr" ? "Agents d’exécution du registre" : "Registry workers"}
+                    label={t("OverviewView.registry_workers_095cc4")}
                     value={formatGroupedInteger(activeWorkersCount.toString(), locale)}
                     sublabel={workerSub}
                     icon={<Cpu className="h-4 w-4" />}
@@ -1347,12 +1315,15 @@ export function OverviewView({
                     className="px-2 text-[11px] text-[var(--ovpt-text-secondary)]"
                   >
                     <summary className="cursor-pointer font-medium hover:text-[var(--ovpt-text-primary)]">
-                      {locale === "fr" ? "Détails du périmètre registre" : "Registry scope details"}
+                      {t("OverviewView.registry_scope_details_478174")}
                     </summary>
                     <p className="mt-1 leading-relaxed">
-                      {locale === "fr"
-                        ? `6 états inclus (${includedStatesLabel}), distinct des réservations de quota.${workersSec.runtime_inventory === "unknown" ? " Nombre de workers connectés inconnu." : ""}`
-                        : `6 states included (${includedStatesLabel}), distinct from quota reservations.${workersSec.runtime_inventory === "unknown" ? " Number of connected workers unknown." : ""}`}
+                      {t(
+                        workersSec.runtime_inventory === "unknown"
+                          ? "OverviewView.workersScopeUnknown"
+                          : "OverviewView.workersScopeKnown",
+                        { v0: includedStatesLabel },
+                      )}
                     </p>
                   </details>
                 </div>,
@@ -1410,7 +1381,7 @@ export function OverviewView({
                     ? "grid-cols-1 sm:grid-cols-2 xl:grid-cols-3"
                     : "grid-cols-1 sm:grid-cols-2 xl:grid-cols-4";
             return (
-              <div data-testid="overview-kpi-grid" className={cn("grid gap-4", kpiGridCols)}>
+              <div data-testid="overview-kpi-grid" data-tour="overview-kpi-grid" className={cn("grid gap-4", kpiGridCols)}>
                 {visibleCards}
               </div>
             );
@@ -1423,9 +1394,7 @@ export function OverviewView({
           data-testid="overview-verdicts-truncated"
           className="rounded-xl border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] px-4 py-2.5 text-xs text-[var(--ovpt-warn-ink)]"
         >
-          {locale === "fr"
-            ? `Échantillon plafonné aux ${verdictsSampleLimit.toLocaleString("fr-FR")} évaluations les plus récentes sur ${windowLabel(telemetry!.window)} : les totaux et graphiques peuvent sous-estimer l’activité réelle.`
-            : `Sample capped at the ${verdictsSampleLimit.toLocaleString("en-US")} most recent evaluations in ${windowLabel(telemetry!.window)}: totals and charts may undercount total activity.`}
+          {t("OverviewView.sample_capped_at_the_most_re_d2fcfa", { v0: formatNumberForLocale(verdictsSampleLimit, locale), v1: windowLabel(telemetry!.window) })}
         </p>
       ) : null}
 
@@ -1437,21 +1406,15 @@ export function OverviewView({
         >
           <div className="space-y-1">
             <p className="font-semibold">
-              {locale === "fr"
-                ? "Certaines sections de la synthèse sont temporairement indisponibles :"
-                : "Some overview sections are temporarily unavailable:"}
+              {t("OverviewView.some_overview_sections_are_t_ade6c6")}
             </p>
             <ul className="list-disc pl-4 space-y-0.5">
               {unavailableSections.map((sec) => (
                 <li key={sec.key}>
                   <span className="font-medium">{sec.label}</span> —{" "}
                   {sec.code === "capacity_exceeded"
-                    ? locale === "fr"
-                      ? "Capacité dépassée"
-                      : "Capacity exceeded"
-                    : locale === "fr"
-                      ? "Profil de lecture indisponible"
-                      : "Read profile unavailable"}
+                    ? t("OverviewView.capacity_exceeded_bcaddf")
+                    : t("OverviewView.read_profile_unavailable_86bf58")}
                 </li>
               ))}
             </ul>
@@ -1474,6 +1437,7 @@ export function OverviewView({
           onOpenEgressWizard={onOpenEgressWizard}
           onOpenSimulator={onOpenSimulator}
           onOpenSessions={() => onNavigate("sessions")}
+          onStartTour={onStartTour}
           onDismiss={onDismissOnboarding}
         />
       ) : null}
@@ -1490,7 +1454,7 @@ export function OverviewView({
             <div className="flex flex-wrap items-center gap-2.5 min-w-0">
               <Cpu className="h-4 w-4 text-[var(--ovpt-text-secondary)] shrink-0" aria-hidden="true" />
               <span className="text-sm font-semibold text-[var(--ovpt-text-primary)]">
-                {locale === "fr" ? "Flotte par groupe de lancement" : "Fleet by launch group"}
+                {t("OverviewView.fleet_by_launch_group_681c0e")}
               </span>
               <Badge tone="neutral">
                 {formatCount(workersSec.groups.length, locale, {
@@ -1522,9 +1486,7 @@ export function OverviewView({
                 role="status"
                 className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3.5 py-2 text-xs text-[var(--amber-ink)]"
               >
-                {locale === "fr"
-                  ? "Liste des groupes partielle. Les comptes ci-dessus couvrent toute la flotte enregistrée."
-                  : "Partial list of groups. Counts above cover the entire registered fleet."}
+                {t("OverviewView.partial_list_of_groups_count_04bb74")}
               </p>
             ) : null}
             {workersSec.groups.length === 0 ? (
@@ -1534,12 +1496,8 @@ export function OverviewView({
                 className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3.5 py-2.5 text-xs text-[var(--ovpt-text-secondary)]"
               >
                 {workersSec.groups_complete
-                  ? locale === "fr"
-                    ? "Aucun groupe de lancement actif n’est enregistré dans cette liste complète (distinct du compteur de réservations de quota ci-dessus)."
-                    : "No launch groups are registered in this complete list (distinct from the quota reservations count above)."
-                  : locale === "fr"
-                    ? "Aucun groupe de lancement retourné dans ce relevé partiel."
-                    : "No launch groups returned in this partial list."}
+                  ? t("OverviewView.no_launch_groups_are_registe_ef9e6a")
+                  : t("OverviewView.no_launch_groups_returned_in_a9203b")}
               </p>
             ) : (
             <ul className="divide-y divide-[var(--ovpt-border)] rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)]">
@@ -1551,12 +1509,8 @@ export function OverviewView({
                       {group.broker
                         ? humanBrokerState(group.broker.state, locale)
                         : group.association === "unregistered"
-                          ? locale === "fr"
-                            ? "Autorité non enregistrée"
-                            : "Unregistered authority"
-                          : locale === "fr"
-                            ? "Rattachement inconnu"
-                            : "Association unknown"}
+                          ? t("OverviewView.unregistered_authority_96e83b")
+                          : t("OverviewView.association_unknown_dc7aab")}
                     </span>
                   </span>
                   <span className="text-[var(--ovpt-text-secondary)]">
@@ -1575,7 +1529,7 @@ export function OverviewView({
           <div className="flex flex-wrap items-center justify-between gap-3 p-5 text-sm" data-testid="overview-usage">
             <div className="space-y-1">
               <h2 className="font-semibold text-[var(--ovpt-text-primary)]">
-                {locale === "fr" ? "Usage observé" : "Observed usage"} · {windowLabel(period)}
+                {t("OverviewView.observed_usage_4af8b9")} · {windowLabel(period)}
               </h2>
               {usage.status === "ready" ? (
                 <div className="space-y-1">
@@ -1604,12 +1558,10 @@ export function OverviewView({
                         data-testid="overview-usage-method-toggle"
                         className="inline-flex min-h-[24px] cursor-pointer items-center font-medium hover:text-[var(--ovpt-text-primary)]"
                       >
-                        {locale === "fr" ? "Détail de la méthode de calcul" : "Calculation method details"}
+                        {t("OverviewView.calculation_method_details_72713b")}
                       </summary>
                       <p className="mt-0.5 text-[11px] text-[var(--ovpt-text-secondary)]">
-                        {locale === "fr"
-                          ? `Méthode d’agrégation v${usage.data.method_version} : somme des allocations terminées (temps d’allocation observé, hors facturation).`
-                          : `Aggregation method v${usage.data.method_version}: sum of completed allocations (observed allocation time, non-billable).`}
+                        {t("OverviewView.aggregation_method_v_sum_of_6e3221", { v0: usage.data.method_version })}
                       </p>
                     </details>
                   ) : null}
@@ -1618,18 +1570,14 @@ export function OverviewView({
                 <p className="text-xs text-[var(--ovpt-text-secondary)]">
                   {t("unavailable")} ·{" "}
                   {usage.code === "capacity_exceeded"
-                    ? locale === "fr"
-                      ? "Capacité dépassée"
-                      : "Capacity exceeded"
-                    : locale === "fr"
-                      ? "Profil indisponible"
-                      : "Profile unavailable"}
+                    ? t("OverviewView.capacity_exceeded_bcaddf")
+                    : t("OverviewView.profile_unavailable_9164b2")}
                 </p>
               )}
             </div>
             {can(context, "usage_read") ? (
               <Button variant="ghost" size="sm" onClick={() => onNavigate("usage")}>
-                <span>{locale === "fr" ? "Détails des quotas et allocations" : "Quotas & allocations details"}</span>
+                <span>{t("OverviewView.quotas_allocations_details_79aa17")}</span>
                 <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
               </Button>
             ) : null}
@@ -1644,7 +1592,7 @@ export function OverviewView({
             title={t("verdictDistribution")}
             subtitle={
               verdictData
-                ? `${t("verdictDistributionSub")} · ${verdictSource}${verdictDistributionTruncated ? (locale === "fr" ? ` (plafonné à ${verdictsSampleLimit.toLocaleString("fr-FR")})` : ` (capped at ${verdictsSampleLimit.toLocaleString("en-US")})`) : ""}`
+                ? `${t("verdictDistributionSub")} · ${verdictSource}${verdictDistributionTruncated ? (t("OverviewView.capped_at_d53965", { v0: formatNumberForLocale(verdictsSampleLimit, locale) })) : ""}`
                 : undefined
             }
             icon={<ShieldCheck className="h-4 w-4" />}
@@ -1656,7 +1604,7 @@ export function OverviewView({
                   data-testid="overview-open-journal-btn"
                   onClick={() => onNavigate("journal")}
                 >
-                  <span>{locale === "fr" ? "Voir le détail dans le journal" : "View details in journal"}</span>
+                  <span>{t("OverviewView.view_details_in_journal_59a2f9")}</span>
                   <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
                 </Button>
               ) : undefined
@@ -1675,12 +1623,12 @@ export function OverviewView({
                   <VerdictDistributionChart data={verdictData} />
                 ) : partialSummary ? (
                   <div className="p-3 text-sm" role="status">
-                    <p>{locale === "fr" ? "Décompte partiel du journal" : "Partial journal counts"}</p>
+                    <p>{t("OverviewView.partial_journal_counts_a7c93f")}</p>
                     {partialSummary.oldest_counted_at ? (
                       <p>
-                        {locale === "fr" ? "Plus ancienne réception comptée " : "Oldest counted receipt "}
+                        {t("OverviewView.oldest_counted_receipt_4fc811")}
                         <time dateTime={partialSummary.oldest_counted_at}>
-                          {new Intl.DateTimeFormat(locale === "fr" ? "fr-FR" : "en-US", {
+                          {new Intl.DateTimeFormat(getLocaleDefinition(locale).intlTag, {
                             dateStyle: "medium",
                             timeStyle: "long",
                           }).format(new Date(partialSummary.oldest_counted_at))}
@@ -1708,29 +1656,29 @@ export function OverviewView({
             title={activityTelemetry ? t("activityLatencyTitle") : t("activityOnlyTitle")}
             subtitle={
               activityWindow
-                ? `${activitySubtitle} · ${windowLabel(activityWindow)}${activityTelemetry && verdictsTruncated ? (locale === "fr" ? ` · échantillon max ${verdictsSampleLimit.toLocaleString("fr-FR")}` : ` · max ${verdictsSampleLimit.toLocaleString("en-US")} sample`) : ""}`
+                ? `${activitySubtitle} · ${windowLabel(activityWindow)}${activityTelemetry && verdictsTruncated ? (t("OverviewView.max_sample_acb89d", { v0: formatNumberForLocale(verdictsSampleLimit, locale) })) : ""}`
                 : undefined
             }
             icon={<Activity className="h-4 w-4" />}
           />
           {!activityTelemetry && trends?.read_receipt ? (
             <div className="flex flex-wrap items-center gap-2 px-5 pb-3 text-xs">
-              <span>{locale === "fr" ? "Tendances évaluées le " : "Trends evaluated at "}</span>
+              <span>{t("JournalView.trends_evaluated_at_1db9b8")}</span>
               <time dateTime={trends.evaluated_at}>
-                {new Intl.DateTimeFormat(locale === "fr" ? "fr-FR" : "en-US", {
+                {new Intl.DateTimeFormat(getLocaleDefinition(locale).intlTag, {
                   dateStyle: "medium",
                   timeStyle: "long",
                 }).format(new Date(trends.evaluated_at))}
               </time>
               <TechDetailsButton
-                label={locale === "fr" ? "Preuve d’intégrité" : "Integrity proof"}
+                label={t("JournalView.integrity_proof_ac8ca3")}
                 entries={[
                   {
-                    label: locale === "fr" ? "Identifiant de preuve" : "Read receipt ID",
+                    label: t("OverviewView.read_receipt_id_85f875"),
                     value: trends.read_receipt.request_id,
                   },
                   {
-                    label: locale === "fr" ? "Identifiant d’événement d’audit" : "Audit event ID",
+                    label: t("OverviewView.audit_event_id_faad1f"),
                     value: trends.read_receipt.audit_event_id,
                   },
                 ]}
@@ -1780,9 +1728,7 @@ export function OverviewView({
               title={t("egressKillSwitchTitle")}
               subtitle={`${t("egressKillSwitchSub")} · ${windowLabel(telemetry.window)}${
                 telemetry.window !== period
-                  ? locale === "fr"
-                    ? ` (fenêtre réseau max ${windowLabel(telemetry.window)} pour sélection ${windowLabel(period)})`
-                    : ` (${windowLabel(telemetry.window)} max network window for ${windowLabel(period)} selection)`
+                  ? t("OverviewView.max_network_window_for_selec_acf73c", { v0: windowLabel(telemetry.window), v1: windowLabel(period) })
                   : ""
               }`}
               icon={<GlobeLock className="h-4 w-4" />}
@@ -1794,7 +1740,7 @@ export function OverviewView({
                     data-testid="overview-open-egress-btn"
                     onClick={() => onNavigate("egress")}
                   >
-                    <span>{locale === "fr" ? "Voir le détail des accès réseau" : "View network access details"}</span>
+                    <span>{t("OverviewView.view_network_access_details_ca659f")}</span>
                     <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
                   </Button>
                 ) : undefined
@@ -1807,9 +1753,7 @@ export function OverviewView({
                   data-testid="overview-egress-truncated"
                   className="rounded-xl border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] px-3.5 py-2 text-xs text-[var(--ovpt-warn-ink)]"
                 >
-                  {locale === "fr"
-                    ? `Décisions réseau plafonnées aux ${egressDecisionsSampleLimit.toLocaleString("fr-FR")} événements les plus récents sur ${windowLabel(telemetry.window)}.`
-                    : `Network decisions capped at the ${egressDecisionsSampleLimit.toLocaleString("en-US")} most recent events in ${windowLabel(telemetry.window)}.`}
+                  {t("OverviewView.network_decisions_capped_at_337d80", { v0: formatNumberForLocale(egressDecisionsSampleLimit, locale), v1: windowLabel(telemetry.window) })}
                 </p>
               ) : null}
               {egressGrantsTruncated ? (
@@ -1818,9 +1762,7 @@ export function OverviewView({
                   data-testid="overview-egress-grants-truncated"
                   className="rounded-xl border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] px-3.5 py-2 text-xs text-[var(--ovpt-warn-ink)]"
                 >
-                  {locale === "fr"
-                    ? `Historique des autorisations temporaires plafonné aux ${egressGrantsSampleLimit.toLocaleString("fr-FR")} événements les plus anciens : le nombre d’autorisations actives peut être partiel (sans effet sur les compteurs de blocages).`
-                    : `Temporary grant history capped at the ${egressGrantsSampleLimit.toLocaleString("en-US")} oldest events: active grant count may be partial (blocked counts are unaffected).`}
+                  {t("OverviewView.temporary_grant_history_capp_a1bedf", { v0: formatNumberForLocale(egressGrantsSampleLimit, locale) })}
                 </p>
               ) : null}
               <EgressKillSwitchPanel telemetry={telemetry} />
@@ -1847,9 +1789,7 @@ export function OverviewView({
                   className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] px-3.5 py-2 text-xs text-[var(--ovpt-warn-ink)]"
                 >
                   <span>
-                    {locale === "fr"
-                      ? `Sélection partielle : ${attentionSec.items.length.toLocaleString("fr-FR")} faits reçus sur ${formatGroupedInteger(attentionTotal.toString(), locale)} signalés.`
-                      : `Partial selection: ${attentionSec.items.length.toLocaleString("en-US")} received items out of ${formatGroupedInteger(attentionTotal.toString(), locale)} reported.`}
+                    {t("OverviewView.partial_selection_received_i_3e268c", { v0: formatNumberForLocale(attentionSec.items.length, locale), v1: formatGroupedInteger(attentionTotal.toString(), locale) })}
                   </span>
                   {canSupervision ? (
                     <Button variant="ghost" size="sm" onClick={() => onNavigate("supervision")}>
@@ -1868,12 +1808,8 @@ export function OverviewView({
                   onClick={() => setShowAllFacts((previous) => !previous)}
                 >
                   {showAllFacts
-                    ? locale === "fr"
-                      ? "Réduire les points d’attention"
-                      : "Collapse attention items"
-                    : locale === "fr"
-                      ? `Voir les ${attentionSec.items.length} faits reçus`
-                      : `View ${attentionSec.items.length} received items`}
+                    ? t("OverviewView.collapse_attention_items_818f8a")
+                    : t("OverviewView.view_received_items_f28fa4", { v0: attentionSec.items.length })}
                 </Button>
               ) : null}
               {attentionSec.items.length === 0 ? (

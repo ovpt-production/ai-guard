@@ -17,6 +17,7 @@ import { RelativeTime } from "../ui/RelativeTime.tsx";
 import { TechDetailsButton, TechDetailsInline } from "../ui/TechDetailsDrawer.tsx";
 import { useToast } from "../ui/Toast.tsx";
 import { cn } from "../ui/cn.ts";
+import { getLocaleDefinition, pickLocalizedValue } from "../i18n/locales/index.ts";
 
 const INTERNAL_DIAGNOSTIC_KEYS = new Set([
   "oidc_close_debt",
@@ -81,7 +82,7 @@ const EXTRA_CONFIG_VALUE_LABELS: Record<"fr" | "en", Record<string, string>> = {
 };
 
 function formatConfigEntryValue(value: string, locale: "fr" | "en"): string {
-  return EXTRA_CONFIG_VALUE_LABELS[locale][value] ?? humanConfigValue(value, locale);
+  return pickLocalizedValue(locale, EXTRA_CONFIG_VALUE_LABELS)[value] ?? humanConfigValue(value, locale);
 }
 
 function readConfigUrlParams(): { axis: string; diag: boolean } {
@@ -290,9 +291,7 @@ export function ConfigurationView({
   }, [integrity, t]);
 
   const honestIntegritySubtitle =
-    locale === "fr"
-      ? "Vérification à la demande de la tête de chaîne d’audit vivante et du registre de rétention (sans examen des fichiers d’archives hors-ligne)."
-      : "On-demand check of the live audit chain head and retention ledger (offline archive files are not verified by this check).";
+    t("ConfigurationView.on_demand_check_of_the_live_6956fc");
 
   return (
     <div className="space-y-6" data-testid="config-view">
@@ -306,15 +305,15 @@ export function ConfigurationView({
             label={t("techDetailsShort")}
             entries={[
               {
-                label: locale === "fr" ? "Identifiant de requête (reçu)" : "Read Receipt Request ID",
+                label: t("ConfigurationView.read_receipt_request_id_b76749"),
                 value: config.read_receipt.request_id,
               },
               {
-                label: locale === "fr" ? "Identifiant d'événement d'audit" : "Audit Event ID",
+                label: t("egress.EgressCoveragePanel.audit_event_id_0e1cb5"),
                 value: config.read_receipt.audit_event_id,
               },
               {
-                label: locale === "fr" ? "Évalué à" : "Evaluated At",
+                label: t("egress.EgressCoveragePanel.evaluated_at_6ea258"),
                 value: config.evaluated_at,
               },
             ]}
@@ -330,14 +329,10 @@ export function ConfigurationView({
           className="rounded-2xl border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] px-5 py-4 text-xs text-[var(--ovpt-warn-ink)] space-y-2"
         >
           <p className="font-semibold">
-            {locale === "fr"
-              ? "Fournisseurs IA & Politiques Espaces indisponibles sur ce profil de stockage"
-              : "AI Providers & Workspace Policies unavailable on this storage profile"}
+            {t("ConfigurationView.ai_providers_workspace_polic_acefa3")}
           </p>
           <p>
-            {locale === "fr"
-              ? "Le stockage actif de cet espace est MySQL. La gestion des fournisseurs IA, du catalogue dynamique et des politiques d’espaces persistants requiert actuellement un stockage SQLite local."
-              : "The active storage backend for this workspace is MySQL. Managing AI providers, dynamic model catalogs, and persistent workspace policies currently requires local SQLite storage."}
+            {t("ConfigurationView.the_active_storage_backend_f_c426cd")}
           </p>
         </div>
       ) : (
@@ -358,13 +353,11 @@ export function ConfigurationView({
               <Cpu className="h-5 w-5" aria-hidden="true" />
             </span>
             <div className="min-w-0">
-              <p className="text-sm font-semibold text-[var(--ovpt-text-primary)] truncate" title={locale === "fr" ? "Fournisseurs IA & Modèles" : "AI Providers & Models"}>
-                {locale === "fr" ? "Fournisseurs IA & Modèles" : "AI Providers & Models"}
+              <p className="text-sm font-semibold text-[var(--ovpt-text-primary)] truncate" title={t("ConfigurationView.ai_providers_models_ee19cc")}>
+                {t("ConfigurationView.ai_providers_models_ee19cc")}
               </p>
-              <p className="text-xs text-[var(--ovpt-text-secondary)] truncate" title={locale === "fr" ? "Gérer les fournisseurs, le coffre de secrets et le catalogue dynamique" : "Manage providers, secret vault references and dynamic model catalog"}>
-                {locale === "fr"
-                  ? "Gérer les fournisseurs, le coffre de secrets et le catalogue dynamique"
-                  : "Manage providers, secret vault references and dynamic model catalog"}
+              <p className="text-xs text-[var(--ovpt-text-secondary)] truncate" title={t("ConfigurationView.manage_providers_secret_vaul_a44f8d")}>
+                {t("ConfigurationView.manage_providers_secret_vaul_a44f8d")}
               </p>
             </div>
           </div>
@@ -387,13 +380,11 @@ export function ConfigurationView({
               <HardDrive className="h-5 w-5" aria-hidden="true" />
             </span>
             <div className="min-w-0">
-              <p className="text-sm font-semibold text-[var(--ovpt-text-primary)] truncate" title={locale === "fr" ? "Politique Espaces & Stockage PVC" : "Workspaces & PVC Storage Policy"}>
-                {locale === "fr" ? "Politique Espaces & Stockage PVC" : "Workspaces & PVC Storage Policy"}
+              <p className="text-sm font-semibold text-[var(--ovpt-text-primary)] truncate" title={t("ConfigurationView.workspaces_pvc_storage_polic_947281")}>
+                {t("ConfigurationView.workspaces_pvc_storage_polic_947281")}
               </p>
-              <p className="text-xs text-[var(--ovpt-text-secondary)] truncate" title={locale === "fr" ? "Cycle de vie, quotas 256–512 Mio, auto-veille et compétences AIFM" : "Lifecycle mode, 256–512 MiB storage, idle sleep and AIFM skills sync"}>
-                {locale === "fr"
-                  ? "Cycle de vie, quotas 256–512 Mio, auto-veille et compétences AIFM"
-                  : "Lifecycle mode, 256–512 MiB storage, idle sleep and AIFM skills sync"}
+              <p className="text-xs text-[var(--ovpt-text-secondary)] truncate" title={t("ConfigurationView.lifecycle_mode_256_512_mib_s_5c338d")}>
+                {t("ConfigurationView.lifecycle_mode_256_512_mib_s_5c338d")}
               </p>
             </div>
           </div>
@@ -434,7 +425,7 @@ export function ConfigurationView({
                 <span>{verifying ? t("verifying") : t("verifyIntegrity")}</span>
               </Button>
             ) : (
-              <Badge tone="neutral">{locale === "fr" ? "Droit requis" : "Permission required"}</Badge>
+              <Badge tone="neutral">{t("ConfigurationView.permission_required_dea332")}</Badge>
             )
           }
         />
@@ -446,9 +437,7 @@ export function ConfigurationView({
               data-testid="config-integrity-unavailable"
               className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-4 py-3 text-xs text-[var(--ovpt-text-secondary)]"
             >
-              {locale === "fr"
-                ? "Prérequis manquant : ce diagnostic exige le contexte d’administration et la capacité « Métadonnées de l’organisation ». Aucune requête n’est envoyée sans ce droit."
-                : "Missing prerequisite: this diagnostic requires an Administration context holding the “Organization metadata” capability. No request is sent without it."}
+              {t("ConfigurationView.missing_prerequisite_this_di_6456ca")}
             </div>
           </div>
         ) : null}
@@ -483,7 +472,7 @@ export function ConfigurationView({
                 <span>{t("integrityVerifiedAt")}:</span>
                 <RelativeTime iso={integrity.read_receipt.received_at} />
                 <span className="tabular-nums">
-                  ({new Intl.DateTimeFormat(locale === "fr" ? "fr-FR" : "en-US", { timeStyle: "medium" }).format(
+                  ({new Intl.DateTimeFormat(getLocaleDefinition(locale).intlTag, { timeStyle: "medium" }).format(
                     new Date(integrity.read_receipt.received_at),
                   )})
                 </span>
@@ -495,38 +484,34 @@ export function ConfigurationView({
               className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3.5 py-2.5 text-xs text-[var(--ovpt-text-secondary)]"
             >
               {integrity.retention.segments > 0
-                ? locale === "fr"
-                  ? `Portée attestée : tête de la base vivante et registre de rétention uniquement. Les fichiers d’archives hors-ligne (${formatCount(integrity.retention.segments, "fr", { fr: ["segment", "segments"], en: ["segment", "segments"] })}) ne sont pas examinés par cet appel et relèvent d’une vérification d’archives dédiée.`
-                  : `Attested scope: live store head and retention ledger only. Offline archive files (${formatCount(integrity.retention.segments, "en", { fr: ["segment", "segments"], en: ["segment", "segments"] })}) are not inspected by this endpoint and require dedicated archive verification.`
-                : locale === "fr"
-                  ? "Portée attestée : tête de la base vivante et registre de rétention uniquement (aucun segment d’archive déclaré ; l’examen des fichiers d’archives reste une opération distincte)."
-                  : "Attested scope: live store head and retention ledger only (no archive segments recorded; offline archive file verification is a separate operation)."}
+                ? t("ConfigurationView.attested_scope_live_store_he_952111", { v0: formatCount(integrity.retention.segments, locale, { fr: ["segment", "segments"], en: ["segment", "segments"] }) })
+                : t("ConfigurationView.attested_scope_live_store_he_467e2b")}
             </p>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3.5">
                 <p className="text-xs text-[var(--ovpt-text-secondary)]">{t("totalEvents")}</p>
                 <p className="mt-1 text-2xl font-semibold text-[var(--ovpt-text-primary)] tabular-nums">
-                  {integrity.event_count.toLocaleString(locale === "fr" ? "fr-FR" : "en-US")}
+                  {integrity.event_count.toLocaleString(getLocaleDefinition(locale).intlTag)}
                 </p>
               </div>
               <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3.5">
                 <p className="text-xs text-[var(--ovpt-text-secondary)]">{t("liveEvents")}</p>
                 <p className="mt-1 text-2xl font-semibold text-[var(--ovpt-text-primary)] tabular-nums">
-                  {integrity.stored_events.toLocaleString(locale === "fr" ? "fr-FR" : "en-US")}
+                  {integrity.stored_events.toLocaleString(getLocaleDefinition(locale).intlTag)}
                 </p>
               </div>
               <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3.5">
                 <p className="text-xs text-[var(--ovpt-text-secondary)]">{t("archivedEvents")}</p>
                 <p className="mt-1 text-2xl font-semibold text-[var(--ovpt-text-primary)] tabular-nums">
-                  {integrity.retention.reclaimed_events.toLocaleString(locale === "fr" ? "fr-FR" : "en-US")}
+                  {integrity.retention.reclaimed_events.toLocaleString(getLocaleDefinition(locale).intlTag)}
                 </p>
                 <p className="mt-0.5 text-[11px] text-[var(--ovpt-text-secondary)] tabular-nums">
                   {formatCount(integrity.retention.segments, locale, {
                     fr: ["segment", "segments"],
                     en: ["segment", "segments"],
                   })}{" "}
-                  · {locale === "fr" ? "registre seul" : "ledger only"}
+                  · {t("ConfigurationView.ledger_only_ae01f7")}
                 </p>
               </div>
             </div>
@@ -549,7 +534,7 @@ export function ConfigurationView({
                       const row = payload[0];
                       const num =
                         typeof row?.value === "number"
-                          ? row.value.toLocaleString(locale === "fr" ? "fr-FR" : "en-US")
+                          ? row.value.toLocaleString(getLocaleDefinition(locale).intlTag)
                           : row?.value;
                       return (
                         <div className="rounded-lg border border-[var(--ovpt-border-strong)] bg-[var(--ovpt-popover)] text-[var(--ovpt-text-primary)] px-2.5 py-1.5 text-xs shadow-[var(--shadow-sm)]">
@@ -574,7 +559,7 @@ export function ConfigurationView({
                 { label: t("integrityHeadHash"), value: integrity.head_hash },
                 { label: t("integrityReceiptId"), value: integrity.read_receipt.audit_event_id },
                 { label: t("integrityRequestId"), value: integrity.read_receipt.request_id },
-                { label: locale === "fr" ? "Vérifié à (UTC)" : "Verified At (UTC)", value: integrity.read_receipt.received_at },
+                { label: t("ConfigurationView.verified_at_utc_534f5c"), value: integrity.read_receipt.received_at },
                 { label: t("integrityArchivedSeq"), value: String(integrity.retention.archived_through_seq) },
                 ...(integrity.error ? [{ label: t("integrityErrorLabel"), value: integrity.error }] : []),
               ]}
@@ -599,9 +584,7 @@ export function ConfigurationView({
                 data-testid="config-capabilities-unknown-note"
                 className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3.5 py-2 text-xs text-[var(--amber-ink)]"
               >
-                {locale === "fr"
-                  ? "Capacités d’exécution non confirmées : seuls les paramètres dépendant des capacités restent inclus (les filtres de catégorie et la section de diagnostics restent actifs)."
-                  : "Runtime capabilities not confirmed: only capability-dependent settings remain unfiltered (category tabs and the diagnostics disclosure remain active)."}
+                {t("ConfigurationView.runtime_capabilities_not_con_431198")}
               </p>
             ) : null}
 
@@ -632,7 +615,7 @@ export function ConfigurationView({
                       : "bg-[var(--ovpt-surface-elevated)] text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]",
                   )}
                 >
-                  {AXIS_LABELS[locale][axis] ?? axis}
+                  {pickLocalizedValue(locale, AXIS_LABELS)[axis] ?? axis}
                 </button>
               ))}
             </div>
@@ -645,16 +628,12 @@ export function ConfigurationView({
               >
                 <span>
                   {primaryEntries.length === 0
-                    ? locale === "fr"
-                      ? "Aucun paramètre effectif n’a été déclaré dans cette réponse."
-                      : "No effective settings were returned in this response."
-                    : locale === "fr"
-                      ? "Aucun paramètre disponible pour la catégorie sélectionnée."
-                      : "No settings available for the selected category."}
+                    ? t("ConfigurationView.no_effective_settings_were_r_3557ec")
+                    : t("ConfigurationView.no_settings_available_for_th_f905a7")}
                 </span>
                 {effectiveAxisFilter !== "all" ? (
                   <Button variant="secondary" size="sm" onClick={() => setAxisFilter("all")}>
-                    {locale === "fr" ? "Afficher toutes les catégories" : "Show all categories"}
+                    {t("ConfigurationView.show_all_categories_8f7e88")}
                   </Button>
                 ) : null}
               </div>
@@ -667,7 +646,7 @@ export function ConfigurationView({
                   >
                     <div className="min-w-0">
                       <p className="text-xs text-[var(--ink-muted)]">
-                        {AXIS_LABELS[locale][entry.axis] ?? entry.axis}
+                        {pickLocalizedValue(locale, AXIS_LABELS)[entry.axis] ?? entry.axis}
                       </p>
                       <p className="mt-0.5 text-sm font-medium text-[var(--ink)]">
                         {humanConfigKey(entry.axis, entry.key, locale)}
@@ -676,7 +655,7 @@ export function ConfigurationView({
                         data-testid={`config-provenance-${entry.axis}-${entry.key}`}
                         className="mt-1 text-[11px] text-[var(--ink-muted)]"
                       >
-                        {t("provenance")} : {PROVENANCE_LABELS[locale][entry.provenance]}
+                        {t("provenance")} : {pickLocalizedValue(locale, PROVENANCE_LABELS)[entry.provenance]}
                       </p>
                     </div>
                     <div className="text-right shrink-0 space-y-1">
@@ -726,7 +705,7 @@ export function ConfigurationView({
                             {humanConfigKey(entry.axis, entry.key, locale)}
                           </span>
                           <span className="block text-[10px] text-[var(--ink-muted)]">
-                            {t("provenance")} : {PROVENANCE_LABELS[locale][entry.provenance]}
+                            {t("provenance")} : {pickLocalizedValue(locale, PROVENANCE_LABELS)[entry.provenance]}
                           </span>
                         </div>
                         <span className="font-medium text-[var(--ink)] shrink-0">

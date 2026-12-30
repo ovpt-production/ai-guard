@@ -1,3 +1,4 @@
+import { loadI18nMessages, createTestI18n } from "./i18n-test-helper.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -21,14 +22,7 @@ afterEach(() => {
   }
 });
 
-function loadI18nMessages() {
-  const file = new URL("../src/i18n/index.tsx", import.meta.url);
-  const src = readFileSync(file, "utf8");
-  const start = src.indexOf("const MESSAGES =");
-  const end = src.indexOf("} as const;", start);
-  const expr = src.slice(start + "const MESSAGES =".length, end + 1);
-  return compileFunction(`return (${expr});`, [])();
-}
+// i18n messages loaded via ./i18n-test-helper.mjs
 
 const I18N_MESSAGES = loadI18nMessages();
 const COMPILED_CACHE = new Map();
@@ -139,7 +133,7 @@ function mountView(viewPath, exportName, initialProps, locale = "fr") {
     }
   }
 
-  const labels = { locale, t: (key) => I18N_MESSAGES[locale][key] ?? key };
+  const labels = createTestI18n(locale);
   const exportsObj = {};
   compiled(exportsObj, (spec) => {
     if (spec === "react") return { useState, useRef, useCallback, useMemo, useEffect, memo: (f) => f };
@@ -1067,9 +1061,9 @@ test("AUI-3199, AUI-4399, AUI-4403, AUI-4876, AUI-4877 (P2/P3): URL q priority &
     ui.get("supervision-goto-sessions").onClick();
     assert.deepEqual(navigated, ["/workspaces?tab=sessions"]);
 
-    // AUI-4876: search declares scope across loaded registries
-    assert.ok(textOf(ui.get("supervision-search-scope")).includes("Workers, Courtiers, Ressources"));
-    assert.ok(ui.get("supervision-search-input")["aria-label"].includes("Workers, Courtiers, Ressources"));
+    // AUI-4876 / AIG-A03: search declares scope across loaded registries with aligned business labels
+    assert.ok(textOf(ui.get("supervision-search-scope")).includes("Agents d’exécution, Relais, Ressources"));
+    assert.ok(ui.get("supervision-search-input")["aria-label"].includes("Agents d’exécution, Relais, Ressources"));
 
     // AUI-4877: all three supervision tabs have >= 44px touch targets on mobile
     for (const tid of ["supervision-tab-workers", "supervision-tab-brokers", "supervision-tab-resources"]) {

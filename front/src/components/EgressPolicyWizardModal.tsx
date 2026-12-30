@@ -44,7 +44,7 @@ import {
   validateEgressPortInput,
   validateEgressTargetInput,
 } from "../egress-input-validation.ts";
-import { translateControlError } from "../human-messages.ts";
+import { translateControlError, formatControlErrorForLocale } from "../human-messages.ts";
 import { useI18n } from "../i18n/index.tsx";
 import { NativeDialog } from "../ui/Dialog.tsx";
 import { Combobox, type ComboboxOption } from "../ui/Combobox.tsx";
@@ -55,6 +55,7 @@ import { useToast } from "../ui/Toast.tsx";
 import { cn } from "../ui/cn.ts";
 import type { EgressSessionsSourceStatus } from "./egress/EgressSimulatorCard.tsx";
 import { formatEgressTtlBadgeLabel, resolveEgressPresets } from "./egress/egress-ui-helpers.ts";
+import { pickLocalizedValue, translateMessage } from "../i18n/locales/index.ts";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NIL_UUID = "00000000-0000-0000-0000-000000000000";
@@ -62,9 +63,9 @@ const MAX_DRAFT_DESTINATIONS = 128;
 const STANDARD_TTL_HOURS: readonly number[] = [1, 4, 24, 168];
 
 function formatTtlOptionLabel(hours: number, locale: "fr" | "en"): string {
-  if (hours === 1) return locale === "fr" ? "Temporaire · 1 heure" : "Temporary · 1 hour";
-  if (hours === 168) return locale === "fr" ? "Temporaire · 7 jours" : "Temporary · 7 days";
-  return locale === "fr" ? `Temporaire · ${hours} heures` : `Temporary · ${hours} hours`;
+  if (hours === 1) return translateMessage(locale, "EgressPolicyWizardModal.temporary_1_hour_c83199");
+  if (hours === 168) return translateMessage(locale, "EgressPolicyWizardModal.temporary_7_days_625f9b");
+  return translateMessage(locale, "EgressPolicyWizardModal.temporary_hours_6fb8fa", { v0: hours });
 }
 
 function splitRejectedEntry(entry: string): { target: string; reason: string } {
@@ -108,16 +109,12 @@ function headSignature(head: EgressPolicyInspectionV1["head"]): string {
 
 function describeHead(head: EgressPolicyInspectionV1["head"], locale: "fr" | "en"): string {
   if (head.presence === "absent") {
-    return locale === "fr" ? "aucune règle active" : "no active rule";
+    return translateMessage(locale, "EgressPolicyWizardModal.no_active_rule_fe84a9");
   }
   const stateTxt =
     head.state === "revoke_requested"
-      ? locale === "fr"
-        ? "révocation en cours"
-        : "revoking"
-      : locale === "fr"
-        ? "active"
-        : "active";
+      ? translateMessage(locale, "EgressPolicyWizardModal.revoking_30e622")
+      : translateMessage(locale, "EgressPolicyWizardModal.active_fd2fea");
   return `${formatRevision(head.revision, locale)} (${stateTxt})`;
 }
 
@@ -416,7 +413,7 @@ export function EgressPolicyWizardModal({
       knownHosts.map((h) => ({
         value: h.host,
         label: h.host,
-        hint: `${locale === "fr" ? h.label_fr : h.label_en} · :${h.port}`,
+        hint: `${pickLocalizedValue(locale, { fr: h.label_fr, en: h.label_en })} · :${h.port}`,
         badge: humanHostCategoryLabel(h.category, locale),
         keywords: `${h.host} ${h.category} ${h.port}`,
       })),
@@ -441,14 +438,10 @@ function compactSessionRef(id: string): string {
       return {
         value: s.id,
         label: isHomonym
-          ? locale === "fr"
-            ? `${s.label} · réf. ${shortRef}`
-            : `${s.label} · ref. ${shortRef}`
+          ? t("EgressPolicyWizardModal.ref_7eb74a", { v0: s.label, v1: shortRef })
           : s.label,
         hint:
-          locale === "fr"
-            ? `Session du registre · réf. ${shortRef}`
-            : `Registry session · ref. ${shortRef}`,
+          t("EgressPolicyWizardModal.registry_session_ref_cd8c32", { v0: shortRef }),
         keywords: `${s.label} ${s.id}`,
       };
     });
@@ -472,7 +465,7 @@ function compactSessionRef(id: string): string {
     if (hasCustomDraft) {
       setPresetUndo({
         kind: "preset",
-        presetLabel: locale === "fr" ? preset.label_fr : preset.label_en,
+        presetLabel: pickLocalizedValue(locale, { fr: preset.label_fr, en: preset.label_en }),
         replacedCount: destinations.length,
         destinations: destinations.map((d) => ({ ...d })),
         ttlHours,
@@ -535,9 +528,7 @@ function compactSessionRef(id: string): string {
 
     if (destinations.length >= MAX_DRAFT_DESTINATIONS) {
       const msg =
-        locale === "fr"
-          ? `Limite maximale atteinte : un brouillon ne peut pas dépasser ${MAX_DRAFT_DESTINATIONS} destinations.`
-          : `Maximum capacity reached: a draft cannot exceed ${MAX_DRAFT_DESTINATIONS} destinations.`;
+        t("EgressPolicyWizardModal.maximum_capacity_reached_a_d_f5c002", { v0: MAX_DRAFT_DESTINATIONS });
       setHostFieldError(msg);
       focusHostControl();
       return;
@@ -548,9 +539,7 @@ function compactSessionRef(id: string): string {
     );
     if (duplicate) {
       const msg =
-        locale === "fr"
-          ? `La destination ${hostCheck.normalized}:${portCheck.port} figure déjà dans ce brouillon.`
-          : `Destination ${hostCheck.normalized}:${portCheck.port} is already in this draft.`;
+        t("EgressPolicyWizardModal.destination_is_already_in_th_415f2f", { v0: hostCheck.normalized, v1: portCheck.port });
       setHostFieldError(msg);
       focusHostControl();
       return;
@@ -587,9 +576,7 @@ function compactSessionRef(id: string): string {
     const { valid: validated, rejected } = parseAndValidateBulkDestinations(bulkText, locale);
     if (validated.length === 0 && rejected.length === 0) {
       setModalError(
-        locale === "fr"
-          ? "Aucune destination valide détectée dans le texte collé."
-          : "No valid destination detected in pasted text.",
+        t("EgressPolicyWizardModal.no_valid_destination_detecte_293132"),
       );
       return;
     }
@@ -606,17 +593,13 @@ function compactSessionRef(id: string): string {
       if (rejected.length > 0) {
         setBulkPendingIssues(rejected.map(splitRejectedEntry));
         setModalError(
-          locale === "fr"
-            ? `${formatCount(rejected.length, "fr", { fr: ["destination refusée", "destinations refusées"], en: ["destination rejected", "destinations rejected"] })} : ${rejected.slice(0, 3).join(" · ")}`
-            : `${formatCount(rejected.length, "en", { fr: ["destination refusée", "destinations refusées"], en: ["destination rejected", "destinations rejected"] })}: ${rejected.slice(0, 3).join(" · ")}`,
+          t("EgressPolicyWizardModal.msg_6d6afd", { v0: formatCount(rejected.length, locale, { fr: ["destination refusée", "destinations refusées"], en: ["destination rejected", "destinations rejected"] }), v1: rejected.slice(0, 3).join(" · ") }),
         );
       } else {
         setBulkPendingIssues([]);
         setModalError(null);
         toast.info(
-          locale === "fr"
-            ? "Toutes ces destinations figurent déjà dans le brouillon."
-            : "All pasted destinations are already in the draft.",
+          t("EgressPolicyWizardModal.all_pasted_destinations_are_3242be"),
         );
       }
       return;
@@ -626,9 +609,7 @@ function compactSessionRef(id: string): string {
     const remainingSlots = Math.max(0, MAX_DRAFT_DESTINATIONS - destinations.length);
     if (remainingSlots === 0) {
       setModalError(
-        locale === "fr"
-          ? `Capacité maximale atteinte (${MAX_DRAFT_DESTINATIONS} destinations) : ${formatCount(fresh.length, "fr", { fr: ["entrée non ajoutée", "entrées non ajoutées"], en: ["entry not added", "entries not added"] })} (${fresh.slice(0, 3).map((d) => `${d.host}:${d.port}`).join(", ")}).`
-          : `Maximum capacity reached (${MAX_DRAFT_DESTINATIONS} destinations): ${formatCount(fresh.length, "en", { fr: ["entrée non ajoutée", "entrées non ajoutées"], en: ["entry not added", "entries not added"] })} (${fresh.slice(0, 3).map((d) => `${d.host}:${d.port}`).join(", ")}).`,
+        t("EgressPolicyWizardModal.maximum_capacity_reached_des_a75367", { v0: MAX_DRAFT_DESTINATIONS, v1: formatCount(fresh.length, locale, { fr: ["entrée non ajoutée", "entrées non ajoutées"], en: ["entry not added", "entries not added"] }), v2: fresh.slice(0, 3).map((d) => `${d.host}:${d.port}`).join(", ") }),
       );
       return;
     }
@@ -641,9 +622,7 @@ function compactSessionRef(id: string): string {
     const overflowIssues: BulkImportIssue[] = overflow.map((d) => ({
       target: `${d.host}:${d.port}`,
       reason:
-        locale === "fr"
-          ? `Au-delà du plafond de ${MAX_DRAFT_DESTINATIONS} destinations`
-          : `Beyond the ${MAX_DRAFT_DESTINATIONS}-destination cap`,
+        t("EgressPolicyWizardModal.beyond_the_destination_cap_61c1ce", { v0: MAX_DRAFT_DESTINATIONS }),
     }));
     const allPendingIssues = [...rejectedIssues, ...overflowIssues];
     setBulkPendingIssues(allPendingIssues);
@@ -662,31 +641,35 @@ function compactSessionRef(id: string): string {
     const issues: string[] = [];
     if (rejected.length > 0) {
       issues.push(
-        locale === "fr"
-          ? `${formatCount(rejected.length, "fr", { fr: ["ignorée (invalide/interdite)", "ignorées (invalides/interdites)"], en: ["skipped (invalid/blocked)", "skipped (invalid/blocked)"] })} : ${rejected.slice(0, 2).join(" · ")}`
-          : `${formatCount(rejected.length, "en", { fr: ["ignorée", "ignorées"], en: ["skipped (invalid/blocked)", "skipped (invalid/blocked)"] })}: ${rejected.slice(0, 2).join(" · ")}`,
+        t("EgressPolicyWizardModal.rejectedJoin", {
+          v0: formatCount(rejected.length, locale, {
+            fr: ["ignorée (invalide/interdite)", "ignorées (invalides/interdites)"],
+            en: ["skipped (invalid/blocked)", "skipped (invalid/blocked)"],
+          }),
+          v1: rejected.slice(0, 2).join(" · "),
+        }),
       );
     }
     if (overflow.length > 0) {
       issues.push(
-        locale === "fr"
-          ? `${formatCount(overflow.length, "fr", { fr: ["écartée au-delà du plafond de 128", "écartées au-delà du plafond de 128"], en: ["omitted beyond 128 limit", "omitted beyond 128 limit"] })} (${overflow.slice(0, 2).map((d) => `${d.host}:${d.port}`).join(", ")})`
-          : `${formatCount(overflow.length, "en", { fr: ["écartée", "écartées"], en: ["omitted beyond 128 cap", "omitted beyond 128 cap"] })} (${overflow.slice(0, 2).map((d) => `${d.host}:${d.port}`).join(", ")})`,
+        t("EgressPolicyWizardModal.overflowJoin", {
+          v0: formatCount(overflow.length, locale, {
+            fr: ["écartée au-delà du plafond de 128", "écartées au-delà du plafond de 128"],
+            en: ["omitted beyond 128 cap", "omitted beyond 128 cap"],
+          }),
+          v1: overflow.slice(0, 2).map((d) => `${d.host}:${d.port}`).join(", "),
+        }),
       );
     }
 
     if (issues.length > 0) {
       setModalError(
-        locale === "fr"
-          ? `${formatCount(accepted.length, "fr", { fr: ["ajoutée", "ajoutées"], en: ["added", "added"] })} · ${issues.join(" · ")}`
-          : `${formatCount(accepted.length, "en", { fr: ["ajoutée", "ajoutées"], en: ["added", "added"] })} · ${issues.join(" · ")}`,
+        t("EgressPolicyWizardModal.msg_1a3ae6", { v0: formatCount(accepted.length, locale, { fr: ["ajoutée", "ajoutées"], en: ["added", "added"] }), v1: issues.join(" · ") }),
       );
     } else {
       setModalError(null);
       toast.success(
-        locale === "fr"
-          ? `${formatCount(accepted.length, "fr", { fr: ["destination ajoutée", "destinations ajoutées"], en: ["destination added", "destinations added"] })} au brouillon.`
-          : `${formatCount(accepted.length, "en", { fr: ["destination ajoutée", "destinations ajoutées"], en: ["destination added", "destinations added"] })} to draft.`,
+        t("EgressPolicyWizardModal.to_draft_f6dd4e", { v0: formatCount(accepted.length, locale, { fr: ["destination ajoutée", "destinations ajoutées"], en: ["destination added", "destinations added"] }) }),
       );
     }
   };
@@ -709,9 +692,7 @@ function compactSessionRef(id: string): string {
 
     if (targetScope === "session" && (!UUID_RE.test(sessionId.trim()) || sessionId.trim() === NIL_UUID)) {
       const msg =
-        locale === "fr"
-          ? "Sélectionnez une session cible valide (identifiant complet) avant de simuler."
-          : "Select a valid target session before simulating.";
+        t("EgressPolicyWizardModal.select_a_valid_target_sessio_5b7804");
       setSessionFieldError(msg);
       focusSessionControl();
       return;
@@ -720,9 +701,7 @@ function compactSessionRef(id: string): string {
 
     if (destinations.length > MAX_DRAFT_DESTINATIONS) {
       setModalError(
-        locale === "fr"
-          ? `Le brouillon contient ${destinations.length} destinations, au-delà de la limite de ${MAX_DRAFT_DESTINATIONS}. Retirez des entrées avant de simuler.`
-          : `The draft has ${destinations.length} destinations, exceeding the ${MAX_DRAFT_DESTINATIONS} limit. Remove entries before simulating.`,
+        t("EgressPolicyWizardModal.the_draft_has_destinations_e_b1e86a", { v0: destinations.length, v1: MAX_DRAFT_DESTINATIONS }),
       );
       return;
     }
@@ -779,12 +758,10 @@ function compactSessionRef(id: string): string {
       setSimulatedDraftVersion(null);
       if (err instanceof HumanApiError && err.code === "secret_rejected") {
         setSimError(
-          locale === "fr"
-            ? "Secret ou identifiant sensible détecté et refusé (zéro-secret)."
-            : "Sensitive secret detected and refused (zero-secret policy).",
+          t("EgressPolicyWizardModal.sensitive_secret_detected_an_e3debd"),
         );
       } else {
-        setSimError(locale === "fr" ? translateControlError(err) : err instanceof Error ? err.message : t("unavailable"));
+        setSimError(formatControlErrorForLocale(err, locale, t("unavailable")));
       }
       setStep(2);
     } finally {
@@ -829,7 +806,7 @@ function compactSessionRef(id: string): string {
           error_code: simulation?.conflicts[0]?.code ?? simulation?.reason_code,
           error_message:
             simError ??
-            (simulation ? (locale === "fr" ? simulation.summary_fr : simulation.summary_en) : undefined),
+            (simulation ? (pickLocalizedValue(locale, { fr: simulation.summary_fr, en: simulation.summary_en })) : undefined),
           selector: targetScope,
           session_id: targetScope === "session" && UUID_RE.test(sessionId.trim()) ? sessionId.trim() : null,
           destinations,
@@ -857,7 +834,7 @@ function compactSessionRef(id: string): string {
         return;
       }
       setExplanation(null);
-      setExplainError(locale === "fr" ? translateControlError(err) : err instanceof Error ? err.message : t("unavailable"));
+      setExplainError(formatControlErrorForLocale(err, locale, t("unavailable")));
     } finally {
       if (epoch === openEpochRef.current && seq === explainRequestSeqRef.current) {
         explainingRef.current = false;
@@ -908,9 +885,7 @@ function compactSessionRef(id: string): string {
     setSimError(null);
     setSimulating(true);
     toast.info(
-      locale === "fr"
-        ? "Proposition appliquée au brouillon · vérification en cours…"
-        : "Proposal applied to draft · re-validating…",
+      t("EgressPolicyWizardModal.proposal_applied_to_draft_re_1f3d01"),
     );
     try {
       const res = await api.simulatePolicy(
@@ -945,7 +920,7 @@ function compactSessionRef(id: string): string {
       }
       setSimulation(null);
       setSimulatedDraftVersion(null);
-      setSimError(locale === "fr" ? translateControlError(err) : err instanceof Error ? err.message : t("unavailable"));
+      setSimError(formatControlErrorForLocale(err, locale, t("unavailable")));
     } finally {
       if (epoch === openEpochRef.current && seq === simRequestSeqRef.current) {
         simulatingRef.current = false;
@@ -1033,7 +1008,7 @@ function compactSessionRef(id: string): string {
       setStep(3);
     } catch (err) {
       if (controller.signal.aborted || epoch !== openEpochRef.current || err instanceof HumanSuperseded) return;
-      setModalError(locale === "fr" ? translateControlError(err) : err instanceof Error ? err.message : t("unavailable"));
+      setModalError(formatControlErrorForLocale(err, locale, t("unavailable")));
     } finally {
       if (epoch === openEpochRef.current) {
         inspectingRef.current = false;
@@ -1077,22 +1052,16 @@ function compactSessionRef(id: string): string {
     const shortRef = compactSessionRef(sid);
     const matched = availableSessions.find((s) => s.id === sid);
     if (matched) {
-      return locale === "fr"
-        ? `${matched.label} (réf. ${shortRef})`
-        : `${matched.label} (ref. ${shortRef})`;
+      return t("EgressPolicyWizardModal.ref_411cc6", { v0: matched.label, v1: shortRef });
     }
-    return locale === "fr"
-      ? `Session saisie manuellement (réf. ${shortRef})`
-      : `Manually entered session (ref. ${shortRef})`;
+    return t("EgressPolicyWizardModal.manually_entered_session_ref_fdcbc9", { v0: shortRef });
   }, [availableSessions, locale, sessionId, targetScope]);
 
   const handleCommit = async () => {
     if (committingRef.current || committing || discardPromptOpen) return;
     if (simulatedDraftVersion !== draftVersionRef.current) {
       setModalError(
-        locale === "fr"
-          ? "Le brouillon a été modifié après la simulation. Relancez une simulation avant de confirmer."
-          : "The draft changed after simulation. Run a fresh simulation before confirming.",
+        t("EgressPolicyWizardModal.the_draft_changed_after_simu_b992a3"),
       );
       return;
     }
@@ -1114,9 +1083,7 @@ function compactSessionRef(id: string): string {
         const afterDesc = describeHead(inspection.head, locale);
         setStep3Inspection(inspection);
         setRevisionDriftNotice(
-          locale === "fr"
-            ? `La politique cible a changé entre l’aperçu (${beforeDesc}) et la confirmation (${afterDesc}). Relisez le récapitulatif actualisé puis confirmez à nouveau.`
-            : `The target policy changed between preview (${beforeDesc}) and confirmation (${afterDesc}). Review the updated summary and confirm again.`,
+          t("EgressPolicyWizardModal.the_target_policy_changed_be_3b1890", { v0: beforeDesc, v1: afterDesc }),
         );
         if (onRefreshPolicies) {
           void Promise.resolve(onRefreshPolicies()).catch(() => {});
@@ -1138,29 +1105,21 @@ function compactSessionRef(id: string): string {
           // AUI-1771: Report exact receipt state (`revoke_requested` vs terminal) honestly.
           if (receipt.state === "revoke_requested") {
             toast.success(
-              locale === "fr"
-                ? "Demande de révocation enregistrée et auditée (en cours d’application — effet final en attente d’observation)."
-                : "Revocation request recorded and audited (enforcement in progress — final effect awaiting observation).",
+              t("EgressPolicyWizardModal.revocation_request_recorded_00f6d4"),
             );
           } else {
             toast.success(
-              locale === "fr"
-                ? "Profil Strict appliqué : révocation confirmée et auditée."
-                : "Strict preset applied: revocation confirmed and audited.",
+              t("EgressPolicyWizardModal.strict_preset_applied_revoca_1ffbb3"),
             );
           }
         } else if (inspection.head.presence === "present" && inspection.head.state === "revoke_requested") {
           // AUI-4418: Never claim default-deny is already active when revocation is still in progress.
           toast.info(
-            locale === "fr"
-              ? "Une révocation est déjà en cours d’application sur ce périmètre (effet final en attente d’observation)."
-              : "A revocation is already being enforced on this scope (final effect awaiting observation).",
+            t("EgressPolicyWizardModal.a_revocation_is_already_bein_fda2cb"),
           );
         } else {
           toast.info(
-            locale === "fr"
-              ? "Le refus par défaut est déjà actif (aucune destination externe)."
-              : "Default-deny is already active (zero external destinations).",
+            t("EgressPolicyWizardModal.default_deny_is_already_acti_b92bf2"),
           );
         }
         // AUI-4416: Release commit tracking BEFORE closing & firing asynchronous parent refresh.
@@ -1176,9 +1135,7 @@ function compactSessionRef(id: string): string {
       if (selector.kind === "session") {
         if (inspection.tenant_ceiling.status !== "active") {
           setModalError(
-            locale === "fr"
-              ? "Définissez d’abord un plafond organisation actif avant d’autoriser une session."
-              : "Configure an active organization ceiling before adding a session rule.",
+            t("EgressPolicyWizardModal.configure_an_active_organiza_b18da8"),
           );
           return;
         }
@@ -1223,12 +1180,8 @@ function compactSessionRef(id: string): string {
 
       toast.success(
         operationKind === "replace"
-          ? locale === "fr"
-            ? "Règle d’accès réseau remplacée et enregistrée dans l’audit."
-            : "Network access rule replaced and recorded in durable audit."
-          : locale === "fr"
-            ? "Règle d’accès réseau créée et enregistrée dans l’audit."
-            : "Network access rule created and recorded in durable audit.",
+          ? t("EgressPolicyWizardModal.network_access_rule_replaced_40fd27")
+          : t("EgressPolicyWizardModal.network_access_rule_created_30d09f"),
       );
       // AUI-4416: Release commit tracking BEFORE closing & firing asynchronous parent refresh.
       committingRef.current = false;
@@ -1238,7 +1191,7 @@ function compactSessionRef(id: string): string {
       void Promise.resolve(onCommitted()).catch(() => {});
     } catch (err) {
       if (epoch !== openEpochRef.current) return;
-      setModalError(locale === "fr" ? translateControlError(err) : err instanceof Error ? err.message : t("unavailable"));
+      setModalError(formatControlErrorForLocale(err, locale, t("unavailable")));
     } finally {
       if (epoch === openEpochRef.current) {
         committingRef.current = false;
@@ -1260,51 +1213,31 @@ function compactSessionRef(id: string): string {
   // AUI-1775 / AUI-3606: Distinguish creating vs replacing vs revoking AND temporary authorization vs policy rule intent.
   const modalTitle =
     isReplacingOnScope && destinations.length === 0
-      ? locale === "fr"
-        ? "Révoquer la règle réseau active"
-        : "Revoke active network rule"
+      ? t("EgressPolicyWizardModal.revoke_active_network_rule_d689ab")
       : isReplacingOnScope
         ? wizardIntent === "temporary_grant"
-          ? locale === "fr"
-            ? "Remplacer la règle active (autorisation temporaire)"
-            : "Replace active rule (temporary authorization)"
-          : locale === "fr"
-            ? "Remplacer la règle réseau active"
-            : "Replace active network rule"
+          ? t("EgressPolicyWizardModal.replace_active_rule_temporar_2b64f4")
+          : t("EgressPolicyWizardModal.replace_active_network_rule_9158b9")
         : wizardIntent === "temporary_grant"
-          ? locale === "fr"
-            ? "Nouvelle autorisation temporaire"
-            : "New temporary authorization"
+          ? t("EgressPolicyWizardModal.new_temporary_authorization_2c3c8e")
           : t("addRule");
 
   const modalSubtitle =
     wizardIntent === "temporary_grant"
-      ? locale === "fr"
-        ? `${t("defaultDenyBadge")} · prépare une règle de périmètre bornée dans le temps`
-        : `${t("defaultDenyBadge")} · prepares a time-bounded scope rule`
+      ? t("EgressPolicyWizardModal.prepares_a_time_bounded_scop_992e96", { v0: t("defaultDenyBadge") })
       : t("defaultDenyBadge");
 
   // AUI-1770 / AUI-4418: Explicit confirm button verb & danger styling when revoking.
   const confirmButtonLabel =
     operationKind === "revoke"
-      ? locale === "fr"
-        ? "Révoquer la règle active"
-        : "Revoke active rule"
+      ? t("EgressPolicyWizardModal.revoke_active_rule_fc5395")
       : operationKind === "revoking_pending"
-        ? locale === "fr"
-          ? "Fermer (révocation en cours)"
-          : "Close (revocation in progress)"
+        ? t("EgressPolicyWizardModal.close_revocation_in_progress_f68b3e")
         : operationKind === "noop"
-          ? locale === "fr"
-            ? "Confirmer (aucun changement)"
-            : "Confirm (no change)"
+          ? t("EgressPolicyWizardModal.confirm_no_change_fdf2f0")
           : operationKind === "replace"
-            ? locale === "fr"
-              ? "Remplacer la règle active"
-              : "Replace active rule"
-            : locale === "fr"
-              ? "Créer et enregistrer"
-              : "Create & save";
+            ? t("EgressPolicyWizardModal.replace_active_rule_cf2961")
+            : t("EgressPolicyWizardModal.create_save_70202d");
 
   // AUI-1780: Match explain CTA & engine hint to the actually available engine.
   const aiAssistantEnabled = capabilities?.features.ai_assistant_enabled;
@@ -1312,24 +1245,14 @@ function compactSessionRef(id: string): string {
     aiAssistantEnabled === true
       ? t("aiExplainCta")
       : aiAssistantEnabled === false
-        ? locale === "fr"
-          ? "Analyser le blocage (analyseur déterministe)"
-          : "Analyze issue (deterministic analyzer)"
-        : locale === "fr"
-          ? "Analyser le blocage et proposer une correction"
-          : "Analyze issue and propose a fix";
+        ? t("EgressPolicyWizardModal.analyze_issue_deterministic_f23da4")
+        : t("EgressPolicyWizardModal.analyze_issue_and_propose_a_55d643");
   const explainEngineHint =
     aiAssistantEnabled === true
-      ? locale === "fr"
-        ? "Moteur disponible : assistant IA avec validation serveur obligatoire."
-        : "Available engine: AI assistant with mandatory server validation."
+      ? t("EgressPolicyWizardModal.available_engine_ai_assistan_d3d1dc")
       : aiAssistantEnabled === false
-        ? locale === "fr"
-          ? "Moteur disponible : analyseur déterministe hors-ligne (assistant IA désactivé)."
-          : "Available engine: offline deterministic analyzer (AI assistant disabled)."
-        : locale === "fr"
-          ? "Origine du moteur d’analyse non confirmée (chaque proposition est validée par le serveur)."
-          : "Analysis engine origin unconfirmed (every proposal is server-validated).";
+        ? t("EgressPolicyWizardModal.available_engine_offline_det_2974cd")
+        : t("EgressPolicyWizardModal.analysis_engine_origin_uncon_819ece");
 
   const currentDraftForSave = (): EgressWizardInitialDraft => ({
     selector: targetScope,
@@ -1371,12 +1294,8 @@ function compactSessionRef(id: string): string {
   const zeroHostPresets = useMemo(() => presets.filter((p) => p.destinations.length === 0), [presets]);
   const step1FooterScopeLabel =
     targetScope === "tenant"
-      ? locale === "fr"
-        ? "Organisation"
-        : "Organization"
-      : locale === "fr"
-        ? "Session"
-        : "Session";
+      ? t("organization")
+      : t("EgressPolicyWizardModal.session_f014fa");
 
   return (
     <NativeDialog
@@ -1460,7 +1379,7 @@ function compactSessionRef(id: string): string {
                 onClick={() => void enterStep3()}
                 data-testid="egress-wizard-next-btn"
               >
-                <span>{locale === "fr" ? "Aperçu & confirmer" : "Preview & confirm"}</span>
+                <span>{t("EgressPolicyWizardModal.preview_confirm_2db872")}</span>
                 <ArrowRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               </Button>
             ) : (
@@ -1493,9 +1412,9 @@ function compactSessionRef(id: string): string {
         {/* AUI-4656: 3-Step Visual Stepper with separated step number badge & label for uniform portrait wrapping */}
         <ol className="grid grid-cols-1 gap-2 sm:grid-cols-3" aria-label={modalTitle}>
           {[
-            { num: 1, label: locale === "fr" ? "Profil & destinations" : "Preset & hosts" },
-            { num: 2, label: locale === "fr" ? "Simulation" : "Live check" },
-            { num: 3, label: locale === "fr" ? "Confirmation" : "Confirm" },
+            { num: 1, label: t("EgressPolicyWizardModal.preset_hosts_a8b6bc") },
+            { num: 2, label: t("EgressPolicyWizardModal.live_check_3dd12e") },
+            { num: 3, label: t("EgressPolicyWizardModal.confirm_64d7f0") },
           ].map((st) => (
             <li
               key={st.num}
@@ -1533,21 +1452,15 @@ function compactSessionRef(id: string): string {
             className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] p-3.5 text-xs text-[var(--amber-ink)] space-y-2.5"
           >
             <p className="font-semibold">
-              {locale === "fr"
-                ? "Des modifications locales ne sont pas encore enregistrées."
-                : "You have unsaved local draft changes."}
+              {t("EgressPolicyWizardModal.you_have_unsaved_local_draft_b32382")}
             </p>
             {hasDistinctSavedDraft ? (
               <p className="text-[11px]" data-testid="egress-wizard-discard-distinct-notice">
-                {locale === "fr"
-                  ? "Conserver ce brouillon remplacera le brouillon précédent gardé en mémoire. Abandonner ce brouillon laissera le brouillon précédent intact."
-                  : "Keeping this draft will replace the previously retained draft in memory. Discarding this draft will leave the previously retained draft intact."}
+                {t("EgressPolicyWizardModal.keeping_this_draft_will_repl_4f55fe")}
               </p>
             ) : editingSavedDraft && hasSavedDraft ? (
               <p className="text-[11px]" data-testid="egress-wizard-discard-resumed-notice">
-                {locale === "fr"
-                  ? "Abandonner ce brouillon supprimera le brouillon gardé en mémoire."
-                  : "Discarding this draft will remove the retained draft from memory."}
+                {t("EgressPolicyWizardModal.discarding_this_draft_will_r_1dedd5")}
               </p>
             ) : null}
             <div className="flex flex-wrap items-center gap-2">
@@ -1561,7 +1474,7 @@ function compactSessionRef(id: string): string {
                   setDiscardPromptOpen(false);
                 }}
               >
-                {locale === "fr" ? "Continuer l’édition" : "Keep editing"}
+                {t("EgressPolicyWizardModal.keep_editing_783bda")}
               </Button>
               {onSaveDraftOnClose ? (
                 <Button
@@ -1577,12 +1490,8 @@ function compactSessionRef(id: string): string {
                   }}
                 >
                   {hasDistinctSavedDraft
-                    ? locale === "fr"
-                      ? "Fermer et remplacer le brouillon conservé"
-                      : "Close & replace retained draft"
-                    : locale === "fr"
-                      ? "Fermer et conserver le brouillon"
-                      : "Close & keep draft"}
+                    ? t("EgressPolicyWizardModal.close_replace_retained_draft_53ae6e")
+                    : t("EgressPolicyWizardModal.close_keep_draft_a295b9")}
                 </Button>
               ) : null}
               <Button
@@ -1601,12 +1510,8 @@ function compactSessionRef(id: string): string {
                 }}
               >
                 {hasDistinctSavedDraft
-                  ? locale === "fr"
-                    ? "Abandonner ce brouillon (garder le précédent)"
-                    : "Discard this draft (keep previous)"
-                  : locale === "fr"
-                    ? "Abandonner le brouillon"
-                    : "Discard draft"}
+                  ? t("EgressPolicyWizardModal.discard_this_draft_keep_prev_eb99ce")
+                  : t("EgressPolicyWizardModal.discard_draft_0f669a")}
               </Button>
             </div>
           </div>
@@ -1632,12 +1537,8 @@ function compactSessionRef(id: string): string {
               className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3.5 py-2 text-xs text-[var(--ovpt-text-secondary)]"
             >
               {wizardIntent === "temporary_grant"
-                ? locale === "fr"
-                  ? `Parcours autorisation temporaire : prépare une règle de périmètre bornée dans le temps (${step1FooterScopeLabel}, durée actuelle : ${formatEgressTtlBadgeLabel(ttlHours, "fr")}).`
-                  : `Temporary authorization flow: prepares a time-bounded scope rule (${step1FooterScopeLabel}, current duration: ${formatEgressTtlBadgeLabel(ttlHours, "en")}).`
-                : locale === "fr"
-                  ? `Parcours règle réseau : prépare la politique de périmètre (${step1FooterScopeLabel}, durée actuelle : ${formatEgressTtlBadgeLabel(ttlHours, "fr")}).`
-                  : `Network rule flow: prepares the scope policy (${step1FooterScopeLabel}, current duration: ${formatEgressTtlBadgeLabel(ttlHours, "en")}).`}
+                ? t("EgressPolicyWizardModal.temporary_authorization_flow_88b491", { v0: step1FooterScopeLabel, v1: formatEgressTtlBadgeLabel(ttlHours, locale) })
+                : t("EgressPolicyWizardModal.network_rule_flow_prepares_t_c52ddf", { v0: step1FooterScopeLabel, v1: formatEgressTtlBadgeLabel(ttlHours, locale) })}
             </div>
 
             {currentActivePolicy ? (
@@ -1647,9 +1548,7 @@ function compactSessionRef(id: string): string {
               >
                 <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
                 <span>
-                  {locale === "fr"
-                    ? `Une règle active existe déjà sur ce périmètre (${formatRevision(currentActivePolicy.revision, "fr")}, ${formatCount(currentActivePolicy.destinations.length, "fr", { fr: ["destination", "destinations"], en: ["destination", "destinations"] })}). L’enregistrement la remplacera ou la révoquera si le brouillon est vide.`
-                    : `An active rule already exists on this scope (${formatRevision(currentActivePolicy.revision, "en")}, ${formatCount(currentActivePolicy.destinations.length, "en", { fr: ["destination", "destinations"], en: ["destination", "destinations"] })}). Saving will replace it, or revoke it if the draft is empty.`}
+                  {t("EgressPolicyWizardModal.an_active_rule_already_exist_cf6e95", { v0: formatRevision(currentActivePolicy.revision, locale), v1: formatCount(currentActivePolicy.destinations.length, locale, { fr: ["destination", "destinations"], en: ["destination", "destinations"] }) })}
                 </span>
               </div>
             ) : currentRevokingPolicy ? (
@@ -1659,9 +1558,7 @@ function compactSessionRef(id: string): string {
               >
                 <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
                 <span>
-                  {locale === "fr"
-                    ? `Une révocation est déjà en cours sur ce périmètre (${formatRevision(currentRevokingPolicy.revision, "fr")}, effet final en attente d’observation).`
-                    : `A revocation is already in progress on this scope (${formatRevision(currentRevokingPolicy.revision, "en")}, final effect awaiting observation).`}
+                  {t("EgressPolicyWizardModal.a_revocation_is_already_in_p_6b1ae3", { v0: formatRevision(currentRevokingPolicy.revision, locale) })}
                 </span>
               </div>
             ) : null}
@@ -1669,7 +1566,7 @@ function compactSessionRef(id: string): string {
             {/* Quick 1-click Presets (AUI-4652 / AUI-4654 / AUI-4655 / AUI-4658) */}
             <div className="space-y-2">
               <span className="block text-xs font-semibold text-[var(--ink)]">
-                {locale === "fr" ? "Profils prêts à l’emploi" : "Ready-to-use presets"}
+                {t("EgressPolicyWizardModal.ready_to_use_presets_044d71")}
               </span>
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-2.5">
                 {presets.map((preset) => {
@@ -1692,7 +1589,7 @@ function compactSessionRef(id: string): string {
                     >
                       <div className="flex flex-wrap items-center justify-between gap-1">
                         <span className="text-xs font-semibold text-[var(--ink)]">
-                          {locale === "fr" ? preset.label_fr : preset.label_en}
+                          {pickLocalizedValue(locale, { fr: preset.label_fr, en: preset.label_en })}
                         </span>
                       </div>
                       <div className="flex flex-nowrap items-center gap-1 whitespace-nowrap">
@@ -1722,7 +1619,7 @@ function compactSessionRef(id: string): string {
                             : "text-[var(--ovpt-text-secondary)]",
                         )}
                       >
-                        {locale === "fr" ? preset.description_fr : preset.description_en}
+                        {pickLocalizedValue(locale, { fr: preset.description_fr, en: preset.description_en })}
                       </p>
                     </button>
                   );
@@ -1734,9 +1631,16 @@ function compactSessionRef(id: string): string {
                   data-testid="egress-wizard-zero-host-presets-note"
                   className="text-[11px] text-[var(--ink-secondary)]"
                 >
-                  {locale === "fr"
-                    ? `Les profils à 0 hôte (${zeroHostPresets.map((p) => `${p.label_fr} : ${formatEgressTtlBadgeLabel(p.ttl_hours > 0 ? p.ttl_hours : 24, "fr")}`).join(" · ")}) appliquent tous deux le refus externe total et se distinguent par leur durée par défaut.`
-                    : `Zero-host presets (${zeroHostPresets.map((p) => `${p.label_en}: ${formatEgressTtlBadgeLabel(p.ttl_hours > 0 ? p.ttl_hours : 24, "en")}`).join(" · ")}) both enforce full external deny-all and differ by default duration.`}
+                  {t("EgressPolicyWizardModal.zeroHostNote", {
+                    v0: zeroHostPresets
+                      .map((p) =>
+                        t("EgressPolicyWizardModal.zeroHostItem", {
+                          v0: pickLocalizedValue(locale, { fr: p.label_fr, en: p.label_en }),
+                          v1: formatEgressTtlBadgeLabel(p.ttl_hours > 0 ? p.ttl_hours : 24, locale),
+                        }),
+                      )
+                      .join(" · "),
+                  })}
                 </p>
               ) : null}
 
@@ -1749,16 +1653,16 @@ function compactSessionRef(id: string): string {
                 >
                   <span>
                     {presetUndo.kind === "clear_all"
-                      ? locale === "fr"
-                        ? `Brouillon vidé (${formatCount(presetUndo.replacedCount, "fr", { fr: ["destination retirée", "destinations retirées"], en: ["destination removed", "destinations removed"] })}).`
-                        : `Draft cleared (${formatCount(presetUndo.replacedCount, "en", { fr: ["destination retirée", "destinations retirées"], en: ["destination removed", "destinations removed"] })}).`
+                      ? t("EgressPolicyWizardModal.draft_cleared_ad0f59", { v0: formatCount(presetUndo.replacedCount, locale, { fr: ["destination retirée", "destinations retirées"], en: ["destination removed", "destinations removed"] }) })
                       : presetUndo.replacedCount === 0
-                        ? locale === "fr"
-                          ? `Profil « ${presetUndo.presetLabel} » appliqué (durée personnalisée remplacée : ${formatEgressTtlBadgeLabel(presetUndo.ttlHours, "fr")}).`
-                          : `Preset "${presetUndo.presetLabel}" applied (custom duration replaced: ${formatEgressTtlBadgeLabel(presetUndo.ttlHours, "en")}).`
-                        : locale === "fr"
-                          ? `Profil « ${presetUndo.presetLabel} » appliqué (${formatCount(presetUndo.replacedCount, "fr", { fr: ["destination précédente remplacée", "destinations précédentes remplacées"], en: ["previous destination replaced", "previous destinations replaced"] })}).`
-                          : `Preset "${presetUndo.presetLabel}" applied (${formatCount(presetUndo.replacedCount, "en", { fr: ["destination", "destinations"], en: ["previous destination replaced", "previous destinations replaced"] })}).`}
+                        ? t("EgressPolicyWizardModal.preset_applied_custom_durati_800547", { v0: presetUndo.presetLabel, v1: formatEgressTtlBadgeLabel(presetUndo.ttlHours, locale) })
+                        : t("EgressPolicyWizardModal.presetReplaced", {
+                            v0: presetUndo.presetLabel,
+                            v1: formatCount(presetUndo.replacedCount, locale, {
+                              fr: ["destination précédente remplacée", "destinations précédentes remplacées"],
+                              en: ["previous destination replaced", "previous destinations replaced"],
+                            }),
+                          })}
                   </span>
                   <Button
                     variant="secondary"
@@ -1770,12 +1674,8 @@ function compactSessionRef(id: string): string {
                     <RotateCcw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     <span>
                       {presetUndo.kind === "clear_all"
-                        ? locale === "fr"
-                          ? "Annuler la suppression"
-                          : "Undo clear"
-                        : locale === "fr"
-                          ? "Annuler la modification"
-                          : "Undo change"}
+                        ? t("EgressPolicyWizardModal.undo_clear_f7564d")
+                        : t("EgressPolicyWizardModal.undo_change_e4cf6f")}
                     </span>
                   </Button>
                 </div>
@@ -1800,10 +1700,10 @@ function compactSessionRef(id: string): string {
                   className="ovpt-select h-10 w-full rounded-xl border border-[var(--ovpt-control-border)] bg-[var(--ovpt-surface)] px-3 text-sm text-[var(--ovpt-text-primary)] disabled:opacity-60"
                 >
                   <option value="tenant">
-                    {locale === "fr" ? "Plafond organisation (global)" : "Organization ceiling (global)"}
+                    {t("egressSimAllSessions")}
                   </option>
                   <option value="session">
-                    {locale === "fr" ? "Session spécifique" : "Specific session"}
+                    {t("EgressPolicyWizardModal.specific_session_e34153")}
                   </option>
                 </select>
               </label>
@@ -1851,7 +1751,7 @@ function compactSessionRef(id: string): string {
                   }}
                   options={sessionOptions}
                   allowCustom
-                  placeholder={locale === "fr" ? "Sélectionner une session…" : "Select a session…"}
+                  placeholder={t("EgressPolicyWizardModal.select_a_session_b786c0")}
                   ariaLabel={t("sessionIdLabel")}
                   ariaInvalid={sessionFieldError !== null}
                   ariaErrorMessage={sessionFieldError ? "egress-wizard-session-error" : undefined}
@@ -1878,9 +1778,7 @@ function compactSessionRef(id: string): string {
                     {sessionsStatus === "partial" ? (
                       <>
                         <span>
-                          {locale === "fr"
-                            ? `Liste partielle (${formatCount(availableSessions.length, "fr", { fr: ["session chargée", "sessions chargées"], en: ["session loaded", "sessions loaded"] })}) · d’autres ressources existent.`
-                            : `Partial list (${formatCount(availableSessions.length, "en", { fr: ["session chargée", "sessions chargées"], en: ["session loaded", "sessions loaded"] })}) · more resources exist.`}
+                          {t("EgressPolicyWizardModal.partial_list_more_resources_500bd6", { v0: formatCount(availableSessions.length, locale, { fr: ["session chargée", "sessions chargées"], en: ["session loaded", "sessions loaded"] }) })}
                         </span>
                         {sessionsHasMore && onLoadMoreSessions ? (
                           <button
@@ -1891,21 +1789,15 @@ function compactSessionRef(id: string): string {
                             className="font-semibold text-[var(--primary)] underline-offset-2 hover:underline cursor-pointer disabled:opacity-50"
                           >
                             {sessionsLoadingMore
-                              ? locale === "fr"
-                                ? "Chargement…"
-                                : "Loading…"
-                              : locale === "fr"
-                                ? "Charger plus de sessions"
-                                : "Load more sessions"}
+                              ? t("loading")
+                              : t("EgressPolicyWizardModal.load_more_sessions_68994f")}
                           </button>
                         ) : null}
                       </>
                     ) : sessionsStatus === "error" ? (
                       <>
                         <span className="text-[var(--rose-ink)]">
-                          {locale === "fr"
-                            ? `Impossible de lire les sessions${sessionsError ? ` (${sessionsError})` : ""} · saisie manuelle disponible.`
-                            : `Unable to read sessions${sessionsError ? ` (${sessionsError})` : ""} · manual entry remains available.`}
+                          {t("EgressPolicyWizardModal.unable_to_read_sessions_manu_abd56c", { v0: sessionsError ? ` (${sessionsError})` : "" })}
                         </span>
                         {onRetrySessions ? (
                           <button
@@ -1922,7 +1814,7 @@ function compactSessionRef(id: string): string {
                     ) : sessionsStatus === "stale" ? (
                       <>
                         <span className="text-[var(--amber-ink)]">
-                          {locale === "fr" ? "Liste des sessions périmée" : "Sessions list stale"}
+                          {t("EgressPolicyWizardModal.sessions_list_stale_a58646")}
                           {sessionsLoadedAt ? (
                             <>
                               {" "}
@@ -1945,9 +1837,7 @@ function compactSessionRef(id: string): string {
                       </>
                     ) : (
                       <span>
-                        {locale === "fr"
-                          ? "Inventaire des sessions non accessible dans ce contexte · saisie manuelle possible."
-                          : "Session inventory unavailable in this context · manual entry allowed."}
+                        {t("EgressPolicyWizardModal.session_inventory_unavailabl_f26e62")}
                       </span>
                     )}
                   </div>
@@ -1959,7 +1849,7 @@ function compactSessionRef(id: string): string {
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="block text-xs font-semibold text-[var(--ink)]">
-                  {locale === "fr" ? "Ajouter une destination autorisée" : "Add an allowed destination"}
+                  {t("EgressPolicyWizardModal.add_an_allowed_destination_1d2153")}
                 </span>
                 <div ref={bulkToggleRef}>
                   <Button
@@ -1972,7 +1862,7 @@ function compactSessionRef(id: string): string {
                     onClick={() => setBulkOpen((v) => !v)}
                   >
                     <FileUp className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>{locale === "fr" ? "Import en masse / JSON" : "Bulk / JSON import"}</span>
+                    <span>{t("EgressPolicyWizardModal.bulk_json_import_836372")}</span>
                   </Button>
                 </div>
               </div>
@@ -2005,18 +1895,14 @@ function compactSessionRef(id: string): string {
                     }}
                     data-testid="egress-wizard-bulk-input"
                     placeholder={
-                      locale === "fr"
-                        ? "Collez un hôte par ligne (ex. api.github.com:443) ou un JSON exporté…"
-                        : "Paste one host per line (e.g. api.github.com:443) or an exported JSON…"
+                      t("EgressPolicyWizardModal.paste_one_host_per_line_e_g_49dcc9")
                     }
-                    aria-label={locale === "fr" ? "Import en masse de destinations" : "Bulk destination import"}
+                    aria-label={t("EgressPolicyWizardModal.bulk_destination_import_c900ae")}
                     className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] p-2.5 text-xs font-mono text-[var(--ink)] placeholder:text-[var(--ink-muted)] disabled:opacity-60"
                   />
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] text-[var(--ink-secondary)]">
-                      {locale === "fr"
-                        ? "Formats acceptés : host, host:port, URL ou JSON (ports invalides refusés)."
-                        : "Accepted formats: host, host:port, URL, or JSON (invalid ports rejected)."}
+                      {t("EgressPolicyWizardModal.accepted_formats_host_host_p_44c6d8")}
                     </span>
                     <Button
                       variant="primary"
@@ -2026,7 +1912,7 @@ function compactSessionRef(id: string): string {
                       onClick={applyBulkImport}
                     >
                       <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{locale === "fr" ? "Importer dans le brouillon" : "Import into draft"}</span>
+                      <span>{t("EgressPolicyWizardModal.import_into_draft_d328e6")}</span>
                     </Button>
                   </div>
                 </div>
@@ -2039,9 +1925,7 @@ function compactSessionRef(id: string): string {
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-semibold">
-                      {locale === "fr"
-                        ? `${formatCount(bulkPendingIssues.length, "fr", { fr: ["entrée conservée à corriger", "entrées conservées à corriger"], en: ["entry kept to fix", "entries kept to fix"] })}`
-                        : `${formatCount(bulkPendingIssues.length, "en", { fr: ["entrée conservée à corriger", "entrées conservées à corriger"], en: ["entry kept to fix", "entries kept to fix"] })}`}
+                      {t("EgressPolicyWizardModal.msg_2430b6", { v0: formatCount(bulkPendingIssues.length, locale, { fr: ["entrée conservée à corriger", "entrées conservées à corriger"], en: ["entry kept to fix", "entries kept to fix"] }) })}
                     </span>
                     {!bulkOpen ? (
                       <Button
@@ -2051,7 +1935,7 @@ function compactSessionRef(id: string): string {
                         data-testid="egress-wizard-bulk-reopen-fix"
                         onClick={() => setBulkOpen(true)}
                       >
-                        {locale === "fr" ? "Modifier dans l’import" : "Edit in bulk import"}
+                        {t("EgressPolicyWizardModal.edit_in_bulk_import_231dda")}
                       </Button>
                     ) : null}
                   </div>
@@ -2093,7 +1977,7 @@ function compactSessionRef(id: string): string {
                     }}
                     options={hostOptions}
                     allowCustom
-                    placeholder={locale === "fr" ? "Choisir un domaine (ex. api.github.com)…" : "Pick a host (e.g. api.github.com)…"}
+                    placeholder={t("EgressPolicyWizardModal.pick_a_host_e_g_api_github_c_cfa5cc")}
                     ariaLabel={t("hostLabel")}
                     ariaInvalid={hostFieldError !== null}
                     ariaErrorMessage={hostFieldError ? "egress-wizard-host-error" : undefined}
@@ -2155,7 +2039,7 @@ function compactSessionRef(id: string): string {
                     data-testid="egress-wizard-add-dest"
                   >
                     <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    <span>{locale === "fr" ? "Ajouter" : "Add"}</span>
+                    <span>{t("EgressPolicyWizardModal.add_07c7f3")}</span>
                   </Button>
                 </div>
               </div>
@@ -2168,9 +2052,14 @@ function compactSessionRef(id: string): string {
                   data-testid="egress-wizard-draft-capacity"
                   className="text-xs font-semibold text-[var(--ink-secondary)] tabular-nums"
                 >
-                  {locale === "fr"
-                    ? `Destinations dans ce brouillon (${destinations.length} / ${MAX_DRAFT_DESTINATIONS} · ${remainingCapacity} restante${remainingCapacity > 1 ? "s" : ""})`
-                    : `Destinations in this draft (${destinations.length} / ${MAX_DRAFT_DESTINATIONS} · ${remainingCapacity} remaining)`}
+                  {t("EgressPolicyWizardModal.draftCount", {
+                    v0: destinations.length,
+                    v1: MAX_DRAFT_DESTINATIONS,
+                    v2: formatCount(remainingCapacity, locale, {
+                      fr: ["restante", "restantes"],
+                      en: ["remaining", "remaining"],
+                    }),
+                  })}
                 </p>
                 {destinations.length > 0 ? (
                   <button
@@ -2199,7 +2088,7 @@ function compactSessionRef(id: string): string {
                     className="inline-flex min-h-[36px] items-center gap-1 text-[11px] font-medium text-[var(--ink-secondary)] hover:text-[var(--rose-ink)] cursor-pointer disabled:opacity-50"
                   >
                     <Trash2 className="h-3 w-3 shrink-0" aria-hidden="true" />
-                    <span>{locale === "fr" ? "Tout vider" : "Clear all"}</span>
+                    <span>{t("EgressPolicyWizardModal.clear_all_6f51db")}</span>
                   </button>
                 ) : null}
               </div>
@@ -2217,8 +2106,8 @@ function compactSessionRef(id: string): string {
                       disabled={controlsLocked}
                       onChange={(e) => setDraftFilter(e.target.value)}
                       data-testid="egress-wizard-dest-filter"
-                      placeholder={locale === "fr" ? "Filtrer le brouillon…" : "Filter draft hosts…"}
-                      aria-label={locale === "fr" ? "Filtrer le brouillon" : "Filter draft hosts"}
+                      placeholder={t("EgressPolicyWizardModal.filter_draft_hosts_7b5d42")}
+                      aria-label={t("EgressPolicyWizardModal.filter_draft_hosts_815b9a")}
                       className="h-8 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] pl-8 pr-2.5 text-xs text-[var(--ink)] placeholder:text-[var(--ink-muted)] disabled:opacity-60"
                     />
                   </div>
@@ -2232,9 +2121,7 @@ function compactSessionRef(id: string): string {
                 <p className="flex items-center gap-2 text-xs text-[var(--ink-secondary)]">
                   <ShieldOff className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>
-                    {locale === "fr"
-                      ? "Aucune destination externe (refus par défaut total)."
-                      : "No external destinations (strict default-deny)."}
+                    {t("EgressPolicyWizardModal.no_external_destinations_str_135d44")}
                   </span>
                 </p>
               ) : filteredDraftDestinations.length === 0 ? (
@@ -2243,9 +2130,7 @@ function compactSessionRef(id: string): string {
                   className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-secondary)]"
                 >
                   <span>
-                    {locale === "fr"
-                      ? `Aucune des ${destinations.length} destinations ne correspond au filtre « ${draftFilter.trim()} ».`
-                      : `None of the ${destinations.length} draft destinations match "${draftFilter.trim()}".`}
+                    {t("EgressPolicyWizardModal.none_of_the_draft_destinatio_2165b2", { v0: destinations.length, v1: draftFilter.trim() })}
                   </span>
                   <button
                     type="button"
@@ -2253,7 +2138,7 @@ function compactSessionRef(id: string): string {
                     onClick={() => setDraftFilter("")}
                     className="font-semibold text-[var(--primary)] underline-offset-2 hover:underline cursor-pointer"
                   >
-                    {locale === "fr" ? "Effacer le filtre" : "Clear filter"}
+                    {t("EgressPolicyWizardModal.clear_filter_01e678")}
                   </button>
                 </div>
               ) : (
@@ -2271,7 +2156,7 @@ function compactSessionRef(id: string): string {
                         type="button"
                         disabled={controlsLocked}
                         onClick={() => removeDestinationAt(idx)}
-                        aria-label={`${locale === "fr" ? "Retirer" : "Remove"} ${dest.host}:${dest.port}`}
+                        aria-label={`${t("EgressPolicyWizardModal.remove_2b90a2")} ${dest.host}:${dest.port}`}
                         data-testid={`egress-wizard-remove-dest-${idx}`}
                         className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[28px] sm:min-w-[28px] shrink-0 items-center justify-center rounded-md text-[var(--ovpt-text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ovpt-text-primary)] cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                       >
@@ -2295,9 +2180,7 @@ function compactSessionRef(id: string): string {
                 data-testid="egress-wizard-simulating-status"
                 className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-4 py-3 text-xs text-[var(--ovpt-text-secondary)]"
               >
-                {locale === "fr"
-                  ? "Vérification de la règle en cours côté contrôle…"
-                  : "Validating rule against the control plane…"}
+                {t("EgressPolicyWizardModal.validating_rule_against_the_efe159")}
               </div>
             ) : null}
 
@@ -2332,20 +2215,16 @@ function compactSessionRef(id: string): string {
                       )}
                       <span>
                         {simulation.valid
-                          ? locale === "fr"
-                            ? "Règle valide — prête à être appliquée"
-                            : "Rule valid — ready to apply"
-                          : locale === "fr"
-                            ? "Conflit ou anomalie détectée avant enregistrement"
-                            : "Conflict or issue detected before saving"}
+                          ? t("EgressPolicyWizardModal.rule_valid_ready_to_apply_62de0f")
+                          : t("EgressPolicyWizardModal.conflict_or_issue_detected_b_6a24ce")}
                       </span>
                     </span>
                     <Badge tone={simulation.valid ? "emerald" : "rose"}>
-                      {locale === "fr" ? "Simulation sans effet" : "Dry run"}
+                      {t("EgressPolicyWizardModal.dry_run_0436f1")}
                     </Badge>
                   </div>
                   <p className="text-xs leading-relaxed">
-                    {locale === "fr" ? simulation.summary_fr : simulation.summary_en}
+                    {pickLocalizedValue(locale, { fr: simulation.summary_fr, en: simulation.summary_en })}
                   </p>
                 </div>
 
@@ -2364,16 +2243,12 @@ function compactSessionRef(id: string): string {
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-semibold">
-                            {locale === "fr" ? c.message_fr : c.message_en}
+                            {pickLocalizedValue(locale, { fr: c.message_fr, en: c.message_en })}
                           </span>
                           <Badge tone={c.severity === "error" ? "rose" : "amber"}>
                             {c.severity === "error"
-                              ? locale === "fr"
-                                ? "Bloquant"
-                                : "Blocking"
-                              : locale === "fr"
-                                ? "Avertissement"
-                                : "Warning"}
+                              ? t("EgressPolicyWizardModal.blocking_eb0249")
+                              : t("EgressPolicyWizardModal.warning_73c143")}
                           </Badge>
                         </div>
                         {c.suggested_fix ? (
@@ -2395,7 +2270,7 @@ function compactSessionRef(id: string): string {
                           </span>
                           <span className="text-[var(--ink-secondary)]">
                             {" "}
-                            · {locale === "fr" ? chk.message_fr : chk.message_en}
+                            · {pickLocalizedValue(locale, { fr: chk.message_fr, en: chk.message_en })}
                           </span>
                         </div>
                         <Badge tone={chk.outcome === "pass" ? "emerald" : chk.outcome === "deny" ? "rose" : "amber"}>
@@ -2414,9 +2289,7 @@ function compactSessionRef(id: string): string {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="space-y-0.5">
                     <span className="block text-xs font-medium text-[var(--ink)]">
-                      {locale === "fr"
-                        ? "Analyser le problème et préparer une correction validée"
-                        : "Analyze the issue and prepare a server-validated fix"}
+                      {t("EgressPolicyWizardModal.analyze_the_issue_and_prepar_c01aa6")}
                     </span>
                     <span
                       data-testid="egress-wizard-explain-engine-hint"
@@ -2479,15 +2352,13 @@ function compactSessionRef(id: string): string {
                     </div>
 
                     <p className="text-[var(--ink)] leading-relaxed">
-                      {locale === "fr" ? explanation.explanation_fr : explanation.explanation_en}
+                      {pickLocalizedValue(locale, { fr: explanation.explanation_fr, en: explanation.explanation_en })}
                     </p>
 
                     {explanation.proposed_patch ? (
                       <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)] p-3 space-y-2">
                         <p className="font-semibold text-[var(--ink)]">
-                          {locale === "fr"
-                            ? explanation.proposed_patch.summary_fr
-                            : explanation.proposed_patch.summary_en}
+                          {pickLocalizedValue(locale, { fr: explanation.proposed_patch.summary_fr, en: explanation.proposed_patch.summary_en })}
                         </p>
                         {explanation.proposed_patch.remove_hosts.length > 0 ? (
                           <div className="flex flex-wrap gap-1.5">
@@ -2557,15 +2428,9 @@ function compactSessionRef(id: string): string {
                 <span>
                   {step3Inspection.head.presence === "present"
                     ? currentActivePolicy
-                      ? locale === "fr"
-                        ? `Attention : le serveur signale ${formatRevision(step3Inspection.head.revision, "fr")} alors que la liste locale affichait ${formatRevision(currentActivePolicy.revision, "fr")}. Les écarts de destinations ci-dessous reflètent le dernier chargement local.`
-                        : `Notice: the server reports ${formatRevision(step3Inspection.head.revision, "en")} while the local list showed ${formatRevision(currentActivePolicy.revision, "en")}. Destination diffs below reflect the last local list load.`
-                      : locale === "fr"
-                        ? `Attention : le serveur signale une règle active (${formatRevision(step3Inspection.head.revision, "fr")}) absente du cache local. Les écarts de destinations ci-dessous ne reflètent pas son contenu actuel.`
-                        : `Notice: the server reports an active rule (${formatRevision(step3Inspection.head.revision, "en")}) absent from the local cache. Destination diffs below do not reflect its current entries.`
-                    : locale === "fr"
-                      ? `Attention : aucune règle active côté serveur alors que la liste locale affichait ${formatRevision(currentActivePolicy!.revision, "fr")}. Les écarts de destinations ci-dessous reflètent le dernier chargement local.`
-                      : `Notice: the server reports no active rule while the local list showed ${formatRevision(currentActivePolicy!.revision, "en")}. Destination diffs below reflect the last local list load.`}
+                      ? t("EgressPolicyWizardModal.notice_the_server_reports_wh_e4f97f", { v0: formatRevision(step3Inspection.head.revision, locale), v1: formatRevision(currentActivePolicy.revision, locale) })
+                      : t("EgressPolicyWizardModal.notice_the_server_reports_an_936713", { v0: formatRevision(step3Inspection.head.revision, locale) })
+                    : t("EgressPolicyWizardModal.notice_the_server_reports_no_53847d", { v0: formatRevision(currentActivePolicy!.revision, locale) })}
                 </span>
               </div>
             ) : null}
@@ -2579,9 +2444,7 @@ function compactSessionRef(id: string): string {
                       className="font-semibold text-[var(--ink)] break-words"
                     >
                       {targetScope === "tenant"
-                        ? locale === "fr"
-                          ? "Plafond organisation (global)"
-                          : "Organization ceiling (global)"
+                        ? t("egressSimAllSessions")
                         : selectedSessionDisplay}
                     </span>
                     <Badge
@@ -2597,24 +2460,14 @@ function compactSessionRef(id: string): string {
                       }
                     >
                       {operationKind === "revoke"
-                        ? locale === "fr"
-                          ? "Révocation de règle active"
-                          : "Revoke active rule"
+                        ? t("EgressPolicyWizardModal.revoke_active_rule_d0d01a")
                         : operationKind === "revoking_pending"
-                          ? locale === "fr"
-                            ? "Révocation déjà en cours"
-                            : "Revocation already in progress"
+                          ? t("EgressPolicyWizardModal.revocation_already_in_progre_bf2fb2")
                           : operationKind === "replace"
-                            ? locale === "fr"
-                              ? "Remplacement de règle"
-                              : "Replace rule"
+                            ? t("EgressPolicyWizardModal.replace_rule_753f87")
                             : operationKind === "create"
-                              ? locale === "fr"
-                                ? "Nouvelle règle"
-                                : "New rule"
-                              : locale === "fr"
-                                ? "Aucun changement"
-                                : "No change"}
+                              ? t("EgressPolicyWizardModal.new_rule_debaf6")
+                              : t("EgressPolicyWizardModal.no_change_3f6dc1")}
                     </Badge>
                   </div>
                   <p
@@ -2623,12 +2476,16 @@ function compactSessionRef(id: string): string {
                   >
                     {step3Inspection
                       ? step3Inspection.head.presence === "present"
-                        ? locale === "fr"
-                          ? `État inspecté côté serveur : ${formatRevision(step3Inspection.head.revision, "fr")} (époque ${step3Inspection.head.epoch}${step3Inspection.head.state === "revoke_requested" ? ", révocation en cours" : ""})`
-                          : `Server-inspected state: ${formatRevision(step3Inspection.head.revision, "en")} (epoch ${step3Inspection.head.epoch}${step3Inspection.head.state === "revoke_requested" ? ", revocation in progress" : ""})`
-                        : locale === "fr"
-                          ? "État inspecté côté serveur : aucune règle active sur ce périmètre"
-                          : "Server-inspected state: no active rule on this scope"
+                        ? t(
+                            step3Inspection.head.state === "revoke_requested"
+                              ? "EgressPolicyWizardModal.serverInspectedRevoking"
+                              : "EgressPolicyWizardModal.serverInspectedActive",
+                            {
+                              v0: formatRevision(step3Inspection.head.revision, locale),
+                              v1: step3Inspection.head.epoch,
+                            },
+                          )
+                        : t("EgressPolicyWizardModal.server_inspected_state_no_ac_2f22d5")
                       : null}
                   </p>
                 </div>
@@ -2644,7 +2501,7 @@ function compactSessionRef(id: string): string {
               {diffPreview.added.length > 0 ? (
                 <div className="space-y-1">
                   <p className="text-[11px] font-semibold text-[var(--emerald-ink)]">
-                    {locale === "fr" ? "Destinations ajoutées" : "Added destinations"}
+                    {t("EgressPolicyWizardModal.added_destinations_febd2b")}
                   </p>
                   <div className="flex flex-wrap gap-1.5">
                     {diffPreview.added.map((d) => (
@@ -2664,7 +2521,7 @@ function compactSessionRef(id: string): string {
               {diffPreview.kept.length > 0 ? (
                 <div className="space-y-1">
                   <p className="text-[11px] font-semibold text-[var(--ink-secondary)]">
-                    {locale === "fr" ? "Destinations conservées" : "Kept destinations"}
+                    {t("EgressPolicyWizardModal.kept_destinations_ad8243")}
                   </p>
                   <div className="flex flex-wrap gap-1.5">
                     {diffPreview.kept.map((d) => (
@@ -2684,7 +2541,7 @@ function compactSessionRef(id: string): string {
               {diffPreview.removed.length > 0 ? (
                 <div className="space-y-1">
                   <p className="text-[11px] font-semibold text-[var(--rose-ink)]">
-                    {locale === "fr" ? "Destinations retirées" : "Removed destinations"}
+                    {t("EgressPolicyWizardModal.removed_destinations_05352a")}
                   </p>
                   <div className="flex flex-wrap gap-1.5">
                     {diffPreview.removed.map((d) => (
@@ -2704,24 +2561,16 @@ function compactSessionRef(id: string): string {
               {effectiveDestinations.length === 0 ? (
                 <p data-testid="egress-wizard-step3-empty-effect" className="text-[var(--ink-secondary)]">
                   {operationKind === "revoke"
-                    ? locale === "fr"
-                      ? "Brouillon vide sur une règle active : cette confirmation enregistre une demande de révocation dans l’audit durable afin de rétablir le refus total par défaut (sans durée)."
-                      : "Empty draft on an active rule: confirming records a revocation request in durable audit to restore strict default-deny (no duration applies)."
+                    ? t("EgressPolicyWizardModal.empty_draft_on_an_active_rul_b2f3b8")
                     : operationKind === "revoking_pending"
-                      ? locale === "fr"
-                        ? "Une révocation est déjà en cours d’application sur ce périmètre (effet final en attente d’observation). Aucune nouvelle demande n’est nécessaire pour rétablir le refus total par défaut."
-                        : "A revocation is already being enforced on this scope (final effect awaiting observation). No new request is required to restore strict default-deny."
-                      : locale === "fr"
-                        ? "Aucune règle active et aucune destination externe : le refus total par défaut est déjà actif, aucune modification ne sera enregistrée."
-                        : "No active rule and zero external destinations: strict default-deny is already active; no change will be recorded."}
+                      ? t("EgressPolicyWizardModal.a_revocation_is_already_bein_b5a262")
+                      : t("EgressPolicyWizardModal.no_active_rule_and_zero_exte_79450f")}
                 </p>
               ) : null}
             </div>
 
             <p className="text-xs text-[var(--ink-secondary)]">
-              {locale === "fr"
-                ? "Trafic sortant vérifié hors de la session, journalisé avant application et révocable à tout moment."
-                : "Outbound traffic is verified outside the session, audited before taking effect, and revocable at any time."}
+              {t("EgressPolicyWizardModal.outbound_traffic_is_verified_8c3127")}
             </p>
           </div>
         ) : null}

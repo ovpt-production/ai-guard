@@ -10,6 +10,7 @@ import {
   stripBidiControls,
   type Locale,
 } from "./human-display.ts";
+import { translateMessage } from "./i18n/locales/index.ts";
 
 // Neutralizes spreadsheet formula injection (OWASP CSV Injection: =, +, -, @, TAB, CR — even after whitespace).
 const FORMULA_PREFIX_RE = /^[\t\r\n ]*[=+\-@\t\r]/;
@@ -43,24 +44,41 @@ export function sanitizeMarkdownCell(raw: string | null | undefined): string {
 }
 
 function decisionLabel(decision: HumanEvent["metadata"]["decision"], locale: Locale): string {
-  if (decision === "allow") return locale === "fr" ? "Autorisé" : "Allowed";
-  if (decision === "deny") return locale === "fr" ? "Refusé" : "Denied";
-  if (decision === "review") return locale === "fr" ? "À examiner" : "Review";
-  return locale === "fr" ? "Sans avis" : "Unspecified";
+  if (decision === "allow") return translateMessage(locale, "verdictAllowSingle");
+  if (decision === "deny") return translateMessage(locale, "verdictDenySingle");
+  if (decision === "review") return translateMessage(locale, "review");
+  return translateMessage(locale, "unspecified");
 }
 
 function provenanceLabel(provenance: HumanEvent["metadata"]["provenance"], locale: Locale): string {
-  if (provenance === "observed") return locale === "fr" ? "Observé" : "Observed";
-  if (provenance === "declared") return locale === "fr" ? "Déclaré" : "Declared";
-  return locale === "fr" ? "Inféré" : "Inferred";
+  if (provenance === "observed") return translateMessage(locale, "observed");
+  if (provenance === "declared") return translateMessage(locale, "declared");
+  return translateMessage(locale, "inferred");
 }
 
 export function eventCoverageLabel(coverage: HumanEvent["metadata"]["coverage"], locale: Locale): string {
-  const values =
-    locale === "fr"
-      ? { native: "Native", observed: "Observée", generic: "Générique", partial: "Partielle" }
-      : { native: "Native", observed: "Observed", generic: "Generic", partial: "Partial" };
-  return values[coverage] ?? "";
+  const keyMap: Record<string, string> = {
+    native: "export.cov.native",
+    observed: "export.cov.observed",
+    generic: "export.cov.generic",
+    partial: "export.cov.partial",
+  };
+  const key = keyMap[coverage];
+  return key ? translateMessage(locale, key) : "";
+}
+
+function exportHeadersForLocale(locale: Locale): string[] {
+  return [
+    translateMessage(locale, "export.col.dateUtc"),
+    translateMessage(locale, "export.col.event"),
+    translateMessage(locale, "export.col.actor"),
+    translateMessage(locale, "export.col.resource"),
+    translateMessage(locale, "export.col.provenance"),
+    translateMessage(locale, "export.col.decision"),
+    translateMessage(locale, "export.col.source"),
+    translateMessage(locale, "export.col.coverage"),
+    translateMessage(locale, "export.col.dataWorkspace"),
+  ];
 }
 
 /** Retain only the current window. An active search must not follow a number to another resource. */
@@ -107,17 +125,14 @@ export function journalWorkspaces(events: readonly HumanEvent[], locale: Locale)
 export function eventActorLabel(actorDisplayName: string | undefined | null, locale: Locale): string {
   const trimmed = actorDisplayName?.trim();
   if (trimmed) return humanGuardScopeLabel(trimmed, locale);
-  return locale === "fr" ? "Acteur non renseigné" : "Actor not supplied";
+  return translateMessage(locale, "export.format.actor_not_supplied_7dd97b");
 }
 
 export function formatAuditEventsCsv(
   events: readonly HumanEvent[], locale: Locale, resourceIndex = journalResourceIndex(events),
   workspaceLabel = journalWorkspaces(events, locale).label,
 ): string {
-  const headers =
-    locale === "fr"
-      ? ["Date (UTC)", "Événement", "Acteur", "Ressource", "Provenance", "Décision", "Source", "Couverture", "Espace métier"]
-      : ["Timestamp (UTC)", "Event", "Actor", "Resource", "Provenance", "Decision", "Source", "Coverage", "Data workspace"];
+  const headers = exportHeadersForLocale(locale);
 
   const rows = [headers.map(sanitizeCsvCell).join(",")];
   for (let idx = 0; idx < events.length; idx++) {
@@ -162,37 +177,30 @@ export function formatAuditEventsMarkdown(
 ): string {
   const { locale, workspaceName, exportedAtIso, filterSummary, loadedCount, partialWindow, resourceIndex = journalResourceIndex(events) } = options;
   const workspaceLabel = options.workspaceLabel ?? journalWorkspaces(events, locale).label;
-  const title = locale === "fr" ? "# Journal d’activité — ai-guard" : "# Activity Log — ai-guard";
+  const title = translateMessage(locale, "export.format.activity_log_ai_guard_7886b1");
   const lines = [
     title,
     "",
-    `- **${locale === "fr" ? "Espace" : "Workspace"}**: ${sanitizeMarkdownCell(workspaceName)}`,
-    `- **${locale === "fr" ? "Exporté le (UTC)" : "Exported at (UTC)"}**: ${sanitizeMarkdownCell(exportedAtIso)}`,
-    `- **${locale === "fr" ? "Événements inclus" : "Included events"}**: ${events.length}`,
+    `- **${translateMessage(locale, "export.format.workspace_1a0a9d")}**: ${sanitizeMarkdownCell(workspaceName)}`,
+    `- **${translateMessage(locale, "export.format.exported_at_utc_542683")}**: ${sanitizeMarkdownCell(exportedAtIso)}`,
+    `- **${translateMessage(locale, "export.format.included_events_d918c2")}**: ${events.length}`,
   ];
   if (partialWindow) {
     const loaded = loadedCount ?? events.length;
     lines.push(
-      locale === "fr"
-        ? `- **Couverture de l’export**: Fenêtre partielle (${events.length} lignes incluses sur ${loaded} chargées ; des données hors fenêtre ne sont pas incluses)`
-        : `- **Export coverage**: Partial window (${events.length} rows included of ${loaded} loaded; out-of-window data is not included)`,
+      translateMessage(locale, "export.format.export_coverage_partial_wind_0be512", { v0: events.length, v1: loaded }),
     );
   } else if (loadedCount !== undefined) {
     lines.push(
-      locale === "fr"
-        ? `- **Couverture de l’export**: Lignes chargées (${events.length} incluses sur ${loadedCount} chargées)`
-        : `- **Export coverage**: Loaded rows (${events.length} included of ${loadedCount} loaded)`,
+      translateMessage(locale, "export.format.export_coverage_loaded_rows_358526", { v0: events.length, v1: loadedCount }),
     );
   }
   if (filterSummary?.trim()) {
-    lines.push(`- **${locale === "fr" ? "Filtres actifs" : "Active filters"}**: ${sanitizeMarkdownCell(filterSummary)}`);
+    lines.push(`- **${translateMessage(locale, "export.format.active_filters_59ef6d")}**: ${sanitizeMarkdownCell(filterSummary)}`);
   }
   lines.push("");
 
-  const headers =
-    locale === "fr"
-      ? ["Date (UTC)", "Événement", "Acteur", "Ressource", "Provenance", "Décision", "Source", "Couverture", "Espace métier"]
-      : ["Timestamp (UTC)", "Event", "Actor", "Resource", "Provenance", "Decision", "Source", "Coverage", "Data workspace"];
+  const headers = exportHeadersForLocale(locale);
 
   lines.push(`| ${headers.join(" | ")} |`);
   lines.push(`| ${headers.map(() => "---").join(" | ")} |`);

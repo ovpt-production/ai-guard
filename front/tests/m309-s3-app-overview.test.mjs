@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { loadI18nMessages } from "./i18n-test-helper.mjs";
 import {
   isTelemetrySectionObserved,
   parseGuardTelemetry,
@@ -1069,8 +1070,8 @@ test("AUI-1566/1567/1568/1570: ContextsView distinguishes loading/error/empty, o
             ? "Ouvrir la console d’administration"
             : "Open administration console"
           : locale === "fr"
-            ? "Ouvrir mon espace Unleash"
-            : "Open my Unleash workspace";
+            ? "Accéder à mon atelier sécurisé"
+            : "Open my secure workspace";
       assert.ok(
         String(btn["aria-label"] ?? "").startsWith(expectedPrefix),
         `AUI-1570 / R2-VIS-B-006 (${locale}/${mode}): aria-label '${btn["aria-label"]}' must start with '${expectedPrefix}'`,
@@ -1212,7 +1213,12 @@ test("AUI-1649/1662/1663/1665/1666/1667/1668/1671/1673/1674/1722/2657/2658/3012/
 
   assert.ok(appSrc.includes("activeOidcCallback"), "AUI-1649: shared OIDC callback dedup map");
   assert.ok(authNoticeSrc.includes('result.local_session === "closed"'), "AUI-1665: checks local_session explicitly");
-  assert.ok(authNoticeSrc.includes("Clôture locale côté service inconnue"), "AUI-1665: distinguishes unknown server-side closure");
+  const { fr } = loadI18nMessages();
+  assert.ok(
+    authNoticeSrc.includes("LoginView.oidcLocalUnknown") &&
+      fr["LoginView.oidcLocalUnknown"]?.includes("Clôture locale côté service inconnue"),
+    "AUI-1665: distinguishes unknown server-side closure",
+  );
   assert.ok(appSrc.includes("setApprovalsBadge(null)"), "AUI-1666: clears approvals badge on context switch");
   assert.ok(appSrc.includes("approvalsBadge?.contextId === context.id"), "AUI-1666: guards badge rendering by active contextId");
   assert.ok(appSrc.includes('data-testid="skip-to-main"') && appSrc.includes("e.preventDefault()"), "AUI-1667: skip-to-main prevents URL hash mutation");
@@ -1228,11 +1234,9 @@ test("AUI-1649/1662/1663/1665/1666/1667/1668/1671/1673/1674/1722/2657/2658/3012/
   assert.ok(appSrc.includes("navDestinations(selected, false)"), "AUI-2658: landing avoids stale previous-context runtimeCaps");
   assert.ok(appSrc.includes("JSON.stringify([context.id, context.authorization_version])"), "AUI-1520: simulator keyed by context id & authorization version");
   assert.ok(
-    appSrc.includes('({locale === "fr" ? "EN" : "FR"})') ||
-      (appSrc.includes('const targetLangCode = locale === "fr" ? "EN" : "FR"') &&
-        appSrc.includes('data-testid="mobile-lang-toggle"') &&
-        appSrc.includes("{targetLangCode}")),
-    "AUI-3012: mobile lang toggle shows target code, not current code",
+    appSrc.includes('data-testid="mobile-lang-toggle"') &&
+      (appSrc.includes("LanguageSelector") || appSrc.includes("{targetLangCode}")),
+    "AUI-3012 / SUITE-A01: mobile lang control renders accessible locale selector",
   );
   assert.ok(appSrc.includes("onFocus={handleMenuContentFocus}") && appSrc.includes("focus:ring-[var(--ovpt-focus)]"), "AUI-3020: dropdown menus show visible item focus");
   assert.ok(

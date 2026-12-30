@@ -24,6 +24,7 @@ import { TableSkeleton } from "../ui/Skeleton.tsx";
 import { TechDetailsButton } from "../ui/TechDetailsDrawer.tsx";
 import { cn } from "../ui/cn.ts";
 import { useI18n } from "../i18n/index.tsx";
+import { translateMessage } from "../i18n/locales/index.ts";
 
 export interface InterruptedContextResume {
   viewLabel: string;
@@ -40,23 +41,23 @@ export function summarizeContextOperations(ctx: HumanContext, locale: "fr" | "en
   const items: string[] = [];
   if (isAdmin) {
     if (can(ctx, "summary_read")) {
-      items.push(locale === "fr" ? "synthèse" : "overview");
+      items.push(translateMessage(locale, "ContextsView.overview_3d29ce"));
     }
     if (can(ctx, "launch_approve") || can(ctx, "egress_grant_approve")) {
-      items.push(locale === "fr" ? "validations" : "approvals");
+      items.push(translateMessage(locale, "ContextsView.approvals_e52561"));
     }
     if (
       can(ctx, "egress_policies_read") ||
       can(ctx, "egress_grant_approve") ||
       can(ctx, "egress_grant_revoke")
     ) {
-      items.push(locale === "fr" ? "règles réseau" : "network policies");
+      items.push(translateMessage(locale, "ContextsView.network_policies_d86dd4"));
     }
     if (can(ctx, "memberships_manage") || can(ctx, "grants_manage")) {
-      items.push(locale === "fr" ? "utilisateurs & partages" : "users & sharing");
+      items.push(translateMessage(locale, "ContextsView.users_sharing_4820e9"));
     }
     if (can(ctx, "events_read_metadata") || can(ctx, "events_export")) {
-      items.push(locale === "fr" ? "journal d’audit" : "audit log");
+      items.push(translateMessage(locale, "ContextsView.audit_log_ab125e"));
     }
     if (
       can(ctx, "workers_read") ||
@@ -64,20 +65,20 @@ export function summarizeContextOperations(ctx: HumanContext, locale: "fr" | "en
       can(ctx, "quota_read") ||
       can(ctx, "usage_read")
     ) {
-      items.push(locale === "fr" ? "flotte & quotas" : "fleet & quotas");
+      items.push(translateMessage(locale, "ContextsView.fleet_quotas_c6adea"));
     }
     if (can(ctx, "configuration_read")) {
-      items.push(locale === "fr" ? "paramètres" : "settings");
+      items.push(translateMessage(locale, "ContextsView.settings_28ca26"));
     }
   } else {
     if (can(ctx, "session_launch") || can(ctx, "session_launch_prepare")) {
-      items.push(locale === "fr" ? "lancer des sessions IA" : "launch AI sessions");
+      items.push(translateMessage(locale, "ContextsView.launch_ai_sessions_b6353b"));
     }
     if (can(ctx, "session_message_send")) {
-      items.push(locale === "fr" ? "envoyer des consignes" : "send session prompts");
+      items.push(translateMessage(locale, "ContextsView.send_session_prompts_717c66"));
     }
     if (can(ctx, "resources_read") || can(ctx, "events_read_metadata")) {
-      items.push(locale === "fr" ? "consulter vos espaces autorisés" : "view authorized workspaces");
+      items.push(translateMessage(locale, "ContextsView.view_authorized_workspaces_55a77b"));
     }
   }
   if (items.length === 0) {
@@ -85,17 +86,11 @@ export function summarizeContextOperations(ctx: HumanContext, locale: "fr" | "en
       (op) => op.permission === "granted" && op.availability === "available",
     );
     if (hasAnyAvailable) {
-      return locale === "fr"
-        ? "Opérations autorisées disponibles dans cet espace."
-        : "Authorized operations available in this space.";
+      return translateMessage(locale, "ContextsView.authorized_operations_availa_1b73f7");
     }
-    return locale === "fr"
-      ? "Aucune opération active sur cet espace."
-      : "No active operations in this space.";
+    return translateMessage(locale, "ContextsView.no_active_operations_in_this_a1879a");
   }
-  return locale === "fr"
-    ? `Usages autorisés : ${items.join(", ")}.`
-    : `Allowed actions: ${items.join(", ")}.`;
+  return translateMessage(locale, "ContextsView.allowed_actions_a4485a", { v0: items.join(", ") });
 }
 
 export function ContextsView({
@@ -144,12 +139,10 @@ export function ContextsView({
               tabIndex={-1}
               className="text-xl font-semibold text-[var(--ovpt-text-primary)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]"
             >
-              {locale === "fr" ? "Actualisation de vos espaces autorisés…" : "Refreshing your authorized workspaces…"}
+              {t("ContextsView.refreshing_your_authorized_w_0df9a2")}
             </h1>
             <p className="text-sm text-[var(--ovpt-text-secondary)]">
-              {locale === "fr"
-                ? "Vérification des accès en cours auprès du contrôle."
-                : "Checking your current workspace offers with the control plane."}
+              {t("ContextsView.checking_your_current_worksp_3338c4")}
             </p>
           </div>
           <TableSkeleton rows={2} />
@@ -172,7 +165,7 @@ export function ContextsView({
                 tabIndex={-1}
                 className="text-lg font-semibold focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]"
               >
-                {locale === "fr" ? "Impossible d’actualiser vos espaces autorisés" : "Unable to refresh your authorized workspaces"}
+                {t("ContextsView.unable_to_refresh_your_autho_e5cb1e")}
               </h1>
               <p className="text-sm">{error}</p>
             </div>
@@ -199,7 +192,7 @@ export function ContextsView({
                   <Sparkles className="h-5 w-5" aria-hidden="true" />
                 </span>
                 <Badge tone="accent">
-                  {locale === "fr" ? "Démarrage personnel confiné" : "Confined personal onboarding"}
+                  {t("ContextsView.confined_personal_onboarding_3bd468")}
                 </Badge>
               </div>
               <div className="space-y-2">
@@ -209,14 +202,10 @@ export function ContextsView({
                   title={t("noContextsTitle")}
                   className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--ovpt-text-primary)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]"
                 >
-                  {locale === "fr"
-                    ? "Démarrez votre espace personnel Unleash"
-                    : "Start your personal Unleash workspace"}
+                  {t("ContextsView.start_your_personal_unleash_d75ea6")}
                 </h1>
                 <p className="text-sm text-[var(--ovpt-text-secondary)] leading-relaxed max-w-2xl">
-                  {locale === "fr"
-                    ? `${identity.display_name}, aucun contexte n’est encore rattaché à votre compte. Activez votre espace personnel confiné en un clic pour ouvrir directement Unleash.`
-                    : `${identity.display_name}, no active scope is attached to your account yet. Activate your confined personal space in one click to open Unleash directly.`}
+                  {t("ContextsView.no_active_scope_is_attached_14fe6a", { v0: identity.display_name })}
                 </p>
               </div>
             </div>
@@ -253,65 +242,53 @@ export function ContextsView({
 
           <div className="lg:col-span-5 bg-[var(--ovpt-surface-elevated)] p-6 sm:p-8 space-y-4">
             <h2 className="text-sm font-semibold text-[var(--ovpt-text-primary)]">
-              {locale === "fr"
-                ? "Garanties d’isolation et zéro élévation"
-                : "Isolation & zero-escalation guarantees"}
+              {t("ContextsView.isolation_zero_escalation_gu_21682d")}
             </h2>
             <ul className="space-y-3 text-xs text-[var(--ovpt-text-secondary)]">
               <li className="flex items-start gap-2.5">
                 <Shield className="h-4 w-4 shrink-0 mt-0.5 text-[var(--ovpt-text-primary)]" aria-hidden="true" />
                 <span>
                   <strong className="text-[var(--ovpt-text-primary)]">
-                    {locale === "fr" ? "Zéro droit d’administration" : "Zero admin privileges"}
+                    {t("ContextsView.zero_admin_privileges_025902")}
                   </strong>
                   {" — "}
-                  {locale === "fr"
-                    ? "périmètre strictement personnel, sans accès aux paramètres ni aux autres comptes."
-                    : "strictly personal scope with zero access to settings or other accounts."}
+                  {t("ContextsView.strictly_personal_scope_with_09495e")}
                 </span>
               </li>
               <li className="flex items-start gap-2.5">
                 <Lock className="h-4 w-4 shrink-0 mt-0.5 text-[var(--ovpt-text-primary)]" aria-hidden="true" />
                 <span>
                   <strong className="text-[var(--ovpt-text-primary)]">
-                    {locale === "fr" ? "Isolation locataire stricte" : "Strict tenant isolation"}
+                    {t("ContextsView.strict_tenant_isolation_8be28b")}
                   </strong>
                   {" — "}
-                  {locale === "fr"
-                    ? "rattaché côté contrôle à votre organisation authentifiée uniquement."
-                    : "bound server-side exclusively to your authenticated tenant."}
+                  {t("ContextsView.bound_server_side_exclusivel_bad9c9")}
                 </span>
               </li>
               <li className="flex items-start gap-2.5">
                 <HardDrive className="h-4 w-4 shrink-0 mt-0.5 text-[var(--ovpt-text-primary)]" aria-hidden="true" />
                 <span>
                   <strong className="text-[var(--ovpt-text-primary)]">
-                    {locale === "fr" ? "Volume persistant confiné" : "Confined persistent storage"}
+                    {t("ContextsView.confined_persistent_storage_baac14")}
                   </strong>
                   {" — "}
-                  {locale === "fr"
-                    ? "dossier /workspace/work dédié, sans secret LLM dans le worker."
-                    : "dedicated /workspace/work folder with zero LLM secrets inside the worker."}
+                  {t("ContextsView.dedicated_workspace_work_fol_527e25")}
                 </span>
               </li>
               <li className="flex items-start gap-2.5">
                 <GlobeLock className="h-4 w-4 shrink-0 mt-0.5 text-[var(--ovpt-text-primary)]" aria-hidden="true" />
                 <span>
                   <strong className="text-[var(--ovpt-text-primary)]">
-                    {locale === "fr" ? "Sorties réseau refusées par défaut" : "Default-deny network egress"}
+                    {t("ContextsView.default_deny_network_egress_00fc1c")}
                   </strong>
                   {" — "}
-                  {locale === "fr"
-                    ? "toutes les actions sont inscrites dans l’audit durable avant effet."
-                    : "every action is committed to durable audit before taking effect."}
+                  {t("ContextsView.every_action_is_committed_to_04d482")}
                 </span>
               </li>
               <li className="flex items-start gap-2.5">
                 <FileCheck2 className="h-4 w-4 shrink-0 mt-0.5 text-[var(--ovpt-text-primary)]" aria-hidden="true" />
                 <span>
-                  {locale === "fr"
-                    ? "Si vous attendez un rôle d’administration spécifique, actualisez vos accès après validation par votre opérateur."
-                    : "If you are waiting for an administration role, refresh access once granted by your operator."}
+                  {t("ContextsView.if_you_are_waiting_for_an_ad_1f6b0c")}
                 </span>
               </li>
             </ul>
@@ -372,16 +349,10 @@ export function ContextsView({
           const modeLabel = isAdmin ? t("adminMode") : t("personalMode");
           const cardTitle = isAdmin
             ? `Administration · ${tenantLabel}`
-            : locale === "fr"
-              ? `Espace personnel · ${tenantLabel}`
-              : `Personal workspace · ${tenantLabel}`;
+            : t("ContextsView.personal_workspace_a29b03", { v0: tenantLabel });
           const primaryCtaLabel = isAdmin
-            ? locale === "fr"
-              ? "Ouvrir la console d’administration"
-              : "Open administration console"
-            : locale === "fr"
-              ? "Ouvrir mon espace Unleash"
-              : "Open my Unleash workspace";
+            ? t("ContextsView.open_administration_console_903afe")
+            : t("ContextsView.open_my_secure_workspace_a1e807");
           const ttlDetailValue = expired
             ? t("expired")
             : `${t("expiresIn")} ${formatDurationSeconds(remSec, locale)}`;
@@ -396,7 +367,7 @@ export function ContextsView({
           return (
             <Card key={ctx.id} data-testid={`context-card-${ctx.mode}`} className="p-5 flex flex-col justify-between gap-5">
               <div className="space-y-3">
-                <div className="flex flex-wrap items-start justify-between gap-2.5">
+                <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-start sm:justify-between gap-2.5">
                   <div className="flex items-start gap-3 min-w-0 flex-1">
                     <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--bg-subtle)] text-[var(--ink)] border border-[var(--border)]">
                       {isAdmin ? (
@@ -414,9 +385,7 @@ export function ContextsView({
                   <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                     <Badge tone={isAdmin ? "accent" : "neutral"}>
                       {isAdmin && identity.contexts.length > 1
-                        ? locale === "fr"
-                          ? `${modeLabel} · Recommandé`
-                          : `${modeLabel} · Recommended`
+                        ? t("ContextsView.recommended_9af61b", { v0: modeLabel })
                         : modeLabel}
                     </Badge>
                     {expired ? <Badge tone="rose">{t("expired")}</Badge> : null}
@@ -426,12 +395,8 @@ export function ContextsView({
                 <p className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--ovpt-text-secondary)]">
                   <Building2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   <span>{t("organization")}</span>
-                  {!isOpaqueMachineId(ctx.organization_scope) ? (
-                    <>
-                      <span aria-hidden="true" className="hidden sm:inline">·</span>
-                      <span className="break-all font-medium">{ctx.organization_scope}</span>
-                    </>
-                  ) : null}
+                  <span aria-hidden="true" className="hidden sm:inline">·</span>
+                  <span className="break-words font-medium">{tenantLabel}</span>
                 </p>
 
                 <p className="text-xs text-[var(--ovpt-text-secondary)] leading-relaxed">
@@ -444,17 +409,17 @@ export function ContextsView({
                   label={t("techDetailsShort")}
                   ariaLabel={`${t("techDetailsShort")} — ${cardTitle}`}
                   entries={[
-                    { label: locale === "fr" ? "Validité de l’accès" : "Access validity", value: ttlDetailValue },
-                    { label: locale === "fr" ? "Capacités" : "Capabilities", value: capabilitiesCountLabel },
+                    { label: t("ContextsView.access_validity_f139ba"), value: ttlDetailValue },
+                    { label: t("ContextsView.capabilities_33a243"), value: capabilitiesCountLabel },
                     ...(capabilitiesDetails
-                      ? [{ label: locale === "fr" ? "Détail des capacités" : "Capability list", value: capabilitiesDetails }]
+                      ? [{ label: t("ContextsView.capability_list_555fdf"), value: capabilitiesDetails }]
                       : []),
-                    { label: locale === "fr" ? "Nom de l’espace" : "Workspace name", value: tenantLabel },
-                    { label: locale === "fr" ? "Identifiant locataire" : "Tenant ID", value: ctx.tenant_id },
-                    { label: locale === "fr" ? "Périmètre d’organisation" : "Organization Scope", value: ctx.organization_scope },
-                    { label: locale === "fr" ? "Identifiant de contexte" : "Context ID", value: ctx.id },
-                    { label: locale === "fr" ? "Version d’autorisation" : "Authorization Version", value: ctx.authorization_version },
-                    { label: locale === "fr" ? "Révision d’appartenance" : "Membership Revision", value: ctx.membership_revision },
+                    { label: t("ContextsView.workspace_name_f8457b"), value: tenantLabel },
+                    { label: t("ContextsView.tenant_id_b534ed"), value: ctx.tenant_id },
+                    { label: t("ContextsView.organization_scope_f2a22f"), value: ctx.organization_scope },
+                    { label: t("ContextsView.context_id_4e3058"), value: ctx.id },
+                    { label: t("ContextsView.authorization_version_69e542"), value: ctx.authorization_version },
+                    { label: t("ContextsView.membership_revision_8c835c"), value: ctx.membership_revision },
                   ]}
                 />
                 <div className="flex flex-wrap items-center gap-2">
@@ -467,9 +432,7 @@ export function ContextsView({
                     >
                       <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>
-                        {locale === "fr"
-                          ? `Reprendre · ${interruptedResume.viewLabel}`
-                          : `Resume · ${interruptedResume.viewLabel}`}
+                        {t("ContextsView.resume_739129", { v0: interruptedResume.viewLabel })}
                       </span>
                     </Button>
                   ) : null}
@@ -478,11 +441,11 @@ export function ContextsView({
                       variant="secondary"
                       disabled={expired}
                       data-testid="context-open-unleash-personal"
-                      aria-label={`${t("openInUnleash")} — ${tenantLabel}`}
+                      aria-label={`${t("launchUnleashDirect")} — ${tenantLabel}`}
                       onClick={() => onOpenUnleashDirect(ctx)}
                     >
                       <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{t("openInUnleash")}</span>
+                      <span>{t("launchUnleashDirect")}</span>
                     </Button>
                   ) : null}
                   <Button

@@ -23,6 +23,7 @@ import {
   formatDataWorkspaceLabel,
   type DataWorkspaceOption,
 } from "../data-workspace-display.ts";
+import { formatCount } from "../human-display.ts";
 import { Card, CardHeader } from "../ui/Card.tsx";
 import { Badge, type BadgeTone } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
@@ -30,6 +31,7 @@ import { ConfirmDialog } from "../ui/Dialog.tsx";
 import { InspectionDrawer } from "../ui/InspectionDrawer.tsx";
 import { RelativeTime } from "../ui/RelativeTime.tsx";
 import { cn } from "../ui/cn.ts";
+import { translateMessage } from "../i18n/locales/index.ts";
 
 type EphemeralFilter = "all" | "active" | "awaiting" | "destroyed";
 
@@ -128,7 +130,7 @@ function disambiguateWorkspaceOptions(options: DataWorkspaceOption[]): DataWorks
 
 function formatRemainingTtl(expiresAtSec: number, locale: "fr" | "en"): string {
   const diffSec = Math.max(0, expiresAtSec - Math.floor(Date.now() / 1000));
-  if (diffSec === 0) return locale === "fr" ? "Expiré" : "Expired";
+  if (diffSec === 0) return translateMessage(locale, "expired");
   const mins = Math.ceil(diffSec / 60);
   if (mins < 60) return `${mins} min`;
   const hours = Math.floor(mins / 60);
@@ -318,9 +320,9 @@ export function EphemeralSandboxesPanel({
       <div role="alert" data-testid="ephemeral-sandboxes-error"
         className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-4 py-3 text-xs text-[var(--rose-ink)]"
       >
-        <span>{locale === "fr" ? "Impossible de lire les environnements isolés éphémères." : "Could not load ephemeral sandboxes."}</span>
+        <span>{translateMessage(locale, "EphemeralSandboxesPanel.could_not_load_ephemeral_san_f093d3")}</span>
         <Button size="sm" variant="secondary" onClick={onRefresh}>
-          {locale === "fr" ? "Réessayer" : "Retry"}
+          {translateMessage(locale, "retry")}
         </Button>
       </div>
     );
@@ -336,14 +338,10 @@ export function EphemeralSandboxesPanel({
     <Card data-testid="ephemeral-sandboxes-section">
       <CardHeader
         title={
-          locale === "fr"
-            ? "Environnements isolés éphémères & Preuves d’isolation"
-            : "Ephemeral Sandboxes & Isolation Proofs"
+          translateMessage(locale, "EphemeralSandboxesPanel.ephemeral_sandboxes_isolatio_8482e3")
         }
         subtitle={
-          locale === "fr"
-            ? "Profil déclaré par le service pour vos agents d’exécution. Les badges décrivent la configuration ; leur application sur l’agent reste à vérifier."
-            : "Declared profile from the service. Badges describe the configuration. Enforcement on the pod requires separate verification."
+          translateMessage(locale, "EphemeralSandboxesPanel.declared_profile_from_the_se_33ec85")
         }
         icon={<ShieldCheck className="h-4 w-4" />}
         action={
@@ -353,7 +351,7 @@ export function EphemeralSandboxesPanel({
             loading={loading}
             data-testid="ephemeral-sandboxes-refresh-btn"
             onClick={onRefresh}
-            aria-label={locale === "fr" ? "Actualiser les environnements isolés éphémères" : "Refresh ephemeral sandboxes"}
+            aria-label={translateMessage(locale, "EphemeralSandboxesPanel.refresh_ephemeral_sandboxes_ff7f50")}
           >
             <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
           </Button>
@@ -369,18 +367,12 @@ export function EphemeralSandboxesPanel({
           >
             <div className="space-y-0.5 min-w-0">
               <p className="font-semibold">
-                {locale === "fr"
-                  ? "Mission introuvable dans le relevé chargé"
-                  : "Mission not found in the loaded snapshot"}
+                {translateMessage(locale, "EphemeralSandboxesPanel.mission_not_found_in_the_loa_5e539c")}
               </p>
               <p className="leading-relaxed">
                 {items.length >= 100
-                  ? locale === "fr"
-                    ? `La référence #${missingInspectId.slice(0, 8)} ne figure pas parmi les 100 dernières opérations chargées (des opérations plus anciennes peuvent exister hors de ce relevé).`
-                    : `Reference #${missingInspectId.slice(0, 8)} is not among the latest 100 loaded operations (older operations may still exist outside this snapshot).`
-                  : locale === "fr"
-                    ? `La référence #${missingInspectId.slice(0, 8)} ne figure pas dans le relevé chargé pour ce contexte ; l’opération peut relever d’une fenêtre antérieure ou d’un autre périmètre.`
-                    : `Reference #${missingInspectId.slice(0, 8)} is not present in the snapshot loaded for this context; the operation may belong to an earlier window or another scope.`}
+                  ? translateMessage(locale, "EphemeralSandboxesPanel.reference_is_not_among_the_l_5a549e", { v0: missingInspectId.slice(0, 8) })
+                  : translateMessage(locale, "EphemeralSandboxesPanel.reference_is_not_present_in_52a28c", { v0: missingInspectId.slice(0, 8) })}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -394,16 +386,14 @@ export function EphemeralSandboxesPanel({
                   setWorkspaceFilter("all");
                 }}
               >
-                {locale === "fr" ? "Retour à la liste" : "Back to list"}
+                {translateMessage(locale, "EphemeralSandboxesPanel.back_to_list_bedbd5")}
               </Button>
             </div>
           </div>
         ) : null}
         {items.length >= 100 && (
           <p role="status" className="text-xs text-[var(--ink-secondary)]">
-            {locale === "fr"
-              ? "Les compteurs et les filtres couvrent les 100 dernières opérations. Des opérations plus anciennes peuvent exister."
-              : "Counts and filters cover the latest 100 operations. Older operations may exist."}
+            {translateMessage(locale, "EphemeralSandboxesPanel.counts_and_filters_cover_the_cb93ca")}
           </p>
         )}
         <div
@@ -412,7 +402,7 @@ export function EphemeralSandboxesPanel({
         >
           <div className="flex h-full flex-col justify-between gap-2 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3">
             <p className="text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
-              {locale === "fr" ? "Environnements actifs" : "Active sandboxes"}
+              {translateMessage(locale, "EphemeralSandboxesPanel.active_sandboxes_032308")}
             </p>
             <p className="text-xl font-semibold leading-none text-[var(--ovpt-text-primary)] tabular-nums" data-testid="ephemeral-kpi-active">
               {activeCount}
@@ -420,7 +410,7 @@ export function EphemeralSandboxesPanel({
           </div>
           <div className="flex h-full flex-col justify-between gap-2 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3">
             <p className="text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
-              {locale === "fr" ? "En attente de validation" : "Awaiting approval"}
+              {translateMessage(locale, "EphemeralSandboxesPanel.awaiting_approval_fbd356")}
             </p>
             <p
               className={cn(
@@ -434,7 +424,7 @@ export function EphemeralSandboxesPanel({
           </div>
           <div className="flex h-full flex-col justify-between gap-2 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3">
             <p className="text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
-              {locale === "fr" ? "Détruites vérifiées" : "Verified destroyed"}
+              {translateMessage(locale, "EphemeralSandboxesPanel.verified_destroyed_b05818")}
             </p>
             <p className="text-xl font-semibold leading-none text-[var(--ovpt-text-primary)] tabular-nums" data-testid="ephemeral-kpi-destroyed">
               {destroyedCount}
@@ -452,9 +442,7 @@ export function EphemeralSandboxesPanel({
               className="text-[11px] font-medium text-[var(--ink-secondary)]"
               data-testid="ephemeral-kpi-residual-label"
             >
-              {locale === "fr"
-                ? "Nettoyages à confirmer"
-                : "Cleanups to confirm"}
+              {translateMessage(locale, "EphemeralSandboxesPanel.cleanups_to_confirm_da4257")}
             </p>
             <div className="flex items-center gap-2">
               <span
@@ -474,7 +462,7 @@ export function EphemeralSandboxesPanel({
         <div
           className="flex flex-wrap items-center gap-2"
           role="group"
-          aria-label={locale === "fr" ? "Filtrer les environnements isolés éphémères par état" : "Filter ephemeral sandboxes by state"}
+          aria-label={translateMessage(locale, "EphemeralSandboxesPanel.filter_ephemeral_sandboxes_b_a57057")}
         >
           {(
             [
@@ -510,7 +498,7 @@ export function EphemeralSandboxesPanel({
           >
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
-                {locale === "fr" ? "Espace :" : "Workspace:"}
+                {translateMessage(locale, "EphemeralSandboxesPanel.workspace_483400")}
               </span>
               <button
                 type="button"
@@ -524,7 +512,7 @@ export function EphemeralSandboxesPanel({
                     : "border-[var(--border)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:text-[var(--ink)]",
                 )}
               >
-                {locale === "fr" ? `Tous (${items.length})` : `All (${items.length})`}
+                {translateMessage(locale, "EphemeralSandboxesPanel.all_a2dc89", { v0: items.length })}
               </button>
               {workspaceOptions.map((opt) => (
                 <button
@@ -553,9 +541,7 @@ export function EphemeralSandboxesPanel({
               >
                 <OctagonX className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>
-                  {locale === "fr"
-                    ? `Arrêt d’urgence · ${selectedWorkspaceOption.label}`
-                    : `Emergency stop · ${selectedWorkspaceOption.label}`}
+                  {translateMessage(locale, "EphemeralSandboxesPanel.emergency_stop_1a9f80", { v0: selectedWorkspaceOption.label })}
                 </span>
               </Button>
             ) : null}
@@ -570,12 +556,8 @@ export function EphemeralSandboxesPanel({
           >
             <p>
               {items.length === 0
-                ? locale === "fr"
-                  ? "Aucune mission éphémère lancée pour l’instant. Le profil déclaré et le suivi de la destruction apparaîtront ici."
-                  : "No ephemeral mission launched yet. The declared profile and cleanup status will appear here."
-                : locale === "fr"
-                  ? "Aucune mission ne correspond aux filtres sélectionnés."
-                  : "No mission matches the selected filters."}
+                ? translateMessage(locale, "EphemeralSandboxesPanel.no_ephemeral_mission_launche_bfb02e")
+                : translateMessage(locale, "EphemeralSandboxesPanel.no_mission_matches_the_selec_661327")}
             </p>
             {items.length > 0 && (filter !== "all" || workspaceFilter !== "all") ? (
               <div>
@@ -588,7 +570,7 @@ export function EphemeralSandboxesPanel({
                     setWorkspaceFilter("all");
                   }}
                 >
-                  {locale === "fr" ? "Réinitialiser les filtres" : "Reset filters"}
+                  {translateMessage(locale, "resetFilters")}
                 </Button>
               </div>
             ) : null}
@@ -630,12 +612,10 @@ export function EphemeralSandboxesPanel({
                       </div>
                       <p className="mt-0.5 text-xs text-[var(--ink-secondary)] flex flex-wrap items-center gap-1.5">
                         <span>
-                          {locale === "fr"
-                            ? `Génération #${sb.generation} · Politique v${sb.policy_generation}`
-                            : `Generation #${sb.generation} · Policy v${sb.policy_generation}`}
+                          {translateMessage(locale, "EphemeralSandboxesPanel.generation_policy_v_47b662", { v0: sb.generation, v1: sb.policy_generation })}
                         </span>
                         <span aria-hidden="true">·</span>
-                        <span>{locale === "fr" ? "Dernier signal :" : "Last signal:"}</span>
+                        <span>{translateMessage(locale, "EphemeralSandboxesPanel.last_signal_da5e38")}</span>
                         <RelativeTime iso={new Date(sb.observed_at * 1000).toISOString()} />
                       </p>
                     </div>
@@ -645,9 +625,7 @@ export function EphemeralSandboxesPanel({
                   <div className="space-y-1.5" data-testid="ephemeral-lifecycle-stepper">
                     <div className="flex items-center justify-between text-[10px] font-medium text-[var(--ink-secondary)]">
                       <span>
-                        {locale === "fr"
-                          ? `Étape ${stageProgress.currentStepNumber} / ${stageProgress.totalApplicableSteps} · ${statusLabel(sb.display_status, locale)}`
-                          : `Step ${stageProgress.currentStepNumber} / ${stageProgress.totalApplicableSteps} · ${statusLabel(sb.display_status, locale)}`}
+                        {translateMessage(locale, "EphemeralSandboxesPanel.step_8ea434", { v0: stageProgress.currentStepNumber, v1: stageProgress.totalApplicableSteps, v2: statusLabel(sb.display_status, locale) })}
                       </span>
                       <span className="tabular-nums">{stageProgress.percent}%</span>
                     </div>
@@ -657,7 +635,7 @@ export function EphemeralSandboxesPanel({
                       aria-valuenow={stageProgress.currentStepNumber}
                       aria-valuemin={0}
                       aria-valuemax={stageProgress.totalApplicableSteps}
-                      aria-label={locale === "fr" ? "Progression observée du cycle de vie" : "Observed lifecycle progress"}
+                      aria-label={translateMessage(locale, "EphemeralSandboxesPanel.observed_lifecycle_progress_286ba7")}
                     >
                       <div
                         data-testid="ephemeral-progress-fill"
@@ -676,7 +654,7 @@ export function EphemeralSandboxesPanel({
                     </div>
                     <ol
                       className="grid grid-cols-3 sm:grid-cols-6 gap-1"
-                      aria-label={locale === "fr" ? "Étapes du cycle de vie" : "Lifecycle stages"}
+                      aria-label={translateMessage(locale, "EphemeralSandboxesPanel.lifecycle_stages_47a393")}
                     >
                       {stageProgress.stages.map(({ stage, state }) => {
                         const current = state === "current";
@@ -685,9 +663,7 @@ export function EphemeralSandboxesPanel({
                         const stageFull = statusLabel(stage, locale);
                         const stateNote =
                           skipped
-                            ? locale === "fr"
-                              ? `${stageFull} — non observée`
-                              : `${stageFull} — not observed`
+                            ? translateMessage(locale, "EphemeralSandboxesPanel.not_observed_50286c", { v0: stageFull })
                             : stageFull;
                         return (
                           <li
@@ -731,36 +707,26 @@ export function EphemeralSandboxesPanel({
                     <span className="inline-flex items-center gap-1 rounded-lg border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
                       <ShieldOff className="h-3 w-3 shrink-0" aria-hidden="true" />
                       {sb.isolation.egress_blocked
-                        ? locale === "fr"
-                          ? "Sorties réseau bloquées"
-                          : "Default-deny egress"
-                        : locale === "fr"
-                          ? "Politique réseau non confirmée"
-                          : "Network policy unconfirmed"}
+                        ? translateMessage(locale, "EphemeralSandboxesPanel.default_deny_egress_2a626a")
+                        : translateMessage(locale, "EphemeralSandboxesPanel.network_policy_unconfirmed_574c16")}
                     </span>
                     <span className="inline-flex items-center gap-1 rounded-lg border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
                       <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
                       {sb.isolation.zero_secret_c14_relay
-                        ? locale === "fr" ? "Zéro secret (relais IA)" : "Zero-secret (AI relay)"
-                        : locale === "fr" ? "Relais non confirmé" : "Relay unconfirmed"}
+                        ? translateMessage(locale, "EphemeralSandboxesPanel.zero_secret_ai_relay_dd2c65")
+                        : translateMessage(locale, "EphemeralSandboxesPanel.relay_unconfirmed_a55b48")}
                     </span>
                     <span className="inline-flex items-center gap-1 rounded-lg border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
                       <ShieldCheck className="h-3 w-3 shrink-0" aria-hidden="true" />
                       {sb.isolation.non_root_readonly_rootfs
-                        ? locale === "fr"
-                          ? "Sans privilèges administrateur · Système lecture seule"
-                          : "Non-root · Read-only system"
-                        : locale === "fr"
-                          ? "Restrictions système non confirmées"
-                          : "System restrictions unconfirmed"}
+                        ? translateMessage(locale, "EphemeralSandboxesPanel.non_root_read_only_system_7b84a6")
+                        : translateMessage(locale, "EphemeralSandboxesPanel.system_restrictions_unconfir_68ab6a")}
                     </span>
                     <span className="inline-flex items-center gap-1 rounded-lg border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
                       <Cpu className="h-3 w-3 shrink-0" aria-hidden="true" />
                       {sb.isolation.runtime_class
-                        ? `${locale === "fr" ? "Moteur" : "Runtime"} ${sb.isolation.runtime_class}`
-                        : locale === "fr"
-                          ? "Moteur non renseigné"
-                          : "Runtime unspecified"}
+                        ? `${translateMessage(locale, "EphemeralSandboxesPanel.runtime_cdd9de")} ${sb.isolation.runtime_class}`
+                        : translateMessage(locale, "EphemeralSandboxesPanel.runtime_unspecified_af3c7b")}
                     </span>
                     {isDestroyed ? (
                       <span
@@ -768,16 +734,17 @@ export function EphemeralSandboxesPanel({
                         className="inline-flex items-center gap-1 rounded-lg border border-[var(--emerald-border)] bg-[var(--emerald-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--emerald-ink)]"
                       >
                         <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
-                        {locale === "fr"
-                          ? `Destruction vérifiée · ${sb.residual_pods} ${sb.residual_pods > 1 ? "agents d’exécution résiduels" : "agent d’exécution résiduel"}`
-                          : `Destruction verified · ${sb.residual_pods} ${sb.residual_pods === 1 ? "residual pod" : "residual pods"}`}
+                        {translateMessage(locale, "EphemeralSandboxesPanel.destructionVerified", {
+                          v0: formatCount(sb.residual_pods, locale, {
+                            fr: ["agent d’exécution résiduel", "agents d’exécution résiduels"],
+                            en: ["residual pod", "residual pods"],
+                          }),
+                        })}
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1 rounded-lg border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
                         <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
-                        {locale === "fr"
-                          ? `Temps restant : ${formatRemainingTtl(sb.expires_at, locale)}`
-                          : `Time left: ${formatRemainingTtl(sb.expires_at, locale)}`}
+                        {translateMessage(locale, "EphemeralSandboxesPanel.time_left_c801ca", { v0: formatRemainingTtl(sb.expires_at, locale) })}
                       </span>
                     )}
                   </div>
@@ -789,9 +756,7 @@ export function EphemeralSandboxesPanel({
                       variant="ghost"
                       data-testid="ephemeral-sandbox-inspect-btn"
                       aria-label={
-                        locale === "fr"
-                          ? `Inspecter la preuve — ${title} (#${sb.operation_id.slice(0, 8)})`
-                          : `Inspect proof — ${title} (#${sb.operation_id.slice(0, 8)})`
+                        translateMessage(locale, "EphemeralSandboxesPanel.inspect_proof_9a105e", { v0: title, v1: sb.operation_id.slice(0, 8) })
                       }
                       onClick={() => {
                         setMissingInspectId(null);
@@ -799,7 +764,7 @@ export function EphemeralSandboxesPanel({
                       }}
                     >
                       <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{locale === "fr" ? "Inspecter la preuve" : "Inspect proof"}</span>
+                      <span>{translateMessage(locale, "EphemeralSandboxesPanel.inspect_proof_f6bbb6")}</span>
                     </Button>
 
                     {isAwaiting && onNavigateApprovals ? (
@@ -818,19 +783,11 @@ export function EphemeralSandboxesPanel({
                         <span>
                           {canApprove
                             ? sb.approval_checkpoint?.approval_request_id
-                              ? locale === "fr"
-                                ? "Ouvrir la demande (valider / refuser)"
-                                : "Open request (approve / deny)"
-                              : locale === "fr"
-                                ? "Voir les validations"
-                                : "View approvals"
+                              ? translateMessage(locale, "EphemeralSandboxesPanel.open_request_approve_deny_c7571c")
+                              : translateMessage(locale, "EphemeralSandboxesPanel.view_approvals_69eb31")
                             : sb.approval_checkpoint?.approval_request_id
-                              ? locale === "fr"
-                                ? "Consulter la demande"
-                                : "Inspect request"
-                              : locale === "fr"
-                                ? "Consulter les validations"
-                                : "View approvals"}
+                              ? translateMessage(locale, "EphemeralSandboxesPanel.inspect_request_c6a7e1")
+                              : translateMessage(locale, "EphemeralSandboxesPanel.view_approvals_714c1b")}
                         </span>
                       </Button>
                     ) : null}
@@ -849,7 +806,7 @@ export function EphemeralSandboxesPanel({
                         }}
                       >
                         <OctagonX className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>{locale === "fr" ? "Arrêt d’urgence" : "Emergency stop"}</span>
+                        <span>{translateMessage(locale, "stopSession")}</span>
                       </Button>
                     ) : null}
                   </div>
@@ -874,21 +831,15 @@ export function EphemeralSandboxesPanel({
         }}
         title={
           killTarget
-            ? locale === "fr"
-              ? `Arrêt d’urgence — ${humanEphemeralWorkflowTitle(killTarget.workflow, locale)} (#${killTarget.operation_id.slice(0, 8)})`
-              : `Emergency stop — ${humanEphemeralWorkflowTitle(killTarget.workflow, locale)} (#${killTarget.operation_id.slice(0, 8)})`
-            : locale === "fr"
-              ? "Arrêt d’urgence de la mission éphémère"
-              : "Emergency stop ephemeral mission"
+            ? translateMessage(locale, "EphemeralSandboxesPanel.emergency_stop_dcd88e", { v0: humanEphemeralWorkflowTitle(killTarget.workflow, locale), v1: killTarget.operation_id.slice(0, 8) })
+            : translateMessage(locale, "EphemeralSandboxesPanel.emergency_stop_ephemeral_mis_de22c9")
         }
         body={
           killTarget
-            ? locale === "fr"
-              ? `Détruire immédiatement le conteneur/pod et révoquer tous les permis réseau/actions pour l’exécution #${killTarget.operation_id.slice(0, 8)} de « ${humanEphemeralWorkflowTitle(killTarget.workflow, locale)} » (génération #${killTarget.generation}) ?`
-              : `Immediately destroy the container/pod and revoke all network/action permits for run #${killTarget.operation_id.slice(0, 8)} of "${humanEphemeralWorkflowTitle(killTarget.workflow, locale)}" (generation #${killTarget.generation})?`
+            ? translateMessage(locale, "EphemeralSandboxesPanel.immediately_destroy_the_cont_c03f66", { v0: killTarget.operation_id.slice(0, 8), v1: humanEphemeralWorkflowTitle(killTarget.workflow, locale), v2: killTarget.generation })
             : ""
         }
-        confirmLabel={locale === "fr" ? "Confirmer l’arrêt d’urgence" : "Confirm emergency stop"}
+        confirmLabel={translateMessage(locale, "EphemeralSandboxesPanel.confirm_emergency_stop_0f4e14")}
         confirmVariant="danger"
         loading={killBusy}
         dataTestId="ephemeral-sandbox-kill-dialog"
@@ -923,7 +874,7 @@ export function EphemeralSandboxesPanel({
             >
               <div>
                 <dt className="text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
-                  {locale === "fr" ? "Mission" : "Workflow"}
+                  {translateMessage(locale, "EphemeralSandboxesPanel.workflow_095ccb")}
                 </dt>
                 <dd className="font-semibold text-[var(--ovpt-text-primary)]">
                   {humanEphemeralWorkflowTitle(killTarget.workflow, locale)}
@@ -932,7 +883,7 @@ export function EphemeralSandboxesPanel({
               {killTarget.data_workspace_id || killTarget.data_workspace_slug ? (
                 <div>
                   <dt className="text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
-                    {locale === "fr" ? "Espace métier" : "Business workspace"}
+                    {translateMessage(locale, "EphemeralSandboxesPanel.business_workspace_f27328")}
                   </dt>
                   <dd className="font-semibold text-[var(--ovpt-text-primary)]">
                     {(killTarget.data_workspace_id ? workspaceLabelById.get(killTarget.data_workspace_id) : undefined) ??
@@ -942,16 +893,16 @@ export function EphemeralSandboxesPanel({
               ) : null}
               <div>
                 <dt className="text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
-                  {locale === "fr" ? "Exécution & génération" : "Run & generation"}
+                  {translateMessage(locale, "EphemeralSandboxesPanel.run_generation_17d760")}
                 </dt>
                 <dd className="font-mono text-[var(--ovpt-text-primary)]">
                   {killTarget.job_name} · #{killTarget.operation_id.slice(0, 8)} ·{" "}
-                  {locale === "fr" ? `gén. #${killTarget.generation}` : `gen. #${killTarget.generation}`}
+                  {translateMessage(locale, "EphemeralSandboxesPanel.gen_5bed6f", { v0: killTarget.generation })}
                 </dd>
               </div>
               <div>
                 <dt className="text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
-                  {locale === "fr" ? "Dernier signal" : "Last signal"}
+                  {translateMessage(locale, "EphemeralSandboxesPanel.last_signal_be1d7b")}
                 </dt>
                 <dd className="text-[var(--ovpt-text-primary)]">
                   <RelativeTime iso={new Date(killTarget.observed_at * 1000).toISOString()} />
@@ -974,9 +925,11 @@ export function EphemeralSandboxesPanel({
               data-testid="ephemeral-kill-submitted-summary"
               className="rounded-xl border border-[var(--indigo-border)] bg-[var(--indigo-bg)] px-3 py-2 text-xs text-[var(--indigo-ink)]"
             >
-              {locale === "fr"
-                ? `Demande d’arrêt transmise · ${(killSubmittedReason ?? killReason.trim()) ? `Motif : « ${killSubmittedReason ?? killReason.trim()} »` : "Motif par défaut"}.`
-                : `Stop request submitted · ${(killSubmittedReason ?? killReason.trim()) ? `Reason: "${killSubmittedReason ?? killReason.trim()}"` : "Default reason"}.`}
+              {(killSubmittedReason ?? killReason.trim())
+                ? translateMessage(locale, "EphemeralSandboxesPanel.stopSubmittedWithReason", {
+                    v0: killSubmittedReason ?? killReason.trim(),
+                  })
+                : translateMessage(locale, "EphemeralSandboxesPanel.stopSubmittedDefault")}
             </div>
           ) : null}
           <div className="space-y-1.5">
@@ -984,7 +937,7 @@ export function EphemeralSandboxesPanel({
               htmlFor="ephemeral-kill-reason"
               className="block text-xs font-medium text-[var(--ink-secondary)]"
             >
-              {locale === "fr" ? "Motif d’audit" : "Audit reason"}
+              {translateMessage(locale, "EphemeralSandboxesPanel.audit_reason_00d196")}
             </label>
             <input
               id="ephemeral-kill-reason"
@@ -994,9 +947,7 @@ export function EphemeralSandboxesPanel({
               onChange={(e) => setKillReason(e.target.value)}
               data-testid="ephemeral-kill-reason-input"
               placeholder={
-                locale === "fr"
-                  ? "Motif de l’arrêt d’urgence…"
-                  : "Emergency stop reason…"
+                translateMessage(locale, "EphemeralSandboxesPanel.emergency_stop_reason_dd2800")
               }
               className="h-9 w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg)] px-3 text-sm text-[var(--ink)] disabled:opacity-60 disabled:cursor-not-allowed"
             />
@@ -1013,16 +964,12 @@ export function EphemeralSandboxesPanel({
         title={
           inspectTarget
             ? humanEphemeralWorkflowTitle(inspectTarget.workflow, locale)
-            : locale === "fr"
-              ? "Preuve d’isolation"
-              : "Isolation proof"
+            : translateMessage(locale, "EphemeralSandboxesPanel.isolation_proof_7599f1")
         }
         subtitle={
           inspectTarget
             ? `${statusLabel(inspectTarget.display_status, locale)} · ${
-                locale === "fr"
-                  ? inspectTarget.resources_absent ? "Absence confirmée" : "Absence à confirmer"
-                  : inspectTarget.resources_absent ? "Absence confirmed" : "Absence unconfirmed"
+                (inspectTarget.resources_absent ? translateMessage(locale, "EphemeralSandboxesPanel.absence_confirmed_c916d1") : translateMessage(locale, "EphemeralSandboxesPanel.absence_unconfirmed_798a5d"))
               }`
             : undefined
         }
@@ -1031,18 +978,14 @@ export function EphemeralSandboxesPanel({
           inspectTarget
             ? {
                 who:
-                  locale === "fr"
-                    ? "Acteur non renseigné par cette vue"
-                    : "Actor not reported by this view",
+                  translateMessage(locale, "EphemeralSandboxesPanel.actor_not_reported_by_this_v_5371dc"),
                 what: `${humanEphemeralWorkflowTitle(inspectTarget.workflow, locale)} (${inspectTarget.profile})`,
                 decisionLabel: statusLabel(inspectTarget.display_status, locale),
                 decisionTone: statusTone(inspectTarget.display_status),
                 reason:
                   inspectTarget.revocation_reason ||
                   inspectTarget.terminal_reason ||
-                  (locale === "fr"
-                    ? "Aucun motif transmis par le service."
-                    : "The service supplied no reason."),
+                  (translateMessage(locale, "EphemeralSandboxesPanel.the_service_supplied_no_reas_00806c")),
                 timestampIso: new Date(inspectTarget.observed_at * 1000).toISOString(),
                 primaryRefId: inspectTarget.operation_id,
               }
@@ -1052,17 +995,17 @@ export function EphemeralSandboxesPanel({
           inspectTarget
             ? [
                 {
-                  label: locale === "fr" ? "Identifiant d’opération" : "Operation ID",
+                  label: translateMessage(locale, "EphemeralSandboxesPanel.operation_id_bb2253"),
                   value: inspectTarget.operation_id,
                 },
                 {
-                  label: locale === "fr" ? "Identifiant de mission" : "Mission ID",
+                  label: translateMessage(locale, "EphemeralSandboxesPanel.mission_id_e72ea4"),
                   value: inspectTarget.mission_id,
                 },
                 ...(inspectTarget.data_workspace_id
                   ? [
                       {
-                        label: locale === "fr" ? "Identifiant d’espace de données" : "Data Workspace ID",
+                        label: translateMessage(locale, "EphemeralSandboxesPanel.data_workspace_id_007cde"),
                         value: inspectTarget.data_workspace_slug
                           ? `${inspectTarget.data_workspace_slug} (${inspectTarget.data_workspace_id})`
                           : inspectTarget.data_workspace_id,
@@ -1070,32 +1013,32 @@ export function EphemeralSandboxesPanel({
                     ]
                   : []),
                 {
-                  label: locale === "fr" ? "État brut" : "Raw State",
+                  label: translateMessage(locale, "EphemeralSandboxesPanel.raw_state_7e9094"),
                   value: inspectTarget.raw_state,
                 },
                 {
-                  label: locale === "fr" ? "Cluster / Espace de noms" : "Cluster / Namespace",
+                  label: translateMessage(locale, "EphemeralSandboxesPanel.cluster_namespace_0c81cb"),
                   value: `${inspectTarget.isolation.cluster_id} / ${inspectTarget.isolation.namespace}`,
                 },
                 {
-                  label: locale === "fr" ? "Classe d’exécution" : "RuntimeClass",
-                  value: inspectTarget.isolation.runtime_class ?? (locale === "fr" ? "Non renseignée" : "Unspecified"),
+                  label: translateMessage(locale, "EphemeralSandboxesPanel.runtimeclass_ebe3ef"),
+                  value: inspectTarget.isolation.runtime_class ?? (translateMessage(locale, "EphemeralSandboxesPanel.unspecified_c7fbec")),
                 },
                 {
-                  label: locale === "fr" ? "Nettoyage confirmé" : "Cleanup Confirmed",
-                  value: locale === "fr" ? (inspectTarget.cleanup_confirmed ? "oui" : "non") : String(inspectTarget.cleanup_confirmed),
+                  label: translateMessage(locale, "EphemeralSandboxesPanel.cleanup_confirmed_d730dd"),
+                  value: translateMessage(locale, inspectTarget.cleanup_confirmed ? "common.boolTrue" : "common.boolFalse"),
                 },
                 {
-                  label: locale === "fr" ? "Ressources absentes" : "Resources Absent",
-                  value: locale === "fr" ? (inspectTarget.resources_absent ? "oui" : "non") : String(inspectTarget.resources_absent),
+                  label: translateMessage(locale, "EphemeralSandboxesPanel.resources_absent_f012fb"),
+                  value: translateMessage(locale, inspectTarget.resources_absent ? "common.boolTrue" : "common.boolFalse"),
                 },
                 ...(inspectTarget.pod_uid
-                  ? [{ label: locale === "fr" ? "Identifiant d’agent d’exécution (UID)" : "Pod UID", value: inspectTarget.pod_uid }]
+                  ? [{ label: translateMessage(locale, "EphemeralSandboxesPanel.pod_uid_691e74"), value: inspectTarget.pod_uid }]
                   : []),
                 ...(inspectTarget.previous_pod_uid
                   ? [
                       {
-                        label: locale === "fr" ? "Identifiant de l’agent d’exécution précédent" : "Previous Pod UID",
+                        label: translateMessage(locale, "EphemeralSandboxesPanel.previous_pod_uid_866c75"),
                         value: inspectTarget.previous_pod_uid,
                       },
                     ]
@@ -1103,11 +1046,11 @@ export function EphemeralSandboxesPanel({
                 ...(inspectTarget.approval_checkpoint
                   ? [
                       {
-                        label: locale === "fr" ? "Empreinte de point de contrôle (SHA-256)" : "Checkpoint SHA-256",
+                        label: translateMessage(locale, "EphemeralSandboxesPanel.checkpoint_sha_256_ed03a7"),
                         value: inspectTarget.approval_checkpoint.checkpoint_sha256,
                       },
                       {
-                        label: locale === "fr" ? "Empreinte de validation" : "Approval Digest",
+                        label: translateMessage(locale, "EphemeralSandboxesPanel.approval_digest_f2ac0f"),
                         value: inspectTarget.approval_checkpoint.approval_digest,
                       },
                     ]
@@ -1124,7 +1067,7 @@ export function EphemeralSandboxesPanel({
           >
             <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3">
               <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
-                {locale === "fr" ? "Espace de noms" : "Namespace"}
+                {translateMessage(locale, "EphemeralSandboxesPanel.namespace_722a11")}
               </dt>
               <dd className="mt-1 font-mono font-semibold text-[var(--ovpt-text-primary)] break-all">
                 {inspectTarget.isolation.namespace}
@@ -1132,7 +1075,7 @@ export function EphemeralSandboxesPanel({
             </div>
             <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3">
               <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
-                {locale === "fr" ? "Cluster d’exécution" : "Execution cluster"}
+                {translateMessage(locale, "EphemeralSandboxesPanel.execution_cluster_f91853")}
               </dt>
               <dd className="mt-1 font-mono font-semibold text-[var(--ovpt-text-primary)] break-all">
                 {inspectTarget.isolation.cluster_id}

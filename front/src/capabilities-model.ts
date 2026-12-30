@@ -1,6 +1,7 @@
 // Pure fail-closed wire models for adaptive deployment capabilities, dry-run policy simulation,
 // and opt-in safe AI policy explanation/proposals. Zero DOM, zero network, zero clock.
 import { HumanContractError, boundedText, object, uuid, type ReadReceipt } from "./human-model.ts";
+import { isSupportedLocale, type Locale } from "./i18n/locales/index.ts";
 
 function requireContract(condition: unknown): asserts condition {
   if (!condition) throw new HumanContractError();
@@ -596,7 +597,7 @@ export function parsePolicySimulationResult(value: unknown): PolicySimulationRes
 // ---------------------------------------------------------------------------
 
 export interface PolicyExplainRequestV1 {
-  locale?: "fr" | "en";
+  locale?: Locale;
   mode: "egress_policy" | "action_denial" | "general_error";
   error_code?: string;
   error_message?: string;
@@ -645,7 +646,7 @@ export function policyExplainBody(req: PolicyExplainRequestV1): string {
   requireContract(
     req.mode === "egress_policy" || req.mode === "action_denial" || req.mode === "general_error",
   );
-  if (req.locale !== undefined) requireContract(req.locale === "fr" || req.locale === "en");
+  if (req.locale !== undefined) requireContract(isSupportedLocale(req.locale));
   if (req.session_id) requireContract(nonNilUuid(req.session_id));
   if (req.error_message !== undefined) requireContract(req.error_message.length <= 1024);
   return JSON.stringify({

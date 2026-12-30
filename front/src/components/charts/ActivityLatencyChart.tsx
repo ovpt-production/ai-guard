@@ -13,6 +13,7 @@ import {
 } from "recharts";
 import { useI18n } from "../../i18n/index.tsx";
 import { cn } from "../../ui/cn.ts";
+import { getLocaleDefinition } from "../../i18n/locales/index.ts";
 
 export interface ActivityLatencyPoint {
   label: string;
@@ -35,7 +36,7 @@ export const ActivityLatencyChart = memo(function ActivityLatencyChart({
 }) {
   const { t, locale } = useI18n();
   const [showBuckets, setShowBuckets] = useState(false);
-  const numTag = locale === "fr" ? "fr-FR" : "en-US";
+  const numTag = getLocaleDefinition(locale).intlTag;
   const hasLatency = showLatency && points.some((p) => p.p50Ms != null || p.p95Ms != null);
   const hasIndeterminate = points.some((p) => p.indeterminate);
   const hasUnspecified = points.some((p) => (p.unspecified ?? 0) > 0);
@@ -106,7 +107,7 @@ export const ActivityLatencyChart = memo(function ActivityLatencyChart({
                           </div>
                         ) : null}
                         {showLatency && row.p50Ms == null && row.p95Ms == null && (row.allow ?? 0) + (row.deny ?? 0) + (row.review ?? 0) > 0 ? (
-                          <p>{locale === "fr" ? "Durée non mesurée" : "Duration not measured"}</p>
+                          <p>{t("charts.ActivityLatencyChart.duration_not_measured_a7caa3")}</p>
                         ) : null}
                         {showLatency && (row.p50Ms != null || row.p95Ms != null) ? (
                           <div className="border-t border-[var(--border)] pt-1 mt-1 space-y-0.5">
@@ -236,12 +237,8 @@ export const ActivityLatencyChart = memo(function ActivityLatencyChart({
           >
             <span>
               {showLatency
-                ? locale === "fr"
-                  ? "Consulter les tranches horaires (décisions et latences)"
-                  : "Show time buckets (decisions & latency)"
-                : locale === "fr"
-                  ? "Consulter les tranches horaires"
-                  : "Show time buckets"}
+                ? t("charts.ActivityLatencyChart.show_time_buckets_decisions_5e3cad")
+                : t("charts.ActivityLatencyChart.show_time_buckets_192eab")}
             </span>
             <ChevronDown
               className={cn("h-4 w-4 shrink-0 text-[var(--ovpt-text-secondary)] transition-transform", showBuckets && "rotate-180")}
@@ -270,7 +267,7 @@ export const ActivityLatencyChart = memo(function ActivityLatencyChart({
                         <th scope="col">p95 (ms)</th>
                       </>
                     ) : (
-                      <th scope="col">{locale === "fr" ? "Latence" : "Latency"}</th>
+                      <th scope="col">{t("charts.ActivityLatencyChart.latency_ae3be9")}</th>
                     )
                   ) : (
                     <th scope="col">{t("unspecified")}</th>
@@ -284,13 +281,13 @@ export const ActivityLatencyChart = memo(function ActivityLatencyChart({
                   const denyCount = point.deny ?? 0;
                   const hasBucketActivity = allowCount + denyCount + reviewCount > 0;
                   const reviewLabel = showLatency ? t("requireApproval") : t("review");
-                  const latencyLabel = locale === "fr" ? "Latence" : "Latency";
+                  const latencyLabel = t("charts.ActivityLatencyChart.latency_ae3be9");
                   const formatLatency = (ms: number | null | undefined) => {
                     if (ms != null) {
                       return `${ms.toLocaleString(numTag, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} ms`;
                     }
                     if (hasBucketActivity) {
-                      return locale === "fr" ? "Non mesurée" : "Not measured";
+                      return t("charts.ActivityLatencyChart.not_measured_84be14");
                     }
                     return "—";
                   };

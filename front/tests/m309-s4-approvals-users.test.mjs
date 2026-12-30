@@ -1,3 +1,4 @@
+import { loadI18nMessages, createTestI18n } from "./i18n-test-helper.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -13,14 +14,7 @@ afterEach(() => {
   while (_open.length) _open.pop().close();
 });
 
-function loadI18nMessages() {
-  const file = new URL("../src/i18n/index.tsx", import.meta.url);
-  const src = readFileSync(file, "utf8");
-  const start = src.indexOf("const MESSAGES =");
-  const end = src.indexOf("} as const;", start);
-  const expr = src.slice(start + "const MESSAGES =".length, end + 1);
-  return compileFunction(`return (${expr});`, [])();
-}
+// i18n messages loaded via ./i18n-test-helper.mjs
 
 const I18N_MESSAGES = loadI18nMessages();
 const COMPILED_CACHE = new Map();
@@ -128,7 +122,7 @@ function mountView(viewPath, exportName, initialProps, locale = "fr") {
     }
   }
 
-  const labels = { locale, t: (key) => I18N_MESSAGES[locale][key] ?? key };
+  const labels = createTestI18n(locale);
   const exportsObj = {};
   compiled(exportsObj, (spec) => {
     if (spec === "react") return { useState, useRef, useCallback, useMemo, useEffect, memo: (f) => f };
@@ -775,7 +769,7 @@ test("AUI-1557, AUI-1561, AUI-1562, AUI-1563, AUI-1564 (P2/P3): retry loading st
       const warn = textOf(uiM.get("approvals-malformed-warning"));
       assert.ok(!warn.includes("(s)") && !warn.includes("(ies)"), `no crude pluralization in ${locale}`);
       if (locale === "fr") {
-        assert.ok(count === 1 ? warn.includes("1 demande d’approbation") && warn.includes("a été isolée") : warn.includes("2 demandes d’approbation") && warn.includes("ont été isolées"));
+        assert.ok(count === 1 ? warn.includes("1 demande de validation") && warn.includes("a été isolée") : warn.includes("2 demandes de validation") && warn.includes("ont été isolées"));
       } else {
         assert.ok(count === 1 ? warn.includes("1 malformed approval entry was") : warn.includes("2 malformed approval entries were"));
       }

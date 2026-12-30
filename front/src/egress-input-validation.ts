@@ -1,3 +1,4 @@
+import { translateMessage } from "./i18n/locales/index.ts";
 export type EgressInputValidation = { valid: true; normalized: string } | { valid: false; message: string };
 
 // AUD-P5-AIGUARD-023: Reject whitespace, HTML/shell separators, ASCII control chars,
@@ -84,34 +85,28 @@ export function validateEgressTargetInput(
   if (!trimmed) {
     return {
       valid: false,
-      message: locale === "fr" ? "Saisissez un nom de domaine ou une cible." : "Enter a host name or target.",
+      message: translateMessage(locale, "egress.input.validation.enter_a_host_name_or_target_e33bbf"),
     };
   }
   if (trimmed.length > 253) {
     return {
       valid: false,
       message:
-        locale === "fr"
-          ? "Nom d’hôte trop long (253 caractères maximum)."
-          : "Host name is too long (253 characters max).",
+        translateMessage(locale, "egress.input.validation.host_name_is_too_long_253_ch_0d3102"),
     };
   }
   if (UNSAFE_CHARS_RE.test(trimmed)) {
     return {
       valid: false,
       message:
-        locale === "fr"
-          ? "Caractères non autorisés (espaces, balises, BiDi ou séparateurs interdits)."
-          : "Invalid characters (spaces, angle brackets, BiDi controls, or shell separators are not allowed).",
+        translateMessage(locale, "egress.input.validation.invalid_characters_spaces_an_14bb33"),
     };
   }
   if (trimmed.includes("://")) {
     return {
       valid: false,
       message:
-        locale === "fr"
-          ? "Saisissez uniquement le domaine ou l’IP sans protocole (ex. api.github.com)."
-          : "Enter only the host or IP without a URL scheme (e.g. api.github.com).",
+        translateMessage(locale, "egress.input.validation.enter_only_the_host_or_ip_wi_379bcd"),
     };
   }
 
@@ -123,7 +118,7 @@ export function validateEgressTargetInput(
     if (!isValidIpv6Address(addrPart)) {
       return {
         valid: false,
-        message: locale === "fr" ? "Adresse IPv6 invalide." : "Invalid IPv6 address.",
+        message: translateMessage(locale, "egress.input.validation.invalid_ipv6_address_345192"),
       };
     }
     if (prefixPart !== null) {
@@ -131,7 +126,7 @@ export function validateEgressTargetInput(
       if (!/^\d{1,3}$/.test(prefixPart) || !Number.isInteger(prefix) || prefix < 0 || prefix > 128) {
         return {
           valid: false,
-          message: locale === "fr" ? "Masque CIDR IPv6 invalide (/0 à /128)." : "Invalid IPv6 CIDR prefix (/0 to /128).",
+          message: translateMessage(locale, "egress.input.validation.invalid_ipv6_cidr_prefix_0_t_2be31a"),
         };
       }
     }
@@ -139,9 +134,7 @@ export function validateEgressTargetInput(
       return {
         valid: false,
         message:
-          locale === "fr"
-            ? "Adresse IPv6 interne/boucle locale bloquée (anti-SSRF)."
-            : "Internal/loopback IPv6 address blocked (anti-SSRF).",
+          translateMessage(locale, "egress.input.validation.internal_loopback_ipv6_addre_c44fdc"),
       };
     }
     return { valid: true, normalized: trimmed.toLowerCase() };
@@ -156,9 +149,7 @@ export function validateEgressTargetInput(
       return {
         valid: false,
         message:
-          locale === "fr"
-            ? "Adresse IPv4 ou CIDR invalide (format attendu : 192.0.2.1 ou 203.0.113.0/24)."
-            : "Invalid IPv4 or CIDR syntax (expected e.g. 192.0.2.1 or 203.0.113.0/24).",
+          translateMessage(locale, "egress.input.validation.invalid_ipv4_or_cidr_syntax_e546a0"),
       };
     }
     const octets: [number, number, number, number] = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
@@ -166,9 +157,7 @@ export function validateEgressTargetInput(
       return {
         valid: false,
         message:
-          locale === "fr"
-            ? "Adresse IPv4 invalide : chaque octet doit être compris entre 0 et 255."
-            : "Invalid IPv4 address: each octet must be between 0 and 255.",
+          translateMessage(locale, "egress.input.validation.invalid_ipv4_address_each_oc_71def0"),
       };
     }
     if (m[5] !== undefined) {
@@ -177,9 +166,7 @@ export function validateEgressTargetInput(
         return {
           valid: false,
           message:
-            locale === "fr"
-              ? "Masque CIDR invalide : le préfixe IPv4 doit être compris entre /0 et /32."
-              : "Invalid CIDR prefix: IPv4 prefix must be between /0 and /32.",
+            translateMessage(locale, "egress.input.validation.invalid_cidr_prefix_ipv4_pre_7e2d3b"),
         };
       }
     }
@@ -187,9 +174,7 @@ export function validateEgressTargetInput(
       return {
         valid: false,
         message:
-          locale === "fr"
-            ? "Adresse IPv4 privée/métadonnées/boucle locale bloquée (anti-SSRF)."
-            : "Private/metadata/loopback IPv4 address blocked (anti-SSRF).",
+          translateMessage(locale, "egress.input.validation.private_metadata_loopback_ip_596a35"),
       };
     }
     return { valid: true, normalized: trimmed };
@@ -202,9 +187,7 @@ export function validateEgressTargetInput(
     return {
       valid: false,
       message:
-        locale === "fr"
-          ? "Nom de domaine invalide (ex. api.github.com)."
-          : "Invalid host name (e.g. api.github.com).",
+        translateMessage(locale, "egress.input.validation.invalid_host_name_e_g_api_gi_a96a05"),
     };
   }
   if (
@@ -219,9 +202,7 @@ export function validateEgressTargetInput(
     return {
       valid: false,
       message:
-        locale === "fr"
-          ? "Destination interne/cluster bloquée par défaut (anti-SSRF)."
-          : "Internal/cluster destination blocked by default (anti-SSRF).",
+        translateMessage(locale, "egress.input.validation.internal_cluster_destination_b85ed7"),
     };
   }
   return { valid: true, normalized };
@@ -238,9 +219,7 @@ export function validateEgressPortInput(
     return {
       valid: false,
       message:
-        locale === "fr"
-          ? "Port invalide : saisissez un entier compris entre 1 et 65535."
-          : "Invalid port: enter an integer between 1 and 65535.",
+        translateMessage(locale, "egress.input.validation.invalid_port_enter_an_intege_25a149"),
     };
   }
   return { valid: true, port: parsed };

@@ -11,36 +11,20 @@ import {
 
 const FRONT_ROOT = resolve(import.meta.dirname, "..");
 
-function extractLocaleKeys(source, locale) {
-  const startMarker = `  ${locale}: {`;
-  const startIdx = source.indexOf(startMarker);
-  assert.notEqual(startIdx, -1, `Locale block "${locale}" not found in i18n/index.tsx`);
-  let depth = 0;
-  let endIdx = -1;
-  for (let i = startIdx + startMarker.length - 1; i < source.length; i += 1) {
-    const ch = source[i];
-    if (ch === "{") depth += 1;
-    else if (ch === "}") {
-      depth -= 1;
-      if (depth === 0) {
-        endIdx = i;
-        break;
-      }
-    }
-  }
-  assert.notEqual(endIdx, -1, `Closing brace not found for locale "${locale}"`);
-  const block = source.slice(startIdx, endIdx + 1);
+function extractLocaleKeys(locale) {
+  const raw = readFileSync(resolve(FRONT_ROOT, `src/i18n/locales/${locale}.json`), "utf8");
+  const parsed = JSON.parse(raw);
   const keys = new Map();
-  for (const m of block.matchAll(/^\s{4}([a-zA-Z0-9_]+)\s*:\s*"((?:[^"\\]|\\.)*)"\s*,?$/gm)) {
-    keys.set(m[1], m[2]);
+  for (const [k, v] of Object.entries(parsed)) {
+    assert.equal(typeof v, "string", `Locale "${locale}" key "${k}" must be a string`);
+    keys.set(k, v);
   }
   return keys;
 }
 
 test("M52 i18n: strict 100% key parity and non-empty strings between FR and EN dictionaries", () => {
-  const raw = readFileSync(resolve(FRONT_ROOT, "src/i18n/index.tsx"), "utf8");
-  const fr = extractLocaleKeys(raw, "fr");
-  const en = extractLocaleKeys(raw, "en");
+  const fr = extractLocaleKeys("fr");
+  const en = extractLocaleKeys("en");
 
   assert.ok(fr.size >= 100, `Expected >= 100 FR keys, found ${fr.size}`);
   const missingInEn = [...fr.keys()].filter((k) => !en.has(k));

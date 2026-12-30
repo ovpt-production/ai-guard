@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { compileFunction } from "node:vm";
 import ts from "typescript";
+import { createTestI18n } from "./i18n-test-helper.mjs";
+import { translateMessage } from "../src/i18n/locales/index.ts";
 
 // Render one view with its real handlers. Child components are opaque, as in sessions-view.test.mjs.
 export function view(path, name, props, toast = {}) {
@@ -36,7 +38,11 @@ export function view(path, name, props, toast = {}) {
     useState, useRef: current => useState({ current })[0], memo: f => Object.assign((...args) => f(...args), { __r2Memo: true }),
     useCallback: (f, deps) => useMemo(() => f, deps), useMemo, useEffect,
   };
-  const labels = { locale: "en", t: key => key };
+  const baseI18n = createTestI18n("en");
+  const labels = {
+    ...baseI18n,
+    t: (key, params) => (key.includes(".") ? translateMessage("en", key, params) : key),
+  };
   const component = {};
   compileFunction(outputText, ["exports", "require"])(component, spec => {
     if (spec === "react") return hooks;

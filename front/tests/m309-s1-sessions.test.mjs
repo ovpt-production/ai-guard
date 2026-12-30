@@ -13,6 +13,7 @@ import {
 import { SessionLaunchJourney } from "../src/session-launch-flow.ts";
 import { ephemeralSandboxStageStates } from "../src/ephemeral-sandboxes-model.ts";
 import { catalogue, context, principal, resource, secondUuid, uuid } from "./human-fixtures.mjs";
+import { createTestI18n } from "./i18n-test-helper.mjs";
 
 const thirdUuid = "33333333-3333-4333-8333-333333333333";
 const fourthUuid = "44444444-4444-4444-8444-444444444444";
@@ -120,7 +121,7 @@ function createShallowHarness(relPath, exportName, { locale = "fr", onRef } = {}
   };
 
   const exportsObj = {};
-  const i18n = { locale, t: (k) => k };
+  const i18n = createTestI18n(locale);
   fn(exportsObj, (spec) => {
     if (spec === "react") return hooks;
     if (spec === "lucide-react") return new Proxy({}, { get: (_, k) => String(k) });
@@ -1676,8 +1677,9 @@ test("P2 AUI-1592 & AUI-3016: manual target/revision validates live without BigI
     ui.render();
 
     // AUI-1592: invalid target UUID and non-numeric / zero revision caught live without BigInt crash
-    const targetInput = () => ui.getAll((n) => n.type === "input" && n.props?.["aria-label"] === "targetUuidPlaceholder")[0].props;
-    const revInput = () => ui.getAll((n) => n.type === "input" && n.props?.["aria-label"] === "revisionLabel")[0].props;
+    const frI18n = createTestI18n("fr");
+    const targetInput = () => ui.getAll((n) => n.type === "input" && n.props?.["aria-label"] === frI18n.t("targetUuidPlaceholder"))[0].props;
+    const revInput = () => ui.getAll((n) => n.type === "input" && n.props?.["aria-label"] === frI18n.t("revisionLabel"))[0].props;
     targetInput().onChange({ target: { value: "not-a-uuid" } });
     revInput().onChange({ target: { value: "abc" } });
     ui.render();

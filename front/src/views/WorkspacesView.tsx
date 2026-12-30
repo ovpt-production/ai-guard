@@ -49,6 +49,7 @@ import { RelativeTime } from "../ui/RelativeTime.tsx";
 import { TableSkeleton } from "../ui/Skeleton.tsx";
 import { useToast } from "../ui/Toast.tsx";
 import { cn } from "../ui/cn.ts";
+import { formatNumberForLocale, getLocaleDefinition, translateMessage } from "../i18n/locales/index.ts";
 
 const LazySessionsView = lazy(() =>
   import("./SessionsView.tsx").then((m) => ({ default: m.SessionsView })),
@@ -62,18 +63,12 @@ type WorkspaceBusyAction = "pause" | "sync" | "kill";
 
 function busyActionNotice(action: WorkspaceBusyAction, locale: "fr" | "en"): string {
   if (action === "sync") {
-    return locale === "fr"
-      ? "Synchronisation AIFM en cours…"
-      : "AIFM skills sync in progress…";
+    return translateMessage(locale, "WorkspacesView.aifm_skills_sync_in_progress_bf9b94");
   }
   if (action === "kill") {
-    return locale === "fr"
-      ? "Arrêt d’urgence en cours…"
-      : "Emergency stop in progress…";
+    return translateMessage(locale, "WorkspacesView.emergency_stop_in_progress_8acba8");
   }
-  return locale === "fr"
-    ? "Mise en veille en cours…"
-    : "Putting workspace to sleep…";
+  return translateMessage(locale, "WorkspacesView.putting_workspace_to_sleep_6a5ef9");
 }
 
 interface SyncReceiptEntry {
@@ -88,21 +83,21 @@ function stateBadge(
   expired = false,
 ): { label: string; tone: BadgeTone; dot: boolean; pulse: boolean } {
   if (expired && state !== "KILLED") {
-    return { label: locale === "fr" ? "Expiré" : "Expired", tone: "rose", dot: false, pulse: false };
+    return { label: translateMessage(locale, "expired"), tone: "rose", dot: false, pulse: false };
   }
   switch (state) {
     case "RUNNING":
-      return { label: locale === "fr" ? "Actif" : "Active", tone: "emerald", dot: true, pulse: false };
+      return { label: translateMessage(locale, "active"), tone: "emerald", dot: true, pulse: false };
     case "PROVISIONING":
-      return { label: locale === "fr" ? "Démarrage…" : "Starting…", tone: "indigo", dot: true, pulse: true };
+      return { label: translateMessage(locale, "PoliciesAdminView.starting_42cb32"), tone: "indigo", dot: true, pulse: true };
     case "PAUSED":
-      return { label: locale === "fr" ? "En veille" : "Sleeping", tone: "amber", dot: true, pulse: false };
+      return { label: translateMessage(locale, "PoliciesAdminView.sleeping_7f2e24"), tone: "amber", dot: true, pulse: false };
     case "STOPPED":
-      return { label: locale === "fr" ? "Arrêté" : "Stopped", tone: "neutral", dot: false, pulse: false };
+      return { label: translateMessage(locale, "PoliciesAdminView.stopped_dccd5a"), tone: "neutral", dot: false, pulse: false };
     case "KILLED":
-      return { label: locale === "fr" ? "Fermé" : "Closed", tone: "rose", dot: false, pulse: false };
+      return { label: translateMessage(locale, "human.display.closed_77eb4a"), tone: "rose", dot: false, pulse: false };
     case "ERROR":
-      return { label: locale === "fr" ? "À vérifier" : "Needs attention", tone: "rose", dot: true, pulse: false };
+      return { label: translateMessage(locale, "PoliciesAdminView.needs_attention_6ee860"), tone: "rose", dot: true, pulse: false };
   }
 }
 
@@ -112,16 +107,16 @@ function formatPvcCapacity(ws: WorkspaceWithStorageMib, locale: "fr" | "en"): st
 
 function formatUsedBytes(bytes: number, locale: "fr" | "en"): string {
   if (!Number.isFinite(bytes) || bytes <= 0) {
-    return locale === "fr" ? "0 Mio" : "0 MiB";
+    return translateMessage(locale, "WorkspacesView.0_mib_7c2665");
   }
   const mib = bytes / (1024 * 1024);
   if (mib < 1024) {
-    return `${Math.max(1, Math.round(mib))} ${locale === "fr" ? "Mio" : "MiB"}`;
+    return `${Math.max(1, Math.round(mib))} ${translateMessage(locale, "PersistentSessionWizardModal.mib_d9e091")}`;
   }
-  const gib = (mib / 1024).toLocaleString(locale === "fr" ? "fr-FR" : "en-US", {
+  const gib = (mib / 1024).toLocaleString(getLocaleDefinition(locale).intlTag, {
     maximumFractionDigits: 1,
   });
-  return `${gib} ${locale === "fr" ? "Gio" : "GiB"}`;
+  return `${gib} ${translateMessage(locale, "persistent.workspaces.model.gib_ca0ce6")}`;
 }
 
 function readRouteSnapshot(routeQuery?: Record<string, string>): {
@@ -155,50 +150,36 @@ function describeSkillsReceipt(
 ): { badgeLabel: string; badgeTone: BadgeTone; detailLabel: string } {
   if (!receipt) {
     return {
-      badgeLabel: locale === "fr" ? "Compétences AIFM : non vérifié" : "AIFM skills: unverified",
+      badgeLabel: translateMessage(locale, "WorkspacesView.aifm_skills_unverified_be7939"),
       badgeTone: "neutral",
       detailLabel:
-        locale === "fr"
-          ? "Dernière synchro non observée — état non vérifié"
-          : "Last sync not observed — status unverified",
+        translateMessage(locale, "WorkspacesView.last_sync_not_observed_statu_d5f201"),
     };
   }
   switch (receipt.kind) {
     case "scheduled_for_running_workspace":
       return {
         badgeLabel:
-          locale === "fr"
-            ? "Synchro AIFM planifiée (espace actif)"
-            : "AIFM sync scheduled (active space)",
+          translateMessage(locale, "WorkspacesView.aifm_sync_scheduled_active_s_9150f4"),
         badgeTone: "indigo",
         detailLabel:
-          locale === "fr"
-            ? "Planifiée sur espace actif · demande enregistrée :"
-            : "Scheduled on active workspace · request recorded:",
+          translateMessage(locale, "WorkspacesView.scheduled_on_active_workspac_278bde"),
       };
     case "queued_for_next_start":
       return {
         badgeLabel:
-          locale === "fr"
-            ? "Synchro AIFM en file (prochain démarrage)"
-            : "AIFM sync queued (next start)",
+          translateMessage(locale, "WorkspacesView.aifm_sync_queued_next_start_911485"),
         badgeTone: "amber",
         detailLabel:
-          locale === "fr"
-            ? "Mise en file pour le prochain démarrage · demande :"
-            : "Queued for next start · request recorded:",
+          translateMessage(locale, "WorkspacesView.queued_for_next_start_reques_a75e4a"),
       };
     case "request_recorded":
       return {
         badgeLabel:
-          locale === "fr"
-            ? "Demande de synchro AIFM enregistrée"
-            : "AIFM sync request recorded",
+          translateMessage(locale, "WorkspacesView.aifm_sync_request_recorded_a30649"),
         badgeTone: "neutral",
         detailLabel:
-          locale === "fr"
-            ? `Demande enregistrée (${receipt.rawStatus}) · fin non observée :`
-            : `Request recorded (${receipt.rawStatus}) · completion not observed:`,
+          translateMessage(locale, "WorkspacesView.request_recorded_completion_b64d96", { v0: receipt.rawStatus }),
       };
   }
 }
@@ -232,46 +213,38 @@ function describeOpenAction(
 
   let label: string;
   if (expired) {
-    label = locale === "fr" ? "Espace expiré" : "Workspace expired";
+    label = translateMessage(locale, "WorkspacesView.workspace_expired_714ed6");
   } else if (killed) {
-    label = locale === "fr" ? "Fermé" : "Closed";
+    label = translateMessage(locale, "human.display.closed_77eb4a");
   } else if (needsWake) {
     if (variant === "personal") {
       label =
-        locale === "fr"
-          ? "Réveiller et ouvrir mon espace Unleash"
-          : "Wake and open my Unleash space";
+        translateMessage(locale, "WorkspacesView.wake_and_open_my_unleash_spa_95c26f");
     } else if (variant === "detail") {
-      label = locale === "fr" ? "Réveiller et ouvrir l’espace" : "Wake and open space";
+      label = translateMessage(locale, "WorkspacesView.wake_and_open_space_41ae3f");
     } else {
-      label = locale === "fr" ? "Réveiller et ouvrir" : "Wake & open";
+      label = translateMessage(locale, "WorkspacesView.wake_open_f01949");
     }
   } else {
     if (variant === "personal") {
-      label = locale === "fr" ? "Ouvrir mon espace Unleash" : "Open my Unleash space";
+      label = translateMessage(locale, "WorkspacesView.open_my_unleash_space_515d21");
     } else if (variant === "detail") {
-      label = locale === "fr" ? "Ouvrir l’espace" : "Open space";
+      label = translateMessage(locale, "WorkspacesView.open_space_7bda1f");
     } else {
-      label = locale === "fr" ? "Ouvrir" : "Open";
+      label = translateMessage(locale, "SessionsView.open_7cb767");
     }
   }
 
   let disabledReason: string | null = null;
   if (expired) {
     disabledReason =
-      locale === "fr"
-        ? "Cet espace a dépassé sa date d’expiration et ne peut plus être réveillé."
-        : "This workspace has passed its expiration deadline and can no longer be woken.";
+      translateMessage(locale, "WorkspacesView.this_workspace_has_passed_it_ed714f");
   } else if (killed) {
     disabledReason =
-      locale === "fr"
-        ? "Cet espace est fermé définitivement."
-        : "This workspace is permanently closed.";
+      translateMessage(locale, "WorkspacesView.this_workspace_is_permanentl_5ebe09");
   } else if (blockedByReadOnlyAdmin) {
     disabledReason =
-      locale === "fr"
-        ? "Réveil bloqué en lecture seule : une capacité d’écriture d’administration (ManageMemberships, ManageGrants, StopSession ou SettleExecution) est requise."
-        : "Wake blocked in read-only mode: an administration write capability (ManageMemberships, ManageGrants, StopSession, or SettleExecution) is required.";
+      translateMessage(locale, "WorkspacesView.wake_blocked_in_read_only_mo_191d45");
   } else if (busyAction) {
     disabledReason = busyActionNotice(busyAction, locale);
   }
@@ -471,10 +444,8 @@ export function WorkspacesView({
         ),
       );
       toast.success(
-        locale === "fr" ? "Espace mis en veille" : "Workspace put to sleep",
-        locale === "fr"
-          ? "Vos fichiers dans /workspace/work sont conservés."
-          : "Your files in /workspace/work remain preserved.",
+        t("WorkspacesView.workspace_put_to_sleep_3ce32b"),
+        t("WorkspacesView.your_files_in_workspace_work_3b23ae"),
       );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("unavailable"));
@@ -502,26 +473,18 @@ export function WorkspacesView({
       }));
       if (kind === "scheduled_for_running_workspace") {
         toast.success(
-          locale === "fr" ? "Synchronisation AIFM planifiée" : "AIFM sync scheduled",
-          locale === "fr"
-            ? "Demande enregistrée dans l’audit pour cet espace actif. La fin d’exécution n’est pas encore confirmée."
-            : "Request recorded in durable audit for this active workspace. Completion is not yet confirmed.",
+          t("WorkspacesView.aifm_sync_scheduled_2aeaa4"),
+          t("WorkspacesView.request_recorded_in_durable_0b45d7"),
         );
       } else if (kind === "queued_for_next_start") {
         toast.success(
-          locale === "fr"
-            ? "Synchronisation AIFM mise en file"
-            : "AIFM sync queued for next start",
-          locale === "fr"
-            ? "Demande enregistrée dans l’audit : la synchronisation s’appliquera au prochain démarrage de l’espace."
-            : "Request recorded in durable audit: skills will sync on the next workspace start.",
+          t("WorkspacesView.aifm_sync_queued_for_next_st_608f62"),
+          t("WorkspacesView.request_recorded_in_durable_e1a7f0"),
         );
       } else {
         toast.success(
-          locale === "fr" ? "Demande de synchronisation enregistrée" : "Sync request recorded",
-          locale === "fr"
-            ? `Demande enregistrée dans l’audit (statut : ${res.status}). Fin d’exécution non observée.`
-            : `Request recorded in durable audit (status: ${res.status}). Completion not observed.`,
+          t("WorkspacesView.sync_request_recorded_b8c2e9"),
+          t("WorkspacesView.request_recorded_in_durable_481d98", { v0: res.status }),
         );
       }
     } catch (err) {
@@ -629,14 +592,10 @@ export function WorkspacesView({
       );
       const volumeNote =
         requestedRemoveVolume && !resp.volume_removed
-          ? locale === "fr"
-            ? " Volume conservé par la politique de stockage."
-            : " Volume retained by storage policy."
+          ? t("WorkspacesView.volume_retained_by_storage_p_a42e62")
           : "";
       toast.success(
-        (locale === "fr"
-          ? `Arrêt d’urgence activé sur « ${stripBidiControls(target.label)} ».`
-          : `Emergency stop activated on "${stripBidiControls(target.label)}".`) + volumeNote,
+        (t("WorkspacesView.emergency_stop_activated_on_1f20c0", { v0: stripBidiControls(target.label) })) + volumeNote,
       );
       setKillTarget(null);
       setKillReason("");
@@ -663,18 +622,14 @@ export function WorkspacesView({
         loading={pauseTarget !== null && busyActionById[pauseTarget.workspace_id] === "pause"}
         dataTestId="ws-pause-dialog"
         title={
-          locale === "fr"
-            ? `Mettre en veille — ${stripBidiControls(pauseTarget?.label ?? "")}`
-            : `Put workspace to sleep — ${stripBidiControls(pauseTarget?.label ?? "")}`
+          t("WorkspacesView.put_workspace_to_sleep_8ccdec", { v0: stripBidiControls(pauseTarget?.label ?? "") })
         }
         body={
           pauseTarget
-            ? locale === "fr"
-              ? `Interrompt la charge active de l’espace « ${stripBidiControls(pauseTarget.label)} » (${stripBidiControls(pauseTarget.owner_display_name)}) tout en conservant vos fichiers dans /workspace/work. Vous pourrez le réveiller à tout moment.`
-              : `Stops the active workload for workspace "${stripBidiControls(pauseTarget.label)}" (${stripBidiControls(pauseTarget.owner_display_name)}) while preserving your files in /workspace/work. You can wake it anytime.`
+            ? t("WorkspacesView.stops_the_active_workload_fo_061350", { v0: stripBidiControls(pauseTarget.label), v1: stripBidiControls(pauseTarget.owner_display_name) })
             : ""
         }
-        confirmLabel={locale === "fr" ? "Confirmer la mise en veille" : "Confirm sleep"}
+        confirmLabel={t("WorkspacesView.confirm_sleep_4a6c2d")}
         confirmVariant="primary"
       />
       <ConfirmDialog
@@ -687,14 +642,10 @@ export function WorkspacesView({
         loading={killTarget !== null && busyActionById[killTarget.workspace_id] === "kill"}
         dataTestId="ws-kill-dialog"
         title={
-          locale === "fr"
-            ? `Arrêt d’urgence — ${stripBidiControls(killTarget?.label ?? "")}`
-            : `Emergency stop — ${stripBidiControls(killTarget?.label ?? "")}`
+          t("SessionsView.emergency_stop_e5c095", { v0: stripBidiControls(killTarget?.label ?? "") })
         }
         body={
-          locale === "fr"
-            ? "Révoque immédiatement toutes les sessions Web actives et détruit le conteneur d’exécution de cet espace."
-            : "Immediately revokes all active Web sessions and destroys the execution container for this workspace."
+          t("WorkspacesView.immediately_revokes_all_acti_08ac33")
         }
         confirmLabel={t("emergencyStopAction")}
         confirmVariant="danger"
@@ -713,7 +664,7 @@ export function WorkspacesView({
               onChange={(e) => setKillReason(e.target.value)}
               data-testid="ws-kill-reason-input"
               placeholder={
-                locale === "fr" ? "Motif de l’arrêt d’urgence…" : "Emergency stop reason…"
+                t("EphemeralSandboxesPanel.emergency_stop_reason_dd2800")
               }
               className="h-9 w-full rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-3 text-sm text-[var(--ovpt-text-primary)] disabled:opacity-60"
             />
@@ -726,9 +677,7 @@ export function WorkspacesView({
               onChange={(e) => setKillRemoveVolume(e.target.checked)}
               data-testid="ws-kill-remove-volume"
             />
-            {locale === "fr"
-              ? "Supprimer définitivement le volume de fichiers de cet espace"
-              : "Permanently delete the persistent storage volume for this workspace"}
+            {t("WorkspacesView.permanently_delete_the_persi_77cceb")}
           </label>
         </div>
       </ConfirmDialog>
@@ -738,9 +687,7 @@ export function WorkspacesView({
         title={
           inspectTarget
             ? stripBidiControls(inspectTarget.label) || inspectTarget.workspace_id
-            : locale === "fr"
-              ? "Détail de l’espace"
-              : "Workspace details"
+            : t("SessionsView.workspace_details_98002d")
         }
         subtitle={
           inspectTarget ? formatWorkspaceResourcesSummary(inspectTarget.resources, locale) : undefined
@@ -760,9 +707,7 @@ export function WorkspacesView({
                   decisionLabel: st.label,
                   decisionTone: st.tone,
                   reason:
-                    locale === "fr"
-                      ? `Génération #${inspectTarget.generation} · ${formatWorkspaceResourcesSummary(inspectTarget.resources, locale)} · sans secret`
-                      : `Generation #${inspectTarget.generation} · ${formatWorkspaceResourcesSummary(inspectTarget.resources, locale)} · zero-secret`,
+                    t("SessionsView.generation_zero_secret_6a64c3", { v0: inspectTarget.generation, v1: formatWorkspaceResourcesSummary(inspectTarget.resources, locale) }),
                   timestampIso: new Date(inspectTarget.updated_at * 1000).toISOString(),
                   primaryRefId: inspectTarget.workspace_id,
                 };
@@ -773,13 +718,13 @@ export function WorkspacesView({
           inspectTarget
             ? [
                 {
-                  label: locale === "fr" ? "Identifiant d’espace" : "Workspace ID",
+                  label: t("WorkspacesView.workspace_id_f64c89"),
                   value: inspectTarget.workspace_id,
                 },
                 ...(inspectTarget.data_workspace_id
                   ? [
                       {
-                        label: locale === "fr" ? "Identifiant d’espace de données" : "Data Workspace ID",
+                        label: t("EphemeralSandboxesPanel.data_workspace_id_007cde"),
                         value: inspectTarget.data_workspace_slug
                           ? `${inspectTarget.data_workspace_slug} (${inspectTarget.data_workspace_id})`
                           : inspectTarget.data_workspace_id,
@@ -787,24 +732,22 @@ export function WorkspacesView({
                     ]
                   : []),
                 {
-                  label: locale === "fr" ? "Chemin proxy UI" : "UI Proxy Path",
+                  label: t("SessionsView.ui_proxy_path_287880"),
                   value: inspectTarget.ui_base_path,
                 },
                 {
-                  label: locale === "fr" ? "Nom du volume" : "Volume Name",
+                  label: t("SessionsView.volume_name_7c1a91"),
                   value: inspectTarget.volume_name,
                 },
                 {
-                  label: locale === "fr" ? "Nom de charge de travail" : "Workload Name",
+                  label: t("SessionsView.workload_name_4256eb"),
                   value: inspectTarget.workload_name,
                 },
                 ...(inspectTarget.latest_checkpoint_sha256
                   ? [
                       {
                         label:
-                          locale === "fr"
-                            ? "Empreinte dernière sauvegarde (SHA-256)"
-                            : "Latest Checkpoint SHA-256",
+                          t("SessionsView.latest_checkpoint_sha_256_e55efe"),
                         value: inspectTarget.latest_checkpoint_sha256,
                       },
                     ]
@@ -830,12 +773,10 @@ export function WorkspacesView({
           />
           <div className="space-y-1 min-w-0">
             <h2 className="text-sm font-semibold text-[var(--ovpt-danger-ink)]">
-              {locale === "fr" ? "Espace introuvable" : "Workspace not found"}
+              {t("WorkspacesView.workspace_not_found_e5a6b3")}
             </h2>
             <p className="text-xs text-[var(--ovpt-danger-ink)] leading-relaxed break-words">
-              {locale === "fr"
-                ? `L’espace demandé (${stripBidiControls(selectedWorkspaceId ?? "")}) n’est pas disponible dans ce contexte. Aucun autre espace n’a été substitué.`
-                : `The requested workspace (${stripBidiControls(selectedWorkspaceId ?? "")}) is not available in this context. No other workspace was substituted.`}
+              {t("WorkspacesView.the_requested_workspace_is_n_02a520", { v0: stripBidiControls(selectedWorkspaceId ?? "") })}
             </p>
           </div>
         </div>
@@ -848,12 +789,8 @@ export function WorkspacesView({
           <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
           <span>
             {isAdmin
-              ? locale === "fr"
-                ? "Retour à la flotte d’espaces"
-                : "Back to workspaces fleet"
-              : locale === "fr"
-                ? "Retour à mes espaces"
-                : "Back to my spaces"}
+              ? t("WorkspacesView.back_to_workspaces_fleet_4e6c1d")
+              : t("WorkspacesView.back_to_my_spaces_3ae8c6")}
           </span>
         </Button>
       </div>
@@ -868,16 +805,14 @@ export function WorkspacesView({
     >
       <div className="space-y-0.5 min-w-0">
         <p className="font-semibold">
-          {locale === "fr"
-            ? "Actualisation impossible — données potentiellement périmées"
-            : "Refresh failed — displayed data may be stale"}
+          {t("WorkspacesView.refresh_failed_displayed_dat_9bc6d8")}
         </p>
         <p className="text-xs">
           {errorMessage}
           {lastLoadedAt ? (
             <>
               {" · "}
-              {locale === "fr" ? "Dernière lecture confirmée : " : "Last confirmed read: "}
+              {t("SupervisionView.last_confirmed_read_b70db7")}
               <RelativeTime iso={lastLoadedAt} />
             </>
           ) : null}
@@ -897,9 +832,7 @@ export function WorkspacesView({
     >
       <div className="space-y-0.5 min-w-0">
         <p className="font-semibold">
-          {locale === "fr"
-            ? "Impossible de charger la liste des espaces"
-            : "Unable to load workspaces"}
+          {t("WorkspacesView.unable_to_load_workspaces_8dd3ee")}
         </p>
         <p className="text-xs">{errorMessage}</p>
       </div>
@@ -927,36 +860,20 @@ export function WorkspacesView({
       primaryWs && primaryWs.state !== "KILLED" && !isPersistentWorkspaceExpired(primaryWs),
     );
     const personalIntroText = showPersonalSessionsTab
-      ? locale === "fr"
-        ? "Lancez, suivez ou envoyez une consigne à vos sessions autorisées."
-        : "Launch, inspect, or send instructions to your authorized sessions."
+      ? t("WorkspacesView.launch_inspect_or_send_instr_ffe373")
       : loading && !hasLoaded
-        ? locale === "fr"
-          ? "Chargement de l’état de votre espace personnel…"
-          : "Loading your personal workspace status…"
+        ? t("WorkspacesView.loading_your_personal_worksp_b2c0d6")
         : initialLoadError
-          ? locale === "fr"
-            ? "Impossible de lire l’état de votre espace personnel pour le moment. Vous pouvez relancer la lecture ci-dessous."
-            : "Unable to read your personal workspace status right now. You can retry loading below."
+          ? t("WorkspacesView.unable_to_read_your_personal_a4b00c")
           : selectedWorkspaceMissing
-            ? locale === "fr"
-              ? "L’espace demandé n’est pas disponible dans ce contexte."
-              : "The requested workspace is not available in this context."
+            ? t("WorkspacesView.the_requested_workspace_is_n_9562dc")
             : hasOpenableWorkspace
-              ? locale === "fr"
-                ? "Ouvrez votre espace personnel sécurisé. Vos documents restent conservés d’une session à l’autre."
-                : "Open your secure personal workspace. Your documents persist across restarts."
+              ? t("WorkspacesView.open_your_secure_personal_wo_e59ca7")
               : primaryWs
-                ? locale === "fr"
-                  ? "Consultez l’état de votre espace personnel ci-dessous."
-                  : "Inspect your personal workspace status below."
+                ? t("WorkspacesView.inspect_your_personal_worksp_2bf70c")
                 : effectiveAifmMode2Enabled === false
-                  ? locale === "fr"
-                    ? "Les espaces persistants Unleash ne sont pas activés sur cette installation."
-                    : "Persistent Unleash workspaces are not enabled on this installation."
-                  : locale === "fr"
-                    ? "Aucun espace personnel n’est encore prêt à être ouvert. Consultez le statut ci-dessous ou actualisez."
-                    : "No personal workspace is ready to open yet. Check the status below or refresh.";
+                  ? t("WorkspacesView.persistent_unleash_workspace_dfb8d8")
+                  : t("WorkspacesView.no_personal_workspace_is_ini_a94bae");
 
     return (
       <div className="w-full space-y-6" data-testid="user-workspaces-view">
@@ -965,7 +882,7 @@ export function WorkspacesView({
             {selectedWorkspaceId && !showPersonalSessionsTab ? (
               <Button variant="ghost" size="sm" onClick={onBackToWorkspaces} className="mb-1 -ml-2">
                 <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-                <span>{locale === "fr" ? "Retour à mes espaces" : "Back to my spaces"}</span>
+                <span>{t("WorkspacesView.back_to_my_spaces_3ae8c6")}</span>
               </Button>
             ) : null}
             <h1
@@ -974,12 +891,8 @@ export function WorkspacesView({
               tabIndex={-1}
             >
               {showPersonalSessionsTab
-                ? locale === "fr"
-                  ? "Mes sessions IA"
-                  : "My AI Sessions"
-                : locale === "fr"
-                  ? "Mon atelier sécurisé"
-                  : "My Secure Workspace"}
+                ? t("WorkspacesView.my_ai_sessions_a8b6d8")
+                : t("WorkspacesView.my_secure_workspace_d313d3")}
             </h1>
             <p className="text-sm text-[var(--ovpt-text-secondary)]" data-testid="user-workspaces-intro">
               {personalIntroText}
@@ -1008,11 +921,12 @@ export function WorkspacesView({
                   )}
                 >
                   <FolderKanban className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{locale === "fr" ? "Atelier sécurisé" : "Secure Workspace"}</span>
+                  <span>{t("WorkspacesView.secure_workspace_59c38d")}</span>
                 </button>
                 <button
                   type="button"
                   data-testid="personal-tab-sessions"
+                  data-tour="personal-tab-sessions"
                   aria-pressed={showPersonalSessionsTab}
                   onClick={() => {
                     setActiveTab("sessions");
@@ -1026,7 +940,7 @@ export function WorkspacesView({
                   )}
                 >
                   <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{locale === "fr" ? "Mes sessions IA" : "My AI Sessions"}</span>
+                  <span>{t("WorkspacesView.my_ai_sessions_a8b6d8")}</span>
                 </button>
               </div>
             ) : null}
@@ -1068,9 +982,7 @@ export function WorkspacesView({
                   <ShieldCheck className="h-4 w-4" aria-hidden="true" />
                 </span>
                 <p className="text-sm leading-relaxed text-[var(--ovpt-text-secondary)]">
-                  {locale === "fr"
-                    ? "AI-Guard encadre votre atelier Unleash afin que vous puissiez travailler avec l’IA en toute sérénité. Vos documents restent protégés dans votre espace dédié et seuls les accès ainsi que les modèles validés par votre organisation sont autorisés."
-                    : "AI-Guard mediates your Unleash workspace so you can work with AI safely. Your documents remain protected in your dedicated space and only connections and models approved by your organization are allowed."}
+                  {t("WorkspacesView.ai_guard_mediates_your_unlea_605263")}
                 </p>
               </div>
             ) : null}
@@ -1101,6 +1013,7 @@ export function WorkspacesView({
                     <Card
                       className="lg:col-span-8 overflow-hidden border-[var(--ovpt-border-control)] shadow-[var(--ovpt-shadow-lg)]"
                       data-testid="user-workspace-hero"
+                      data-tour="personal-atelier-card"
                     >
                       <div className="h-1.5 w-full bg-[var(--ovpt-volt)]" aria-hidden="true" />
                       <div className="p-6 sm:p-8 space-y-6">
@@ -1121,13 +1034,11 @@ export function WorkspacesView({
                             <h2 className="text-xl font-semibold tracking-tight text-[var(--ovpt-text-primary)] break-words">
                               {stripBidiControls(
                                 primaryWs.label ||
-                                  (locale === "fr"
-                                    ? "Espace Unleash personnel"
-                                    : "Personal Unleash Space"),
+                                  (t("WorkspacesView.personal_unleash_space_7281b8")),
                               )}
                             </h2>
                             <div className="text-xs text-[var(--ovpt-text-secondary)]">
-                              {locale === "fr" ? "Dernière activité : " : "Last active: "}
+                              {t("WorkspacesView.last_active_cbdcf9")}
                               <RelativeTime
                                 iso={new Date(primaryWs.last_active_at * 1000).toISOString()}
                               />
@@ -1143,16 +1054,14 @@ export function WorkspacesView({
                             />
                             <div>
                               <p className="text-xs font-semibold text-[var(--ovpt-text-primary)]">
-                                {locale === "fr" ? "Volume persistant" : "Persistent storage"}
+                                {t("WorkspacesView.persistent_storage_960c0b")}
                               </p>
                               <p className="mt-0.5 text-sm font-medium text-[var(--ovpt-text-primary)] tabular-nums">
                                 {formatUsedBytes(primaryWs.storage_bytes_used, locale)} /{" "}
                                 {formatPvcCapacity(primaryWs, locale)}
                               </p>
                               <p className="mt-0.5 text-xs text-[var(--ovpt-text-secondary)]">
-                                {locale === "fr"
-                                  ? "Conservé au redémarrage"
-                                  : "Preserved across restarts"}
+                                {t("WorkspacesView.preserved_across_restarts_9c9cc6")}
                               </p>
                             </div>
                           </div>
@@ -1164,13 +1073,13 @@ export function WorkspacesView({
                             />
                             <div>
                               <p className="text-xs font-semibold text-[var(--ovpt-text-primary)]">
-                                {locale === "fr" ? "Dossier de travail" : "Working folder"}
+                                {t("WorkspacesView.working_folder_ffa921")}
                               </p>
                               <p className="mt-0.5 text-sm font-mono text-[var(--ovpt-text-primary)]">
                                 /workspace/work
                               </p>
                               <p className="mt-0.5 text-xs text-[var(--ovpt-text-secondary)]">
-                                {locale === "fr" ? "Monté automatiquement" : "Automatically mounted"}
+                                {t("WorkspacesView.automatically_mounted_218443")}
                               </p>
                             </div>
                           </div>
@@ -1222,7 +1131,7 @@ export function WorkspacesView({
                               data-testid="workspace-pause-btn"
                             >
                               <Pause className="h-4 w-4" aria-hidden="true" />
-                              <span>{locale === "fr" ? "Mettre en veille" : "Put to sleep"}</span>
+                              <span>{t("WorkspacesView.put_to_sleep_329a62")}</span>
                             </Button>
                           ) : null}
 
@@ -1232,7 +1141,7 @@ export function WorkspacesView({
                               size="sm"
                               onClick={() => onOpenWorkspaceDetail(primaryWs.workspace_id)}
                             >
-                              {locale === "fr" ? "Voir les détails" : "View details"}
+                              {t("WorkspacesView.view_details_a5cfb0")}
                             </Button>
                           ) : null}
                         </div>
@@ -1245,42 +1154,32 @@ export function WorkspacesView({
                           <ShieldCheck className="h-4 w-4" aria-hidden="true" />
                         </span>
                         <h2 className="text-sm font-semibold text-[var(--ovpt-text-primary)]">
-                          {locale === "fr"
-                            ? "Garanties d’isolation actives"
-                            : "Active isolation guarantees"}
+                          {t("WorkspacesView.active_isolation_guarantees_185582")}
                         </h2>
                       </div>
                       <ul className="space-y-3 text-xs text-[var(--ovpt-text-secondary)]">
                         <li className="flex items-start gap-2.5">
                           <HardDrive className="h-4 w-4 shrink-0 mt-0.5 text-[var(--ovpt-text-primary)]" aria-hidden="true" />
                           <span>
-                            {locale === "fr"
-                              ? "Volume persistant dédié sur /workspace/work, conservé entre les mises en veille."
-                              : "Dedicated persistent volume on /workspace/work preserved across sleep cycles."}
+                            {t("WorkspacesView.dedicated_persistent_volume_6f4a2b")}
                           </span>
                         </li>
                         <li className="flex items-start gap-2.5">
                           <Lock className="h-4 w-4 shrink-0 mt-0.5 text-[var(--ovpt-text-primary)]" aria-hidden="true" />
                           <span>
-                            {locale === "fr"
-                              ? "Zéro secret LLM dans le worker : les appels modèles transitent par le relais chiffré."
-                              : "Zero LLM secrets inside the worker: model calls traverse the encrypted relay."}
+                            {t("WorkspacesView.zero_llm_secrets_inside_the_ec7d22")}
                           </span>
                         </li>
                         <li className="flex items-start gap-2.5">
                           <GlobeLock className="h-4 w-4 shrink-0 mt-0.5 text-[var(--ovpt-text-primary)]" aria-hidden="true" />
                           <span>
-                            {locale === "fr"
-                              ? "Sorties réseau refusées par défaut hors destinations approuvées par votre organisation."
-                              : "Outbound network denied by default outside organization-approved destinations."}
+                            {t("WorkspacesView.outbound_network_denied_by_d_087bc9")}
                           </span>
                         </li>
                         <li className="flex items-start gap-2.5">
                           <FileCheck2 className="h-4 w-4 shrink-0 mt-0.5 text-[var(--ovpt-text-primary)]" aria-hidden="true" />
                           <span>
-                            {locale === "fr"
-                              ? "Accès protégé par jeton à usage unique et journal d’audit durable avant effet."
-                              : "Protected by single-use access tickets and durable audit-before-effect logging."}
+                            {t("WorkspacesView.protected_by_single_use_acce_0d9730")}
                           </span>
                         </li>
                       </ul>
@@ -1302,19 +1201,13 @@ export function WorkspacesView({
                       </div>
                       <div className="min-w-0 space-y-1.5">
                         <h2 className="text-lg font-semibold text-[var(--ovpt-text-primary)]">
-                          {locale === "fr"
-                            ? "Service d’espaces Unleash non activé"
-                            : "Unleash workspaces service unavailable"}
+                          {t("WorkspacesView.unleash_workspaces_service_u_78c57d")}
                         </h2>
                         <p className="text-xs font-medium text-[var(--ovpt-text-secondary)]">
-                          {locale === "fr"
-                            ? "Mode 2 désactivé sur cette installation"
-                            : "Mode 2 disabled on this installation"}
+                          {t("WorkspacesView.persistent_workspaces_disabl_164247")}
                         </p>
                         <p className="pt-1 text-sm text-[var(--ovpt-text-secondary)] leading-relaxed">
-                          {locale === "fr"
-                            ? "Cette installation n’active pas les espaces persistants Unleash. L’actualisation ne créera pas d’espace ; utilisez vos sessions disponibles ou contactez votre opérateur."
-                            : "This installation does not enable persistent Unleash workspaces. Refreshing will not provision a workspace; use available sessions or contact your operator."}
+                          {t("WorkspacesView.this_installation_does_not_e_265c39")}
                         </p>
                       </div>
                     </div>
@@ -1329,19 +1222,17 @@ export function WorkspacesView({
                           }}
                         >
                           <Terminal className="h-4 w-4" aria-hidden="true" />
-                          <span>{locale === "fr" ? "Ouvrir mes sessions IA" : "Open my AI sessions"}</span>
+                          <span>{t("WorkspacesView.open_my_ai_sessions_f07ef1")}</span>
                         </Button>
                       </div>
                     ) : null}
                   </div>
                   <div className="lg:col-span-5 bg-[var(--ovpt-surface-elevated)] p-6 sm:p-8 space-y-3 text-xs text-[var(--ovpt-text-secondary)]">
                     <h3 className="text-sm font-semibold text-[var(--ovpt-text-primary)]">
-                      {locale === "fr" ? "Que faire ensuite ?" : "What can you do next?"}
+                      {t("WorkspacesView.what_can_you_do_next_1be626")}
                     </h3>
                     <p className="leading-relaxed">
-                      {locale === "fr"
-                        ? "Demandez à votre administrateur d’activer le backend d’espaces persistants (Mode 2) sur cette passerelle pour disposer d’un atelier Unleash dédié."
-                        : "Ask your administrator to enable the Mode 2 persistent workspaces backend on this gateway to unlock a dedicated Unleash workspace."}
+                      {t("WorkspacesView.ask_your_administrator_to_en_a15ac4")}
                     </p>
                   </div>
                 </div>
@@ -1350,6 +1241,7 @@ export function WorkspacesView({
               <Card
                 className="w-full overflow-hidden border-[var(--ovpt-border-control)] shadow-[var(--ovpt-shadow-lg)]"
                 data-testid="user-workspace-empty"
+                data-tour="personal-atelier-card"
               >
                 <div className="h-1.5 w-full bg-[var(--ovpt-volt)]" aria-hidden="true" />
                 <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[var(--ovpt-border)]">
@@ -1362,32 +1254,20 @@ export function WorkspacesView({
                         <div className="min-w-0 space-y-1">
                           <h2 className="text-lg font-semibold text-[var(--ovpt-text-primary)]">
                             {effectiveAifmMode2Enabled === undefined
-                              ? locale === "fr"
-                                ? "Votre atelier sécurisé est prêt à démarrer"
-                                : "Your secure workspace is ready to start"
-                              : locale === "fr"
-                                ? "Préparez votre atelier personnel sécurisé"
-                                : "Prepare your secure personal workspace"}
+                              ? t("WorkspacesView.initialize_your_secure_perso_05b410")
+                              : t("WorkspacesView.prepare_your_secure_personal_13df02")}
                           </h2>
                           <p className="text-xs font-medium text-[var(--ovpt-text-secondary)]">
                             {effectiveAifmMode2Enabled === undefined
-                              ? locale === "fr"
-                                ? "Initialisation à la demande · protégé par AI-Guard"
-                                : "On-demand initialization · protected by AI-Guard"
-                              : locale === "fr"
-                                ? "Prêt en un clic · fichiers conservés et modèles approuvés"
-                                : "Ready in one click · preserved files and approved models"}
+                              ? t("WorkspacesView.on_demand_initialization_pro_dc4e29")
+                              : t("WorkspacesView.ready_in_one_click_preserved_233143")}
                           </p>
                         </div>
                       </div>
                       <p className="text-sm text-[var(--ovpt-text-secondary)] leading-relaxed max-w-2xl">
                         {effectiveAifmMode2Enabled === undefined
-                          ? locale === "fr"
-                            ? "Aucun atelier n’est encore rattaché à votre compte. Ouvrez votre atelier sécurisé ci-dessous ou actualisez si une préparation est déjà en cours."
-                            : "No workspace is attached to your account yet. Open your secure workspace below or refresh if one is already being prepared."
-                          : locale === "fr"
-                            ? "Ouvrez votre atelier personnel en un clic : AI-Guard prépare automatiquement votre espace isolé puis lance Unleash pour vous."
-                            : "Open your personal workspace in one click: AI-Guard automatically prepares your isolated space and launches Unleash for you."}
+                          ? t("WorkspacesView.no_workspace_is_attached_to_1af308")
+                          : t("WorkspacesView.open_your_personal_workspace_19a376")}
                       </p>
                     </div>
 
@@ -1403,9 +1283,7 @@ export function WorkspacesView({
                       >
                         <ExternalLink className="h-4 w-4" aria-hidden="true" />
                         <span>
-                          {locale === "fr"
-                            ? "Ouvrir mon atelier sécurisé"
-                            : "Open my secure workspace"}
+                          {t("WorkspacesView.open_my_secure_workspace_2b911a")}
                         </span>
                       </Button>
                       <Button
@@ -1424,47 +1302,37 @@ export function WorkspacesView({
 
                   <div className="lg:col-span-5 bg-[var(--ovpt-surface-elevated)] p-6 sm:p-8 space-y-4">
                     <h3 className="text-sm font-semibold text-[var(--ovpt-text-primary)]">
-                      {locale === "fr"
-                        ? "Ce que cet atelier vous garantit"
-                        : "What this workspace guarantees"}
+                      {t("WorkspacesView.what_this_workspace_guarante_b083ba")}
                     </h3>
                     <ul className="space-y-3 text-xs text-[var(--ovpt-text-secondary)]">
                       <li className="flex items-start gap-2.5">
                         <HardDrive className="h-4 w-4 shrink-0 mt-0.5 text-[var(--ovpt-text-primary)]" aria-hidden="true" />
                         <span>
                           <strong className="text-[var(--ovpt-text-primary)]">
-                            {locale === "fr" ? "Fichiers conservés" : "Files preserved"}
+                            {t("WorkspacesView.files_preserved_1782a1")}
                           </strong>
                           {" — "}
-                          {locale === "fr"
-                            ? "vos documents et brouillons sont sauvegardés automatiquement entre chaque visite."
-                            : "your documents and drafts are automatically saved between visits."}
+                          {t("WorkspacesView.your_documents_and_drafts_ar_b68ec3")}
                         </span>
                       </li>
                       <li className="flex items-start gap-2.5">
                         <GlobeLock className="h-4 w-4 shrink-0 mt-0.5 text-[var(--ovpt-text-primary)]" aria-hidden="true" />
                         <span>
                           <strong className="text-[var(--ovpt-text-primary)]">
-                            {locale === "fr" ? "Accès contrôlés" : "Controlled access"}
+                            {t("WorkspacesView.controlled_access_154225")}
                           </strong>
                           {" — "}
-                          {locale === "fr"
-                            ? "vos échanges restent confinés dans votre espace dédié, sans connexion externe non autorisée."
-                            : "your work stays confined to your dedicated space, with no unauthorized external connections."}
+                          {t("WorkspacesView.your_work_stays_confined_to_de3a11")}
                         </span>
                       </li>
                       <li className="flex items-start gap-2.5">
                         <Lock className="h-4 w-4 shrink-0 mt-0.5 text-[var(--ovpt-text-primary)]" aria-hidden="true" />
                         <span>
                           <strong className="text-[var(--ovpt-text-primary)]">
-                            {locale === "fr"
-                              ? "Modèles validés par votre organisation"
-                              : "Organization-approved models"}
+                            {t("WorkspacesView.organization_approved_models_3515dd")}
                           </strong>
                           {" — "}
-                          {locale === "fr"
-                            ? "vous utilisez exclusivement les modèles IA approuvés, sans clé à configurer sur votre poste."
-                            : "you exclusively use approved AI models, with no API keys to configure on your device."}
+                          {t("WorkspacesView.you_exclusively_use_approved_0ba50f")}
                         </span>
                       </li>
                     </ul>
@@ -1476,9 +1344,7 @@ export function WorkspacesView({
             {!selectedWorkspaceId && visibleOtherWorkspaces.length > 0 ? (
               <div className="space-y-3" data-testid="personal-other-workspaces">
                 <h2 className="text-sm font-semibold text-[var(--ovpt-text-secondary)]">
-                  {locale === "fr"
-                    ? `Autres espaces personnels (${otherWorkspaces.length})`
-                    : `Other personal spaces (${otherWorkspaces.length})`}
+                  {t("WorkspacesView.other_personal_spaces_459dd9", { v0: otherWorkspaces.length })}
                 </h2>
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
                   {visibleOtherWorkspaces.map((ws, idx) => {
@@ -1535,13 +1401,11 @@ export function WorkspacesView({
                               variant="ghost"
                               size="sm"
                               aria-label={
-                                locale === "fr"
-                                  ? `Détails — ${safeLabel}`
-                                  : `Details — ${safeLabel}`
+                                t("WorkspacesView.details_6f958c", { v0: safeLabel })
                               }
                               onClick={() => onOpenWorkspaceDetail(ws.workspace_id)}
                             >
-                              {locale === "fr" ? "Détails" : "Details"}
+                              {t("detailsColumn")}
                             </Button>
                           </div>
                         </Card>
@@ -1560,15 +1424,19 @@ export function WorkspacesView({
                   )}
                 >
                   {otherLoadMoreActivated
-                    ? locale === "fr"
-                      ? `${formatCount(visibleOtherWorkspaces.length, "fr", {
-                          fr: ["espace affiché", "espaces affichés"],
-                          en: ["space shown", "spaces shown"],
-                        })} sur ${otherWorkspaces.length.toLocaleString("fr-FR")}`
-                      : `Showing ${visibleOtherWorkspaces.length.toLocaleString("en-US")} of ${formatCount(otherWorkspaces.length, "en", {
-                          fr: ["espace", "espaces"],
-                          en: ["space", "spaces"],
-                        })}`
+                    ? t(
+                        otherWorkspaces.length === 1
+                          ? "WorkspacesView.otherShowingSingular"
+                          : "WorkspacesView.otherShowing",
+                        {
+                          v0: visibleOtherWorkspaces.length.toLocaleString(
+                            getLocaleDefinition(locale).intlTag,
+                          ),
+                          v1: otherWorkspaces.length.toLocaleString(
+                            getLocaleDefinition(locale).intlTag,
+                          ),
+                        },
+                      )
                     : ""}
                 </p>
                 {otherWorkspaces.length > visibleOtherWorkspaces.length ? (
@@ -1585,12 +1453,12 @@ export function WorkspacesView({
                     >
                       {(() => {
                         const remaining = otherWorkspaces.length - visibleOtherWorkspaces.length;
-                        return locale === "fr"
-                          ? `Afficher plus (${formatCount(remaining, "fr", {
-                              fr: ["restant", "restants"],
-                              en: ["remaining", "remaining"],
-                            })})`
-                          : `Show more (${remaining.toLocaleString("en-US")} remaining)`;
+                        return t("WorkspacesView.showMoreRemaining", {
+                          v0: formatCount(remaining, locale, {
+                            fr: ["restant", "restants"],
+                            en: ["remaining", "remaining"],
+                          }),
+                        });
                       })()}
                     </Button>
                   </div>
@@ -1615,7 +1483,7 @@ export function WorkspacesView({
             <Button variant="ghost" size="sm" onClick={onBackToWorkspaces} className="mb-1 -ml-2">
               <ArrowLeft className="h-4 w-4" aria-hidden="true" />
               <span>
-                {locale === "fr" ? "Retour à la flotte d’espaces" : "Back to workspaces fleet"}
+                {t("WorkspacesView.back_to_workspaces_fleet_4e6c1d")}
               </span>
             </Button>
           ) : null}
@@ -1624,12 +1492,10 @@ export function WorkspacesView({
             data-view-heading
             tabIndex={-1}
           >
-            {locale === "fr" ? "Espaces Unleash & sessions" : "Unleash Workspaces & Sessions"}
+            {t("WorkspacesView.unleash_workspaces_sessions_8d373a")}
           </h1>
           <p className="text-sm text-[var(--ovpt-text-secondary)]">
-            {locale === "fr"
-              ? "Supervisez les espaces Unleash persistants de l’organisation, la synchronisation AIFM et les sessions isolées."
-              : "Supervise persistent organization Unleash workspaces, AIFM skills synchronization, and isolated sessions."}
+            {t("WorkspacesView.supervise_persistent_organiz_847d20")}
           </p>
         </div>
 
@@ -1650,7 +1516,7 @@ export function WorkspacesView({
             )}
           >
             <FolderKanban className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{locale === "fr" ? "Espaces Unleash" : "Unleash Workspaces"}</span>
+            <span>{t("navSessions")}</span>
             <Badge tone="neutral">{workspaces.length}</Badge>
           </button>
           <button
@@ -1669,7 +1535,7 @@ export function WorkspacesView({
             )}
           >
             <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{locale === "fr" ? "Sessions CLI & sandboxes" : "CLI Sessions & Sandboxes"}</span>
+            <span>{t("WorkspacesView.cli_sessions_sandboxes_b0503e")}</span>
           </button>
         </div>
       </div>
@@ -1726,7 +1592,7 @@ export function WorkspacesView({
                         </Badge>
                       </div>
                       <p className="text-xs text-[var(--ovpt-text-secondary)]">
-                        {locale === "fr" ? "Propriétaire : " : "Owner: "}
+                        {t("WorkspacesView.owner_c4c929")}
                         <span className="font-medium text-[var(--ovpt-text-primary)]">
                           {stripBidiControls(selectedWorkspace.owner_display_name)}
                         </span>
@@ -1752,18 +1618,14 @@ export function WorkspacesView({
                           loading={detailBusyAction === "sync"}
                           disabled={detailBusy}
                           aria-label={
-                            locale === "fr"
-                              ? `Synchroniser compétences AIFM — ${safeDetailName}`
-                              : `Sync AIFM skills — ${safeDetailName}`
+                            t("WorkspacesView.sync_aifm_skills_4bd2d4", { v0: safeDetailName })
                           }
                           onClick={() => void handleSyncSkills(selectedWorkspace)}
                           data-testid="workspace-sync-skills-btn"
                         >
                           <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>
-                            {locale === "fr"
-                              ? "Synchroniser compétences AIFM"
-                              : "Sync AIFM skills"}
+                            {t("WorkspacesView.sync_aifm_skills_9bc2f1")}
                           </span>
                         </Button>
                       ) : null}
@@ -1784,15 +1646,13 @@ export function WorkspacesView({
                           loading={detailBusyAction === "pause"}
                           disabled={detailBusy}
                           aria-label={
-                            locale === "fr"
-                              ? `Mettre en veille — ${safeDetailName}`
-                              : `Pause — ${safeDetailName}`
+                            t("WorkspacesView.pause_70fe9d", { v0: safeDetailName })
                           }
                           onClick={() => setPauseTarget(selectedWorkspace)}
                           data-testid="workspace-detail-pause-btn"
                         >
                           <Pause className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>{locale === "fr" ? "Mettre en veille" : "Pause"}</span>
+                          <span>{t("SessionsView.pause_a0790f")}</span>
                         </Button>
                       ) : null}
                       {selectedWorkspace.state !== "KILLED" && canPause ? (
@@ -1824,9 +1684,7 @@ export function WorkspacesView({
                     >
                       <Info className="h-4 w-4 shrink-0 mt-0.5 text-[var(--ovpt-accent)]" aria-hidden="true" />
                       <span>
-                        {locale === "fr"
-                          ? "Contexte d’administration en lecture seule : une capacité d’écriture (ManageMemberships, ManageGrants, StopSession ou SettleExecution) est requise pour réveiller cet espace. La consultation des détails reste disponible."
-                          : "Read-only administration context: a write capability (ManageMemberships, ManageGrants, StopSession, or SettleExecution) is required to wake this workspace. Read-only detail inspection remains available."}
+                        {t("WorkspacesView.read_only_administration_con_8d88ee")}
                       </span>
                     </div>
                   ) : null}
@@ -1845,9 +1703,7 @@ export function WorkspacesView({
                   <dl className="grid grid-cols-1 gap-3 sm:grid-cols-3 text-xs">
                     <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3.5">
                       <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
-                        {locale === "fr"
-                          ? "Stockage persistant (PVC)"
-                          : "Persistent storage (PVC)"}
+                        {t("WorkspacesView.persistent_storage_pvc_8990fc")}
                       </dt>
                       <dd className="mt-1 text-sm font-semibold text-[var(--ovpt-text-primary)] tabular-nums">
                         {formatUsedBytes(selectedWorkspace.storage_bytes_used, locale)} /{" "}
@@ -1856,7 +1712,7 @@ export function WorkspacesView({
                     </div>
                     <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3.5">
                       <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
-                        {locale === "fr" ? "Dossier de travail" : "Working folder"}
+                        {t("WorkspacesView.working_folder_ffa921")}
                       </dt>
                       <dd className="mt-1 text-sm font-mono text-[var(--ovpt-text-primary)]">
                         /workspace/work
@@ -1864,7 +1720,7 @@ export function WorkspacesView({
                     </div>
                     <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3.5">
                       <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
-                        {locale === "fr" ? "Compétences AIFM" : "AIFM Skills"}
+                        {t("WorkspacesView.aifm_skills_109ac1")}
                       </dt>
                       <dd
                         data-testid="workspace-detail-skills-status"
@@ -1899,11 +1755,9 @@ export function WorkspacesView({
                     updateUrlParam("q", next.trim() || null);
                   }}
                   placeholder={
-                    locale === "fr"
-                      ? "Filtrer par nom ou propriétaire…"
-                      : "Filter by name or owner…"
+                    t("WorkspacesView.filter_by_name_or_owner_d09521")
                   }
-                  aria-label={locale === "fr" ? "Filtrer les espaces" : "Filter workspaces"}
+                  aria-label={t("WorkspacesView.filter_workspaces_02260e")}
                   className="h-9 min-h-9 w-full rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] pl-9 pr-3 text-sm text-[var(--ovpt-text-primary)] placeholder:text-[var(--ovpt-text-muted)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]"
                 />
               </div>
@@ -1912,15 +1766,10 @@ export function WorkspacesView({
                   className="text-xs text-[var(--ovpt-text-secondary)] tabular-nums"
                   data-testid="workspaces-filter-count"
                 >
-                  {locale === "fr"
-                    ? `${filteredWorkspaces.length.toLocaleString("fr-FR")} / ${formatCount(workspaces.length, "fr", {
+                  {t("WorkspacesView.msg_3236d5", { v0: formatNumberForLocale(filteredWorkspaces.length, locale), v1: formatCount(workspaces.length, locale, {
                         fr: ["espace", "espaces"],
                         en: ["workspace", "workspaces"],
-                      })}`
-                    : `${filteredWorkspaces.length.toLocaleString("en-US")} / ${formatCount(workspaces.length, "en", {
-                        fr: ["espace", "espaces"],
-                        en: ["workspace", "workspaces"],
-                      })}`}
+                      }) })}
                 </span>
               ) : null}
             </div>
@@ -1946,14 +1795,10 @@ export function WorkspacesView({
                 <EmptyState
                   icon={<Info className="h-6 w-6" aria-hidden="true" />}
                   title={
-                    locale === "fr"
-                      ? "Service d’espaces Unleash non activé"
-                      : "Unleash workspaces service unavailable"
+                    t("WorkspacesView.unleash_workspaces_service_u_78c57d")
                   }
                   description={
-                    locale === "fr"
-                      ? "Les espaces persistants Mode 2 ne sont pas activés sur cette installation. Consultez l’onglet Sessions CLI & sandboxes pour les autres workloads."
-                      : "Mode 2 persistent workspaces are not enabled on this installation. Use the CLI Sessions & Sandboxes tab for other workloads."
+                    t("WorkspacesView.persistent_workspaces_are_no_e0f607")
                   }
                   action={
                     <Button
@@ -1966,9 +1811,7 @@ export function WorkspacesView({
                     >
                       <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>
-                        {locale === "fr"
-                          ? "Voir les sessions CLI & sandboxes"
-                          : "View CLI sessions & sandboxes"}
+                        {t("WorkspacesView.view_cli_sessions_sandboxes_0442c3")}
                       </span>
                     </Button>
                   }
@@ -1980,21 +1823,39 @@ export function WorkspacesView({
                   icon={<FolderKanban className="h-6 w-6" aria-hidden="true" />}
                   title={
                     effectiveAifmMode2Enabled === undefined
-                      ? locale === "fr"
-                        ? "Aucun espace Unleash retourné"
-                        : "No Unleash workspaces returned"
-                      : locale === "fr"
-                        ? "Aucun espace Unleash provisionné"
-                        : "No Unleash workspaces provisioned"
+                      ? t("WorkspacesView.no_unleash_workspaces_return_48ff9d")
+                      : t("WorkspacesView.no_unleash_workspaces_provis_3dcc1c")
                   }
                   description={
                     effectiveAifmMode2Enabled === undefined
-                      ? locale === "fr"
-                        ? "La liste retournée est vide et la disponibilité du service Mode 2 n’est pas encore confirmée."
-                        : "The returned list is empty and Mode 2 service availability is not yet confirmed."
-                      : locale === "fr"
-                        ? "Les espaces persistants provisionnés pour vos utilisateurs apparaîtront ici."
-                        : "Persistent Unleash workspaces provisioned for your users will appear here."
+                      ? t("WorkspacesView.the_returned_list_is_empty_a_a2599a")
+                      : t("WorkspacesView.persistent_unleash_workspace_c11cdd")
+                  }
+                  action={
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      {onNavigate ? (
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          data-testid="admin-workspaces-empty-policies-btn"
+                          onClick={() => onNavigate("policies")}
+                        >
+                          <span>
+                            {t("WorkspacesView.configure_workspace_policy_9d5691")}
+                          </span>
+                        </Button>
+                      ) : null}
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        loading={loading}
+                        data-testid="admin-workspaces-empty-refresh-btn"
+                        onClick={() => void loadWorkspaces()}
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{t("refresh")}</span>
+                      </Button>
+                    </div>
                   }
                 />
               </div>
@@ -2004,20 +1865,13 @@ export function WorkspacesView({
               <EmptyState
                 icon={<Search className="h-6 w-6" aria-hidden="true" />}
                 title={
-                  locale === "fr"
-                    ? `Aucun espace ne correspond à « ${stripBidiControls(search.trim())} »`
-                    : `No workspace matches "${stripBidiControls(search.trim())}"`
+                  t("WorkspacesView.no_workspace_matches_54dd4a", { v0: stripBidiControls(search.trim()) })
                 }
                 description={
-                  locale === "fr"
-                    ? `0 correspondance sur ${formatCount(workspaces.length, "fr", {
+                  t("WorkspacesView.0_matches_out_of_total_in_th_b91755", { v0: formatCount(workspaces.length, locale, {
                         fr: ["espace", "espaces"],
                         en: ["workspace", "workspaces"],
-                      })} au total dans la flotte.`
-                    : `0 matches out of ${formatCount(workspaces.length, "en", {
-                        fr: ["espace", "espaces"],
-                        en: ["workspace", "workspaces"],
-                      })} total in the fleet.`
+                      }) })
                 }
                 action={
                   <Button
@@ -2026,7 +1880,7 @@ export function WorkspacesView({
                     onClick={clearSearchFilter}
                     data-testid="workspaces-clear-filter-btn"
                   >
-                    {locale === "fr" ? "Effacer le filtre" : "Clear filter"}
+                    {t("EgressPolicyWizardModal.clear_filter_01e678")}
                   </Button>
                 }
               />
@@ -2038,16 +1892,16 @@ export function WorkspacesView({
                 tabIndex={0}
                 role="region"
                 aria-label={
-                  locale === "fr" ? "Flotte des espaces Unleash" : "Unleash workspaces fleet"
+                  t("WorkspacesView.unleash_workspaces_fleet_58c3ca")
                 }
               >
                 <table className="ag-table ag-table-stack">
                   <thead>
                     <tr>
-                      <th>{locale === "fr" ? "Espace" : "Space"}</th>
+                      <th>{t("PoliciesAdminView.space_aeb02f")}</th>
                       <th>{t("ownerColumn")}</th>
                       <th>{t("status")}</th>
-                      <th>{locale === "fr" ? "Volume PVC" : "PVC Volume"}</th>
+                      <th>{t("WorkspacesView.pvc_volume_518a10")}</th>
                       <th className="text-right">{t("actions")}</th>
                     </tr>
                   </thead>
@@ -2068,7 +1922,7 @@ export function WorkspacesView({
                         <tr key={ws.workspace_id}>
                           <th
                             scope="row"
-                            data-label={locale === "fr" ? "Espace" : "Space"}
+                            data-label={t("PoliciesAdminView.space_aeb02f")}
                             className="font-normal text-left"
                           >
                             <button
@@ -2094,7 +1948,7 @@ export function WorkspacesView({
                             </Badge>
                           </td>
                           <td
-                            data-label={locale === "fr" ? "Volume PVC" : "PVC Volume"}
+                            data-label={t("WorkspacesView.pvc_volume_518a10")}
                             className="tabular-nums text-[var(--ovpt-text-secondary)]"
                           >
                             {formatUsedBytes(ws.storage_bytes_used, locale)} /{" "}
@@ -2145,15 +1999,13 @@ export function WorkspacesView({
                                   loading={rowBusyAction === "pause"}
                                   disabled={busy}
                                   aria-label={
-                                    locale === "fr"
-                                      ? `Veille — ${safeLabel}`
-                                      : `Sleep — ${safeLabel}`
+                                    t("WorkspacesView.sleep_2be32f", { v0: safeLabel })
                                   }
                                   onClick={() => setPauseTarget(ws)}
                                   data-testid={`workspace-row-pause-${ws.workspace_id}`}
                                 >
                                   <Pause className="h-3.5 w-3.5" aria-hidden="true" />
-                                  <span>{locale === "fr" ? "Veille" : "Sleep"}</span>
+                                  <span>{t("WorkspacesView.sleep_3511aa")}</span>
                                 </Button>
                               ) : null}
                               {ws.state !== "KILLED" && canPause ? (
@@ -2189,9 +2041,7 @@ export function WorkspacesView({
                   className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--ovpt-border)] px-4 py-3 text-xs text-[var(--ovpt-text-secondary)]"
                 >
                   <span className="tabular-nums">
-                    {locale === "fr"
-                      ? `Page ${safeFleetPage} / ${totalFleetPages} · ${fleetSliceStart + 1}–${Math.min(fleetSliceStart + WORKSPACES_PAGE_SIZE, filteredWorkspaces.length)} sur ${filteredWorkspaces.length}`
-                      : `Page ${safeFleetPage} / ${totalFleetPages} · ${fleetSliceStart + 1}–${Math.min(fleetSliceStart + WORKSPACES_PAGE_SIZE, filteredWorkspaces.length)} of ${filteredWorkspaces.length}`}
+                    {t("WorkspacesView.page_of_a89550", { v0: safeFleetPage, v1: totalFleetPages, v2: fleetSliceStart + 1, v3: Math.min(fleetSliceStart + WORKSPACES_PAGE_SIZE, filteredWorkspaces.length), v4: filteredWorkspaces.length })}
                   </span>
                   <div className="inline-flex items-center gap-2">
                     <Button
@@ -2202,7 +2052,7 @@ export function WorkspacesView({
                       onClick={() => setFleetPage(Math.max(1, safeFleetPage - 1))}
                     >
                       <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{locale === "fr" ? "Précédent" : "Previous"}</span>
+                      <span>{t("usagePrevPage")}</span>
                     </Button>
                     <Button
                       variant="secondary"
@@ -2211,7 +2061,7 @@ export function WorkspacesView({
                       data-testid="fleet-page-next"
                       onClick={() => setFleetPage(Math.min(totalFleetPages, safeFleetPage + 1))}
                     >
-                      <span>{locale === "fr" ? "Suivant" : "Next"}</span>
+                      <span>{t("next")}</span>
                       <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
                     </Button>
                   </div>

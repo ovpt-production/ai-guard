@@ -1,3 +1,4 @@
+import { loadI18nMessages, createTestI18n } from "./i18n-test-helper.mjs";
 // M309 Post-V2 Egress & Dialog Fixes:
 // Nominative component tests covering all 8 assigned findings (FR & EN):
 // P1: AUI-5182
@@ -21,14 +22,7 @@ const NOW_ISO = "2026-12-28T01:30:00Z";
 const EARLIER_ISO = "2026-12-28T00:30:00Z";
 const RECEIPT = { request_id: uuid, audit_event_id: secondUuid, received_at: NOW_ISO };
 
-function loadI18nMessages() {
-  const file = new URL("../src/i18n/index.tsx", import.meta.url);
-  const src = readFileSync(file, "utf8");
-  const start = src.indexOf("const MESSAGES =");
-  const end = src.indexOf("} as const;", start);
-  const expr = src.slice(start + "const MESSAGES =".length, end + 1);
-  return compileFunction(`return (${expr});`, [])();
-}
+// i18n messages loaded via ./i18n-test-helper.mjs
 
 const I18N_MESSAGES = loadI18nMessages();
 const COMPILED_CACHE = new Map();
@@ -120,8 +114,8 @@ function mountComponent(relPath, exportName, initialProps, initialLocale = "fr",
     locale = next;
   };
   const i18nByLocale = {
-    fr: { locale: "fr", t: (k) => I18N_MESSAGES.fr[k] ?? k, setLocale: setLocaleFn },
-    en: { locale: "en", t: (k) => I18N_MESSAGES.en[k] ?? k, setLocale: setLocaleFn },
+    fr: createTestI18n("fr", setLocaleFn),
+    en: createTestI18n("en", setLocaleFn),
   };
   const makeI18n = () => i18nByLocale[locale];
 

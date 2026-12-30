@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { BrandMark } from "../BrandMark.tsx";
 import type { Locale } from "../../human-display.ts";
+import { translateMessage } from "../../i18n/locales/index.ts";
 
 export type AuthGateState = "unauthenticated" | "session-expired" | "loading" | "error";
 
@@ -20,62 +21,11 @@ export interface AuthGateProps {
   children?: ReactNode;
 }
 
-const DEFAULT_COPY: Record<
-  Locale,
-  Record<AuthGateState, { title: string; message: string; cta: string; loadingLabel: string }>
-> = {
-  fr: {
-    unauthenticated: {
-      title: "Connexion à votre espace",
-      message: "Authentifiez-vous avec votre compte d’organisation pour accéder à vos espaces autorisés.",
-      cta: "Se connecter avec OVPT SSO",
-      loadingLabel: "Vérification de votre session…",
-    },
-    "session-expired": {
-      title: "Session expirée",
-      message: "Votre session a pris fin. Reconnectez-vous pour reprendre votre travail en toute sécurité.",
-      cta: "Se connecter avec OVPT SSO",
-      loadingLabel: "Reconnexion en cours…",
-    },
-    loading: {
-      title: "Connexion en cours",
-      message: "Redirection sécurisée vers votre fournisseur d’identité OVPT SSO.",
-      cta: "Se connecter avec OVPT SSO",
-      loadingLabel: "Connexion avec OVPT SSO…",
-    },
-    error: {
-      title: "Connexion interrompue",
-      message: "L’authentification n’a pas pu aboutir. Vérifiez votre accès puis réessayez.",
-      cta: "Se connecter avec OVPT SSO",
-      loadingLabel: "Nouvelle tentative…",
-    },
-  },
-  en: {
-    unauthenticated: {
-      title: "Sign in to your workspace",
-      message: "Authenticate with your organization account to access your authorized spaces.",
-      cta: "Sign in with OVPT SSO",
-      loadingLabel: "Checking your session…",
-    },
-    "session-expired": {
-      title: "Session expired",
-      message: "Your session has ended. Sign in again to continue securely.",
-      cta: "Sign in with OVPT SSO",
-      loadingLabel: "Signing back in…",
-    },
-    loading: {
-      title: "Signing you in",
-      message: "Redirecting securely to your OVPT SSO identity provider.",
-      cta: "Sign in with OVPT SSO",
-      loadingLabel: "Connecting to OVPT SSO…",
-    },
-    error: {
-      title: "Sign-in interrupted",
-      message: "Authentication could not be completed. Please try again.",
-      cta: "Sign in with OVPT SSO",
-      loadingLabel: "Retrying…",
-    },
-  },
+const STATE_KEY_PREFIX: Readonly<Record<AuthGateState, string>> = {
+  unauthenticated: "authGate.unauthenticated",
+  "session-expired": "authGate.sessionExpired",
+  loading: "authGate.loading",
+  error: "authGate.error",
 };
 
 export function AuthGate({
@@ -93,15 +43,13 @@ export function AuthGate({
   footerText,
   children,
 }: AuthGateProps) {
-  const defaults = DEFAULT_COPY[locale][state];
-  const resolvedTitle = title ?? defaults.title;
-  const resolvedMessage = message ?? defaults.message;
-  const resolvedLoadingLabel = loadingLabel ?? defaults.loadingLabel;
-  const resolvedCta = ctaLabel ?? defaults.cta;
+  const prefix = STATE_KEY_PREFIX[state];
+  const resolvedTitle = title ?? translateMessage(locale, `${prefix}.title`);
+  const resolvedMessage = message ?? translateMessage(locale, `${prefix}.message`);
+  const resolvedLoadingLabel = loadingLabel ?? translateMessage(locale, `${prefix}.loadingLabel`);
+  const resolvedCta = ctaLabel ?? translateMessage(locale, `${prefix}.cta`);
   const defaultFooter =
-    locale === "fr"
-      ? "OVPT · AI-Guard · Identité nominative et audit durable"
-      : "OVPT · AI-Guard · Nominative identity & durable audit";
+    translateMessage(locale, "ovpt.v2.AuthGate.ovpt_ai_guard_nominative_ide_43ff69");
 
   return (
     <div className="ovpt-auth-gate flex-1" data-testid="ovpt-auth-gate" data-state={state}>
