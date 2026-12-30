@@ -6,6 +6,7 @@ import { setImmediate } from "node:timers/promises";
 import { compileFunction } from "node:vm";
 import ts from "typescript";
 import { catalogue, context, principal, resource, secondUuid, uuid } from "./human-fixtures.mjs";
+import { createTestI18n } from "./i18n-test-helper.mjs";
 
 const source = new URL("../src/views/SessionsView.tsx", import.meta.url);
 const require = createRequire(source);
@@ -63,7 +64,7 @@ async function openDataWorkspaceKillDialog(locale) {
   };
 
   const view = {};
-  const i18n = { locale, t: key => key };
+  const i18n = createTestI18n(locale);
   load(view, name => {
     if (name === "react") return hooks;
     if (name.endsWith(".tsx")) return { useI18n: () => i18n, useToast: () => ({ success() {}, error() {} }) };

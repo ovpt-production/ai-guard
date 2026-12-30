@@ -19,6 +19,7 @@ import {
   humanEgressUncoveredPath,
 } from "../../human-display.ts";
 import { useI18n } from "../../i18n/index.tsx";
+import { pickLocalizedValue } from "../../i18n/locales/index.ts";
 import { Card, CardHeader } from "../../ui/Card.tsx";
 import { Badge } from "../../ui/Badge.tsx";
 import { RelativeTime } from "../../ui/RelativeTime.tsx";
@@ -159,18 +160,14 @@ export function EgressSummaryKpiStrip({
           icon={<AlertTriangle className="h-4 w-4" aria-hidden="true" />}
           sublabel={
             summary.pending_reviews > 0
-              ? locale === "fr"
-                ? "Validation opérateur requise"
-                : "Operator review required"
-              : locale === "fr"
-                ? "Aucune dans le relevé récent (max 4 096)"
-                : "None in recent window (max 4,096)"
+              ? t("egress.EgressCoveragePanel.operator_review_required_85254d")
+              : t("egress.EgressCoveragePanel.none_in_recent_window_max_4_c7520f")
           }
           onClick={canPendingTab ? () => onJumpTab("pending") : undefined}
         />
         <AlignedEgressKpiCard
           testId="egress-kpi-active-grants"
-          label={locale === "fr" ? "Autorisations temporaires actives" : "Active temporary grants"}
+          label={t("egress.EgressCoveragePanel.active_temporary_grants_b5a539")}
           value={summary.active_grants}
           tone={summary.active_grants > 0 ? "emerald" : "neutral"}
           icon={<GlobeLock className="h-4 w-4" aria-hidden="true" />}
@@ -180,18 +177,14 @@ export function EgressSummaryKpiStrip({
                 ? `${formatCount(summary.allowed_attempts, locale, {
                     fr: ["autorisée", "autorisées"],
                     en: ["allowed", "allowed"],
-                  })} · ${locale === "fr" ? "filtre actives" : "active filter"}`
+                  })} · ${t("egress.EgressCoveragePanel.active_filter_f9d303")}`
                 : formatCount(summary.allowed_attempts, locale, {
                     fr: ["autorisée", "autorisées"],
                     en: ["allowed", "allowed"],
                   })
               : canGrantsTab
-                ? locale === "fr"
-                  ? "Actives uniquement · ouvre le filtre actives"
-                  : "Active only · opens active filter"
-                : locale === "fr"
-                  ? "Actives uniquement"
-                  : "Active only"
+                ? t("egress.EgressCoveragePanel.active_only_opens_active_fil_e942e3")
+                : t("egress.EgressCoveragePanel.active_only_641b7c")
           }
           onClick={
             canGrantsTab
@@ -219,13 +212,9 @@ export function EgressSummaryKpiStrip({
         data-testid="egress-summary-scope-note"
         className="text-[11px] text-[var(--ink-secondary)]"
       >
-        {locale === "fr"
-          ? "Synthèse bornée aux 4 096 événements les plus récents par source (décisions et mouvements d’autorisation, ordre décroissant) · évaluation serveur "
-          : "Summary bounded to the 4,096 most recent events per source (decisions and grant movements, newest first) · server evaluation "}
+        {t("egress.EgressCoveragePanel.summary_bounded_to_the_4_096_d47037")}
         <RelativeTime iso={summary.evaluated_at} />
-        {locale === "fr"
-          ? " · potentiellement tronquée et non exhaustive au-delà de cette limite."
-          : " · potentially truncated and not exhaustive beyond this limit."}
+        {t("egress.EgressCoveragePanel.potentially_truncated_and_no_2e41f6")}
       </p>
     </div>
   );
@@ -273,7 +262,7 @@ export function EgressCoveragePanel({
             <div>
               <h2 className="text-base font-semibold text-[var(--ink)]">{t("egressDecisionBreakdown")}</h2>
               <p className="text-xs text-[var(--ink-muted)]">
-                {locale === "fr" ? "Évaluation serveur" : "Server evaluation"} ·{" "}
+                {t("egress.EgressCoveragePanel.server_evaluation_06c38f")} ·{" "}
                 <RelativeTime iso={summary.evaluated_at} />
               </p>
             </div>
@@ -287,23 +276,21 @@ export function EgressCoveragePanel({
                 </Badge>
               ) : null}
               <TechDetailsButton
-                label={locale === "fr" ? "Preuve technique des tentatives" : "Attempts technical proof"}
+                label={t("egress.EgressCoveragePanel.attempts_technical_proof_02e99f")}
                 title={
-                  locale === "fr"
-                    ? "Preuve technique — répartition des tentatives"
-                    : "Technical proof — attempts breakdown"
+                  t("egress.EgressCoveragePanel.technical_proof_attempts_bre_f48e69")
                 }
                 entries={[
                   {
-                    label: locale === "fr" ? "Identifiant de requête" : "Request ID",
+                    label: t("integrityRequestId"),
                     value: summary.read_receipt.request_id,
                   },
                   {
-                    label: locale === "fr" ? "Identifiant d'événement d'audit" : "Audit Event ID",
+                    label: t("egress.EgressCoveragePanel.audit_event_id_0e1cb5"),
                     value: summary.read_receipt.audit_event_id,
                   },
                   {
-                    label: locale === "fr" ? "Évalué à" : "Evaluated At",
+                    label: t("egress.EgressCoveragePanel.evaluated_at_6ea258"),
                     value: summary.evaluated_at,
                   },
                 ]}
@@ -337,9 +324,7 @@ export function EgressCoveragePanel({
                 data-testid="egress-breakdown-empty"
                 className="rounded-xl border border-dashed border-[var(--border)] bg-[var(--bg-subtle)] px-3.5 py-2 text-xs text-[var(--ink-secondary)]"
               >
-                {locale === "fr"
-                  ? "Aucune tentative réseau observée dans la fenêtre la plus récente (relevé borné, non exhaustif)."
-                  : "No network attempts observed in the most recent window (bounded, non-exhaustive sample)."}
+                {t("egress.EgressCoveragePanel.no_network_attempts_observed_a1b251")}
               </p>
             )}
             <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs text-[var(--ink-secondary)] tabular-nums">
@@ -357,14 +342,12 @@ export function EgressCoveragePanel({
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <span className="h-2 w-2 rounded-full bg-[var(--indigo-solid)]" aria-hidden="true" />
-                {locale === "fr" ? "Blocages directs" : "Direct drops"}:{" "}
+                {t("egress.EgressCoveragePanel.direct_drops_8828cc")}:{" "}
                 <strong className="text-[var(--ink)]">{summary.direct_drops}</strong>
               </span>
             </div>
             <p data-testid="egress-breakdown-scope-note" className="text-[11px] text-[var(--ink-secondary)]">
-              {locale === "fr"
-                ? "Répartition calculée sur au plus les 4 096 événements de décision les plus récents (potentiellement tronquée et non exhaustive au-delà de cette limite)."
-                : "Breakdown aggregated over at most the 4,096 most recent decision events (potentially truncated and not exhaustive beyond this limit)."}
+              {t("egress.EgressCoveragePanel.breakdown_aggregated_over_at_2f89d2")}
             </p>
           </div>
         </Card>
@@ -381,7 +364,7 @@ export function EgressCoveragePanel({
                 data-testid="egress-coverage-evaluated-at"
                 className="mt-0.5 text-xs text-[var(--ink-secondary)]"
               >
-                {locale === "fr" ? "Matrice évaluée" : "Coverage evaluated"} ·{" "}
+                {t("egress.EgressCoveragePanel.coverage_evaluated_c59f5b")} ·{" "}
                 <RelativeTime iso={coverage.evaluated_at} />
               </p>
             </div>
@@ -390,49 +373,47 @@ export function EgressCoveragePanel({
                 {humanEgressEnforcementMode(coverage.enforcement_mode, locale)}
               </Badge>
               <TechDetailsButton
-                label={locale === "fr" ? "Preuve technique de la couverture" : "Coverage technical proof"}
+                label={t("egress.EgressCoveragePanel.coverage_technical_proof_5d4596")}
                 title={
-                  locale === "fr"
-                    ? "Preuve technique — couverture réseau"
-                    : "Technical proof — network coverage"
+                  t("egress.EgressCoveragePanel.technical_proof_network_cove_6bd8c5")
                 }
                 entries={[
                   {
-                    label: locale === "fr" ? "Matrice évaluée à" : "Coverage Evaluated At",
+                    label: t("egress.EgressCoveragePanel.coverage_evaluated_at_4232ec"),
                     value: coverage.evaluated_at,
                   },
                   {
-                    label: locale === "fr" ? "Dernière observation capteur" : "Last Sensor Observation",
+                    label: t("egress.EgressCoveragePanel.last_sensor_observation_6740dc"),
                     value:
                       coverage.direct_attempt_sensor.last_observation_at ??
-                      (locale === "fr" ? "aucune" : "none"),
+                      (t("verdictEmptyLabel")),
                   },
                   {
-                    label: locale === "fr" ? "Mode d'application" : "Enforcement Mode",
+                    label: t("egress.EgressCoveragePanel.enforcement_mode_e24722"),
                     value: coverage.enforcement_mode,
                   },
                   {
-                    label: locale === "fr" ? "Politique par défaut" : "Default Policy",
+                    label: t("egress.EgressCoveragePanel.default_policy_f62a52"),
                     value: coverage.default_policy,
                   },
                   {
-                    label: locale === "fr" ? "Moteur de capteur" : "Sensor Backend",
+                    label: t("egress.EgressCoveragePanel.sensor_backend_0b8775"),
                     value: coverage.direct_attempt_sensor.backend,
                   },
                   {
-                    label: locale === "fr" ? "Plateforme hôte" : "Host Platform",
+                    label: t("egress.EgressCoveragePanel.host_platform_1549a5"),
                     value: coverage.direct_attempt_sensor.host_platform,
                   },
                   {
-                    label: locale === "fr" ? "Note capteur (source)" : "Sensor Source Note",
+                    label: t("egress.EgressCoveragePanel.sensor_source_note_ad2415"),
                     value: coverage.direct_attempt_sensor.honesty_note,
                   },
                   {
-                    label: locale === "fr" ? "Identifiant de reçu" : "Read Receipt ID",
+                    label: t("egress.EgressCoveragePanel.read_receipt_id_40f7cb"),
                     value: coverage.read_receipt.request_id,
                   },
                   {
-                    label: locale === "fr" ? "Identifiant d'événement d'audit" : "Audit Event ID",
+                    label: t("egress.EgressCoveragePanel.audit_event_id_0e1cb5"),
                     value: coverage.read_receipt.audit_event_id,
                   },
                 ]}
@@ -446,9 +427,7 @@ export function EgressCoveragePanel({
               <CardHeader
                 title={t("egressBrokerProxyTitle")}
                 subtitle={
-                  locale === "fr"
-                    ? "Canal médié sur worker sans réseau externe"
-                    : "Mediated channel on isolated worker"
+                  t("egress.EgressCoveragePanel.mediated_channel_on_isolated_aadbbc")
                 }
                 icon={<Radio className="h-4 w-4" aria-hidden="true" />}
                 action={
@@ -465,30 +444,24 @@ export function EgressCoveragePanel({
                     {coverage.broker_proxy.status === "active"
                       ? t("active")
                       : coverage.broker_proxy.status === "configured"
-                        ? locale === "fr"
-                          ? "Configuré"
-                          : "Configured"
+                        ? t("egress.EgressCoveragePanel.configured_150595")
                         : t("inactive")}
                   </Badge>
                 }
               />
               <div className="px-5 pb-5 space-y-2 text-xs text-[var(--ink-secondary)]">
                 <div className="flex items-center justify-between border-t border-[var(--border)] pt-3">
-                  <span>{locale === "fr" ? "Canaux ouverts" : "Open channels"}</span>
+                  <span>{t("egress.EgressCoveragePanel.open_channels_019b67")}</span>
                   <span className="font-semibold text-[var(--ink)] tabular-nums">
                     {coverage.broker_proxy.open_channels}
                   </span>
                 </div>
                 <div className="flex items-center justify-between">
-                  <span>{locale === "fr" ? "Dernier canal observé" : "Last observed channel"}</span>
+                  <span>{t("egress.EgressCoveragePanel.last_observed_channel_b62202")}</span>
                   <span className="font-medium text-[var(--ink)]">
                     {coverage.broker_proxy.last_channel_at ? (
                       <RelativeTime iso={coverage.broker_proxy.last_channel_at} />
-                    ) : locale === "fr" ? (
-                      "Aucun canal observé"
-                    ) : (
-                      "No channel observed"
-                    )}
+                    ) : t("egress.EgressCoveragePanel.no_channel_observed_ba9b2e")}
                   </span>
                 </div>
               </div>
@@ -499,20 +472,14 @@ export function EgressCoveragePanel({
               <CardHeader
                 title={t("egressMediatorTitle")}
                 subtitle={
-                  locale === "fr"
-                    ? "Médiateur de sorties Web dédié"
-                    : "Dedicated web egress mediator"
+                  t("egress.EgressCoveragePanel.dedicated_web_egress_mediato_25d2b3")
                 }
                 icon={<Activity className="h-4 w-4" aria-hidden="true" />}
                 action={
                   <Badge tone={mediatorConfigured ? "emerald" : "amber"} dot>
                     {mediatorConfigured
-                      ? locale === "fr"
-                        ? "Configuré"
-                        : "Configured"
-                      : locale === "fr"
-                        ? "Non configuré"
-                        : "Not configured"}
+                      ? t("egress.EgressCoveragePanel.configured_150595")
+                      : t("egress.EgressCoveragePanel.not_configured_378e60")}
                   </Badge>
                 }
               />
@@ -523,19 +490,13 @@ export function EgressCoveragePanel({
                 >
                   <span>
                     {mediatorConfigured
-                      ? locale === "fr"
-                        ? "Plafond théorique de révocation"
-                        : "Configured revocation ceiling"
-                      : locale === "fr"
-                        ? "Latence max de révocation"
-                        : "Max revocation latency"}
+                      ? t("egress.EgressCoveragePanel.configured_revocation_ceilin_7c4634")
+                      : t("egress.EgressCoveragePanel.max_revocation_latency_f87aa2")}
                   </span>
                   <span className="font-semibold text-[var(--ink)] tabular-nums text-right">
                     {mediatorConfigured
                       ? `≤ ${coverage.web_egress_mediator.revocation_latency_max_seconds} s`
-                      : locale === "fr"
-                        ? "Non applicable (non configuré)"
-                        : "Not applicable (not configured)"}
+                      : t("egress.EgressCoveragePanel.not_applicable_not_configure_3711f7")}
                   </span>
                 </div>
                 <div className="flex flex-wrap gap-1.5 pt-1">
@@ -543,25 +504,13 @@ export function EgressCoveragePanel({
                     data-testid="egress-mediator-pinned-ip-badge"
                     tone={coverage.web_egress_mediator.enforces_pinned_ip_dial ? "emerald" : "neutral"}
                   >
-                    {locale === "fr"
-                      ? coverage.web_egress_mediator.enforces_pinned_ip_dial
-                        ? "Connexion IP épinglée : active"
-                        : "Connexion IP épinglée : inactive"
-                      : coverage.web_egress_mediator.enforces_pinned_ip_dial
-                        ? "Pinned-IP dial: active"
-                        : "Pinned-IP dial: inactive"}
+                    {(coverage.web_egress_mediator.enforces_pinned_ip_dial ? t("egress.EgressCoveragePanel.pinned_ip_dial_active_0ce7ee") : t("egress.EgressCoveragePanel.pinned_ip_dial_inactive_31738c"))}
                   </Badge>
                   <Badge
                     data-testid="egress-mediator-ssrf-badge"
                     tone={coverage.web_egress_mediator.enforces_ssrf_block ? "emerald" : "neutral"}
                   >
-                    {locale === "fr"
-                      ? coverage.web_egress_mediator.enforces_ssrf_block
-                        ? "Blocage SSRF : actif"
-                        : "Blocage SSRF : inactif"
-                      : coverage.web_egress_mediator.enforces_ssrf_block
-                        ? "SSRF block: active"
-                        : "SSRF block: inactive"}
+                    {(coverage.web_egress_mediator.enforces_ssrf_block ? t("egress.EgressCoveragePanel.ssrf_block_active_a6d7b6") : t("egress.EgressCoveragePanel.ssrf_block_inactive_620982"))}
                   </Badge>
                 </div>
               </div>
@@ -591,17 +540,15 @@ export function EgressCoveragePanel({
               />
               <div className="px-5 pb-5 space-y-2.5 text-xs text-[var(--ink-secondary)]">
                 <div className="flex items-center justify-between border-t border-[var(--border)] pt-3">
-                  <span>{locale === "fr" ? "Blocages directs relevés" : "Observed direct drops"}</span>
+                  <span>{t("egress.EgressCoveragePanel.observed_direct_drops_895eb2")}</span>
                   <span className="font-semibold text-[var(--ink)] tabular-nums">
                     {sensorObserved
                       ? coverage.direct_attempt_sensor.observed_drops_total
-                      : locale === "fr"
-                        ? "Non observé"
-                        : "Unobserved"}
+                      : t("egress.EgressCoveragePanel.unobserved_046c7a")}
                   </span>
                 </div>
                 <div className="flex items-center justify-between">
-                  <span>{locale === "fr" ? "Plateforme hôte" : "Host platform"}</span>
+                  <span>{t("egress.EgressCoveragePanel.host_platform_524d5d")}</span>
                   <span className="font-medium text-[var(--ink)]">
                     {coverage.direct_attempt_sensor.host_platform === "linux" ? "Linux" : "macOS"}
                   </span>
@@ -610,28 +557,27 @@ export function EgressCoveragePanel({
                   data-testid="egress-sensor-last-observation"
                   className="flex items-center justify-between"
                 >
-                  <span>{locale === "fr" ? "Dernière observation" : "Last observation"}</span>
+                  <span>{t("egress.EgressCoveragePanel.last_observation_f27fca")}</span>
                   <span className="font-medium text-[var(--ink)]">
                     {coverage.direct_attempt_sensor.last_observation_at ? (
                       <RelativeTime iso={coverage.direct_attempt_sensor.last_observation_at} />
-                    ) : locale === "fr" ? (
-                      "Aucune observation"
-                    ) : (
-                      "No observation"
-                    )}
+                    ) : t("egress.EgressCoveragePanel.no_observation_3c92df")}
                   </span>
                 </div>
                 <p
                   data-testid="egress-direct-sensor-honesty"
                   className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3 py-2 text-[11px] leading-relaxed text-[var(--ovpt-text-secondary)]"
                 >
-                  {locale === "fr"
-                    ? !sensorObserved && coverage.direct_attempt_sensor.host_platform === "macos"
-                      ? "Les compteurs noyau/CNI de tentatives directes ne sont pas observables sur macOS ; les conteneurs restent isolés sans route externe et médiés par le proxy."
-                      : sensorObserved
-                        ? "Les tentatives directes hors proxy sont observées par le capteur noyau/CNI de la plateforme Linux et bloquées avant sortie."
-                        : "Les compteurs noyau/CNI de tentatives directes ne sont pas actifs sur cet hôte ; l'isolation réseau sans route externe et la médiation par proxy restent appliquées."
-                    : coverage.direct_attempt_sensor.honesty_note}
+                  {pickLocalizedValue(locale, {
+                    fr: t(
+                      !sensorObserved && coverage.direct_attempt_sensor.host_platform === "macos"
+                        ? "EgressCoveragePanel.sensorMacos"
+                        : sensorObserved
+                          ? "EgressCoveragePanel.sensorObserved"
+                          : "EgressCoveragePanel.sensorInactive",
+                    ),
+                    en: coverage.direct_attempt_sensor.honesty_note,
+                  })}
                 </p>
               </div>
             </Card>
@@ -656,31 +602,19 @@ export function EgressCoveragePanel({
                   <Badge tone={coverage.remote_tools.web_tools_mediated ? "emerald" : "amber"}>
                     <Wrench className="h-3 w-3" aria-hidden="true" />
                     <span>
-                      {locale === "fr"
-                        ? coverage.remote_tools.web_tools_mediated
-                          ? "Outils Web médiés"
-                          : "Outils Web non médiés"
-                        : coverage.remote_tools.web_tools_mediated
-                          ? "Web tools mediated"
-                          : "Web tools unmediated"}
+                      {(coverage.remote_tools.web_tools_mediated ? t("egress.EgressCoveragePanel.web_tools_mediated_221f32") : t("egress.EgressCoveragePanel.web_tools_unmediated_7d7da6"))}
                     </span>
                   </Badge>
                   <Badge tone={coverage.remote_tools.mcp_remote_mediated ? "emerald" : "amber"}>
                     <span>
-                      {locale === "fr"
-                        ? coverage.remote_tools.mcp_remote_mediated
-                          ? "MCP distants médiés"
-                          : "MCP distants non médiés"
-                        : coverage.remote_tools.mcp_remote_mediated
-                          ? "Remote MCP mediated"
-                          : "Remote MCP unmediated"}
+                      {(coverage.remote_tools.mcp_remote_mediated ? t("egress.EgressCoveragePanel.remote_mcp_mediated_efc79a") : t("egress.EgressCoveragePanel.remote_mcp_unmediated_30c167"))}
                     </span>
                   </Badge>
                 </div>
                 {coverage.remote_tools.uncovered_paths.length > 0 ? (
                   <div className="space-y-1">
                     <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-                      {locale === "fr" ? "Limites explicites" : "Explicit coverage limits"}
+                      {t("egress.EgressCoveragePanel.explicit_coverage_limits_5cc55f")}
                     </p>
                     <ul className="space-y-1">
                       {coverage.remote_tools.uncovered_paths.map((code) => (

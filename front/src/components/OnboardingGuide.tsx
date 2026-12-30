@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import { CheckCircle2, ChevronDown, ChevronUp, GlobeLock, Play, ShieldCheck, Sparkles, X } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronUp, Compass, GlobeLock, Play, ShieldCheck, Sparkles, X } from "lucide-react";
 import { Card } from "../ui/Card.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Badge } from "../ui/Badge.tsx";
@@ -19,6 +19,7 @@ export function OnboardingGuide({
   onOpenEgressWizard,
   onOpenSimulator,
   onOpenSessions,
+  onStartTour,
   onDismiss,
 }: {
   versionsMatched: boolean;
@@ -31,6 +32,7 @@ export function OnboardingGuide({
   onOpenEgressWizard: () => void;
   onOpenSimulator: () => void;
   onOpenSessions: () => void;
+  onStartTour?: () => void;
   onDismiss: () => void;
 }) {
   const { t, locale } = useI18n();
@@ -50,10 +52,8 @@ export function OnboardingGuide({
       icon: <ShieldCheck className="h-4 w-4" aria-hidden="true" />,
       title: t("serviceVersions"),
       desc:
-        locale === "fr"
-          ? "Comparez les versions. Le stockage et l’audit nécessitent des contrôles séparés."
-          : "Compare versions. Storage and audit availability require separate checks.",
-      cta: locale === "fr" ? "Voir les versions" : "View versions",
+        t("OnboardingGuide.verify_that_the_gateway_and_678928"),
+      cta: t("OnboardingGuide.check_services_51a34f"),
       testId: "onboarding-step-health",
       onClick: onOpenHealth,
     },
@@ -65,35 +65,21 @@ export function OnboardingGuide({
         resolvedEgressStatus === "configured"
           ? "OK"
           : resolvedEgressStatus === "unknown"
-            ? locale === "fr"
-              ? "Statut non vérifié"
-              : "Not verified"
+            ? t("OnboardingGuide.not_verified_028d8c")
             : null,
       icon: <GlobeLock className="h-4 w-4" aria-hidden="true" />,
-      title: locale === "fr" ? "Politique réseau" : "Network policy",
+      title: t("OnboardingGuide.network_policy_af4abb"),
       desc:
         resolvedEgressStatus === "unknown"
-          ? locale === "fr"
-            ? "État des politiques réseau non vérifié depuis cette synthèse. Consultez la vue Réseau pour contrôler vos règles."
-            : "Network policy status could not be verified from this overview. Open Egress to inspect active rules."
+          ? t("OnboardingGuide.network_policy_status_could_7a82ca")
           : resolvedEgressStatus === "none"
             ? canManageEgress
-              ? locale === "fr"
-                ? "Refus par défaut actif sans règle explicite détectée. Choisissez un profil (Strict, Équilibré ou Local) si besoin."
-                : "Default-deny is active with no explicit policy rules detected. Pick a preset (Strict, Balanced, or Local only) if needed."
-              : locale === "fr"
-                ? "Refus par défaut actif sans règle explicite détectée. Consultez les règles actives et adressez toute demande d’ouverture à un administrateur."
-                : "Default-deny is active with no explicit policy rules detected. Review active rules and contact an administrator to request changes."
-            : locale === "fr"
-              ? "Au moins une politique réseau explicite est active pour cet espace."
-              : "At least one explicit network policy is active for this workspace.",
+              ? t("OnboardingGuide.default_deny_is_active_with_11e40f")
+              : t("OnboardingGuide.default_deny_is_active_with_d66fa1")
+            : t("OnboardingGuide.at_least_one_explicit_networ_cbde61"),
       cta: canManageEgress
-        ? locale === "fr"
-          ? "Configurer l’accès réseau"
-          : "Configure network access"
-        : locale === "fr"
-          ? "Voir les règles réseau"
-          : "View network rules",
+        ? t("OnboardingGuide.configure_network_access_470087")
+        : t("OnboardingGuide.view_network_rules_6cc898"),
       testId: "onboarding-step-egress",
       onClick: onOpenEgressWizard,
     },
@@ -103,13 +89,11 @@ export function OnboardingGuide({
       done: tryDone,
       badgeText: tryDone ? "OK" : null,
       icon: <Play className="h-4 w-4" aria-hidden="true" />,
-      title: locale === "fr" ? "Tester ou démarrer" : "Test or launch",
+      title: t("OnboardingGuide.test_or_launch_7b26da"),
       desc:
-        locale === "fr"
-          ? "Ouvrez le simulateur pour vérifier une action sans effet, ou consultez les espaces Unleash."
-          : "Open the simulator to test an action with no side effects, or open Unleash workspaces.",
-      cta: locale === "fr" ? "Ouvrir le simulateur" : "Open simulator",
-      secondaryCta: locale === "fr" ? "Ouvrir Espaces" : "Open Workspaces",
+        t("OnboardingGuide.open_the_simulator_to_test_a_74a96f"),
+      cta: t("OnboardingGuide.open_simulator_3e79af"),
+      secondaryCta: t("OnboardingGuide.open_workspaces_31fcc0"),
       testId: "onboarding-step-simulate",
       onClick: onOpenSimulator,
       onSecondaryClick: onOpenSessions,
@@ -145,13 +129,23 @@ export function OnboardingGuide({
               </span>
             </div>
             <p className="hidden md:block text-xs text-[var(--ovpt-text-secondary)]">
-              {locale === "fr"
-                ? "Parcours guidé rapide pour vérifier et configurer la gouvernance en moins de 2 minutes."
-                : "Quick guided checklist to verify and configure governance in under 2 minutes."}
+              {t("OnboardingGuide.quick_guided_checklist_to_ve_c8526c")}
             </p>
           </div>
         </div>
         <div className="w-full md:w-auto flex flex-wrap items-center gap-2 shrink-0">
+          {onStartTour ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={onStartTour}
+              data-testid="onboarding-start-tour"
+              className="min-h-[44px] md:min-h-0"
+            >
+              <Compass className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{t("guidedTour")}</span>
+            </Button>
+          ) : null}
           <Button
             variant="secondary"
             size="sm"
@@ -170,12 +164,12 @@ export function OnboardingGuide({
             {isExpanded ? (
               <>
                 <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{locale === "fr" ? "Replier les étapes" : "Collapse steps"}</span>
+                <span>{t("OnboardingGuide.collapse_steps_dfdc79")}</span>
               </>
             ) : (
               <>
                 <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{locale === "fr" ? "Afficher les 3 étapes" : "Show 3 steps"}</span>
+                <span>{t("OnboardingGuide.show_3_steps_628ffd")}</span>
               </>
             )}
           </Button>
@@ -237,7 +231,7 @@ export function OnboardingGuide({
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <Button
-                variant={step.done || step.id === "try" ? "secondary" : "primary"}
+                variant={step.id === "network" && !step.done ? "primary" : "secondary"}
                 size="sm"
                 data-testid={step.testId}
                 onClick={step.onClick}

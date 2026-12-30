@@ -1,6 +1,17 @@
 // Canonical History API path router & safe OIDC return_to / locale persistence (UX-02, UX-25, UX-30, UX-46).
 // Pure TypeScript module: zero React imports, 100% deterministic and unit-testable.
 import type { NavDestination } from "./nav-model.ts";
+import {
+  DEFAULT_LOCALE,
+  isSupportedLocale,
+  normalizeLocaleCode,
+  type Locale,
+} from "./i18n/locales/index.ts";
+import {
+  OVPT_LOCALE_COOKIE,
+  readLocaleCookie,
+  writeLocaleCookie,
+} from "./i18n/ovptLocaleCookie.ts";
 
 export type AppViewId =
   | "root"
@@ -43,7 +54,9 @@ export const RETURN_TO_STORAGE_KEY = "aiguard.oidc.return_to";
 export const MANUAL_LOGOUT_STORAGE_KEY = "aiguard.oidc.manual_logout";
 export const OIDC_AUTO_ATTEMPTED_KEY = "aiguard.oidc.auto_attempted";
 export const SELECTED_CONTEXT_STORAGE_PREFIX = "aiguard:ctx:";
-export const LOCALE_STORAGE_KEY = "ovpt_lang";
+export const LOCALE_STORAGE_KEY = "ovpt.locale";
+export const LEGACY_LOCALE_COOKIE_KEY = "ovpt_lang";
+export const LEGACY_LOCALE_STORAGE_KEYS = ["ovpt_lang", "ovpt-language", "hector.ui.lang"] as const;
 
 export type PrincipalStorageId =
   | string
@@ -134,11 +147,11 @@ function parseQueryRecord(search: string): Record<string, string> {
   return Object.fromEntries(entries);
 }
 
-function readLangFromHash(hash: string): "fr" | "en" | null {
+function readLangFromHash(hash: string): Locale | null {
   const hashClean = (hash || "").replace(/^#/, "");
   if (!hashClean) return null;
   const lang = new URLSearchParams(hashClean).get("lang");
-  return lang === "fr" || lang === "en" ? lang : null;
+  return isSupportedLocale(lang) ? (lang.trim().toLowerCase() as Locale) : null;
 }
 
 function readLegacyViewFromHashOrQuery(search: string, hash: string): AppViewId | null {
@@ -520,41 +533,71 @@ export function isLoopbackHostname(hostname: string | undefined | null): boolean
   return h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "[::1]";
 }
 
-/** Read UI locale preference: ?lang= query param -> legacy #lang= -> ovpt_lang cookie -> localStorage -> fallback (UX-46). */
+/** Detect a supported locale from a browser language preference list (e.g. navigator.languages). */
+export function detectBrowserLocale(languages?: readonly string[] | null): Locale | null {
+  if (!languages || languages.length === 0) return null;
+  for (const candidate of languages) {
+    const matched = normalizeLocaleCode(candidate);
+    if (matched && isSupportedLocale(matched)) return matched;
+  }
+  return null;
+}
+
+/** Read UI locale preference: ?lang= -> #lang= -> cross-subdomain ovpt_locale cookie -> ovpt.locale storage -> legacy ovpt_lang cookie -> legacy storage -> fallback (UX-46 / SUITE-A01 / SUITE-B02). */
 export function readStoredLocale(
-  fallback: "fr" | "en" = "fr",
+  fallback: Locale = DEFAULT_LOCALE,
   options?: { search?: string; hash?: string; cookie?: string; storage?: StorageLike | null },
-): "fr" | "en" {
+): Locale {
   const search = options?.search ?? (typeof window !== "undefined" ? window.location?.search ?? "" : "");
   const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
   const queryLang = params.get("lang");
-  if (queryLang === "fr" || queryLang === "en") return queryLang;
+  if (isSupportedLocale(queryLang)) return queryLang.trim().toLowerCase() as Locale;
 
   const hash = options?.hash ?? (typeof window !== "undefined" ? window.location?.hash ?? "" : "");
   const hashLang = readLangFromHash(hash);
   if (hashLang) return hashLang;
 
   const cookieStr = options?.cookie ?? (typeof document !== "undefined" ? document.cookie ?? "" : "");
-  const match = /(?:^|;\s*)ovpt_lang=(fr|en)(?:;|$)/.exec(cookieStr);
-  if (match?.[1] === "fr" || match?.[1] === "en") return match[1];
+  if (cookieStr.includes(`${OVPT_LOCALE_COOKIE}=`)) {
+    const suiteCookieLang = readLocaleCookie(cookieStr);
+    if (isSupportedLocale(suiteCookieLang)) return suiteCookieLang.trim().toLowerCase() as Locale;
+  }
 
   const store = resolveLocalStorage(options?.storage);
   if (store) {
     try {
       const saved = store.getItem(LOCALE_STORAGE_KEY);
-      if (saved === "fr" || saved === "en") return saved;
+      if (isSupportedLocale(saved)) return saved.trim().toLowerCase() as Locale;
     } catch {
       // Ignore storage access failures
+    }
+  }
+
+  const legacyCookieLang = readLocaleCookie(cookieStr);
+  if (isSupportedLocale(legacyCookieLang)) return legacyCookieLang.trim().toLowerCase() as Locale;
+
+  if (store) {
+    for (const legacyKey of LEGACY_LOCALE_STORAGE_KEYS) {
+      try {
+        const legacySaved = store.getItem(legacyKey);
+        if (isSupportedLocale(legacySaved)) return legacySaved.trim().toLowerCase() as Locale;
+      } catch {
+        // Ignore storage access failures
+      }
     }
   }
 
   return fallback;
 }
 
-/** Persist non-sensitive UI locale preference in cookie + localStorage (never window.location.hash). */
+/** Persist non-sensitive UI locale preference in unified localStorage (`ovpt.locale`), dynamic cross-subdomain `ovpt_locale` cookie (SUITE-B02), and same-origin compatibility cookie. */
 export function writeStoredLocale(
-  next: "fr" | "en",
-  options?: { storage?: StorageLike | null; writeCookie?: (cookieVal: string) => void },
+  next: Locale,
+  options?: {
+    storage?: StorageLike | null;
+    writeCookie?: (cookieVal: string) => void;
+    location?: Pick<Location, "hostname" | "protocol">;
+  },
 ): void {
   const store = resolveLocalStorage(options?.storage);
   if (store) {
@@ -564,10 +607,11 @@ export function writeStoredLocale(
       // Ignore storage write errors
     }
   }
-  const cookieText = `${LOCALE_STORAGE_KEY}=${next}; Path=/; SameSite=Lax; Max-Age=31536000`;
+  const cookieText = `${LEGACY_LOCALE_COOKIE_KEY}=${next}; Path=/; SameSite=Lax; Max-Age=31536000`;
   if (options?.writeCookie) {
     options.writeCookie(cookieText);
   } else if (typeof document !== "undefined") {
+    writeLocaleCookie(next, options?.location);
     try {
       document.cookie = cookieText;
     } catch {

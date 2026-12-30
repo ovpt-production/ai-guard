@@ -14,6 +14,7 @@ import {
 import { useI18n } from "../../i18n/index.tsx";
 import { RelativeTime } from "../../ui/RelativeTime.tsx";
 import { Badge } from "../../ui/Badge.tsx";
+import { formatNumberForLocale, getLocaleDefinition } from "../../i18n/locales/index.ts";
 
 const RECENT_PREVIEW_LIMIT = 3;
 
@@ -25,7 +26,7 @@ export const EgressKillSwitchPanel = memo(function EgressKillSwitchPanel({
   const { t, locale } = useI18n();
   const [showAllRecent, setShowAllRecent] = useState(false);
   const recentListId = useId();
-  const numTag = locale === "fr" ? "fr-FR" : "en-US";
+  const numTag = getLocaleDefinition(locale).intlTag;
   const egressObserved = isTelemetrySectionObserved(telemetry, "egress");
   const egressGrantsObserved = egressObserved && isTelemetrySectionObserved(telemetry, "egress_grants");
   const killSwitchesObserved = isTelemetrySectionObserved(telemetry, "kill_switches");
@@ -37,7 +38,7 @@ export const EgressKillSwitchPanel = memo(function EgressKillSwitchPanel({
     killSwitchesObserved && telemetry.coverage?.kill_switches?.truncated,
   );
   const killSwitchesSampleLimit = telemetry.coverage?.kill_switches?.sample_limit ?? 500;
-  const notMeasuredLabel = locale === "fr" ? "Non mesuré" : "Not measured";
+  const notMeasuredLabel = t("charts.EgressKillSwitchPanel.not_measured_934b4e");
   // AUI-4648: Keep chart series in the exact same reading order as the summary tiles above.
   const chartData = [
     ...(egressObserved
@@ -117,9 +118,7 @@ export const EgressKillSwitchPanel = memo(function EgressKillSwitchPanel({
               </p>
             ) : killSwitchesTruncated ? (
               <p className="mt-0.5 text-[10px] text-[var(--amber-ink)]">
-                {locale === "fr"
-                  ? `Plafonné (${killSwitchesSampleLimit.toLocaleString("fr-FR")})`
-                  : `Capped (${killSwitchesSampleLimit.toLocaleString("en-US")})`}
+                {t("charts.EgressKillSwitchPanel.capped_cd8d80", { v0: formatNumberForLocale(killSwitchesSampleLimit, locale) })}
               </p>
             ) : null}
           </div>
@@ -158,24 +157,14 @@ export const EgressKillSwitchPanel = memo(function EgressKillSwitchPanel({
           className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3.5 py-2 text-xs text-[var(--ovpt-text-secondary)]"
         >
           {!killSwitchesObserved && !egressObserved
-            ? locale === "fr"
-              ? "Les compteurs réseau, d’autorisations temporaires et d’arrêts d’urgence ne sont pas mesurés sur ce périmètre."
-              : "Network egress, temporary grant, and kill-switch counters are not measured for this scope."
+            ? t("charts.EgressKillSwitchPanel.network_egress_temporary_gra_ce43d6")
             : !egressObserved
-              ? locale === "fr"
-                ? "Les compteurs de sorties réseau et d’autorisations temporaires ne sont pas mesurés sur ce périmètre : ces séries sont exclues du graphique."
-                : "Network egress and temporary grant counters are not measured for this scope: those series are omitted from the chart."
+              ? t("charts.EgressKillSwitchPanel.network_egress_and_temporary_852bc8")
               : !killSwitchesObserved && !egressGrantsObserved
-                ? locale === "fr"
-                  ? "Les arrêts d’urgence (vue organisation requise, exclus du graphique) et les autorisations temporaires ne sont pas mesurés sur ce périmètre."
-                  : "Kill-switches (organization view required, omitted from the chart) and temporary grants are not measured for this scope."
+                ? t("charts.EgressKillSwitchPanel.kill_switches_organization_v_ce9e1c")
                 : !killSwitchesObserved
-                  ? locale === "fr"
-                    ? "Les arrêts d’urgence ne sont pas mesurés sur ce périmètre (vue organisation requise) : cette série est exclue du graphique."
-                    : "Kill-switches are not measured for this scope (organization view required): this series is omitted from the chart."
-                  : locale === "fr"
-                    ? "Les autorisations réseau temporaires ne sont pas mesurées sur ce périmètre ; les autres compteurs et le graphique restent actifs."
-                    : "Temporary network grants are not measured for this scope; other counters and the chart remain active."}
+                  ? t("charts.EgressKillSwitchPanel.kill_switches_are_not_measur_f790fe")
+                  : t("charts.EgressKillSwitchPanel.temporary_network_grants_are_c45ac6")}
         </p>
       ) : null}
 
@@ -185,9 +174,7 @@ export const EgressKillSwitchPanel = memo(function EgressKillSwitchPanel({
             data-testid="egress-panel-chart-caption"
             className="text-[11px] text-[var(--ovpt-text-secondary)]"
           >
-            {locale === "fr"
-              ? `Comparaison : ${chartData.map((d) => d.name).join(", ")}. Les autorisations temporaires restent comptées séparément ci-dessus.`
-              : `Comparison: ${chartData.map((d) => d.name).join(", ")}. Active temporary grants are tracked separately above.`}
+            {t("charts.EgressKillSwitchPanel.comparison_active_temporary_30147e", { v0: chartData.map((d) => d.name).join(", ") })}
           </p>
           <div className="h-36 w-full text-[var(--ovpt-text-primary)]" role="img" aria-label={t("egressKillSwitchTitle")}>
           <ResponsiveContainer width="100%" height="100%">
@@ -246,17 +233,11 @@ export const EgressKillSwitchPanel = memo(function EgressKillSwitchPanel({
         <div className="space-y-2" data-testid="egress-killswitch-recent-section">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ovpt-text-secondary)]">
             <p data-testid="egress-killswitch-recent-summary" className="tabular-nums">
-              {locale === "fr"
-                ? `Arrêts récents affichés : ${visibleRecent.length} sur ${recentItems.length}`
-                : `Recent stops shown: ${visibleRecent.length} of ${recentItems.length}`}
+              {t("charts.EgressKillSwitchPanel.recent_stops_shown_of_33871d", { v0: visibleRecent.length, v1: recentItems.length })}
               {killSwitchesTruncated
-                ? locale === "fr"
-                  ? ` (au moins ${totalCount.toLocaleString(numTag)} sur relevé plafonné à ${killSwitchesSampleLimit.toLocaleString("fr-FR")})`
-                  : ` (at least ${totalCount.toLocaleString(numTag)} in sample capped at ${killSwitchesSampleLimit.toLocaleString("en-US")})`
+                ? t("charts.EgressKillSwitchPanel.at_least_in_sample_capped_at_731e99", { v0: totalCount.toLocaleString(numTag), v1: formatNumberForLocale(killSwitchesSampleLimit, locale) })
                 : totalCount > recentItems.length
-                  ? locale === "fr"
-                    ? ` (${totalCount.toLocaleString(numTag)} au total)`
-                    : ` (${totalCount.toLocaleString(numTag)} total)`
+                  ? t("charts.EgressKillSwitchPanel.total_9dae62", { v0: totalCount.toLocaleString(numTag) })
                   : ""}
             </p>
             {recentItems.length > RECENT_PREVIEW_LIMIT ? (
@@ -272,18 +253,14 @@ export const EgressKillSwitchPanel = memo(function EgressKillSwitchPanel({
                   <>
                     <ChevronUp className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     <span>
-                      {locale === "fr"
-                        ? `Réduire aux ${RECENT_PREVIEW_LIMIT} plus récents`
-                        : `Show latest ${RECENT_PREVIEW_LIMIT} only`}
+                      {t("charts.EgressKillSwitchPanel.show_latest_only_ddb931", { v0: RECENT_PREVIEW_LIMIT })}
                     </span>
                   </>
                 ) : (
                   <>
                     <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     <span>
-                      {locale === "fr"
-                        ? `Afficher ${formatCount(hiddenRecentCount, "fr", { fr: ["autre arrêt", "autres arrêts"], en: ["more stop", "more stops"] })}`
-                        : `Show ${formatCount(hiddenRecentCount, "en", { fr: ["autre arrêt", "autres arrêts"], en: ["more stop", "more stops"] })}`}
+                      {t("charts.EgressKillSwitchPanel.show_faed35", { v0: formatCount(hiddenRecentCount, locale, { fr: ["autre arrêt", "autres arrêts"], en: ["more stop", "more stops"] }) })}
                     </span>
                   </>
                 )}
@@ -313,7 +290,7 @@ export const EgressKillSwitchPanel = memo(function EgressKillSwitchPanel({
                       <span data-audit-user-text="true">{reasonClean}</span>
                     </p>
                     <p className="text-[11px] text-[var(--ovpt-text-secondary)] break-words">
-                      {locale === "fr" ? "Auteur" : "Actor"} : {actorLabel}
+                      {t("charts.EgressKillSwitchPanel.actor_24b247")} : {actorLabel}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">

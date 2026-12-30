@@ -31,6 +31,7 @@ import { ToggleSwitch } from "../ui/RadixPrimitives.tsx";
 import { TechDetailsButton } from "../ui/TechDetailsDrawer.tsx";
 import { useToast } from "../ui/Toast.tsx";
 import { cn } from "../ui/cn.ts";
+import { pickLocalizedValue, translateMessage } from "../i18n/locales/index.ts";
 
 const CHOICE_REASON_EN: Readonly<Record<"control_only" | "not_held", string>> = {
   control_only: "Reserved to the control plane: it can be kept or removed, never added or reactivated here.",
@@ -310,9 +311,7 @@ export function UsersView({
             }
             setUncertainOp(null);
             toastRef.current.success(
-              localeRef.current === "fr"
-                ? `Relecture confirmée : la modification de « ${pendingUncertain.displayName} » est appliquée (révision ${matched.revision}).`
-                : `Reload confirmed: changes for "${pendingUncertain.displayName}" are applied (revision ${matched.revision}).`,
+              translateMessage(localeRef.current, "UsersView.reload_confirmed_changes_for_7d3172", { v0: pendingUncertain.displayName, v1: matched.revision }),
             );
           } else if (matched.revision !== pendingUncertain.expectedRevision) {
             setUncertainOp((prev) =>
@@ -429,15 +428,13 @@ export function UsersView({
       setUncertainOp(null);
       setEditorConflict(null);
       setConfirmRemoveAll(false);
-      toast.success(locale === "fr" ? "Droits mis à jour et audités." : "Permissions updated and audited.");
+      toast.success(t("UsersView.permissions_updated_and_audi_3f85ca"));
       setEditing(null);
       const contextBumped = Boolean(receipt?.authorization_revision);
       onContextChanged();
       if (contextBumped) {
         setContextRefreshNotice(
-          locale === "fr"
-            ? `Modification enregistrée (révision d’autorisation ${receipt.authorization_revision}). Sélectionnez un contexte actualisé pour relire les appartenances.`
-            : `Change recorded (authorization revision ${receipt.authorization_revision}). Select a refreshed context before reloading memberships.`,
+          t("UsersView.change_recorded_authorizatio_81a901", { v0: receipt.authorization_revision }),
         );
       } else {
         await load();
@@ -498,9 +495,9 @@ export function UsersView({
     void handleSave();
   };
 
-  const membershipStatusColumnLabel = locale === "fr" ? "État de l’appartenance" : "Membership status";
+  const membershipStatusColumnLabel = t("UsersView.membership_status_aa39e9");
   const pageFilterFieldLabel =
-    locale === "fr" ? "Filtrer les noms sur cette page" : "Filter names on this page";
+    t("UsersView.filter_names_on_this_page_a0dc92");
 
   return (
     <div className="space-y-6" data-testid="users-view">
@@ -550,27 +547,19 @@ export function UsersView({
               data-testid="users-server-search-btn"
               disabled={loading || !searchQueryValid}
               aria-label={
-                locale === "fr"
-                  ? "Rechercher sur le contrôle (tout le registre)"
-                  : "Search on server (entire registry)"
+                t("UsersView.search_on_server_entire_regi_85216a")
               }
               aria-describedby={showInvalidQueryHint ? "users-search-hint users-search-constraints" : "users-search-constraints"}
               title={
                 trimmedSearch.length === 0
-                  ? locale === "fr"
-                    ? "Saisissez 1 à 64 caractères pour rechercher dans tout le registre"
-                    : "Enter 1 to 64 characters to search across the entire registry"
+                  ? t("UsersView.enter_1_to_64_characters_to_e99f32")
                   : showInvalidQueryHint
-                    ? locale === "fr"
-                      ? "1 à 64 caractères : lettres, chiffres, espaces et . _ @ -"
-                      : "1 to 64 characters: letters, digits, spaces, and . _ @ -"
-                    : locale === "fr"
-                      ? "Rechercher dans tout le registre du contrôle"
-                      : "Search across the entire control plane registry"
+                    ? t("UsersView.1_to_64_characters_letters_d_ae8c3d")
+                    : t("UsersView.search_across_the_entire_con_9f832d")
               }
               onClick={() => setPosition({ query: trimmedSearch, cursors: [null] })}
             >
-              {locale === "fr" ? "Rechercher sur le contrôle" : "Search on server"}
+              {t("UsersView.search_on_server_dcbbac")}
             </Button>
           </div>
 
@@ -579,18 +568,12 @@ export function UsersView({
               data-testid="users-page-counts-scope"
               className="text-[11px] font-medium text-[var(--ovpt-text-secondary)]"
             >
-              {locale === "fr"
-                ? isMultiPage
-                  ? "Appartenance — Sur cette page uniquement :"
-                  : "Appartenance — Sur cette page :"
-                : isMultiPage
-                  ? "Membership — On this page only:"
-                  : "Membership — On this page:"}
+              {(isMultiPage ? t("UsersView.membership_on_this_page_only_ea0d0e") : t("UsersView.membership_on_this_page_6b2645"))}
             </span>
             <div
               role="group"
               aria-label={
-                locale === "fr" ? "État de l’appartenance (sur cette page)" : "Membership status (on this page)"
+                t("UsersView.membership_status_on_this_pa_ac9fae")
               }
               className="inline-flex rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] p-1"
             >
@@ -637,9 +620,7 @@ export function UsersView({
             {position.query ? (
               <>
                 <Badge tone="indigo" data-testid="users-active-server-query">
-                  {locale === "fr"
-                    ? `Recherche sur tout le registre : « ${position.query} »`
-                    : `Full registry search: "${position.query}"`}
+                  {t("UsersView.full_registry_search_e1e366", { v0: position.query })}
                 </Badge>
                 <Button
                   size="sm"
@@ -650,14 +631,12 @@ export function UsersView({
                     setPosition({ query: "", cursors: [null] });
                   }}
                 >
-                  {locale === "fr" ? "Effacer la recherche" : "Clear search"}
+                  {t("clearSearch")}
                 </Button>
               </>
             ) : (
               <span className="text-xs text-[var(--ovpt-text-secondary)]">
-                {locale === "fr"
-                  ? "Portée actuelle : page chargée (utilisez « Rechercher sur le contrôle » pour tout le registre)."
-                  : "Current scope: loaded page (use \"Search on server\" to query the entire registry)."}
+                {t("UsersView.current_scope_loaded_page_us_9065d3")}
               </span>
             )}
           </div>
@@ -694,9 +673,7 @@ export function UsersView({
           data-testid="users-search-constraints"
           className="px-1 text-[11px] text-[var(--ovpt-text-secondary)]"
         >
-          {locale === "fr"
-            ? "La saisie filtre les noms sur cette page ; le bouton « Rechercher sur le contrôle » interroge tout le registre (1 à 64 caractères : lettres, chiffres, espaces, . _ @ -)."
-            : "Typing filters names on this page; \"Search on server\" queries the entire registry (1 to 64 characters: letters, digits, spaces, . _ @ -)."}
+          {t("UsersView.typing_filters_names_on_this_087bc3")}
         </p>
 
         {showInvalidQueryHint ? (
@@ -707,12 +684,8 @@ export function UsersView({
             className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3.5 py-2 text-xs text-[var(--amber-ink)]"
           >
             {trimmedSearchLen > 64
-              ? locale === "fr"
-                ? `Recherche serveur trop longue (${trimmedSearchLen}/64 caractères) : raccourcissez la saisie à 64 caractères maximum.`
-                : `Server search too long (${trimmedSearchLen}/64 characters): shorten to at most 64 characters.`
-              : locale === "fr"
-                ? "Caractère non admis pour la recherche serveur : utilisez uniquement des lettres, chiffres, espaces et les signes . _ @ - (1 à 64 caractères)."
-                : "Unsupported character for server search: use only letters, digits, spaces, and . _ @ - (1 to 64 characters)."}
+              ? t("UsersView.server_search_too_long_64_ch_7304af", { v0: trimmedSearchLen })
+              : t("UsersView.unsupported_character_for_se_16711e")}
           </p>
         ) : null}
 
@@ -733,9 +706,7 @@ export function UsersView({
             className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-4 py-3 text-xs text-[var(--amber-ink)]"
           >
             <span>
-              {locale === "fr"
-                ? "La position de cette page a expiré ou n’est plus valide. Revenez à la première page pour relire le registre."
-                : "This page position has expired or is no longer valid. Return to the first page to reload the registry."}
+              {t("UsersView.this_page_position_has_expir_1cbf63")}
             </span>
             <Button
               variant="secondary"
@@ -759,27 +730,17 @@ export function UsersView({
           >
             <div className="space-y-1 min-w-0 flex-1">
               <p className="font-medium">
-                {locale === "fr"
-                  ? `Résultat incertain pour la modification de « ${uncertainOp.displayName} » : la référence d’opération est conservée jusqu’à vérification probante.`
-                  : `Uncertain outcome for changes to "${uncertainOp.displayName}": the operation identifier is preserved until verified.`}
+                {t("UsersView.uncertain_outcome_for_change_a3b615", { v0: uncertainOp.displayName })}
               </p>
               {uncertainOp.reconciliation.status !== "unverified" ? (
                 <p data-testid="users-uncertain-reconcile-status" className="text-[11px]">
                   {uncertainOp.reconciliation.status === "verified_not_applied"
-                    ? locale === "fr"
-                      ? `Liste relue : le membre reste en révision ${uncertainOp.reconciliation.currentRevision} (modification non observée). Rouvrir et soumettre le même brouillon réutilise la même référence.`
-                      : `List reloaded: member remains at revision ${uncertainOp.reconciliation.currentRevision} (change not observed). Reopening and submitting the identical draft reuses the same reference.`
+                    ? t("UsersView.list_reloaded_member_remains_989c5d", { v0: uncertainOp.reconciliation.currentRevision })
                     : uncertainOp.reconciliation.status === "verified_diverged"
-                      ? locale === "fr"
-                        ? `Liste relue : la révision est désormais ${uncertainOp.reconciliation.currentRevision}, mais ne correspond pas exactement au brouillon initial. Vérifiez l’état du membre.`
-                        : `List reloaded: revision is now ${uncertainOp.reconciliation.currentRevision}, which differs from the initial draft. Verify the member state.`
+                      ? t("UsersView.list_reloaded_revision_is_no_8ee61f", { v0: uncertainOp.reconciliation.currentRevision })
                       : uncertainOp.reconciliation.status === "member_not_on_page"
-                        ? locale === "fr"
-                          ? "Liste relue : ce membre n’apparaît pas sur cette page. Recherchez-le ou parcourez les autres pages ; la référence d’opération reste conservée."
-                          : "List reloaded: this member is not on this page. Search or browse other pages; the operation identifier remains preserved."
-                        : locale === "fr"
-                          ? `Relecture impossible${uncertainOp.reconciliation.detail ? ` (${uncertainOp.reconciliation.detail})` : ""}. L’avis d’incertitude et la référence d’opération sont conservés.`
-                          : `Reload failed${uncertainOp.reconciliation.detail ? ` (${uncertainOp.reconciliation.detail})` : ""}. The uncertainty notice and operation identifier are preserved.`}
+                        ? t("UsersView.list_reloaded_this_member_is_ce03fc")
+                        : t("UsersView.reload_failed_the_uncertaint_a69bc3", { v0: uncertainOp.reconciliation.detail ? ` (${uncertainOp.reconciliation.detail})` : "" })}
                 </p>
               ) : null}
             </div>
@@ -794,7 +755,7 @@ export function UsersView({
                   void load();
                 }}
               >
-                {locale === "fr" ? "Relire les appartenances" : "Reload memberships"}
+                {t("UsersView.reload_memberships_770ffa")}
               </Button>
               {uncertainOp.reconciliation.status === "verified_diverged" ? (
                 <Button
@@ -831,11 +792,9 @@ export function UsersView({
       ) : filtered.length === 0 && (nextCursor || position.cursors.length > 1) ? (
         <EmptyState
           icon={<Users className="h-6 w-6" />}
-          title={locale === "fr" ? "Aucune correspondance sur cette page." : "No match on this page."}
+          title={t("UsersView.no_match_on_this_page_a70d8c")}
           description={
-            locale === "fr"
-              ? "Affinez le filtre, effacez la recherche ou parcourez une autre page du registre."
-              : "Adjust the filter, clear the search, or browse another registry page."
+            t("UsersView.adjust_the_filter_clear_the_98148a")
           }
           action={
             <div className="flex flex-wrap items-center justify-center gap-2">
@@ -849,7 +808,7 @@ export function UsersView({
                     if (position.query) setPosition({ query: "", cursors: [null] });
                   }}
                 >
-                  {locale === "fr" ? "Réinitialiser les filtres" : "Reset filters"}
+                  {t("resetFilters")}
                 </Button>
               ) : null}
               {position.cursors.length > 1 ? (
@@ -888,31 +847,31 @@ export function UsersView({
                     .join("");
                   const techEntries = [
                     {
-                      label: locale === "fr" ? "Identifiant d'appartenance" : "Membership ID",
+                      label: t("UsersView.membership_id_ebaef0"),
                       value: member.membership_id,
                     },
                     {
-                      label: locale === "fr" ? "Révision" : "Revision",
+                      label: t("revisionLabel"),
                       value: member.revision,
                     },
                     ...(member.principal.kind === "human_oidc"
                       ? [
                           {
-                            label: locale === "fr" ? "Émetteur OIDC" : "OIDC Issuer",
+                            label: t("UsersView.oidc_issuer_71122a"),
                             value: member.principal.issuer,
                           },
                           {
-                            label: locale === "fr" ? "Sujet OIDC" : "OIDC Subject",
+                            label: t("UsersView.oidc_subject_0efae6"),
                             value: member.principal.subject,
                           },
                         ]
                       : [
                           {
-                            label: locale === "fr" ? "Identifiant d'installation" : "Installation ID",
+                            label: t("UsersView.installation_id_eb5a9b"),
                             value: member.principal.installation_id,
                           },
                           {
-                            label: locale === "fr" ? "Identifiant de compte" : "Account ID",
+                            label: t("UsersView.account_id_205528"),
                             value: member.principal.account_id,
                           },
                         ]),
@@ -941,22 +900,14 @@ export function UsersView({
                             <p className="text-xs text-[var(--ink-muted)] break-words" data-testid="users-account-status">
                               {humanPrincipalAuthBadge(member.principal, locale)}
                               {" · "}
-                              {locale === "fr"
-                                ? `Compte : ${member.account_active ? "actif" : "inactif"}`
-                                : `Account: ${member.account_active ? "active" : "inactive"}`}
+                              {t(member.account_active ? "UsersView.accountActive" : "UsersView.accountInactive")}
                             </p>
                           </div>
                         </div>
                       </td>
                       <td data-label={membershipStatusColumnLabel}>
                         <Badge tone={member.active ? "emerald" : "amber"} dot data-testid="users-membership-status">
-                          {locale === "fr"
-                            ? member.active
-                              ? "Appartenance active"
-                              : "Appartenance inactive"
-                            : member.active
-                              ? "Active membership"
-                              : "Inactive membership"}
+                          {(member.active ? t("UsersView.active_membership_5b2fd6") : t("UsersView.inactive_membership_e4c2a0"))}
                         </Badge>
                       </td>
                       <td data-label={t("permissionsColumn")}>
@@ -968,13 +919,12 @@ export function UsersView({
                           return (
                             <details className="group" data-testid="users-caps-details">
                               <summary
-                                aria-label={
-                                  locale === "fr"
-                                    ? member.capabilities.length === 1
-                                      ? `Consulter ${capCountLabel} de ${member.display_name}`
-                                      : `Consulter les ${capCountLabel} de ${member.display_name}`
-                                    : `Inspect ${capCountLabel} for ${member.display_name}`
-                                }
+                                aria-label={t(
+                                  member.capabilities.length === 1
+                                    ? "UsersView.inspectCapsOne"
+                                    : "UsersView.inspectCapsMany",
+                                  { v0: capCountLabel, v1: member.display_name },
+                                )}
                                 className="inline-flex min-h-[36px] sm:min-h-8 items-center gap-1.5 cursor-pointer list-none select-none rounded-lg focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]"
                               >
                                 <Badge tone="neutral">
@@ -996,9 +946,7 @@ export function UsersView({
                           <Badge tone="neutral" data-testid="users-caps-empty">
                             <Shield className="h-3 w-3" aria-hidden="true" />
                             <span>
-                              {locale === "fr"
-                                ? "0 capacité (aucun droit)"
-                                : "0 capabilities (no rights)"}
+                              {t("UsersView.0_capabilities_no_rights_31e0d1")}
                             </span>
                           </Badge>
                         )}
@@ -1051,7 +999,7 @@ export function UsersView({
                 onClick={() => setConfirmRemoveAll(false)}
                 disabled={saving}
               >
-                {locale === "fr" ? "Retour au brouillon" : "Back to draft"}
+                {t("UsersView.back_to_draft_375f76")}
               </Button>
               <Button
                 variant="danger"
@@ -1060,7 +1008,7 @@ export function UsersView({
                 disabled={!editing || editingProblems.length > 0 || editorConflict !== null}
                 onClick={() => void handleSave()}
               >
-                {locale === "fr" ? "Confirmer le retrait total" : "Confirm full access removal"}
+                {t("UsersView.confirm_full_access_removal_07402b")}
               </Button>
             </>
           ) : (
@@ -1090,16 +1038,12 @@ export function UsersView({
                 className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3.5 py-2.5 text-xs text-[var(--amber-ink)] space-y-1.5"
               >
                 <p className="font-semibold">
-                  {locale === "fr" ? "Résultat de l’envoi précédent inconnu" : "Outcome of previous submission is unknown"}
+                  {t("UsersView.outcome_of_previous_submissi_471138")}
                 </p>
                 <p>
                   {currentDraftMatchesUncertain
-                    ? locale === "fr"
-                      ? "Réessayer exactement ce brouillon réutilise le même identifiant d’opération pour éviter une divergence."
-                      : "Retrying this exact draft reuses the same operation identifier."
-                    : locale === "fr"
-                      ? `Un envoi précédent pour « ${uncertainOp.displayName} » reste incertain. Ce brouillon différent recevra un nouvel identifiant ; relisez la liste si nécessaire.`
-                      : `A previous submission for "${uncertainOp.displayName}" remains uncertain. This different draft will receive a fresh operation identifier; reload memberships if needed.`}
+                    ? t("UsersView.retrying_this_exact_draft_re_f4bc99")
+                    : t("UsersView.a_previous_submission_for_re_ceb10e", { v0: uncertainOp.displayName })}
                 </p>
               </div>
             ) : null}
@@ -1116,35 +1060,23 @@ export function UsersView({
               >
                 <p className="font-semibold">
                   {editorConflict.phase === "reloading"
-                    ? locale === "fr"
-                      ? `Conflit de révision détecté (version ${editorConflict.staleRevision}) : relecture de la dernière révision en cours…`
-                      : `Revision conflict detected (version ${editorConflict.staleRevision}): reloading latest revision…`
+                    ? t("UsersView.revision_conflict_detected_v_c1e06c", { v0: editorConflict.staleRevision })
                     : editorConflict.phase === "refreshed"
-                      ? locale === "fr"
-                        ? `Nouvelle révision détectée : ${editorConflict.latestMember.revision} (remplace la révision ${editorConflict.staleRevision}). L’envoi sur l’ancienne révision est bloqué.`
-                        : `New revision detected: ${editorConflict.latestMember.revision} (replaces revision ${editorConflict.staleRevision}). Submitting against the stale revision is blocked.`
-                      : locale === "fr"
-                        ? `Conflit de révision (${editorConflict.staleRevision}) : ce membre n’apparaît plus sur la page relue. L’envoi est bloqué ; votre brouillon reste visible pour relecture.`
-                        : `Revision conflict (${editorConflict.staleRevision}): this member is no longer on the reloaded page. Submission is blocked; your draft stays visible for review.`}
+                      ? t("UsersView.new_revision_detected_replac_0de089", { v0: editorConflict.latestMember.revision, v1: editorConflict.staleRevision })
+                      : t("UsersView.revision_conflict_this_membe_b389b3", { v0: editorConflict.staleRevision })}
                 </p>
                 {editorConflict.phase === "refreshed" ? (
                   <>
                     <p>
-                      {locale === "fr"
-                        ? `État relu (révision ${editorConflict.latestMember.revision}) : appartenance ${
-                            editorConflict.latestMember.active ? "active" : "inactive"
-                          }, ${editorConflict.latestMember.capabilities.length} capacité(s) (${
-                            editorConflict.latestMember.capabilities
-                              .map((c) => humanCapabilityLabel(c, locale))
-                              .join(", ") || "aucune"
-                          }).`
-                        : `Reloaded state (revision ${editorConflict.latestMember.revision}): ${
-                            editorConflict.latestMember.active ? "active" : "inactive"
-                          } membership, ${editorConflict.latestMember.capabilities.length} capability(ies) (${
-                            editorConflict.latestMember.capabilities
-                              .map((c) => humanCapabilityLabel(c, locale))
-                              .join(", ") || "none"
-                          }).`}
+                      {t("UsersView.conflictReloaded", {
+                        v0: editorConflict.latestMember.revision,
+                        v1: t(editorConflict.latestMember.active ? "UsersView.statusActive" : "UsersView.statusInactive"),
+                        v2: editorConflict.latestMember.capabilities.length,
+                        v3:
+                          editorConflict.latestMember.capabilities
+                            .map((c) => humanCapabilityLabel(c, locale))
+                            .join(", ") || t("UsersView.capsNone"),
+                      })}
                     </p>
                     <div className="flex flex-wrap items-center gap-2 pt-1">
                       <Button
@@ -1159,9 +1091,7 @@ export function UsersView({
                           setSaveError(null);
                         }}
                       >
-                        {locale === "fr"
-                          ? `Conserver mon brouillon sur la révision ${editorConflict.latestMember.revision}`
-                          : `Keep my draft on revision ${editorConflict.latestMember.revision}`}
+                        {t("UsersView.keep_my_draft_on_revision_104f38", { v0: editorConflict.latestMember.revision })}
                       </Button>
                       <Button
                         variant="secondary"
@@ -1175,9 +1105,7 @@ export function UsersView({
                           setSaveError(null);
                         }}
                       >
-                        {locale === "fr"
-                          ? `Repartir de la révision ${editorConflict.latestMember.revision}`
-                          : `Reset to revision ${editorConflict.latestMember.revision}`}
+                        {t("UsersView.reset_to_revision_099461", { v0: editorConflict.latestMember.revision })}
                       </Button>
                     </div>
                   </>
@@ -1208,14 +1136,15 @@ export function UsersView({
                 )}
               >
                 <p className="font-semibold">
-                  {locale === "fr"
-                    ? "Impossible d'appliquer ce changement pour le moment :"
-                    : "Cannot apply this change yet:"}
+                  {t("UsersView.cannot_apply_this_change_yet_0ff895")}
                 </p>
                 <ul className="list-disc pl-4 space-y-0.5">
                   {editingProblems.map((problem) => (
                     <li key={problem}>
-                      {locale === "fr" ? MEMBERSHIP_PROBLEM_TEXT[problem] : MEMBERSHIP_PROBLEM_EN[problem]}
+                      {pickLocalizedValue(locale, {
+                        fr: MEMBERSHIP_PROBLEM_TEXT[problem],
+                        en: MEMBERSHIP_PROBLEM_EN[problem],
+                      })}
                     </li>
                   ))}
                 </ul>
@@ -1228,28 +1157,24 @@ export function UsersView({
                 className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3.5 py-2.5 text-xs space-y-1.5"
               >
                 <p className="font-semibold text-[var(--ovpt-text-primary)]">
-                  {locale === "fr" ? "Résumé des modifications prévues :" : "Planned changes summary:"}
+                  {t("UsersView.planned_changes_summary_a56e23")}
                 </p>
                 {editingDiff.activation !== "kept" ? (
                   <p className="text-[var(--ovpt-text-secondary)]">
                     {editingDiff.activation === "deactivated"
-                      ? locale === "fr"
-                        ? "Statut : désactivation de l’appartenance"
-                        : "Status: membership will be deactivated"
-                      : locale === "fr"
-                        ? "Statut : réactivation de l’appartenance"
-                        : "Status: membership will be reactivated"}
+                      ? t("UsersView.status_membership_will_be_de_ff1755")
+                      : t("UsersView.status_membership_will_be_re_ebb8db")}
                   </p>
                 ) : null}
                 {editingDiff.added.length > 0 ? (
                   <p className="text-[var(--emerald-ink)]">
-                    {locale === "fr" ? "Ajoutées : " : "Added: "}
+                    {t("UsersView.added_39e5c4")}
                     {editingDiff.added.map((c) => humanCapabilityLabel(c, locale)).join(", ")}
                   </p>
                 ) : null}
                 {editingDiff.removed.length > 0 ? (
                   <p className="text-[var(--rose-ink)]">
-                    {locale === "fr" ? "Retirées : " : "Removed: "}
+                    {t("UsersView.removed_b6d3da")}
                     {editingDiff.removed.map((c) => humanCapabilityLabel(c, locale)).join(", ")}
                   </p>
                 ) : null}
@@ -1264,9 +1189,7 @@ export function UsersView({
               >
                 <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
                 <span>
-                  {locale === "fr"
-                    ? `Retrait complet des accès : après ce changement, « ${editing.member.display_name} » ne conservera aucun accès actif dans cette organisation.`
-                    : `Complete access removal: after this change, "${editing.member.display_name}" will retain no active access in this organization.`}
+                  {t("UsersView.complete_access_removal_afte_a6edc6", { v0: editing.member.display_name })}
                 </span>
               </div>
             ) : null}
@@ -1277,14 +1200,10 @@ export function UsersView({
                 className="rounded-xl border border-[var(--rose-border)] bg-[var(--ovpt-surface)] p-4 text-xs space-y-2"
               >
                 <p className="text-sm font-semibold text-[var(--rose-ink)]">
-                  {locale === "fr"
-                    ? `Confirmer le retrait total des accès de « ${editing.member.display_name} » ?`
-                    : `Confirm removing all access for "${editing.member.display_name}"?`}
+                  {t("UsersView.confirm_removing_all_access_2bedc7", { v0: editing.member.display_name })}
                 </p>
                 <p className="text-[var(--ovpt-text-secondary)]">
-                  {locale === "fr"
-                    ? "Cette action révoque immédiatement tous les accès associés à cette appartenance dans l’organisation après enregistrement à l’audit. Vous pouvez revenir au brouillon sans rien modifier."
-                    : "This immediately removes all organization access tied to this membership once audited. You can return to the draft without writing any change."}
+                  {t("UsersView.this_immediately_removes_all_c6f28f")}
                 </p>
               </div>
             ) : null}
@@ -1315,17 +1234,16 @@ export function UsersView({
                   const blocksReactivation = reactivating && checked && !choice.addable && choice.reason !== null;
                   const removedRestorable = !checked && !choice.addable && canRestoreCurrent;
                   const reasonText = blocksReactivation && choice.reason
-                    ? `${locale === "fr" ? CHOICE_REASON[choice.reason] : CHOICE_REASON_EN[choice.reason]} ${
-                        locale === "fr" ? "Retirez-la pour réactiver." : "Remove it to reactivate."
+                    ? `${pickLocalizedValue(locale, { fr: CHOICE_REASON[choice.reason], en: CHOICE_REASON_EN[choice.reason] })} ${
+                        t("UsersView.remove_it_to_reactivate_23e505")
                       }`
                     : removedRestorable
-                      ? locale === "fr"
-                        ? "Retirée du brouillon — cochez à nouveau pour la conserver."
-                        : "Removed from draft — re-check to keep it."
+                      ? t("UsersView.removed_from_draft_re_check_2d21f2")
                       : ruleDisabled && choice.reason
-                        ? locale === "fr"
-                          ? CHOICE_REASON[choice.reason]
-                          : CHOICE_REASON_EN[choice.reason]
+                        ? pickLocalizedValue(locale, {
+                            fr: CHOICE_REASON[choice.reason],
+                            en: CHOICE_REASON_EN[choice.reason],
+                          })
                         : null;
                   return (
                     <label

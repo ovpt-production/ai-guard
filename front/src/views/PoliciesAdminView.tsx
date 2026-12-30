@@ -25,7 +25,7 @@ import {
   type PersistentWorkspaceRecordV1,
   type PersistentWorkspaceStateV1,
 } from "../persistent-workspaces-model.ts";
-import { translateControlError } from "../human-messages.ts";
+import { formatControlErrorForLocale } from "../human-messages.ts";
 import { stripBidiControls } from "../human-display.ts";
 import { useI18n } from "../i18n/index.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
@@ -37,6 +37,7 @@ import { RelativeTime } from "../ui/RelativeTime.tsx";
 import { TableSkeleton } from "../ui/Skeleton.tsx";
 import { useToast } from "../ui/Toast.tsx";
 import { cn } from "../ui/cn.ts";
+import { getLocaleDefinition, pickLocalizedValue, translateMessage } from "../i18n/locales/index.ts";
 
 export const MIN_STORAGE_MIB = 256;
 export const MAX_STORAGE_MIB = 512;
@@ -120,21 +121,15 @@ export function formatIdleSleepOptions(
   currentSecs: number,
   locale: "fr" | "en",
 ): Array<{ value: string; label: string }> {
-  const base = locale === "fr" ? IDLE_SLEEP_OPTIONS_FR : IDLE_SLEEP_OPTIONS_EN;
+  const base = pickLocalizedValue(locale, { fr: IDLE_SLEEP_OPTIONS_FR, en: IDLE_SLEEP_OPTIONS_EN });
   if ((STANDARD_IDLE_SLEEP_SECS as readonly number[]).includes(currentSecs)) {
     return base;
   }
   const mins = Math.floor(currentSecs / 60);
   const remSecs = currentSecs % 60;
-  const formattedSecs = currentSecs.toLocaleString(locale === "fr" ? "fr-FR" : "en-US");
+  const formattedSecs = currentSecs.toLocaleString(getLocaleDefinition(locale).intlTag);
   const customLabel =
-    locale === "fr"
-      ? remSecs === 0
-        ? `${mins} minutes (${formattedSecs} s) — Valeur personnalisée`
-        : `${mins} min ${remSecs} s (${formattedSecs} s) — Valeur personnalisée`
-      : remSecs === 0
-        ? `${mins} minutes (${formattedSecs}s) — Custom value`
-        : `${mins}m ${remSecs}s (${formattedSecs}s) — Custom value`;
+    (remSecs === 0 ? translateMessage(locale, "PoliciesAdminView.minutes_s_custom_value_9a2347", { v0: mins, v1: formattedSecs }) : translateMessage(locale, "PoliciesAdminView.m_s_s_custom_value_4fdd4d", { v0: mins, v1: remSecs, v2: formattedSecs }));
   return [{ value: String(currentSecs), label: customLabel }, ...base];
 }
 
@@ -144,17 +139,17 @@ export function workspaceStateMeta(
 ): { label: string; tone: BadgeTone; dot: boolean; pulse: boolean } {
   switch (state) {
     case "RUNNING":
-      return { label: locale === "fr" ? "Actif" : "Active", tone: "emerald", dot: true, pulse: false };
+      return { label: translateMessage(locale, "active"), tone: "emerald", dot: true, pulse: false };
     case "PROVISIONING":
-      return { label: locale === "fr" ? "Démarrage…" : "Starting…", tone: "indigo", dot: true, pulse: true };
+      return { label: translateMessage(locale, "PoliciesAdminView.starting_42cb32"), tone: "indigo", dot: true, pulse: true };
     case "PAUSED":
-      return { label: locale === "fr" ? "En veille" : "Sleeping", tone: "amber", dot: true, pulse: false };
+      return { label: translateMessage(locale, "PoliciesAdminView.sleeping_7f2e24"), tone: "amber", dot: true, pulse: false };
     case "STOPPED":
-      return { label: locale === "fr" ? "Arrêté" : "Stopped", tone: "neutral", dot: false, pulse: false };
+      return { label: translateMessage(locale, "PoliciesAdminView.stopped_dccd5a"), tone: "neutral", dot: false, pulse: false };
     case "KILLED":
-      return { label: locale === "fr" ? "Fermé" : "Closed", tone: "rose", dot: false, pulse: false };
+      return { label: translateMessage(locale, "human.display.closed_77eb4a"), tone: "rose", dot: false, pulse: false };
     case "ERROR":
-      return { label: locale === "fr" ? "À vérifier" : "Needs attention", tone: "rose", dot: true, pulse: false };
+      return { label: translateMessage(locale, "PoliciesAdminView.needs_attention_6ee860"), tone: "rose", dot: true, pulse: false };
   }
 }
 
@@ -163,44 +158,24 @@ export function describeSkillsSyncOutcome(
   locale: "fr" | "en",
 ): { badgeLabel: string; toastTitle: string; toastBody: string } {
   if (status === "scheduled_for_running_workspace") {
-    return locale === "fr"
-      ? {
-          badgeLabel: "Demande planifiée (espace actif)",
-          toastTitle: "Synchronisation AIFM planifiée",
-          toastBody:
-            "Demande enregistrée et auditée pour cet espace actif (l’application effective est exécutée de façon asynchrone).",
-        }
-      : {
-          badgeLabel: "Sync scheduled (running workspace)",
-          toastTitle: "AIFM sync scheduled",
-          toastBody:
-            "Request recorded and audited for this running workspace (delivery runs asynchronously).",
-        };
+    return {
+      badgeLabel: translateMessage(locale, "PoliciesAdminView.syncScheduledBadge"),
+      toastTitle: translateMessage(locale, "PoliciesAdminView.syncScheduledTitle"),
+      toastBody: translateMessage(locale, "PoliciesAdminView.syncScheduledBody"),
+    };
   }
   if (status === "queued_for_next_start") {
-    return locale === "fr"
-      ? {
-          badgeLabel: "En file d’attente (prochain démarrage)",
-          toastTitle: "Synchronisation AIFM mise en file d’attente",
-          toastBody: "Demande enregistrée : la synchronisation sera déclenchée au prochain démarrage de l’espace.",
-        }
-      : {
-          badgeLabel: "Queued for next start",
-          toastTitle: "AIFM sync queued",
-          toastBody: "Request recorded: synchronization will run on the workspace’s next start.",
-        };
+    return {
+      badgeLabel: translateMessage(locale, "PoliciesAdminView.syncQueuedBadge"),
+      toastTitle: translateMessage(locale, "PoliciesAdminView.syncQueuedTitle"),
+      toastBody: translateMessage(locale, "PoliciesAdminView.syncQueuedBody"),
+    };
   }
-  return locale === "fr"
-    ? {
-        badgeLabel: `Demande enregistrée (${status})`,
-        toastTitle: "Demande de synchronisation AIFM enregistrée",
-        toastBody: `Statut retourné par le contrôle : ${status}.`,
-      }
-    : {
-        badgeLabel: `Request recorded (${status})`,
-        toastTitle: "AIFM sync request recorded",
-        toastBody: `Status returned by control plane: ${status}.`,
-      };
+  return {
+    badgeLabel: translateMessage(locale, "PoliciesAdminView.syncRecordedBadge", { v0: status }),
+    toastTitle: translateMessage(locale, "PoliciesAdminView.syncRecordedTitle"),
+    toastBody: translateMessage(locale, "PoliciesAdminView.syncRecordedBody", { v0: status }),
+  };
 }
 
 export function policyToDraft(policy: EnterpriseWorkspacePolicyV1): PolicyDraftState {
@@ -268,13 +243,13 @@ function isAccessRevokedError(err: unknown): boolean {
 
 function formatErrorForLocale(err: unknown, locale: "fr" | "en", fallback: string): string {
   if (isStorageUnavailableError(err)) {
-    return locale === "fr"
-      ? "Politique d’entreprise indisponible avec le backend de stockage actuel (MySQL) — la gouvernance des politiques requiert un stockage SQLite natif."
-      : "Enterprise workspace policy is unavailable with the current storage backend (MySQL) — policy governance requires native SQLite storage.";
+    return translateMessage(locale, "PoliciesAdminView.enterprise_workspace_policy_0d04e9");
   }
-  if (locale === "fr") return translateControlError(err);
-  if (err instanceof Error && err.message.trim()) return err.message;
-  return fallback;
+  return formatControlErrorForLocale(
+    err,
+    locale,
+    err instanceof Error && err.message.trim() ? err.message : fallback,
+  );
 }
 
 /**
@@ -509,12 +484,8 @@ export function PoliciesAdminView({
     if (!draft) return discovered;
     if (matchedDefaultModel) return discovered;
     const configuredLabel = modelsError
-      ? locale === "fr"
-        ? `${draft.defaultModelId} — Configuré (catalogue indisponible)`
-        : `${draft.defaultModelId} — Configured (catalog unavailable)`
-      : locale === "fr"
-        ? `${draft.defaultModelId} — Hors catalogue actuel`
-        : `${draft.defaultModelId} — Not in current catalog`;
+      ? t("PoliciesAdminView.configured_catalog_unavailab_33550f", { v0: draft.defaultModelId })
+      : t("PoliciesAdminView.not_in_current_catalog_3c4f2d", { v0: draft.defaultModelId });
     return [{ value: draft.defaultModelId, label: configuredLabel }, ...discovered];
   }, [draft, locale, matchedDefaultModel, models, modelsError]);
 
@@ -631,9 +602,7 @@ export function PoliciesAdminView({
     if (storageInputOutOfRange) {
       setSaveError(
         new Error(
-          localeRef.current === "fr"
-            ? `La taille PVC doit être un entier compris entre ${MIN_STORAGE_MIB} et ${MAX_STORAGE_MIB} Mio.`
-            : `PVC size must be an integer between ${MIN_STORAGE_MIB} and ${MAX_STORAGE_MIB} MiB.`,
+          translateMessage(localeRef.current, "PoliciesAdminView.storage_size_must_be_an_inte_96a0f5", { v0: MIN_STORAGE_MIB, v1: MAX_STORAGE_MIB }),
         ),
       );
       return;
@@ -642,9 +611,7 @@ export function PoliciesAdminView({
     if (defaultModelMissingFromCatalog && !confirmKeepMissingDefault) {
       setSaveError(
         new Error(
-          localeRef.current === "fr"
-            ? `Le modèle par défaut « ${draft.defaultModelId} » est absent du catalogue actuel : choisissez un modèle découvert ou cochez la confirmation pour le reconduire explicitement.`
-            : `Default model “${draft.defaultModelId}” is not in the current catalog: choose a discovered model or check the confirmation box to explicitly keep it.`,
+          translateMessage(localeRef.current, "PoliciesAdminView.default_model_is_not_in_the_288a62", { v0: draft.defaultModelId }),
         ),
       );
       return;
@@ -659,9 +626,7 @@ export function PoliciesAdminView({
       setSelectionLimitNotice(true);
       setSaveError(
         new Error(
-          localeRef.current === "fr"
-            ? `La politique ne peut pas contenir plus de ${MAX_ALLOWED_MODELS} modèles autorisés.`
-            : `Policy cannot contain more than ${MAX_ALLOWED_MODELS} allowed models.`,
+          translateMessage(localeRef.current, "PoliciesAdminView.policy_cannot_contain_more_t_811581", { v0: MAX_ALLOWED_MODELS }),
         ),
       );
       return;
@@ -695,10 +660,8 @@ export function PoliciesAdminView({
       hydrateDraftFromPolicy(res.policy);
       // AUI-3565: Report saved policy honestly — never claim retroactive application to existing spaces
       toast.success(
-        localeRef.current === "fr" ? "Politique d’entreprise enregistrée" : "Enterprise policy saved",
-        localeRef.current === "fr"
-          ? "Enregistrée dans la chaîne d’audit durable. S’applique aux nouveaux espaces et au prochain cycle."
-          : "Committed to the durable audit chain. Applies to new workspaces and the next cycle.",
+        translateMessage(localeRef.current, "PoliciesAdminView.enterprise_policy_saved_b1fd91"),
+        translateMessage(localeRef.current, "PoliciesAdminView.committed_to_the_durable_aud_128107"),
       );
     } catch (err) {
       setSaveError(err);
@@ -745,12 +708,10 @@ export function PoliciesAdminView({
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="space-y-1">
           <h1 className="text-2xl font-semibold tracking-tight text-[var(--ovpt-text-primary)]">
-            {locale === "fr" ? "Politique entreprise · Espaces & PVC" : "Enterprise Policy · Workspaces & PVC"}
+            {t("PoliciesAdminView.enterprise_policy_workspaces_f5f704")}
           </h1>
           <p className="text-sm text-[var(--ovpt-text-secondary)]">
-            {locale === "fr"
-              ? "Définissez la persistance par défaut, la taille des volumes persistants (256–512 Mio), les modèles autorisés et la synchronisation AIFM pour l’organisation."
-              : "Configure default lifecycle persistence, PVC sizing (256–512 MiB), allowed models, and AIFM skills sync organization-wide."}
+            {t("PoliciesAdminView.configure_default_lifecycle_a7b627")}
           </p>
         </div>
         <Button
@@ -773,9 +734,7 @@ export function PoliciesAdminView({
         >
           <Lock className="h-4 w-4 shrink-0" aria-hidden="true" />
           <span>
-            {locale === "fr"
-              ? "Mode lecture seule (Auditeur) — la modification de la politique globale est réservée aux administrateurs d’organisation."
-              : "Read-only mode (Auditor) — modifying enterprise workspace policy requires organization administrator privileges."}
+            {t("PoliciesAdminView.read_only_mode_auditor_modif_56f484")}
           </span>
         </div>
       ) : null}
@@ -788,9 +747,7 @@ export function PoliciesAdminView({
           <CardHeader
             icon={<Sliders className="h-4 w-4" aria-hidden="true" />}
             title={
-              locale === "fr"
-                ? "Politique par défaut des espaces Unleash"
-                : "Default policy for Unleash workspaces"
+              t("PoliciesAdminView.default_policy_for_unleash_w_80cab5")
             }
           />
           <div className="px-5 pb-5 space-y-4">
@@ -807,12 +764,8 @@ export function PoliciesAdminView({
               <div className="space-y-1">
                 <p className="font-semibold">
                   {isStorageUnavailableError(policyError)
-                    ? locale === "fr"
-                      ? "Capacité de stockage non prise en charge"
-                      : "Storage capability unavailable"
-                    : locale === "fr"
-                      ? "Lecture de la politique impossible"
-                      : "Unable to load enterprise policy"}
+                    ? t("PoliciesAdminView.storage_capability_unavailab_9711cb")
+                    : t("PoliciesAdminView.unable_to_load_enterprise_po_6734c1")}
                 </p>
                 <p>{policyErrorText ?? t("unavailable")}</p>
               </div>
@@ -826,7 +779,7 @@ export function PoliciesAdminView({
                 data-testid="policy-retry-btn"
               >
                 <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{locale === "fr" ? "Réessayer" : "Retry"}</span>
+                <span>{t("retry")}</span>
               </Button>
             </div>
           </div>
@@ -837,22 +790,18 @@ export function PoliciesAdminView({
             <CardHeader
               icon={<Sliders className="h-4 w-4" aria-hidden="true" />}
               title={
-                locale === "fr"
-                  ? "Politique par défaut des espaces Unleash"
-                  : "Default policy for Unleash workspaces"
+                t("PoliciesAdminView.default_policy_for_unleash_w_80cab5")
               }
               subtitle={
                 <span data-testid="policy-timestamp-meta">
                   {isDefaultPolicy ? (
                     <>
-                      {locale === "fr"
-                        ? "Valeurs par défaut (jamais publiée) · Consulté "
-                        : "Default values (never published) · Viewed "}
+                      {t("PoliciesAdminView.default_values_never_publish_968f6d")}
                       <RelativeTime iso={policyResp.updated_at} />
                     </>
                   ) : (
                     <>
-                      {locale === "fr" ? "Dernière mise à jour : " : "Last updated: "}
+                      {t("PoliciesAdminView.last_updated_59390f")}
                       <RelativeTime iso={policyResp.updated_at} />
                       {policyResp.updated_by ? ` · ${policyResp.updated_by}` : ""}
                     </>
@@ -862,7 +811,7 @@ export function PoliciesAdminView({
               action={
                 isDirty ? (
                   <Badge tone="amber" data-testid="policy-dirty-badge">
-                    {locale === "fr" ? "Modifications non enregistrées" : "Unsaved changes"}
+                    {t("PoliciesAdminView.unsaved_changes_ec8850")}
                   </Badge>
                 ) : undefined
               }
@@ -878,9 +827,7 @@ export function PoliciesAdminView({
                   <div className="flex items-start gap-2">
                     <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
                     <span>
-                      {locale === "fr"
-                        ? "Actualisation échouée — valeurs potentiellement périmées"
-                        : "Refresh failed — displayed policy may be stale"}
+                      {t("PoliciesAdminView.refresh_failed_displayed_pol_0415a3")}
                       {policyFetchedAt ? (
                         <>
                           {" ("}
@@ -898,7 +845,7 @@ export function PoliciesAdminView({
                     loading={policyLoading}
                     data-testid="policy-stale-retry-btn"
                   >
-                    {locale === "fr" ? "Réessayer" : "Retry"}
+                    {t("retry")}
                   </Button>
                 </div>
               ) : null}
@@ -910,9 +857,7 @@ export function PoliciesAdminView({
                   className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--ovpt-info-border)] bg-[var(--ovpt-info-bg)] px-4 py-3 text-xs text-[var(--ovpt-info-ink)]"
                 >
                   <span>
-                    {locale === "fr"
-                      ? "La politique serveur a changé pendant votre édition. Votre brouillon local a été conservé."
-                      : "The server policy changed while you were editing. Your local draft was preserved."}
+                    {t("PoliciesAdminView.the_server_policy_changed_wh_676bc6")}
                   </span>
                   <Button
                     variant="secondary"
@@ -921,7 +866,7 @@ export function PoliciesAdminView({
                     onClick={() => hydrateDraftFromPolicy(policyResp.policy)}
                     data-testid="policy-apply-server-btn"
                   >
-                    {locale === "fr" ? "Charger la version serveur" : "Load server version"}
+                    {t("PoliciesAdminView.load_server_version_2a9555")}
                   </Button>
                 </div>
               ) : null}
@@ -939,7 +884,7 @@ export function PoliciesAdminView({
               {/* Lifecycle mode */}
               <fieldset className="space-y-2.5" disabled={formDisabled}>
                 <legend className="text-xs font-semibold text-[var(--ovpt-text-primary)]">
-                  {locale === "fr" ? "Mode de cycle de vie des espaces" : "Workspace lifecycle mode"}
+                  {t("PoliciesAdminView.workspace_lifecycle_mode_6e4f14")}
                 </legend>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   {(["persistent", "ephemeral"] as const).map((mode) => {
@@ -967,21 +912,13 @@ export function PoliciesAdminView({
                         <div className="space-y-0.5">
                           <span className="text-sm font-semibold text-[var(--ovpt-text-primary)]">
                             {mode === "persistent"
-                              ? locale === "fr"
-                                ? "Persistant (recommandé)"
-                                : "Persistent (recommended)"
-                              : locale === "fr"
-                                ? "Éphémère"
-                                : "Ephemeral"}
+                              ? t("PoliciesAdminView.persistent_recommended_69d2d2")
+                              : t("PoliciesAdminView.ephemeral_0b980f")}
                           </span>
                           <p className="text-xs text-[var(--ovpt-text-secondary)]">
                             {mode === "persistent"
-                              ? locale === "fr"
-                                ? "Conserve /workspace/work et les compétences synchronisées au redémarrage."
-                                : "Preserves /workspace/work and synchronized skills across restarts."
-                              : locale === "fr"
-                                ? "Recrée un environnement vierge à chaque nouvelle session."
-                                : "Provisions a clean environment on every new session."}
+                              ? t("PoliciesAdminView.preserves_workspace_work_and_5762fb")
+                              : t("PoliciesAdminView.provisions_a_clean_environme_d4bf53")}
                           </p>
                         </div>
                       </label>
@@ -1000,13 +937,11 @@ export function PoliciesAdminView({
                     >
                       <HardDrive className="h-3.5 w-3.5 text-[var(--ovpt-accent)]" aria-hidden="true" />
                       <span>
-                        {locale === "fr"
-                          ? "Taille PVC par défaut (256–512 Mio)"
-                          : "Default PVC size (256–512 MiB)"}
+                        {t("PoliciesAdminView.default_storage_size_256_512_8240e8")}
                       </span>
                     </label>
                     <Badge tone="indigo" data-testid="policy-storage-badge">
-                      {draft.storageMib} {locale === "fr" ? "Mio" : "MiB"}
+                      {draft.storageMib} {t("PersistentSessionWizardModal.mib_d9e091")}
                     </Badge>
                   </div>
                   <input
@@ -1024,9 +959,7 @@ export function PoliciesAdminView({
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="inline-flex items-center gap-1.5">
                       <label htmlFor="policy-storage-mib-number" className="sr-only">
-                        {locale === "fr"
-                          ? "Taille PVC exacte en Mio (256 à 512)"
-                          : "Exact PVC size in MiB (256 to 512)"}
+                        {t("PoliciesAdminView.exact_storage_size_in_mib_25_78e21e")}
                       </label>
                       <input
                         id="policy-storage-mib-number"
@@ -1043,7 +976,7 @@ export function PoliciesAdminView({
                         className="ovpt-input h-9 w-24 text-sm font-mono"
                       />
                       <span className="text-xs text-[var(--ovpt-text-secondary)]">
-                        {locale === "fr" ? "Mio" : "MiB"}
+                        {t("PersistentSessionWizardModal.mib_d9e091")}
                       </span>
                     </div>
                     {STORAGE_PRESETS_MIB.map((preset) => (
@@ -1056,15 +989,13 @@ export function PoliciesAdminView({
                         onClick={() => handleStorageSliderChange(preset)}
                         data-testid={`policy-storage-preset-${preset}`}
                       >
-                        {preset} {locale === "fr" ? "Mio" : "MiB"}
+                        {preset} {t("PersistentSessionWizardModal.mib_d9e091")}
                       </Button>
                     ))}
                   </div>
                   {storageInputOutOfRange ? (
                     <p role="alert" className="text-xs text-[var(--ovpt-danger-ink)]">
-                      {locale === "fr"
-                        ? `Saisissez un entier entre ${MIN_STORAGE_MIB} et ${MAX_STORAGE_MIB} Mio.`
-                        : `Enter an integer between ${MIN_STORAGE_MIB} and ${MAX_STORAGE_MIB} MiB.`}
+                      {t("PoliciesAdminView.enter_an_integer_between_and_f0323b", { v0: MIN_STORAGE_MIB, v1: MAX_STORAGE_MIB })}
                     </p>
                   ) : null}
                 </div>
@@ -1074,7 +1005,7 @@ export function PoliciesAdminView({
                     htmlFor="policy-idle-sleep"
                     className="block text-xs font-semibold text-[var(--ovpt-text-primary)]"
                   >
-                    {locale === "fr" ? "Délai d’auto-veille" : "Auto-sleep idle timeout"}
+                    {t("PoliciesAdminView.auto_sleep_idle_timeout_564217")}
                   </label>
                   <RadixSelect
                     id="policy-idle-sleep"
@@ -1083,15 +1014,13 @@ export function PoliciesAdminView({
                     onValueChange={(v) =>
                       setDraft((prev) => (prev ? { ...prev, idleSleepSecs: Number(v) } : prev))
                     }
-                    placeholder={locale === "fr" ? "Choisir un délai" : "Select timeout"}
+                    placeholder={t("PoliciesAdminView.select_timeout_6ce891")}
                     className="w-full h-10"
                     dataTestId="policy-idle-sleep-select"
                     options={idleSleepOptions}
                   />
                   <p className="text-xs text-[var(--ovpt-text-secondary)]">
-                    {locale === "fr"
-                      ? "Met l’espace en veille après inactivité tout en conservant le volume PVC."
-                      : "Puts idle spaces to sleep while keeping the PVC volume intact."}
+                    {t("PoliciesAdminView.puts_idle_spaces_to_sleep_wh_1b9d0b")}
                   </p>
                 </div>
               </div>
@@ -1105,13 +1034,9 @@ export function PoliciesAdminView({
                     className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3 py-2 text-xs text-[var(--amber-ink)]"
                   >
                     <span>
-                      {locale === "fr"
-                        ? `Catalogue des modèles indisponible : ${modelsErrorText}`
-                        : `Model catalog unavailable: ${modelsErrorText}`}
+                      {t("PoliciesAdminView.model_catalog_unavailable_5ffca4", { v0: modelsErrorText })}
                       {modelsStale && modelsResp
-                        ? locale === "fr"
-                          ? " (dernier catalogue lu conservé)"
-                          : " (retaining last read catalog)"
+                        ? t("PoliciesAdminView.retaining_last_read_catalog_9b8476")
                         : ""}
                     </span>
                     <Button
@@ -1122,7 +1047,7 @@ export function PoliciesAdminView({
                       loading={modelsLoading}
                       data-testid="policy-models-retry-btn"
                     >
-                      {locale === "fr" ? "Réessayer le catalogue" : "Retry catalog"}
+                      {t("PoliciesAdminView.retry_catalog_45b284")}
                     </Button>
                   </div>
                 ) : null}
@@ -1133,9 +1058,7 @@ export function PoliciesAdminView({
                     data-testid="policy-models-truncated-notice"
                     className="rounded-lg border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3 py-2 text-xs text-[var(--amber-ink)]"
                   >
-                    {locale === "fr"
-                      ? `Catalogue partiel : la découverte est limitée aux ${modelsResp.discovery_limit ?? 128} premières entrées.`
-                      : `Partial catalog: discovery is limited to the first ${modelsResp.discovery_limit ?? 128} entries.`}
+                    {t("PoliciesAdminView.partial_catalog_discovery_is_61d3b2", { v0: modelsResp.discovery_limit ?? 128 })}
                   </div>
                 ) : null}
 
@@ -1145,14 +1068,14 @@ export function PoliciesAdminView({
                       htmlFor="policy-default-model"
                       className="block text-xs font-semibold text-[var(--ovpt-text-primary)]"
                     >
-                      {locale === "fr" ? "Modèle IA par défaut" : "Default AI model"}
+                      {t("PoliciesAdminView.default_ai_model_8eb0f3")}
                     </label>
                     <RadixSelect
                       id="policy-default-model"
                       value={selectedDefaultValue}
                       disabled={formDisabled}
                       onValueChange={handleDefaultModelChange}
-                      placeholder={locale === "fr" ? "Sélectionner un modèle" : "Select a model"}
+                      placeholder={t("PoliciesAdminView.select_a_model_775b78")}
                       className="w-full h-10"
                       dataTestId="policy-default-model-select"
                       options={modelSelectOptions}
@@ -1160,9 +1083,7 @@ export function PoliciesAdminView({
                     {defaultModelMissingFromCatalog ? (
                       <div className="space-y-1.5" data-testid="policy-default-model-missing">
                         <p role="status" className="text-xs text-[var(--amber-ink)]">
-                          {locale === "fr"
-                            ? `Le modèle configuré « ${draft.defaultModelId} » est absent du catalogue actuel. Choisissez un modèle découvert ou confirmez explicitement son maintien.`
-                            : `Configured model “${draft.defaultModelId}” is not present in the current catalog. Select a discovered model or explicitly confirm keeping it.`}
+                          {t("PoliciesAdminView.configured_model_is_not_pres_cf6c3b", { v0: draft.defaultModelId })}
                         </p>
                         {canManage ? (
                           <label className="inline-flex items-center gap-2 text-xs text-[var(--ovpt-text-primary)] cursor-pointer">
@@ -1174,9 +1095,7 @@ export function PoliciesAdminView({
                               data-testid="policy-confirm-missing-default"
                             />
                             <span>
-                              {locale === "fr"
-                                ? `Reconduire explicitement « ${draft.defaultModelId} » (hors catalogue)`
-                                : `Explicitly keep “${draft.defaultModelId}” (not in catalog)`}
+                              {t("PoliciesAdminView.explicitly_keep_not_in_catal_cf98a9", { v0: draft.defaultModelId })}
                             </span>
                           </label>
                         ) : null}
@@ -1187,18 +1106,14 @@ export function PoliciesAdminView({
                         data-testid="policy-models-empty-notice"
                         className="text-xs text-[var(--ovpt-text-secondary)]"
                       >
-                        {locale === "fr"
-                          ? "Aucun modèle découvert par la source — seul l’identifiant configuré est affiché sans fournisseur supposé."
-                          : "No models discovered by the source — only the configured identifier is shown without an assumed provider."}
+                        {t("PoliciesAdminView.no_models_discovered_by_the_077464")}
                       </p>
                     ) : null}
                   </div>
 
                   <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] px-3.5 py-2.5 self-end min-h-10">
                     <span className="text-xs font-medium text-[var(--ovpt-text-primary)]">
-                      {locale === "fr"
-                        ? "Autoriser tous les modèles du catalogue (*)"
-                        : "Allow all catalog models (*)"}
+                      {t("PoliciesAdminView.allow_all_catalog_models_a74de1")}
                     </span>
                     <ToggleSwitch
                       checked={draft.allowAllModels}
@@ -1219,9 +1134,7 @@ export function PoliciesAdminView({
                         });
                       }}
                       aria-label={
-                        locale === "fr"
-                          ? "Autoriser tous les modèles du catalogue"
-                          : "Allow all catalog models"
+                        t("PoliciesAdminView.allow_all_catalog_models_8b2bdd")
                       }
                     />
                   </div>
@@ -1232,15 +1145,13 @@ export function PoliciesAdminView({
                   <div className="space-y-3" data-testid="policy-restricted-models-section">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <p className="text-xs font-semibold text-[var(--ovpt-text-secondary)]">
-                        {locale === "fr" ? "Sélection des modèles autorisés" : "Select allowed models"}
+                        {t("PoliciesAdminView.select_allowed_models_e0b10f")}
                       </p>
                       <Badge
                         tone={effectiveAllowedModels.length >= MAX_ALLOWED_MODELS ? "amber" : "neutral"}
                         data-testid="policy-allowed-models-count"
                       >
-                        {locale === "fr"
-                          ? `${effectiveAllowedModels.length} / ${MAX_ALLOWED_MODELS} (modèle par défaut inclus)`
-                          : `${effectiveAllowedModels.length} / ${MAX_ALLOWED_MODELS} (default model included)`}
+                        {t("PoliciesAdminView.default_model_included_b51a83", { v0: effectiveAllowedModels.length, v1: MAX_ALLOWED_MODELS })}
                       </Badge>
                     </div>
 
@@ -1250,9 +1161,7 @@ export function PoliciesAdminView({
                         data-testid="policy-allowed-models-limit-notice"
                         className="text-xs text-[var(--amber-ink)]"
                       >
-                        {locale === "fr"
-                          ? `Plafond atteint : la politique accepte au maximum ${MAX_ALLOWED_MODELS} modèles autorisés (modèle par défaut inclus).`
-                          : `Limit reached: policy allows at most ${MAX_ALLOWED_MODELS} models (including the default model).`}
+                        {t("PoliciesAdminView.limit_reached_policy_allows_0c1ac6", { v0: MAX_ALLOWED_MODELS })}
                       </p>
                     ) : null}
 
@@ -1285,7 +1194,7 @@ export function PoliciesAdminView({
                               <span>{m.display_name}</span>
                               {isDefault ? (
                                 <span className="text-[11px] opacity-75">
-                                  ({locale === "fr" ? "défaut" : "default"})
+                                  ({t("PoliciesAdminView.default_fd949b")})
                                 </span>
                               ) : null}
                             </label>
@@ -1295,12 +1204,8 @@ export function PoliciesAdminView({
                     ) : (
                       <p className="text-xs text-[var(--ovpt-text-secondary)]">
                         {modelsErrorText
-                          ? locale === "fr"
-                            ? "Aucun modèle découvert disponible pour l’ajout tant que le catalogue est indisponible."
-                            : "No discovered models available to add while the catalog is unavailable."
-                          : locale === "fr"
-                            ? "Aucun modèle découvert dans le catalogue actuel."
-                            : "No discovered models in the current catalog."}
+                          ? t("PoliciesAdminView.no_discovered_models_availab_03fe8a")
+                          : t("PoliciesAdminView.no_discovered_models_in_the_448724")}
                       </p>
                     )}
 
@@ -1311,9 +1216,7 @@ export function PoliciesAdminView({
                         className="space-y-2 rounded-lg border border-[var(--amber-border)] bg-[var(--amber-bg)] p-3"
                       >
                         <p className="text-xs font-semibold text-[var(--amber-ink)]">
-                          {locale === "fr"
-                            ? "Modèles autorisés hors catalogue actuel"
-                            : "Allowed models not in current catalog"}
+                          {t("PoliciesAdminView.allowed_models_not_in_curren_c405ec")}
                         </p>
                         <div className="flex flex-wrap gap-2">
                           {missingAllowedModels.map((id) => {
@@ -1327,12 +1230,8 @@ export function PoliciesAdminView({
                                 <span className="font-mono">{id}</span>
                                 <span className="text-[11px] text-[var(--ovpt-text-secondary)]">
                                   {isDefault
-                                    ? locale === "fr"
-                                      ? "(défaut)"
-                                      : "(default)"
-                                    : locale === "fr"
-                                      ? "(hors catalogue)"
-                                      : "(not in catalog)"}
+                                    ? t("PoliciesAdminView.default_9a3bcc")
+                                    : t("PoliciesAdminView.not_in_catalog_618761")}
                                 </span>
                                 {!isDefault && canManage ? (
                                   <button
@@ -1341,9 +1240,7 @@ export function PoliciesAdminView({
                                     onClick={() => removeMissingAllowedModel(id)}
                                     data-testid={`policy-remove-missing-model-${id}`}
                                     aria-label={
-                                      locale === "fr"
-                                        ? `Retirer ${id} des modèles autorisés`
-                                        : `Remove ${id} from allowed models`
+                                      t("PoliciesAdminView.remove_from_allowed_models_cf1a68", { v0: id })
                                     }
                                     className="inline-flex h-5 w-5 items-center justify-center rounded hover:bg-[var(--ovpt-surface-elevated)] disabled:cursor-not-allowed disabled:opacity-50"
                                   >
@@ -1366,15 +1263,11 @@ export function PoliciesAdminView({
                   <p className="text-sm font-semibold text-[var(--ovpt-text-primary)] inline-flex items-center gap-1.5">
                     <Sparkles className="h-4 w-4 text-[var(--ovpt-accent)]" aria-hidden="true" />
                     <span>
-                      {locale === "fr"
-                        ? "Synchronisation automatique des compétences AIFM"
-                        : "Automatic AIFM skills synchronization"}
+                      {t("PoliciesAdminView.automatic_aifm_skills_synchr_3a8bed")}
                     </span>
                   </p>
                   <p className="text-xs text-[var(--ovpt-text-secondary)]">
-                    {locale === "fr"
-                      ? "Active la synchronisation automatique des compétences publiées dans l’Atelier AIFM vers /workspace/.unleash/skills/ au démarrage et par cycle."
-                      : "Enables automatic synchronization of published AIFM Studio skills into /workspace/.unleash/skills/ at boot and per cycle."}
+                    {t("PoliciesAdminView.enables_automatic_synchroniz_eef29e")}
                   </p>
                 </div>
                 <ToggleSwitch
@@ -1384,9 +1277,7 @@ export function PoliciesAdminView({
                     setDraft((prev) => (prev ? { ...prev, autoSyncSkills: checked } : prev))
                   }
                   aria-label={
-                    locale === "fr"
-                      ? "Synchronisation automatique des compétences AIFM"
-                      : "Automatic AIFM skills sync"
+                    t("PoliciesAdminView.automatic_aifm_skills_sync_53384b")
                   }
                 />
               </div>
@@ -1396,9 +1287,7 @@ export function PoliciesAdminView({
                 data-testid="policy-scope-note"
                 className="text-xs text-[var(--ovpt-text-secondary)]"
               >
-                {locale === "fr"
-                  ? "Portée : la politique enregistrée s’applique aux nouveaux espaces créés et aux prochains cycles. Les volumes et paramètres des espaces déjà démarrés ne sont pas modifiés rétroactivement."
-                  : "Scope: the saved policy governs newly provisioned workspaces and subsequent cycles. Already-running workspace volumes and settings are not modified retroactively."}
+                {t("PoliciesAdminView.scope_the_saved_policy_gover_7b2ab0")}
               </p>
 
               {canManage ? (
@@ -1406,9 +1295,7 @@ export function PoliciesAdminView({
                   <span className="inline-flex items-start sm:items-center gap-2 text-xs text-[var(--ovpt-text-secondary)]">
                     <ShieldCheck className="h-4 w-4 shrink-0 text-[var(--ovpt-ok-solid)] mt-0.5 sm:mt-0" aria-hidden="true" />
                     <span>
-                      {locale === "fr"
-                        ? "Chaque changement est audité avant effet."
-                        : "Every policy change is audited before effect."}
+                      {t("PoliciesAdminView.every_policy_change_is_audit_7c165e")}
                     </span>
                   </span>
                   <div className="flex flex-wrap items-center gap-2">
@@ -1421,7 +1308,7 @@ export function PoliciesAdminView({
                         data-testid="policy-reset-draft-btn"
                       >
                         <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>{locale === "fr" ? "Réinitialiser" : "Reset draft"}</span>
+                        <span>{t("PoliciesAdminView.reset_draft_04a798")}</span>
                       </Button>
                     ) : null}
                     <Button
@@ -1448,22 +1335,18 @@ export function PoliciesAdminView({
         <CardHeader
           icon={<Sparkles className="h-4 w-4" aria-hidden="true" />}
           title={
-            locale === "fr"
-              ? "Synchronisation AIFM par espace Unleash"
-              : "AIFM synchronization per Unleash workspace"
+            t("PoliciesAdminView.aifm_synchronization_per_unl_79ac18")
           }
           subtitle={
             <span className="inline-flex flex-wrap items-center gap-2">
               <span>
-                {locale === "fr"
-                  ? "Planifiez une synchronisation des compétences publiées sur un espace persistant."
-                  : "Schedule a sync of published AIFM skills onto a persistent workspace."}
+                {t("PoliciesAdminView.schedule_a_sync_of_published_001bd8")}
               </span>
               {workspacesFetchedAt ? (
                 <>
                   <span aria-hidden="true">·</span>
                   <span>
-                    {locale === "fr" ? "Dernière lecture : " : "Last read: "}
+                    {t("egress.EgressGrantsPanel.last_read_b954d0")}
                     <RelativeTime iso={workspacesFetchedAt} />
                   </span>
                 </>
@@ -1478,12 +1361,8 @@ export function PoliciesAdminView({
                   data-testid="policy-autosync-option-badge"
                 >
                   {policyResp.policy.aifm_skills_auto_sync
-                    ? locale === "fr"
-                      ? "Option auto-sync : activée"
-                      : "Auto-sync option: enabled"
-                    : locale === "fr"
-                      ? "Option auto-sync : désactivée"
-                      : "Auto-sync option: disabled"}
+                    ? t("PoliciesAdminView.auto_sync_option_enabled_0b7b75")
+                    : t("PoliciesAdminView.auto_sync_option_disabled_9e0a00")}
                 </Badge>
               ) : null}
               <Button
@@ -1494,7 +1373,7 @@ export function PoliciesAdminView({
                 data-testid="policy-workspaces-retry-btn"
               >
                 <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{locale === "fr" ? "Recharger" : "Reload"}</span>
+                <span>{t("PoliciesAdminView.reload_98670d")}</span>
               </Button>
             </div>
           }
@@ -1509,9 +1388,7 @@ export function PoliciesAdminView({
             >
               <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span>
-                {locale === "fr"
-                  ? "Le déclenchement manuel de synchronisation requiert un droit de contrôle d’espace (manage_memberships, manage_grants, stop_session ou settle_execution)."
-                  : "Forcing skills synchronization requires a workspace control capability (manage_memberships, manage_grants, stop_session, or settle_execution)."}
+                {t("PoliciesAdminView.forcing_skills_synchronizati_662fc5")}
               </span>
             </div>
           ) : null}
@@ -1523,9 +1400,7 @@ export function PoliciesAdminView({
               className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3.5 py-2.5 text-xs text-[var(--amber-ink)]"
             >
               <span>
-                {locale === "fr"
-                  ? `Actualisation de la liste échouée (données potentiellement périmées) : ${workspacesErrorText}`
-                  : `Workspace list refresh failed (data may be stale): ${workspacesErrorText}`}
+                {t("PoliciesAdminView.workspace_list_refresh_faile_0c14bc", { v0: workspacesErrorText })}
               </span>
               <Button
                 variant="secondary"
@@ -1533,7 +1408,7 @@ export function PoliciesAdminView({
                 onClick={() => void loadWorkspaces()}
                 loading={workspacesLoading}
               >
-                {locale === "fr" ? "Réessayer" : "Retry"}
+                {t("retry")}
               </Button>
             </div>
           ) : null}
@@ -1551,9 +1426,7 @@ export function PoliciesAdminView({
               <div className="flex items-start gap-2">
                 <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
                 <span>
-                  {locale === "fr"
-                    ? `Impossible de charger la liste des espaces : ${workspacesErrorText ?? t("unavailable")}`
-                    : `Unable to load workspaces list: ${workspacesErrorText ?? t("unavailable")}`}
+                  {t("PoliciesAdminView.unable_to_load_workspaces_li_217252", { v0: workspacesErrorText ?? t("unavailable") })}
                 </span>
               </div>
               <Button
@@ -1563,7 +1436,7 @@ export function PoliciesAdminView({
                 loading={workspacesLoading}
                 data-testid="policy-workspaces-error-retry-btn"
               >
-                {locale === "fr" ? "Réessayer" : "Retry"}
+                {t("retry")}
               </Button>
             </div>
           ) : workspaces.length === 0 ? (
@@ -1571,24 +1444,22 @@ export function PoliciesAdminView({
               data-testid="policy-workspaces-empty"
               className="text-xs text-[var(--ovpt-text-secondary)] py-2"
             >
-              {locale === "fr"
-                ? "Aucun espace Unleash persistant enregistré sur cette organisation."
-                : "No persistent Unleash workspaces registered for this organization."}
+              {t("PoliciesAdminView.no_persistent_unleash_worksp_842b50")}
             </p>
           ) : (
             <div
               className="ag-table-wrap"
               tabIndex={0}
               role="region"
-              aria-label={locale === "fr" ? "Synchronisation AIFM" : "AIFM sync"}
+              aria-label={t("PoliciesAdminView.aifm_sync_bbd9c2")}
             >
               <table className="ag-table ag-table-stack">
                 <thead>
                   <tr>
-                    <th>{locale === "fr" ? "Espace" : "Space"}</th>
+                    <th>{t("PoliciesAdminView.space_aeb02f")}</th>
                     <th>{t("ownerColumn")}</th>
                     <th>{t("status")}</th>
-                    <th>{locale === "fr" ? "Dernière sync observée" : "Last observed sync"}</th>
+                    <th>{t("PoliciesAdminView.last_observed_sync_16cf65")}</th>
                     <th className="text-right">{t("actions")}</th>
                   </tr>
                 </thead>
@@ -1600,7 +1471,7 @@ export function PoliciesAdminView({
                     return (
                       <tr key={ws.workspace_id} data-testid={`policy-ws-row-${ws.workspace_id}`}>
                         <td
-                          data-label={locale === "fr" ? "Espace" : "Space"}
+                          data-label={t("PoliciesAdminView.space_aeb02f")}
                           className="font-semibold text-[var(--ovpt-text-primary)]"
                         >
                           {stripBidiControls(ws.label)}
@@ -1619,7 +1490,7 @@ export function PoliciesAdminView({
                           </Badge>
                         </td>
                         <td
-                          data-label={locale === "fr" ? "Dernière sync observée" : "Last observed sync"}
+                          data-label={t("PoliciesAdminView.last_observed_sync_16cf65")}
                           className="text-xs text-[var(--ovpt-text-secondary)]"
                           data-testid={`policy-sync-status-${ws.workspace_id}`}
                         >
@@ -1632,9 +1503,7 @@ export function PoliciesAdminView({
                             </span>
                           ) : (
                             <span>
-                              {locale === "fr"
-                                ? "Aucune synchronisation observée"
-                                : "No synchronization observed"}
+                              {t("PoliciesAdminView.no_synchronization_observed_868089")}
                             </span>
                           )}
                         </td>
@@ -1649,7 +1518,7 @@ export function PoliciesAdminView({
                           >
                             <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
                             <span>
-                              {locale === "fr" ? "Forcer la synchronisation AIFM" : "Force AIFM sync"}
+                              {t("PoliciesAdminView.force_aifm_sync_b713d0")}
                             </span>
                           </Button>
                         </td>
@@ -1672,16 +1541,12 @@ export function PoliciesAdminView({
           void loadAll({ forceRehydrate: true });
         }}
         title={
-          locale === "fr"
-            ? "Abandonner les modifications non enregistrées ?"
-            : "Discard unsaved policy changes?"
+          t("PoliciesAdminView.discard_unsaved_policy_chang_db87aa")
         }
         body={
-          locale === "fr"
-            ? "L’actualisation remplacera votre brouillon de politique par les valeurs actuelles du serveur."
-            : "Refreshing will replace your local policy draft with the current server values."
+          t("PoliciesAdminView.refreshing_will_replace_your_6292d2")
         }
-        confirmLabel={locale === "fr" ? "Actualiser et abandonner" : "Refresh and discard"}
+        confirmLabel={t("PoliciesAdminView.refresh_and_discard_e9b307")}
         confirmVariant="danger"
         dataTestId="policy-discard-confirm"
       />

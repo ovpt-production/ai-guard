@@ -4,7 +4,6 @@ import {
   ChevronDown,
   Eye,
   EyeOff,
-  Globe,
   KeyRound,
   Moon,
   ShieldCheck,
@@ -14,6 +13,7 @@ import { HumanApiError } from "../human-api.ts";
 import { HumanContractError } from "../human-model.ts";
 import { OidcSession, OidcSessionError, oidcErrorMessage, type OidcLogout, type OidcStatus } from "../oidc-session.ts";
 import { AuthGate, type AuthGateState } from "../components/ovpt-v2/AuthGate.tsx";
+import { LanguageSelector } from "../components/LanguageSelector.tsx";
 import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
 import { useI18n } from "../i18n/index.tsx";
@@ -28,6 +28,8 @@ import {
   saveReturnTo,
   writeStoredLocale,
 } from "../router.ts";
+import { translateMessage } from "../i18n/locales/index.ts";
+import { appendUiLocalesParam } from "../i18n/ovptLocaleCookie.ts";
 
 export type LoginNoticeCode =
   | { kind: "oidc_code"; code: string }
@@ -83,30 +85,22 @@ export function resolveLoginNoticeCode(
       return {
         text:
           notice.code === "credential_expired"
-            ? locale === "fr"
-              ? "Votre session a expiré. Reconnectez-vous."
-              : "Your session has expired. Sign in again."
+            ? translateMessage(locale, "LoginView.your_session_has_expired_sig_fc6a78")
             : notice.status === 401
-              ? locale === "fr"
-                ? "Jeton d’accès refusé ou expiré. Reconnectez-vous."
-                : "Access token rejected or expired. Sign in again."
+              ? translateMessage(locale, "LoginView.access_token_rejected_or_exp_aa5e8f")
               : translateLocalApiLoginError(notice.code, notice.status, locale),
         tone: "error",
       };
     case "contract":
       return {
         text:
-          locale === "fr"
-            ? "La réponse du contrôle d’identité est incompatible. Vérifiez les versions du service."
-            : "The identity control plane returned an incompatible response. Check service versions.",
+          translateMessage(locale, "LoginView.the_identity_control_plane_r_212945"),
         tone: "error",
       };
     case "session_expired":
       return {
         text:
-          locale === "fr"
-            ? "Votre session a expiré. Reconnectez-vous."
-            : "Your session has expired. Sign in again.",
+          translateMessage(locale, "LoginView.your_session_has_expired_sig_fc6a78"),
         tone: "error",
       };
     case "session_closed":
@@ -116,7 +110,7 @@ export function resolveLoginNoticeCode(
       };
     case "signed_out_local":
       return {
-        text: locale === "fr" ? "Session locale fermée." : "Local session closed.",
+        text: translateMessage(locale, "LoginView.local_session_closed_4c4560"),
         tone: "info",
       };
     case "signed_out_oidc": {
@@ -125,48 +119,33 @@ export function resolveLoginNoticeCode(
         result.local_session === "closed" &&
         result.provider_logout === "accepted" &&
         result.audit === "recorded";
-      const providerDetail = humanProviderLogoutStatus(result.provider_logout, locale);
-      if (locale === "fr") {
-        if (clean) {
-          return {
-            text: "Session locale fermée, déconnexion fournisseur acceptée et audit enregistré.",
-            tone: "info",
-          };
-        }
-        const localPart =
-          result.local_session === "closed"
-            ? "Session locale fermée"
-            : "Clôture locale côté service inconnue (jetons effacés du navigateur)";
-        const auditPart = result.audit === "recorded" ? "audit enregistré" : "audit indisponible";
-        return { text: `${localPart} · ${providerDetail} · ${auditPart}.`, tone: "error" };
-      }
       if (clean) {
         return {
-          text: "Local session closed, provider sign-out accepted, and audit recorded.",
+          text: translateMessage(locale, "LoginView.oidcSignedOutClean"),
           tone: "info",
         };
       }
-      const localPart =
-        result.local_session === "closed"
-          ? "Local session closed"
-          : "Server-side local session closure unknown (browser tokens cleared)";
-      const auditPart = result.audit === "recorded" ? "audit recorded" : "audit unavailable";
+      const providerDetail = humanProviderLogoutStatus(result.provider_logout, locale);
+      const localPart = translateMessage(
+        locale,
+        result.local_session === "closed" ? "LoginView.oidcLocalClosed" : "LoginView.oidcLocalUnknown",
+      );
+      const auditPart = translateMessage(
+        locale,
+        result.audit === "recorded" ? "LoginView.oidcAuditRecorded" : "LoginView.oidcAuditUnavailable",
+      );
       return { text: `${localPart} · ${providerDetail} · ${auditPart}.`, tone: "error" };
     }
     case "signed_out_oidc_unconfirmed":
       return {
         text:
-          locale === "fr"
-            ? "Jetons retirés du navigateur. Clôture locale côté service, fermeture fournisseur et audit non confirmés."
-            : "Browser tokens cleared. Server-side local closure, provider sign-out, and audit status could not be confirmed.",
+          translateMessage(locale, "LoginView.browser_tokens_cleared_serve_71b578"),
         tone: "error",
       };
     case "control_unreachable":
       return {
         text:
-          locale === "fr"
-            ? "Connexion au contrôle impossible. Vérifiez le service puis réessayez."
-            : "Unable to reach the control plane. Check the service and try again.",
+          translateMessage(locale, "App.unable_to_reach_the_control_9a8d0c"),
         tone: "error",
       };
   }
@@ -182,45 +161,28 @@ export type LoginErrorState =
   | { kind: "raw"; text: string; tone: "error" | "info" };
 
 function translateLocalApiLoginError(code: string, status: number, locale: Locale): string {
-  const isFr = locale === "fr";
   if (status === 401 || code === "authentication_required" || code === "credential_invalid") {
-    return isFr
-      ? "Jeton d’accès personnel refusé ou invalide. Vérifiez votre jeton puis réessayez."
-      : "Personal access token was rejected or is invalid. Check your token and try again.";
+    return translateMessage(locale, "LoginView.err401");
   }
   if (code === "credential_expired") {
-    return isFr
-      ? "Votre jeton d’accès personnel a expiré. Demandez un nouveau jeton puis reconnectez-vous."
-      : "Your personal access token has expired. Obtain a new token and sign in again.";
+    return translateMessage(locale, "LoginView.errExpired");
   }
   if (code === "identity_revoked") {
-    return isFr
-      ? "Cet accès a été révoqué. Contactez l’opérateur pour rétablir votre compte."
-      : "This credential has been revoked. Contact your operator to restore access.";
+    return translateMessage(locale, "LoginView.errRevoked");
   }
   if (status === 403 || code === "permission_denied") {
-    return isFr
-      ? "Ce compte ne dispose pas d’accès autorisé sur ce contrôle. Vérifiez vos permissions auprès de l’opérateur."
-      : "This account does not have authorized access on this control plane. Check your permissions with your operator.";
+    return translateMessage(locale, "LoginView.err403");
   }
   if (code === "audit_unavailable") {
-    return isFr
-      ? "L’audit obligatoire est indisponible. L’ouverture de session est suspendue par sûreté."
-      : "Mandatory audit storage is unavailable. Sign-in is paused fail-closed for safety.";
+    return translateMessage(locale, "LoginView.errAuditUnavailable");
   }
   if (code === "capacity_exhausted" || code === "audit_read_budget_exhausted" || status === 429) {
-    return isFr
-      ? "Capacité ou budget de lecture atteint. Patientez quelques instants puis réessayez."
-      : "Capacity or read budget limit reached. Wait a moment and try again.";
+    return translateMessage(locale, "LoginView.errCapacity");
   }
   if (status >= 500 || code === "identity_unavailable") {
-    return isFr
-      ? "Le service d’identité est temporairement indisponible. Réessayez dans quelques instants ou contactez l’opérateur."
-      : "The identity service is temporarily unavailable. Retry shortly or contact your operator.";
+    return translateMessage(locale, "LoginView.err5xx");
   }
-  return isFr
-    ? "Connexion refusée par le contrôle. Vérifiez votre jeton et réessayez."
-    : "Sign-in was refused by the control plane. Check your token and try again.";
+  return translateMessage(locale, "LoginView.errFallback");
 }
 
 export function LoginView({
@@ -242,7 +204,7 @@ export function LoginView({
   onToggleTheme: () => void;
   onLocalLogin: (token: string) => Promise<void>;
 }) {
-  const { t, locale, toggleLocale } = useI18n();
+  const { t, locale } = useI18n();
   const localeRef = useRef<Locale>(locale);
   useEffect(() => {
     localeRef.current = locale;
@@ -313,7 +275,7 @@ export function LoginView({
         saveReturnTo(canonicalTarget);
       }
       clearManualLogout();
-      const url = await session.start();
+      const url = appendUiLocalesParam(await session.start(), localeRef.current);
       window.location.assign(url);
     } catch (cause) {
       if (!mountedRef.current) return;
@@ -430,9 +392,7 @@ export function LoginView({
       case "api":
         return translateLocalApiLoginError(loginError.code, loginError.status, locale);
       case "contract":
-        return locale === "fr"
-          ? "La réponse du contrôle d’identité est incompatible. Vérifiez les versions du service."
-          : "The identity control plane returned an incompatible response. Check service versions.";
+        return t("LoginView.the_identity_control_plane_r_212945");
       case "sso_unavailable":
         return t("ssoUnavailable");
       case "raw":
@@ -478,57 +438,34 @@ export function LoginView({
   }, [gateState, locale]);
 
   const ssoCtaLabel =
-    locale === "fr" ? "Se connecter avec OVPT SSO" : "Sign in with OVPT SSO";
-  const targetLangCode = locale === "fr" ? "EN" : "FR";
-  const langToggleAriaLabel = `${targetLangCode} — ${t("switchLanguage")}`;
+    t("LoginView.sign_in_with_ovpt_sso_e9f85a");
 
   const authGateTitle = completingSso
-    ? locale === "fr"
-      ? "Finalisation de la connexion"
-      : "Completing sign-in"
+    ? t("LoginView.completing_sign_in_1ced7e")
     : isDiscoveringAuth
-      ? locale === "fr"
-        ? "Vérification des modes de connexion"
-        : "Checking sign-in methods"
+      ? t("LoginView.checking_sign_in_methods_ebf46e")
       : ssoEnabled
         ? undefined
         : t("signInTitle");
 
   const authGateMessage = completingSso
-    ? locale === "fr"
-      ? "Validation de votre session SSO et lecture de vos espaces autorisés en cours…"
-      : "Validating your SSO session and loading your authorized workspaces…"
+    ? t("LoginView.validating_your_sso_session_e7168c")
     : isDiscoveringAuth
-      ? locale === "fr"
-        ? "Le contrôle vérifie les méthodes d’authentification disponibles sur cette instance."
-        : "The control plane is checking which sign-in methods are enabled on this instance."
+      ? t("LoginView.the_control_plane_is_checkin_3ba561")
       : ssoEnabled
         ? undefined
         : t("signInSubtitle");
 
   const authGateLoadingLabel = completingSso
-    ? locale === "fr"
-      ? "Validation de la session SSO…"
-      : "Validating SSO session…"
+    ? t("LoginView.validating_sso_session_159c2d")
     : isDiscoveringAuth
-      ? locale === "fr"
-        ? "Vérification des modes de connexion…"
-        : "Checking sign-in methods…"
+      ? t("LoginView.checking_sign_in_methods_def5e7")
       : undefined;
 
   return (
     <div className="min-h-dvh flex flex-col overflow-x-hidden bg-[var(--ovpt-canvas)] text-[var(--ovpt-text-primary)]">
       <div className="mx-auto flex w-full max-w-[28rem] items-center justify-end gap-2 px-4 pt-3 sm:px-0">
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={toggleLocale}
-          aria-label={langToggleAriaLabel}
-          data-testid="login-lang-toggle"
-        >
-          <Globe className="h-4 w-4" aria-hidden="true" />
-          <span className="uppercase">{targetLangCode}</span>
-        </Button>
+        <LanguageSelector data-testid="login-lang-toggle" variant="login" />
         <Button
           variant="ghost"
           size="icon"

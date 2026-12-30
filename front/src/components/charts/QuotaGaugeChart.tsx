@@ -4,6 +4,7 @@ import type { SummaryQuota } from "../../summary-model.ts";
 import { formatGibibytes, formatGroupedInteger } from "../../human-display.ts";
 import { useI18n } from "../../i18n/index.tsx";
 import { cn } from "../../ui/cn.ts";
+import { getLocaleDefinition, translateMessage } from "../../i18n/locales/index.ts";
 
 function exactPct(held: bigint, max: bigint): { pct: number; level: "normal" | "warn" | "danger" | "zero" } {
   if (max <= 0n) return { pct: 0, level: held > 0n ? "danger" : "zero" };
@@ -21,10 +22,10 @@ function displayedPct(held: bigint, max: bigint, pct: number, locale: "fr" | "en
     if (tenths === 1000n) return "> 100%";
     const whole = formatGroupedInteger((tenths / 10n).toString(), locale);
     const decimal = tenths % 10n;
-    return whole + (decimal ? (locale === "fr" ? "," : ".") + decimal : "") + "%";
+    return whole + (decimal ? (translateMessage(locale, "charts.QuotaGaugeChart.msg_8d494d")) + decimal : "") + "%";
   }
-  if (pct === 0 && held > 0n) return locale === "fr" ? "< 0,1%" : "< 0.1%";
-  return pct.toLocaleString(locale === "fr" ? "fr-FR" : "en-US") + "%";
+  if (pct === 0 && held > 0n) return translateMessage(locale, "charts.QuotaGaugeChart.0_1_cd90de");
+  return pct.toLocaleString(getLocaleDefinition(locale).intlTag) + "%";
 }
 
 export function formatVcpuFromMillis(millis: string | number, locale: "fr" | "en"): string {
@@ -32,14 +33,14 @@ export function formatVcpuFromMillis(millis: string | number, locale: "fr" | "en
   if (!Number.isFinite(num)) return `${millis} vCPU`;
   const vcpu = num / 1000;
   // AUI-3207 / HORS-217: Preserve exact millicore precision (never round positive reservations down).
-  return `${vcpu.toLocaleString(locale === "fr" ? "fr-FR" : "en-US", {
+  return `${vcpu.toLocaleString(getLocaleDefinition(locale).intlTag, {
     maximumFractionDigits: 3,
   })} vCPU`;
 }
 
 export const QuotaGaugeChart = memo(function QuotaGaugeChart({ quota }: { quota: SummaryQuota }) {
   const { t, locale } = useI18n();
-  const bytes = locale === "fr" ? "o" : "B";
+  const bytes = t("charts.QuotaGaugeChart.b_41abca");
 
   const metrics = [
     {
@@ -148,7 +149,7 @@ export const QuotaGaugeChart = memo(function QuotaGaugeChart({ quota }: { quota:
                   data-testid="quota-memory-exact-toggle"
                   className="inline-flex min-h-[24px] cursor-pointer items-center justify-center rounded px-1.5 font-medium hover:text-[var(--ovpt-text-primary)]"
                 >
-                  {locale === "fr" ? "Détail en octets" : "Exact bytes"}
+                  {t("charts.QuotaGaugeChart.exact_bytes_07e8c6")}
                 </summary>
                 <p
                   data-testid="quota-memory-exact-bytes"

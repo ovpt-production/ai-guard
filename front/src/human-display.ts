@@ -5,13 +5,14 @@ import type { Capability, HumanBroker, HumanContext, HumanResource, HumanWorker,
 import type { ApprovalStatus } from "./guard-telemetry-model.ts";
 import type { AttentionKind } from "./summary-model.ts";
 import type { ContentProblem, DeliveryStep } from "./session-message-model.ts";
+import { getLocaleDefinition, pickLocalizedValue, translateMessage, type Locale } from "./i18n/locales/index.ts";
 
-export type Locale = "fr" | "en";
+export type { Locale };
 
-/** French treats 0 and 1 as singular; English treats only 1 as singular. */
+/** Locale-driven plural check: uses locale metadata (FR treats 0 and 1 as singular; EN treats only 1 as singular). */
 export function isPlural(count: number | bigint, locale: Locale): boolean {
   const n = typeof count === "bigint" ? (count < 0n ? -count : count) : Math.abs(count);
-  return locale === "fr" ? n > 1 : n !== 1 && n !== 1n;
+  return getLocaleDefinition(locale).pluralZeroIsSingular ? n > 1 : n !== 1 && n !== 1n;
 }
 
 export function pluralize(
@@ -28,13 +29,13 @@ export function formatCount(
   locale: Locale,
   forms: { fr: readonly [singular: string, plural: string]; en: readonly [singular: string, plural: string] },
 ): string {
-  const tag = locale === "fr" ? "fr-FR" : "en-US";
+  const tag = getLocaleDefinition(locale).intlTag;
   return `${count.toLocaleString(tag)} ${pluralize(count, locale, forms)}`;
 }
 
 /** Exact decimal integer grouping without float conversion: narrow NBSP in FR, comma in EN. */
 export function formatGroupedInteger(decimalStr: string, locale: Locale): string {
-  const sep = locale === "fr" ? "\u202f" : ",";
+  const sep = getLocaleDefinition(locale).thousandsSeparator;
   return decimalStr.replace(/\B(?=(\d{3})+(?!\d))/g, sep);
 }
 
@@ -44,22 +45,22 @@ export function formatGibibytes(bytesStr: string, locale: Locale): string {
   const tenths = (bytes * 10n) / (1n << 30n);
   if (bytes > 0n && tenths === 0n) {
     const mib = 1n << 20n;
-    if (bytes % mib === 0n) return formatGroupedInteger(String(bytes / mib), locale) + (locale === "fr" ? " Mio" : " MiB");
-    return formatGroupedInteger(bytesStr, locale) + (locale === "fr" ? " o" : " B");
+    if (bytes % mib === 0n) return formatGroupedInteger(String(bytes / mib), locale) + (translateMessage(locale, "human.display.mib_e0fba7"));
+    return formatGroupedInteger(bytesStr, locale) + (translateMessage(locale, "human.display.b_871c5f"));
   }
   const whole = formatGroupedInteger((tenths / 10n).toString(), locale);
   const dec = (tenths % 10n).toString();
-  return locale === "fr" ? `${whole},${dec} Gio` : `${whole}.${dec} GiB`;
+  return translateMessage(locale, "human.display.gib_7912cf", { v0: whole, v1: dec });
 }
 
 /** Exact GiB·s / Gio·s formatting from a decimal byte-nanoseconds string without float loss. */
 export function formatGibSeconds(byteNsStr: string, locale: Locale): string {
   const byteNs = BigInt(byteNsStr);
   const tenths = (byteNs * 10n) / ((1n << 30n) * 1_000_000_000n);
-  if (byteNs > 0n && tenths === 0n) return locale === "fr" ? "< 0,1 Gio·s" : "< 0.1 GiB·s";
+  if (byteNs > 0n && tenths === 0n) return translateMessage(locale, "human.display.0_1_gib_s_c78d8d");
   const whole = formatGroupedInteger((tenths / 10n).toString(), locale);
   const dec = (tenths % 10n).toString();
-  return locale === "fr" ? `${whole},${dec} Gio·s` : `${whole}.${dec} GiB·s`;
+  return translateMessage(locale, "human.display.gib_s_86c6e0", { v0: whole, v1: dec });
 }
 
 /** Keep the fractional seconds of observed durations and CPU allocations. */
@@ -67,7 +68,7 @@ export function formatPerSecond(nsStr: string, locale: Locale): string {
   const ns = BigInt(nsStr);
   const whole = formatGroupedInteger(String(ns / 1_000_000_000n), locale);
   const fraction = String(ns % 1_000_000_000n).padStart(9, "0").replace(/0+$/, "");
-  return fraction ? whole + (locale === "fr" ? "," : ".") + fraction : whole;
+  return fraction ? whole + (translateMessage(locale, "charts.QuotaGaugeChart.msg_8d494d")) + fraction : whole;
 }
 
 /** Exact vCPU·s formatting from millicore-nanoseconds without float loss (AUI-3390). */
@@ -85,7 +86,7 @@ export function formatVcpuSeconds(cpuMillicoreNs: string, locale: Locale): strin
       raw < 1_000_000_000n
         ? trimmed.slice(0, 6).replace(/0+$/, "") || trimmed
         : trimmed.slice(0, 3).replace(/0+$/, "") || trimmed;
-    return `${whole}${locale === "fr" ? "," : "."}${kept} vCPU·s`;
+    return `${whole}${translateMessage(locale, "charts.QuotaGaugeChart.msg_8d494d")}${kept} vCPU·s`;
   } catch {
     return `${formatPerSecond(cpuMillicoreNs, locale)} mCPU·s`;
   }
@@ -97,7 +98,7 @@ export function formatVcpuSeconds(cpuMillicoreNs: string, locale: Locale): strin
  * against the given threshold (AUI-5163).
  */
 export function formatLatencyThresholdValue(ms: number, locale: Locale, threshold = 250): string {
-  const numTag = locale === "fr" ? "fr-FR" : "en-US";
+  const numTag = getLocaleDefinition(locale).intlTag;
   const fmt = (digits: number) =>
     ms.toLocaleString(numTag, { minimumFractionDigits: digits, maximumFractionDigits: digits });
   const thresholdAt = (digits: number) =>
@@ -118,7 +119,7 @@ export function formatLatencyThresholdValue(ms: number, locale: Locale, threshol
 
 /** Localized revision tag: `rév. 1` in FR, `rev 1` in EN. */
 export function formatRevision(revision: string | number | bigint, locale: Locale): string {
-  return locale === "fr" ? `rév. ${String(revision)}` : `rev ${String(revision)}`;
+  return translateMessage(locale, "human.display.rev_3cac17", { v0: String(revision) });
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -152,9 +153,7 @@ export function humanTenantName(
   if (isOpaqueMachineId(raw)) {
     return !isOpaqueMachineId(context.organization_scope)
       ? context.organization_scope
-      : locale === "fr"
-        ? "Espace client"
-        : "Tenant workspace";
+      : translateMessage(locale, "human.display.tenant_workspace_0878ab");
   }
   return raw
     .split(/[-_]+/)
@@ -179,22 +178,20 @@ export function humanPrincipalName(
     return cleanName;
   }
   if (options.isSelf) {
-    return options.locale === "fr" ? "Vous" : "You";
+    return translateMessage(options.locale, "human.display.you");
   }
   if (principal.kind === "human_oidc") {
     const cleanSub = stripBidiControls(principal.subject);
     if (!isOpaqueMachineId(cleanSub)) return cleanSub;
-    return options.locale === "fr" ? "Utilisateur SSO" : "SSO User";
+    return translateMessage(options.locale, "human.display.sso_user");
   }
-  return options.locale === "fr" ? "Opérateur local" : "Local operator";
+  return translateMessage(options.locale, "human.display.local_operator");
 }
 
 export function humanPrincipalAuthBadge(principal: Principal, locale: Locale): string {
   return principal.kind === "human_oidc"
     ? "SSO OIDC"
-    : locale === "fr"
-      ? "Local"
-      : "Local";
+    : translateMessage(locale, "human.display.local_3ddcd8");
 }
 
 const RESOURCE_SINGULAR: Record<Locale, Record<ResourceKind, string>> = {
@@ -203,7 +200,7 @@ const RESOURCE_SINGULAR: Record<Locale, Record<ResourceKind, string>> = {
 };
 
 export function humanResourceKind(kind: ResourceKind, locale: Locale): string {
-  return RESOURCE_SINGULAR[locale][kind];
+  return pickLocalizedValue(locale, RESOURCE_SINGULAR)[kind];
 }
 
 export function humanResourceLabel(
@@ -219,7 +216,7 @@ export function humanResourceLabel(
   if (!isOpaqueMachineId(cleanId)) {
     return cleanId;
   }
-  return `${RESOURCE_SINGULAR[locale][item.resource.kind]} #${index + 1}`;
+  return `${pickLocalizedValue(locale, RESOURCE_SINGULAR)[item.resource.kind]} #${index + 1}`;
 }
 
 export function humanRuntimeLabel(kind: string): string {
@@ -237,7 +234,7 @@ export function humanWorkerLabel(
   if (worker.display_name && !isOpaqueMachineId(worker.display_name)) return worker.display_name;
   if (worker.session_display_name && !isOpaqueMachineId(worker.session_display_name)) return worker.session_display_name;
   const rt = humanRuntimeLabel(worker.runtime_kind);
-  return locale === "fr" ? `Worker ${rt} #${index + 1}` : `${rt} Worker #${index + 1}`;
+  return translateMessage(locale, "human.display.worker_f796fd", { v0: rt, v1: index + 1 });
 }
 
 export function humanBrokerLabel(
@@ -248,7 +245,7 @@ export function humanBrokerLabel(
   if (broker.display_name && !isOpaqueMachineId(broker.display_name)) return broker.display_name;
   const primaryRuntime = broker.authorities[0]?.runtime_kind;
   const suffix = primaryRuntime ? ` · ${humanRuntimeLabel(primaryRuntime)}` : "";
-  return locale === "fr" ? `Broker #${index + 1}${suffix}` : `Broker #${index + 1}${suffix}`;
+  return translateMessage(locale, "human.display.broker_40d237", { v0: index + 1, v1: suffix });
 }
 
 const EVENT_KIND_MAP: Record<Locale, Record<string, string>> = {
@@ -292,25 +289,25 @@ export function humanEventKind(kind: string, locale: Locale): string {
   const exact = EVENT_KIND_MAP[locale][kind];
   if (exact) return exact;
   if (kind === "control.guard_v1.evaluate") {
-    return locale === "fr" ? "Évaluation d’action sensible" : "Sensitive action evaluation";
+    return translateMessage(locale, "human.display.sensitive_action_evaluation_884c8b");
   }
   if (kind === "control.guard_v1.approval_decision") {
-    return locale === "fr" ? "Décision de validation humaine" : "Human approval decision";
+    return translateMessage(locale, "human.display.human_approval_decision_de855c");
   }
   if (kind === "control.guard_v1.revocation") {
-    return locale === "fr" ? "Révocation immédiate d’accès" : "Immediate access revocation";
+    return translateMessage(locale, "human.display.immediate_access_revocation_c8aa8a");
   }
   if (kind.startsWith("control.egress.")) {
-    return locale === "fr" ? "Contrôle de sortie réseau" : "Egress control event";
+    return translateMessage(locale, "human.display.egress_control_event_1623ed");
   }
   if (kind.startsWith("control.session.")) {
-    return locale === "fr" ? "Pilotage de session" : "Session control event";
+    return translateMessage(locale, "human.display.session_control_event_e53268");
   }
   if (kind.startsWith("control.worker.")) {
-    return locale === "fr" ? "Cycle de vie worker" : "Worker lifecycle";
+    return translateMessage(locale, "human.display.worker_lifecycle_dfa5cc");
   }
   if (kind.startsWith("control.broker.")) {
-    return locale === "fr" ? "Supervision broker" : "Broker supervision";
+    return translateMessage(locale, "human.display.broker_supervision_2098f0");
   }
   return kind
     .replace(/^control\./, "")
@@ -548,7 +545,7 @@ export function humanGuardRevocationSubject(
   const kind = (subjectKind ?? "").trim().toLowerCase();
   const entry = kind ? REVOCATION_SUBJECT_PREFIX_MAP[kind] : undefined;
   if (entry && cleanLabel) {
-    const localizedKind = locale === "fr" ? entry.fr : entry.en;
+    const localizedKind = pickLocalizedValue(locale, { fr: entry.fr, en: entry.en });
     for (const prefix of entry.matchPrefixes) {
       const re = new RegExp(`^${prefix}(?:\\s+|:)(.+)$`, "i");
       const m = re.exec(cleanLabel);
@@ -575,19 +572,19 @@ export function humanGuardRevocationSubject(
  */
 export function humanGuardScopeLabel(raw: string | null | undefined, locale: Locale): string {
   if (!raw) {
-    return locale === "fr" ? "Périmètre organisation" : "Organization scope";
+    return translateMessage(locale, "human.display.organization_scope_b9f3f8");
   }
   const trimmed = raw.trim();
   if (!trimmed) {
-    return locale === "fr" ? "Périmètre organisation" : "Organization scope";
+    return translateMessage(locale, "human.display.organization_scope_b9f3f8");
   }
 
   const lower = trimmed.toLowerCase();
   if (lower === "tenant scope") {
-    return locale === "fr" ? "Périmètre organisation" : "Organization scope";
+    return translateMessage(locale, "human.display.organization_scope_b9f3f8");
   }
   if (lower === "system") {
-    return locale === "fr" ? "Système" : "System";
+    return translateMessage(locale, "human.display.system_51a2af");
   }
 
   // Strip pipe-delimited technical metadata segments (e.g., `|scope_rev:1|policy_rev:12`).
@@ -596,7 +593,7 @@ export function humanGuardScopeLabel(raw: string | null | undefined, locale: Loc
   const primaryLower = primary.toLowerCase();
 
   if (primaryLower === "global") {
-    return locale === "fr" ? "Périmètre global" : "Global scope";
+    return translateMessage(locale, "human.display.global_scope_53fae3");
   }
 
   const colonIdx = primary.indexOf(":");
@@ -605,14 +602,14 @@ export function humanGuardScopeLabel(raw: string | null | undefined, locale: Loc
     const rest = primary.slice(colonIdx + 1).trim();
     if (kind === "user") {
       if (!rest || isOpaqueMachineId(rest)) {
-        return locale === "fr" ? "Utilisateur" : "User";
+        return translateMessage(locale, "userColumn");
       }
       return rest;
     }
     const prefixLabel = GUARD_SCOPE_PREFIX_LABELS[locale][kind];
     if (prefixLabel) {
       if (!rest || isOpaqueMachineId(rest)) {
-        if (kind === "tenant") return locale === "fr" ? "Périmètre organisation" : "Organization scope";
+        if (kind === "tenant") return translateMessage(locale, "human.display.organization_scope_b9f3f8");
         return prefixLabel;
       }
       return `${prefixLabel} ${rest}`;
@@ -625,15 +622,15 @@ export function humanGuardScopeLabel(raw: string | null | undefined, locale: Loc
     const rest = (spaceMatch[2] ?? "").trim();
     if (isOpaqueMachineId(rest)) {
       if (kind === "tenant" || kind === "organization" || kind === "organisation") {
-        return locale === "fr" ? "Politique d’organisation" : "Organization policy";
+        return translateMessage(locale, "human.display.organization_policy_1c6bd3");
       }
       const prefixLabel = GUARD_SCOPE_PREFIX_LABELS[locale][kind];
-      return prefixLabel ?? (locale === "fr" ? "Périmètre contrôlé" : "Controlled scope");
+      return prefixLabel ?? (translateMessage(locale, "human.display.controlled_scope_1f987b"));
     }
   }
 
   if (isOpaqueMachineId(primary)) {
-    return locale === "fr" ? "Périmètre contrôlé" : "Controlled scope";
+    return translateMessage(locale, "human.display.controlled_scope_1f987b");
   }
   return primary;
 }
@@ -642,23 +639,23 @@ export function humanGuardScopeLabel(raw: string | null | undefined, locale: Loc
 export function humanApprovalActionLabel(raw: string, locale: Locale): string {
   const trimmed = raw.trim();
   if (!trimmed) {
-    return locale === "fr" ? "Validation d’action" : "Action approval";
+    return translateMessage(locale, "human.display.action_approval_344387");
   }
   const lower = trimmed.toLowerCase();
   if (lower === "action project") {
-    return locale === "fr" ? "Action sur projet" : "Project action";
+    return translateMessage(locale, "human.display.project_action_52c3e6");
   }
   if (lower === "action global" || lower.startsWith("action global|")) {
-    return locale === "fr" ? "Action globale" : "Global action";
+    return translateMessage(locale, "human.display.global_action_b82a40");
   }
   if (lower === "action tenant") {
-    return locale === "fr" ? "Action sur l’organisation" : "Organization action";
+    return translateMessage(locale, "human.display.organization_action_2f43ce");
   }
   if (lower === "high-impact action approval") {
-    return locale === "fr" ? "Validation d’action sensible" : "High-impact action approval";
+    return translateMessage(locale, "human.display.high_impact_action_approval_ce2106");
   }
   if (lower === "action approval") {
-    return locale === "fr" ? "Validation d’action" : "Action approval";
+    return translateMessage(locale, "human.display.action_approval_344387");
   }
   if (/\|(?:scope_rev|policy_rev):/i.test(trimmed)) {
     return humanGuardScopeLabel(trimmed.replace(/^action\s+/i, ""), locale);
@@ -694,9 +691,7 @@ const APPROVAL_ACTION_KIND_PHRASES: Record<Locale, Record<string, string>> = {
 export function humanApprovalSummary(raw: string, locale: Locale): string {
   const clean = stripBidiControls(raw).trim();
   if (!clean) {
-    return locale === "fr"
-      ? "Action sensible soumise à validation opérateur."
-      : "Sensitive action awaiting operator approval.";
+    return translateMessage(locale, "human.display.sensitive_action_awaiting_op_31d8b9");
   }
   const match = /^Action\s+([a-z0-9_]+)\s*\(([^)]+)\)\s*(.*)$/i.exec(clean);
   if (match) {
@@ -705,9 +700,7 @@ export function humanApprovalSummary(raw: string, locale: Locale): string {
     const phrase = APPROVAL_ACTION_KIND_PHRASES[locale][kindKey];
     if (phrase) {
       if (!tail || /^soumise à validation opérateur\.?$/i.test(tail) || /^awaiting operator approval\.?$/i.test(tail)) {
-        return locale === "fr"
-          ? `${phrase} soumise à validation opérateur.`
-          : `${phrase} awaiting operator approval.`;
+        return translateMessage(locale, "human.display.awaiting_operator_approval_667748", { v0: phrase });
       }
       return `${phrase} — ${tail}`;
     }
@@ -720,13 +713,13 @@ export function humanEgressOwnerLabel(owner: string, locale: Locale): string {
   const trimmed = owner.trim();
   const lower = trimmed.toLowerCase();
   if (lower === "tenant ceiling") {
-    return locale === "fr" ? "Plafond organisation" : "Organization ceiling";
+    return translateMessage(locale, "human.display.organization_ceiling_73b650");
   }
   if (lower === "session owner") {
-    return locale === "fr" ? "Propriétaire de la session" : "Session owner";
+    return translateMessage(locale, "human.display.session_owner_67bad8");
   }
   if (lower === "tenant operator") {
-    return locale === "fr" ? "Opérateur de l’organisation" : "Organization operator";
+    return translateMessage(locale, "human.display.organization_operator_98c191");
   }
   return humanGuardScopeLabel(trimmed, locale);
 }
@@ -736,12 +729,12 @@ export function humanEgressStatus(
   locale: Locale,
 ): string {
   if (status === "active") return "Active";
-  if (status === "pending") return locale === "fr" ? "Planifiée" : "Scheduled";
+  if (status === "pending") return translateMessage(locale, "human.display.scheduled_3e7470");
   if (status === "revoke_requested") {
-    return locale === "fr" ? "En application" : "Enforcing revocation";
+    return translateMessage(locale, "human.display.enforcing_revocation_d3cbf5");
   }
-  if (status === "revoked") return locale === "fr" ? "Révoquée" : "Revoked";
-  if (status === "expired") return locale === "fr" ? "Expirée" : "Expired";
+  if (status === "revoked") return translateMessage(locale, "egressRevokedAtLabel");
+  if (status === "expired") return translateMessage(locale, "approvalStatusExpired");
   return status.replace(/_/g, " ");
 }
 
@@ -864,13 +857,14 @@ export function humanEgressUncoveredPath(code: string, locale: Locale): string {
 }
 
 export function formatBytesShort(bytes: number, locale: Locale): string {
-  if (bytes < 1024) return locale === "fr" ? `${bytes} o` : `${bytes} B`;
+  if (bytes < 1024) return translateMessage(locale, "human.display.b_0a69a6", { v0: bytes });
+  const dec = getLocaleDefinition(locale).decimalSeparator;
   if (bytes < 1024 * 1024) {
-    const val = (bytes / 1024).toFixed(1);
-    return locale === "fr" ? `${val.replace(".", ",")} Kio` : `${val} KiB`;
+    const val = (bytes / 1024).toFixed(1).replace(".", dec);
+    return translateMessage(locale, "unit.kib", { v0: val });
   }
-  const val = (bytes / (1024 * 1024)).toFixed(1);
-  return locale === "fr" ? `${val.replace(".", ",")} Mio` : `${val} MiB`;
+  const val = (bytes / (1024 * 1024)).toFixed(1).replace(".", dec);
+  return translateMessage(locale, "unit.mib", { v0: val });
 }
 
 const WORKER_STATE_LABELS: Record<Locale, Record<HumanWorker["state"], string>> = {
@@ -933,8 +927,8 @@ export function humanBrokerState(state: HumanBroker["state"] | string, locale: L
 }
 
 export function humanWorkerNetwork(network: HumanWorker["network"] | string, locale: Locale): string {
-  if (network === "none") return locale === "fr" ? "Coupé (aucun)" : "Disabled (none)";
-  if (network === "bridge") return locale === "fr" ? "Pont isolé" : "Isolated bridge";
+  if (network === "none") return translateMessage(locale, "human.display.disabled_none_8a9fb9");
+  if (network === "bridge") return translateMessage(locale, "human.display.isolated_bridge_212aad");
   return network.replace(/_/g, " ");
 }
 
@@ -969,9 +963,9 @@ export function humanAttentionKind(kind: AttentionKind | string, locale: Locale)
 }
 
 export function humanConversationStatus(status: "prepared" | "active" | "closed" | string, locale: Locale): string {
-  if (status === "prepared") return locale === "fr" ? "Préparé" : "Prepared";
-  if (status === "active") return locale === "fr" ? "Actif" : "Active";
-  if (status === "closed") return locale === "fr" ? "Fermé" : "Closed";
+  if (status === "prepared") return translateMessage(locale, "human.display.prepared_c20a57");
+  if (status === "active") return translateMessage(locale, "active");
+  if (status === "closed") return translateMessage(locale, "human.display.closed_77eb4a");
   return status.replace(/_/g, " ");
 }
 
@@ -1112,7 +1106,7 @@ export function humanProviderLogoutStatus(status: string, locale: Locale): strin
 
 /** Scope expensive formatters to one rendering pass and its browser timezone. */
 export function relativeTimeFormats(locale: Locale) {
-  const language = locale === "fr" ? "fr-FR" : "en-US";
+  const language = getLocaleDefinition(locale).intlTag;
   let exact: Intl.DateTimeFormat | undefined;
   let day: Intl.DateTimeFormat | undefined;
   let relative: Intl.RelativeTimeFormat | undefined;
@@ -1133,14 +1127,14 @@ export function formatRelativeTime(
 ): { relative: string; exact: string } {
   if (!iso) {
     return {
-      relative: locale === "fr" ? "Non observé" : "Not observed",
-      exact: locale === "fr" ? "Date inconnue" : "Unknown timestamp",
+      relative: translateMessage(locale, "human.display.not_observed_db4147"),
+      exact: translateMessage(locale, "human.display.unknown_timestamp_fecfd2"),
     };
   }
   const ts = Date.parse(iso);
   if (!Number.isFinite(ts)) {
     return {
-      relative: locale === "fr" ? "Inconnu" : "Unknown",
+      relative: translateMessage(locale, "human.display.unknown_53a5b9"),
       exact: iso,
     };
   }
@@ -1151,7 +1145,7 @@ export function formatRelativeTime(
   const absSec = Math.abs(diffSec);
 
   if (absSec < 10) {
-    return { relative: locale === "fr" ? "à l’instant" : "just now", exact };
+    return { relative: translateMessage(locale, "human.display.just_now_f0abe6"), exact };
   }
   const rtf = labels.relative;
   if (absSec < 60) {
@@ -1183,19 +1177,19 @@ export function formatDurationSeconds(seconds: number, locale: Locale): string {
   const min = Math.floor((s % 3600) / 60);
   const rem = s % 60;
   if (hours > 0) {
-    const parts = [locale === "fr" ? `${hours} h` : `${hours}h`];
-    if (min > 0) parts.push(locale === "fr" ? `${min} min` : `${min}m`);
-    if (rem > 0) parts.push(locale === "fr" ? `${rem} s` : `${rem}s`);
+    const parts = [translateMessage(locale, "human.display.h_eca579", { v0: hours })];
+    if (min > 0) parts.push(translateMessage(locale, "human.display.m_43159e", { v0: min }));
+    if (rem > 0) parts.push(translateMessage(locale, "human.display.s_00f58c", { v0: rem }));
     return parts.join(" ");
   }
-  if (min > 0) return locale === "fr" ? `${min} min ${rem} s` : `${min}m ${rem}s`;
-  return locale === "fr" ? `${rem} s` : `${rem}s`;
+  if (min > 0) return translateMessage(locale, "human.display.m_s_ca1044", { v0: min, v1: rem });
+  return translateMessage(locale, "human.display.s_00f58c", { v0: rem });
 }
 
 export function humanDeploymentModeLabel(mode: "local_compose" | "enterprise" | "kubernetes", locale: Locale): string {
   if (mode === "local_compose") return "Local Docker";
   if (mode === "kubernetes") return "Kubernetes";
-  return locale === "fr" ? "Entreprise" : "Enterprise";
+  return translateMessage(locale, "human.display.enterprise_52df2b");
 }
 
 export function humanSimulationLayerLabel(layer: string, locale: Locale): string {

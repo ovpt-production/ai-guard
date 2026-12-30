@@ -74,6 +74,7 @@ import { dataWorkspaceKillSwitchAvailable, sessionStopAvailable, workspaceStopAv
 import { MESSAGE_OUTCOME_UNKNOWN, SessionMessageJourney } from "../session-message-flow.ts";
 import { SessionLaunchJourney } from "../session-launch-flow.ts";
 import {
+  formatCount,
   formatGibibytes,
   formatRevision,
   humanContentProblem,
@@ -86,6 +87,7 @@ import {
   humanAttentionKind,
   humanWorkerLabel,
   humanWorkerState,
+  isPlural,
 } from "../human-display.ts";
 import { useI18n } from "../i18n/index.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
@@ -101,6 +103,7 @@ import { InspectionDrawer } from "../ui/InspectionDrawer.tsx";
 import { PersistentSessionWizardModal } from "../components/PersistentSessionWizardModal.tsx";
 import { useToast } from "../ui/Toast.tsx";
 import { cn } from "../ui/cn.ts";
+import { getLocaleDefinition, pickLocalizedValue, translateMessage } from "../i18n/locales/index.ts";
 
 const CONVERSATION_STAGES = [
   "queued",
@@ -153,7 +156,7 @@ const UNSPECIFIED_DATA_WORKSPACE_FILTER = "__unassigned__";
 
 function formatSessionVcpu(cpuMillis: number, locale: "fr" | "en"): string {
   const vcpu = cpuMillis / 1000;
-  return `${vcpu.toLocaleString(locale === "fr" ? "fr-FR" : "en-US", { maximumFractionDigits: 3 })} vCPU`;
+  return `${vcpu.toLocaleString(getLocaleDefinition(locale).intlTag, { maximumFractionDigits: 3 })} vCPU`;
 }
 
 function renderWorkspaceResourcesTokens(summary: string) {
@@ -167,8 +170,8 @@ function renderWorkspaceResourcesTokens(summary: string) {
 }
 
 function pluralCount(count: number, locale: "fr" | "en", fr: [string, string], en: [string, string]): string {
-  const [singular, plural] = locale === "fr" ? fr : en;
-  const usePlural = locale === "fr" ? count > 1 : count !== 1;
+  const [singular, plural] = pickLocalizedValue(locale, { fr, en });
+  const usePlural = isPlural(count, locale);
   return `${count} ${usePlural ? plural : singular}`;
 }
 
@@ -219,7 +222,7 @@ function humanConversationProtocol(
 ): string {
   if (protocol === "codex_app_server_v2") return "Codex";
   if (protocol === "claude_stream_json") return "Claude";
-  return locale === "fr" ? "Client déterministe" : "Deterministic peer";
+  return translateMessage(locale, "SessionsView.deterministic_peer_ab10ca");
 }
 
 function humanTargetProblem(problem: "target" | "revision", locale: "fr" | "en"): string {
@@ -232,17 +235,17 @@ function humanCloseReason(
 ): string | null {
   switch (reason) {
     case "stop":
-      return locale === "fr" ? "Arrêt demandé (STOP)" : "Stop requested (STOP)";
+      return translateMessage(locale, "SessionsView.stop_requested_stop_954802");
     case "rights_revoked":
-      return locale === "fr" ? "Droits retirés" : "Rights revoked";
+      return translateMessage(locale, "SessionsView.rights_revoked_2ad3d0");
     case "expired":
-      return locale === "fr" ? "Échéance atteinte" : "Deadline reached";
+      return translateMessage(locale, "SessionsView.deadline_reached_4388e3");
     case "channel_lost":
-      return locale === "fr" ? "Canal perdu" : "Channel lost";
+      return translateMessage(locale, "SessionsView.channel_lost_46fcc5");
     case "attempt_ended":
-      return locale === "fr" ? "Tentative terminée" : "Attempt ended";
+      return translateMessage(locale, "SessionsView.attempt_ended_774b97");
     case "broker_rotated":
-      return locale === "fr" ? "Changement de broker" : "Broker changed";
+      return translateMessage(locale, "SessionsView.broker_changed_e590d3");
     default:
       return null;
   }
@@ -256,17 +259,18 @@ function messageReceiptTone(status: SessionMessageStatus): BadgeTone {
 }
 
 function humanMessageReceiptText(status: SessionMessageStatus, locale: "fr" | "en"): string {
-  if (locale === "fr") return MESSAGE_STATUS_TEXT[status];
-  switch (status) {
-    case "queued":
-      return "Queued · durable receipt recorded.";
-    case "transmitted":
-      return "Transmitted to channel · awaiting acknowledgement.";
-    case "acknowledged":
-      return "Acknowledged by client · correlated response.";
-    case "unknown":
-      return "Delivery uncertain (unknown) · no automatic resend.";
-  }
+  const enKey =
+    status === "queued"
+      ? "SessionsView.msgReceiptQueued"
+      : status === "transmitted"
+        ? "SessionsView.msgReceiptTransmitted"
+        : status === "acknowledged"
+          ? "SessionsView.msgReceiptAcknowledged"
+          : "SessionsView.msgReceiptUnknown";
+  return pickLocalizedValue(locale, {
+    fr: MESSAGE_STATUS_TEXT[status],
+    en: translateMessage(locale, enKey),
+  });
 }
 
 function isDefinitiveStopError(err: unknown): boolean {
@@ -744,8 +748,8 @@ export function SessionsView({
     () =>
       targets.map((tg, i) => ({
         value: tg.launch_target_id,
-        label: tg.display_name || `${locale === "fr" ? "Cible autorisée" : "Authorized target"} #${i + 1}`,
-        hint: `${formatRevision(tg.revision, locale)}${tg.conversation ? (locale === "fr" ? " · Consignes en direct" : " · Live channel") : ""}`,
+        label: tg.display_name || `${t("chooseTarget")} #${i + 1}`,
+        hint: `${formatRevision(tg.revision, locale)}${tg.conversation ? (t("SessionsView.live_channel_8b53f7")) : ""}`,
       })),
     [locale, targets],
   );
@@ -999,9 +1003,7 @@ export function SessionsView({
         // FIAB-046: Preserve visible items, selected session, and all drafts on transient page error.
         setPsPageError(
           (reason instanceof Error && reason.message.trim()) ||
-            (locale === "fr"
-              ? "Échec du chargement de cette page d’historique. Votre sélection et vos brouillons sont conservés."
-              : "Failed to load this history page. Your selection and drafts have been preserved."),
+            (t("SessionsView.failed_to_load_this_history_25c8f5")),
         );
       }
     } finally {
@@ -1084,9 +1086,7 @@ export function SessionsView({
       if (!signal.aborted && gen === psPageGen.current && !(reason instanceof HumanSuperseded)) {
         setPsPageError(
           (reason instanceof Error && reason.message.trim()) ||
-            (locale === "fr"
-              ? "Échec du chargement de cette page d’historique. Votre sélection et vos brouillons sont conservés."
-              : "Failed to load this history page. Your selection and drafts have been preserved."),
+            (t("SessionsView.failed_to_load_this_history_25c8f5")),
         );
       }
     } finally {
@@ -1400,9 +1400,7 @@ export function SessionsView({
   ): Promise<boolean | string> => {
     if (!canDataWorkspaceKillSwitch) {
       const denied =
-        locale === "fr"
-          ? "Droit d’arrêt de session indisponible dans ce contexte."
-          : "Session stop permission is not available in this context.";
+        t("SessionsView.session_stop_permission_is_n_500df0");
       toast.error(denied);
       return denied;
     }
@@ -1412,9 +1410,9 @@ export function SessionsView({
     try {
       const receipt = await api.killEphemeralSandbox(sandbox.operation_id, reason);
       if (receipt.display_status === "DESTROYED") {
-        toast.success(locale === "fr" ? "Destruction de la sandbox confirmée" : "Sandbox destruction confirmed");
+        toast.success(t("SessionsView.sandbox_destruction_confirme_941c2d"));
       } else {
-        notifyInfo(locale === "fr" ? "Arrêt demandé, destruction à confirmer" : "Stop requested, awaiting cleanup");
+        notifyInfo(t("SessionsView.stop_requested_awaiting_clea_61156d"));
       }
       await loadTargetsAndSessions();
       return true;
@@ -1422,9 +1420,7 @@ export function SessionsView({
       const msg =
         err instanceof Error && err.message.trim()
           ? err.message
-          : locale === "fr"
-            ? "Impossible d’arrêter la sandbox éphémère."
-            : "Could not stop ephemeral sandbox.";
+          : t("SessionsView.could_not_stop_ephemeral_san_42bcca");
       toast.error(msg);
       return msg;
     } finally {
@@ -1448,16 +1444,12 @@ export function SessionsView({
       const paused = await api.pausePersistentWorkspace(ws.workspace_id, "dashboard_pause");
       if (paused.state !== "PAUSED") {
         throw new Error(
-          locale === "fr"
-            ? "L’arrêt de l’espace n’est pas confirmé."
-            : "Workspace stop is not confirmed.",
+          t("SessionsView.workspace_stop_is_not_confir_05ee13"),
         );
       }
       setWsPauseTarget(null);
       toast.success(
-        locale === "fr"
-          ? `Espace « ${ws.label} » mis en veille (volume préservé).`
-          : `Workspace "${ws.label}" paused (volume preserved).`,
+        t("SessionsView.workspace_paused_volume_pres_089aa1", { v0: ws.label }),
       );
       await loadTargetsAndSessions();
     } catch (err) {
@@ -1488,9 +1480,7 @@ export function SessionsView({
       );
       const volumeRetainedNote =
         requestedRemoveVolume && !resp.volume_removed
-          ? locale === "fr"
-            ? " Volume conservé par la politique de stockage (purge non attestée)."
-            : " Volume retained by storage policy (erasure not attested)."
+          ? t("SessionsView.volume_retained_by_storage_p_ca9070")
           : "";
       const revokedSessionsLabel = pluralCount(
         resp.ui_sessions_revoked,
@@ -1499,9 +1489,7 @@ export function SessionsView({
         ["UI session revoked", "UI sessions revoked"],
       );
       toast.success(
-        (locale === "fr"
-          ? `Arrêt d’urgence activé sur « ${target.label} » (${revokedSessionsLabel}).`
-          : `Emergency stop activated on "${target.label}" (${revokedSessionsLabel}).`) +
+        (t("SessionsView.emergency_stop_activated_on_2566a8", { v0: target.label, v1: revokedSessionsLabel })) +
           volumeRetainedNote,
       );
       setWsKillTarget(null);
@@ -1525,9 +1513,7 @@ export function SessionsView({
     // AUI-1599: Never swallow a missing stop right silently; explain why the confirmation cannot proceed.
     if (!canDataWorkspaceKillSwitch) {
       toast.error(
-        locale === "fr"
-          ? "Le droit d’arrêt collectif n’est plus disponible dans ce contexte."
-          : "Collective emergency stop permission is no longer available in this context.",
+        t("SessionsView.collective_emergency_stop_pe_f13f58"),
       );
       setDwsKillTarget(null);
       return;
@@ -1563,23 +1549,17 @@ export function SessionsView({
         ["UI session revoked", "UI sessions revoked"],
       );
       const volumeNote = requestedVolumeRemoval
-        ? locale === "fr"
-          ? " Retrait des volumes demandé (suppression physique soumise à la politique de stockage)."
-          : " Volume removal requested (physical erasure remains subject to storage policy)."
+        ? t("SessionsView.volume_removal_requested_phy_c39832")
         : "";
       // AUI-1589: Distinguish confirmed cleanup from cleanup still pending verification.
       if (resp.cleanup_confirmed) {
         toast.success(
-          (locale === "fr"
-            ? `Arrêt d’urgence exécuté sur « ${target.label} » (${wsSummary}, ${runsSummary}, ${uiSummary}) · nettoyage confirmé.`
-            : `Emergency stop executed on "${target.label}" (${wsSummary}, ${runsSummary}, ${uiSummary}) · cleanup confirmed.`) +
+          (t("SessionsView.emergency_stop_executed_on_c_905cb2", { v0: target.label, v1: wsSummary, v2: runsSummary, v3: uiSummary })) +
             volumeNote,
         );
       } else {
         notifyInfo(
-          (locale === "fr"
-            ? `Arrêt d’urgence demandé sur « ${target.label} » (${wsSummary}, ${runsSummary}, ${uiSummary}) · nettoyage en attente de confirmation (vérification requise).`
-            : `Emergency stop requested on "${target.label}" (${wsSummary}, ${runsSummary}, ${uiSummary}) · cleanup pending confirmation (verification required).`) +
+          (t("SessionsView.emergency_stop_requested_on_991c98", { v0: target.label, v1: wsSummary, v2: runsSummary, v3: uiSummary })) +
             volumeNote,
         );
       }
@@ -1755,18 +1735,18 @@ export function SessionsView({
     try {
       if (action === "attach") {
         await api.attachPersistentSession(record.session_id);
-        toast.success(locale === "fr" ? "Session rattachée." : "Session attached.");
+        toast.success(t("SessionsView.session_attached_c50496"));
       } else if (action === "detach") {
         await api.detachPersistentSession(record.session_id);
-        notifyInfo(locale === "fr" ? "Session détachée (active en arrière-plan)." : "Session detached.");
+        notifyInfo(t("SessionsView.session_detached_3a2cc6"));
       } else if (action === "checkpoint") {
         const receipt = await api.checkpointPersistentSession(record.session_id);
         setPsLastCheckpoint(receipt);
-        toast.success(locale === "fr" ? "Point de sauvegarde vérifié enregistré." : "Verified checkpoint saved.");
+        toast.success(t("SessionsView.verified_checkpoint_saved_4a83f1"));
       } else if (action === "stop") {
         await api.stopPersistentSession(record.session_id, false);
         setPsStopTarget(null);
-        toast.success(locale === "fr" ? "Session arrêtée proprement (volume conservé)." : "Session stopped cleanly (volume preserved).");
+        toast.success(t("SessionsView.session_stopped_cleanly_volu_4d8434"));
       }
       await loadTargetsAndSessions();
     } catch (err) {
@@ -1784,14 +1764,14 @@ export function SessionsView({
     if (!argv) {
       setPsCmdError({
         sessionId: record.session_id,
-        message: locale === "fr" ? "Fermez les guillemets de la commande." : "Close the unmatched quote in the command.",
+        message: t("SessionsView.close_the_unmatched_quote_in_df779b"),
       });
       return;
     }
     if (!argv[0]?.trim()) {
       setPsCmdError({
         sessionId: record.session_id,
-        message: locale === "fr" ? "Indiquez le programme à exécuter." : "Enter a program to run.",
+        message: t("SessionsView.enter_a_program_to_run_47c0da"),
       });
       return;
     }
@@ -1807,12 +1787,10 @@ export function SessionsView({
         return next;
       });
       const message =
-        locale === "fr"
-          ? `Commande terminée (code ${res.exit_code} · ${res.duration_ms} ms)`
-          : `Command finished (exit ${res.exit_code} · ${res.duration_ms} ms)`;
+        t("SessionsView.command_finished_exit_ms_34b219", { v0: res.exit_code, v1: res.duration_ms });
       if (res.exit_code !== 0) toast.error(message);
       else if (res.stdout_truncated || res.stderr_truncated) {
-        notifyInfo(message + (locale === "fr" ? " · Sortie incomplète" : " · Incomplete output"));
+        notifyInfo(message + (t("SessionsView.incomplete_output_4869cc")));
       } else toast.success(message);
       await loadTargetsAndSessions();
     } catch (err) {
@@ -1834,21 +1812,15 @@ export function SessionsView({
       // AUI-1591: Pass explicit operator choice for remove_workspace_volume (default false) instead of hardcoded true.
       const outcome = await api.revokePersistentSession(
         psRevokeTarget.session_id,
-        requestedReason || (locale === "fr" ? "Arrêt d’urgence opérateur" : "Operator emergency stop"),
+        requestedReason || (t("SessionsView.operator_emergency_stop_768e52")),
         requestedVolumeRemoval,
       );
       const volumeNote = requestedVolumeRemoval
-        ? locale === "fr"
-          ? " · retrait du volume demandé."
-          : " · volume removal requested."
-        : locale === "fr"
-          ? " · volume conservé."
-          : " · volume preserved.";
+        ? t("SessionsView.volume_removal_requested_64b755")
+        : t("SessionsView.volume_preserved_1b26fa");
       if (outcome.audit === "unavailable") {
         notifyInfo(
-          (locale === "fr"
-            ? "Arrêt d’urgence exécuté immédiatement · audit de clôture temporairement indisponible (rattrapage en attente)"
-            : "Emergency stop executed immediately · closure audit temporarily unavailable (queued for catch-up)") +
+          (t("SessionsView.emergency_stop_executed_imme_a694d8")) +
             volumeNote,
         );
       } else {
@@ -1868,9 +1840,7 @@ export function SessionsView({
   };
 
   const launchFailureText = () => launchJourney.phase === "unknown"
-    ? locale === "fr"
-      ? "Réponse perdue. Réessayez sans modifier la demande pour retrouver le résultat de la même opération."
-      : "Reply lost. Retry without changing the request to reconcile the same operation."
+    ? t("SessionsView.reply_lost_retry_without_cha_664052")
     : launchJourney.error?.message ?? t("unavailable");
 
   // A manual reference is one pair. Never complete it from a different catalog selection.
@@ -1930,7 +1900,7 @@ export function SessionsView({
       if (phase !== "prepared") throw new Error(launchFailureText());
       setPrepareReceipt(launchJourney.preparation);
       setNowMs(Date.now());
-      toast.success(locale === "fr" ? "Préparation validée par le contrôle." : "Session preparation validated.");
+      toast.success(t("SessionsView.session_preparation_validate_8e03cd"));
     } catch (err) {
       const msg = err instanceof Error ? err.message : t("unavailable");
       setLaunchError(msg);
@@ -1948,9 +1918,7 @@ export function SessionsView({
     }
     if (!isNonNilCanonicalUuid(opId)) {
       setResumePrepError(
-        locale === "fr"
-          ? "Indiquez une référence d’opération de préparation valide (UUID canonique)."
-          : "Enter a valid preparation operation reference (canonical UUID).",
+        t("SessionsView.enter_a_valid_preparation_op_b509a1"),
       );
       return;
     }
@@ -1965,23 +1933,17 @@ export function SessionsView({
       setNowMs(Date.now());
       if (Number.isFinite(Date.parse(receipt.expires_at)) && preparationExpired(receipt, Date.now())) {
         notifyInfo(
-          locale === "fr"
-            ? "Préparation retrouvée, mais son échéance est dépassée."
-            : "Preparation found, but its deadline has passed.",
+          t("SessionsView.preparation_found_but_its_de_39ecbc"),
         );
       } else {
         toast.success(
-          locale === "fr"
-            ? "Préparation retrouvée et prête à être confirmée."
-            : "Preparation retrieved and ready for confirmation.",
+          t("SessionsView.preparation_retrieved_and_re_7f58c1"),
         );
       }
     } catch (err) {
       const isNotFound = err instanceof HumanApiError && err.status === 404;
       const msg = isNotFound
-        ? locale === "fr"
-          ? "Aucune préparation trouvée pour cette référence d’opération dans ce périmètre."
-          : "No preparation found for this operation reference in this scope."
+        ? t("SessionsView.no_preparation_found_for_thi_ccade2")
         : (err instanceof Error && err.message.trim()) || t("unavailable");
       setResumePrepError(msg);
     } finally {
@@ -1998,9 +1960,7 @@ export function SessionsView({
     if (expiredNow && !launchJourney.launchUnknown) {
       setNowMs(Date.now());
       const msg =
-        locale === "fr"
-          ? "Cette préparation a expiré. Préparez à nouveau la cible avant de lancer."
-          : "This preparation has expired. Prepare the target again before launching.";
+        t("SessionsView.this_preparation_has_expired_174097");
       setLaunchError(msg);
       toast.error(msg);
       return;
@@ -2026,9 +1986,7 @@ export function SessionsView({
       setSelectedSessionId(receipt.session_id);
       // AUI-1594: Launch receipt attests acceptance & audit, not observed runtime start.
       toast.success(
-        locale === "fr"
-          ? "Lancement accepté et audité par le contrôle (démarrage observé séparément)."
-          : "Launch accepted and audited by control (runtime start observed separately).",
+        t("SessionsView.launch_accepted_and_audited_9389c8"),
       );
       await loadTargetsAndSessions();
     } catch (err) {
@@ -2058,9 +2016,7 @@ export function SessionsView({
     ) {
       setNowMs(Date.now());
       toast.error(
-        locale === "fr"
-          ? "L’échéance de ce canal est dépassée. Relisez le canal avant tout envoi (votre brouillon est conservé)."
-          : "This channel deadline has elapsed. Re-read the channel before sending (your draft is preserved).",
+        t("SessionsView.this_channel_deadline_has_el_eb5624"),
       );
       return;
     }
@@ -2086,8 +2042,7 @@ export function SessionsView({
         content: draft,
       }));
       if (phase === "unknown") {
-        toast.error(locale === "fr" ? MESSAGE_OUTCOME_UNKNOWN
-          : "Delivery unknown. Retry the same instruction to reconcile the original request.");
+        toast.error(pickLocalizedValue(locale, { fr: MESSAGE_OUTCOME_UNKNOWN, en: t("SessionsView.outcomeUnknown") }));
         return;
       }
       if (phase !== "sent") {
@@ -2105,27 +2060,19 @@ export function SessionsView({
       // AUI-1595: Surface truthful receipt status (never mask receipt.status === "unknown" as normal success).
       if (receipt?.status === "unknown") {
         toast.error(
-          locale === "fr"
-            ? "Consigne reçue avec livraison incertaine (unknown) · relisez le statut du reçu sans renvoyer."
-            : "Instruction receipt reports uncertain delivery (unknown) · re-read receipt status without resending.",
+          t("SessionsView.instruction_receipt_reports_41f72c"),
         );
       } else if (receipt?.status === "acknowledged") {
         toast.success(
-          locale === "fr"
-            ? "Consigne acquittée par le client (livraison distincte de l’exécution)."
-            : "Instruction acknowledged by client (delivery distinct from execution).",
+          t("SessionsView.instruction_acknowledged_by_ab2262"),
         );
       } else if (receipt?.status === "transmitted") {
         toast.success(
-          locale === "fr"
-            ? "Consigne transmise au canal · en attente d’accusé."
-            : "Instruction transmitted to channel · awaiting acknowledgement.",
+          t("SessionsView.instruction_transmitted_to_c_d26587"),
         );
       } else {
         toast.success(
-          locale === "fr"
-            ? "Consigne enregistrée en file dans l’audit."
-            : "Instruction queued in audit.",
+          t("SessionsView.instruction_queued_in_audit_4e0543"),
         );
       }
       if (visibleDraftKey.current === sentKey) refreshConversation(n => n + 1);
@@ -2217,9 +2164,7 @@ export function SessionsView({
     if (!selectedSessionId) return null;
     const idx = sessions.findIndex((s) => s.resource.resource_id === selectedSessionId);
     if (selectedSessionResource) return humanResourceLabel(selectedSessionResource, Math.max(0, idx), locale);
-    return locale === "fr"
-      ? `Session #${selectedSessionId.slice(0, 8)}`
-      : `Session #${selectedSessionId.slice(0, 8)}`;
+    return t("SessionsView.session_264cee", { v0: selectedSessionId.slice(0, 8) });
   }, [locale, selectedSessionId, selectedSessionResource, sessions]);
   const canStopSelected =
     selectedSessionResource !== null && sessionStopAvailable(context, selectedSessionResource, principal);
@@ -2274,32 +2219,18 @@ export function SessionsView({
             {offers.prepare
               ? canMessage
                 ? t("sessionsSub")
-                : locale === "fr"
-                  ? "Préparez et lancez une session isolée, suivez vos environnements ou déclenchez un arrêt d’urgence."
-                  : "Prepare and launch an isolated session, monitor your environments, or trigger an emergency stop."
+                : t("SessionsView.prepare_and_launch_an_isolat_ae88bf")
               : context.mode === "administration"
                 ? canMessage
-                  ? locale === "fr"
-                    ? "Supervisez les espaces et envoyez des consignes sur les sessions autorisées. Le lancement d’une session IA nominative passe par votre espace personnel."
-                    : "Supervise workspaces and send instructions to authorized sessions. Launching a nominative AI session requires switching to your personal workspace."
+                  ? t("SessionsView.supervise_workspaces_and_sen_68013f")
                   : canStop
-                    ? locale === "fr"
-                      ? "Supervisez les espaces et environnements actifs, inspectez leurs preuves ou déclenchez un arrêt d’urgence. Le lancement nominatif d’une session passe par votre espace personnel."
-                      : "Supervise active workspaces and environments, inspect proofs, or trigger an emergency stop. Nominative session launches are performed from your personal workspace."
-                    : locale === "fr"
-                      ? "Consultez les espaces, sessions et workers visibles en administration. Le lancement nominatif d’une session passe par votre espace personnel."
-                      : "Inspect workspaces, sessions, and workers visible in administration mode. Nominative session launches are performed from your personal workspace."
+                    ? t("SessionsView.supervise_active_workspaces_717cd0")
+                    : t("SessionsView.inspect_workspaces_sessions_6238f8")
                 : canMessage
-                  ? locale === "fr"
-                    ? "Suivez les sessions autorisées et envoyez une consigne en direct (la préparation d’une nouvelle session n’est pas offerte dans ce contexte)."
-                    : "Follow authorized sessions and send live instructions (preparing a new session is not available in this context)."
+                  ? t("SessionsView.follow_authorized_sessions_a_971994")
                   : canStop
-                    ? locale === "fr"
-                      ? "Supervisez les espaces et environnements actifs, inspectez leurs preuves ou déclenchez un arrêt d’urgence."
-                      : "Supervise active workspaces and environments, inspect proofs, or trigger an emergency stop."
-                    : locale === "fr"
-                      ? "Consultez les espaces, sessions et workers visibles dans ce contexte en lecture."
-                      : "Inspect workspaces, sessions, and workers visible in this read-only context."}
+                    ? t("SessionsView.supervise_active_workspaces_bfb7bd")
+                    : t("SessionsView.inspect_workspaces_sessions_6f18cc")}
           </p>
         </div>
 
@@ -2321,7 +2252,7 @@ export function SessionsView({
             onClick={onSwitchContexts}
           >
             <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{locale === "fr" ? "Choisir un espace" : "Choose a workspace"}</span>
+            <span>{t("SessionsView.choose_a_workspace_2927a3")}</span>
           </Button>
         ) : null}
       </div>
@@ -2330,7 +2261,7 @@ export function SessionsView({
       {isAdminMode ? (
         <div
           role="group"
-          aria-label={locale === "fr" ? "Familles d’environnements et sessions" : "Environment and session families"}
+          aria-label={t("SessionsView.environment_and_session_fami_5dfa7d")}
           data-testid="sessions-admin-family-tabs"
           className="flex flex-wrap items-center gap-1.5 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] p-1.5"
         >
@@ -2448,18 +2379,12 @@ export function SessionsView({
             <EmptyState
               icon={<Terminal className="h-6 w-6" />}
               title={
-                locale === "fr"
-                  ? "Environnements isolés éphémères indisponibles"
-                  : "Ephemeral environments unavailable"
+                t("SessionsView.ephemeral_environments_unava_662c51")
               }
               description={
                 ephLoading
-                  ? locale === "fr"
-                    ? "Lecture des environnements isolés éphémères…"
-                    : "Loading ephemeral environments…"
-                  : locale === "fr"
-                    ? "Aucun environnement isolé éphémère n’est actif sur cette instance. Actualisez ou sélectionnez une autre famille ci-dessus."
-                    : "No ephemeral environment is active on this instance. Refresh or select another family above."
+                  ? t("SessionsView.loading_ephemeral_environmen_c4d9db")
+                  : t("SessionsView.no_ephemeral_environment_is_e3f64c")
               }
               action={
                 <Button
@@ -2484,11 +2409,9 @@ export function SessionsView({
           className="flex flex-wrap items-center gap-3 rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-4 py-3 text-xs text-[var(--rose-ink)]"
         >
           <span>
-            {locale === "fr" ? "Lecture des espaces impossible." : "Could not load workspaces."}
+            {t("SessionsView.could_not_load_workspaces_2ceef1")}
             {unleashWorkspaces.length > 0 &&
-              (locale === "fr"
-                ? " Les dernières données affichées peuvent être périmées."
-                : " The last available data may be out of date.")}
+              (t("SessionsView.the_last_available_data_may_7aba6a"))}
           </span>
           <Button
             size="sm"
@@ -2496,39 +2419,30 @@ export function SessionsView({
             loading={wsLoading}
             onClick={() => void loadTargetsAndSessions()}
           >
-            {locale === "fr" ? "Réessayer" : "Retry"}
+            {t("retry")}
           </Button>
         </div>
       ) : null}
       {!showWorkspacesSection ? null : !workspacesFeatureEnabled ? (
         <Card data-testid="persistent-unleash-workspaces-disabled">
           <CardHeader
-            title={locale === "fr" ? "Espaces Unleash (Persistants)" : "Persistent Unleash Workspaces"}
+            title={t("SessionsView.persistent_unleash_workspace_b95efd")}
             subtitle={
-              locale === "fr"
-                ? "Fonctionnalité désactivée sur cette instance du contrôle."
-                : "Feature disabled on this control instance."
+              t("SessionsView.feature_disabled_on_this_con_2504a8")
             }
-            action={<Badge tone="neutral">{locale === "fr" ? "Désactivé" : "Disabled"}</Badge>}
+            action={<Badge tone="neutral">{t("ProvidersAdminView.disabled_8f0b1f")}</Badge>}
           />
         </Card>
       ) : unleashWorkspaces.length === 0 && !wsReadFailed && typeof api.listPersistentWorkspaces === "function" ? (
         <Card data-testid="persistent-unleash-workspaces-empty">
           <CardHeader
             className="flex-wrap gap-y-2"
-            title={locale === "fr" ? "Espaces Unleash (Persistants)" : "Persistent Unleash Workspaces"}
+            title={t("SessionsView.persistent_unleash_workspace_b95efd")}
             subtitle={
-              locale === "fr" ? (
-                <>
-                  Espaces interactifs confinés sans secret, supervisés en direct par{" "}
-                  <span className="whitespace-nowrap">AI-Guard</span>.
-                </>
-              ) : (
-                <>
-                  Zero-secret confined interactive workspaces supervised live by{" "}
-                  <span className="whitespace-nowrap">AI-Guard</span>.
-                </>
-              )
+              <>
+                {t("SessionsView.confinedWsSubtitlePrefix")}
+                <span className="whitespace-nowrap">AI-Guard</span>.
+              </>
             }
             action={
               <Button
@@ -2545,18 +2459,14 @@ export function SessionsView({
           <div className="px-5 pb-5">
             {wsLoading ? (
               <p role="status" className="text-xs text-[var(--ovpt-text-secondary)]">
-                {locale === "fr" ? "Chargement des espaces Unleash…" : "Loading Unleash workspaces…"}
+                {t("SessionsView.loading_unleash_workspaces_afac60")}
               </p>
             ) : (
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <p className="flex-1 min-w-[240px] text-xs text-[var(--ovpt-text-secondary)] leading-relaxed">
                   {context.mode === "administration"
-                    ? locale === "fr"
-                      ? "Aucun espace Unleash n’est actuellement provisionné pour cette organisation. Après provisionnement d’un espace persistant, actualisez cette liste pour l’afficher."
-                      : "No Unleash workspace is currently provisioned for this organization. After a persistent workspace is provisioned, refresh this list to display it."
-                    : locale === "fr"
-                      ? "Aucun espace Unleash ne vous est attribué dans ce contexte. Contactez votre administrateur pour obtenir un atelier Unleash, puis actualisez cette liste une fois l’attribution effectuée."
-                      : "No Unleash workspace is assigned to you in this context. Contact your administrator to request an Unleash workspace, then refresh this list once assigned."}
+                    ? t("SessionsView.no_unleash_workspace_is_curr_950820")
+                    : t("SessionsView.no_unleash_workspace_is_assi_54d618")}
                 </p>
                 <Button
                   size="sm"
@@ -2566,7 +2476,7 @@ export function SessionsView({
                   onClick={() => void loadTargetsAndSessions()}
                 >
                   <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{locale === "fr" ? "Actualiser" : "Refresh"}</span>
+                  <span>{t("refresh")}</span>
                 </Button>
               </div>
             )}
@@ -2592,27 +2502,18 @@ export function SessionsView({
           <CardHeader
             className="flex-wrap gap-y-2"
             title={
-              locale === "fr"
-                ? "Espaces Unleash (Persistants)"
-                : "Persistent Unleash Workspaces"
+              t("SessionsView.persistent_unleash_workspace_b95efd")
             }
             subtitle={
-              locale === "fr" ? (
-                <>
-                  Espaces interactifs confinés sans secret, supervisés en direct par{" "}
-                  <span className="whitespace-nowrap">AI-Guard</span>.
-                </>
-              ) : (
-                <>
-                  Zero-secret confined interactive workspaces supervised live by{" "}
-                  <span className="whitespace-nowrap">AI-Guard</span>.
-                </>
-              )
+              <>
+                {t("SessionsView.confinedWsSubtitlePrefix")}
+                <span className="whitespace-nowrap">AI-Guard</span>.
+              </>
             }
             action={
               <Badge tone="indigo">
                 {runningWsCount} / {visibleWorkspaces.length}{" "}
-                {locale === "fr" ? (runningWsCount > 1 ? "actifs" : "actif") : "running"}
+                {t(isPlural(runningWsCount, locale) ? "SessionsView.runningMany" : "SessionsView.runningOne")}
               </Badge>
             }
           />
@@ -2623,7 +2524,7 @@ export function SessionsView({
             >
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
-                  {locale === "fr" ? "Espace :" : "Workspace:"}
+                  {t("EphemeralSandboxesPanel.workspace_483400")}
                 </span>
                 <button
                   type="button"
@@ -2637,7 +2538,7 @@ export function SessionsView({
                       : "border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]",
                   )}
                 >
-                  {locale === "fr" ? `Tous (${unleashWorkspaces.length})` : `All (${unleashWorkspaces.length})`}
+                  {t("EphemeralSandboxesPanel.all_a2dc89", { v0: unleashWorkspaces.length })}
                 </button>
                 {wsOptions.map((opt) => (
                   <button
@@ -2669,9 +2570,7 @@ export function SessionsView({
                         : "border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]",
                     )}
                   >
-                    {locale === "fr"
-                      ? `Espace non renseigné (${wsUnassignedCount})`
-                      : `Workspace unspecified (${wsUnassignedCount})`}
+                    {t("SessionsView.workspace_unspecified_692779", { v0: wsUnassignedCount })}
                   </button>
                 ) : null}
               </div>
@@ -2688,9 +2587,7 @@ export function SessionsView({
                 >
                   <OctagonX className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>
-                    {locale === "fr"
-                      ? `Arrêt d’urgence · ${selectedWsOption.label}`
-                      : `Emergency stop · ${selectedWsOption.label}`}
+                    {t("EphemeralSandboxesPanel.emergency_stop_1a9f80", { v0: selectedWsOption.label })}
                   </span>
                 </Button>
               ) : null}
@@ -2702,9 +2599,7 @@ export function SessionsView({
               className="mx-5 mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-[var(--ovpt-border-strong)] bg-[var(--ovpt-surface-elevated)] px-4 py-4 text-xs text-[var(--ovpt-text-secondary)]"
             >
               <span>
-                {locale === "fr"
-                  ? "Aucun espace Unleash ne correspond à l’espace métier filtré."
-                  : "No Unleash workspace matches the selected business workspace filter."}
+                {t("SessionsView.no_unleash_workspace_matches_b2ddf9")}
               </span>
               <Button
                 size="sm"
@@ -2712,7 +2607,7 @@ export function SessionsView({
                 data-testid="pw-ws-filter-reset-btn"
                 onClick={() => setWsDataWorkspaceFilter("all")}
               >
-                {locale === "fr" ? "Afficher tous les espaces" : "Show all workspaces"}
+                {t("ApprovalsView.show_all_workspaces_58c18f")}
               </Button>
             </div>
           ) : (
@@ -2720,17 +2615,17 @@ export function SessionsView({
             className="ag-table-wrap"
             tabIndex={0}
             role="region"
-            aria-label={locale === "fr" ? "Espaces Unleash (Persistants)" : "Persistent Unleash Workspaces"}
+            aria-label={t("SessionsView.persistent_unleash_workspace_b95efd")}
           >
             <table className="ag-table ag-table-stack">
               <thead>
                 <tr>
-                  <th>{locale === "fr" ? "Espace" : "Workspace"}</th>
-                  <th>{locale === "fr" ? "Propriétaire" : "Owner"}</th>
+                  <th>{t("export.format.workspace_1a0a9d")}</th>
+                  <th>{t("ownerColumn")}</th>
                   <th>{t("status")}</th>
-                  <th>{locale === "fr" ? "Ressources" : "Resources"}</th>
-                  <th>{locale === "fr" ? "Moteur" : "Runtime"}</th>
-                  <th className="text-right">{locale === "fr" ? "Actions" : "Actions"}</th>
+                  <th>{t("resources")}</th>
+                  <th>{t("EphemeralSandboxesPanel.runtime_cdd9de")}</th>
+                  <th className="text-right">{t("actions")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -2749,7 +2644,7 @@ export function SessionsView({
                     : `${t("inspect")} — ${ws.label}`;
                   return (
                     <tr key={ws.workspace_id} data-testid={`pw-row-${ws.workspace_id}`}>
-                      <td data-label={locale === "fr" ? "Espace" : "Workspace"}>
+                      <td data-label={t("export.format.workspace_1a0a9d")}>
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-medium text-[var(--ovpt-text-primary)]">{ws.label}</span>
                           {dataWsLabel ? (
@@ -2758,18 +2653,18 @@ export function SessionsView({
                             </Badge>
                           ) : hasMixedDataWorkspaces ? (
                             <Badge tone="neutral" data-testid="persistent-workspace-unassigned-badge">
-                              {locale === "fr" ? "Espace non renseigné" : "Workspace unspecified"}
+                              {t("SessionsView.workspace_unspecified_245ae1")}
                             </Badge>
                           ) : null}
                         </div>
                         <div className="text-xs text-[var(--ovpt-text-secondary)]">
-                          {locale === "fr" ? `Génération #${ws.generation}` : `Generation #${ws.generation}`}
+                          {t("SessionsView.generation_cef699", { v0: ws.generation })}
                           {ws.latest_checkpoint_sha256
-                            ? ` · ${locale === "fr" ? "Sauvegarde vérifiée" : "Verified checkpoint"}`
+                            ? ` · ${t("SessionsView.verified_checkpoint_5a235d")}`
                             : ""}
                         </div>
                       </td>
-                      <td data-label={locale === "fr" ? "Propriétaire" : "Owner"} className="text-sm text-[var(--ovpt-text-secondary)]">
+                      <td data-label={t("ownerColumn")} className="text-sm text-[var(--ovpt-text-secondary)]">
                         {ws.owner_display_name}
                       </td>
                       <td data-label={t("status")}>
@@ -2778,12 +2673,12 @@ export function SessionsView({
                         </Badge>
                       </td>
                       <td
-                        data-label={locale === "fr" ? "Ressources" : "Resources"}
+                        data-label={t("resources")}
                         className="tabular-nums text-xs text-[var(--ovpt-text-secondary)]"
                       >
                         {renderWorkspaceResourcesTokens(formatWorkspaceResourcesSummary(ws.resources, locale))}
                       </td>
-                      <td data-label={locale === "fr" ? "Moteur" : "Runtime"} className="text-xs text-[var(--ovpt-text-secondary)]">
+                      <td data-label={t("EphemeralSandboxesPanel.runtime_cdd9de")} className="text-xs text-[var(--ovpt-text-secondary)]">
                         {ws.runtime_kind === "kubernetes" ? "Kubernetes" : "Docker"}
                       </td>
                       <td data-label="Actions">
@@ -2799,12 +2694,8 @@ export function SessionsView({
                               <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
                               <span>
                                 {ws.state === "RUNNING"
-                                  ? locale === "fr"
-                                    ? "Ouvrir"
-                                    : "Open"
-                                  : locale === "fr"
-                                    ? "Réveiller et ouvrir"
-                                    : "Wake and open"}
+                                  ? t("SessionsView.open_7cb767")
+                                  : t("SessionsView.wake_and_open_1ad975")}
                               </span>
                             </Button>
                           ) : openableState ? (
@@ -2812,18 +2703,12 @@ export function SessionsView({
                               data-testid={`pw-open-unavailable-${ws.workspace_id}`}
                               className="inline-flex items-center rounded-lg border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--ovpt-text-secondary)]"
                               title={
-                                locale === "fr"
-                                  ? "Origine d’accès interactif non configurée pour cet espace. Contactez un opérateur."
-                                  : "Interactive UI origin is not configured for this workspace. Contact an operator."
+                                t("SessionsView.interactive_ui_origin_is_not_a5da45")
                               }
                             >
                               {ws.state === "PAUSED" || ws.state === "STOPPED"
-                                ? locale === "fr"
-                                  ? "Reprise indisponible (accès non configuré)"
-                                  : "Resume unavailable (access unconfigured)"
-                                : locale === "fr"
-                                  ? "Ouverture indisponible (origine absente)"
-                                  : "Open unavailable (missing origin)"}
+                                ? t("SessionsView.resume_unavailable_access_un_a90b18")
+                                : t("SessionsView.open_unavailable_missing_ori_40a6af")}
                             </span>
                           ) : null}
                           <Button
@@ -2845,7 +2730,7 @@ export function SessionsView({
                               onClick={() => setWsPauseTarget(ws)}
                             >
                               <Pause className="h-3.5 w-3.5" aria-hidden="true" />
-                              {locale === "fr" ? "Mettre en veille" : "Pause"}
+                              {t("SessionsView.pause_a0790f")}
                             </Button>
                           ) : null}
                           {canKill ? (
@@ -2883,9 +2768,7 @@ export function SessionsView({
           <CardHeader
             title={t("persistentSessionsTitle")}
             subtitle={
-              locale === "fr"
-                ? "Environnements confinés sans secret, avec point de sauvegarde et arrêt d’urgence instantané."
-                : "Zero-secret confined environments with verified checkpoints and instant emergency stop."
+              t("SessionsView.zero_secret_confined_environ_04db17")
             }
             icon={<Terminal className="h-4 w-4" />}
             action={
@@ -2904,9 +2787,7 @@ export function SessionsView({
             {psReadFailed ? (
               <div role="alert" data-testid="ps-load-error" className="flex flex-wrap items-center gap-3 rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-4 py-3 text-xs text-[var(--rose-ink)]">
                 <span>
-                  {locale === "fr"
-                    ? "Impossible de charger les sessions isolées."
-                    : "Could not load isolated sessions."}
+                  {t("SessionsView.could_not_load_isolated_sess_01efda")}
                 </span>
                 <Button
                   size="sm"
@@ -2914,22 +2795,18 @@ export function SessionsView({
                   loading={psLoading}
                   onClick={() => void loadTargetsAndSessions()}
                 >
-                  {locale === "fr" ? "Réessayer" : "Retry"}
+                  {t("retry")}
                 </Button>
               </div>
             ) : psLoading && persistentSessions.length === 0 ? (
               <p role="status" className="text-xs text-[var(--ovpt-text-secondary)] py-4">
-                {locale === "fr"
-                  ? "Chargement des sessions isolées…"
-                  : "Loading isolated sessions…"}
+                {t("SessionsView.loading_isolated_sessions_f74295")}
               </p>
             ) : persistentSessions.length === 0 ? (
               unleashWorkspaces.length > 0 && context.mode === "administration" ? (
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-4 py-3 text-xs text-[var(--ovpt-text-secondary)]">
                   <span>
-                    {locale === "fr"
-                      ? "Aucune session isolée CLI active. Les espaces Unleash ci-dessus sont supervisés en direct."
-                      : "No active CLI isolated sessions. The Unleash workspaces above are supervised live."}
+                    {t("SessionsView.no_active_cli_isolated_sessi_a54bee")}
                   </span>
                   {offers.prepare ? (
                     <Button variant="secondary" size="sm" onClick={() => setPsWizardOpen(true)}>
@@ -2941,15 +2818,11 @@ export function SessionsView({
               ) : (
                 <EmptyState
                   icon={<Terminal className="h-6 w-6" />}
-                  title={locale === "fr" ? "Aucune session isolée active" : "No active isolated sessions"}
+                  title={t("SessionsView.no_active_isolated_sessions_2f5864")}
                   description={
                     offers.prepare
-                      ? locale === "fr"
-                        ? "Lancez une session isolée confinée avec l’assistant guidé en 3 étapes."
-                        : "Launch a confined isolated session using the 3-step guided wizard."
-                      : locale === "fr"
-                        ? "Aucune session isolée n’est visible dans ce contexte en lecture. La création requiert un droit de préparation sur un espace autorisé."
-                        : "No isolated session is visible in this read-only context. Creating a session requires preparation permission in an authorized workspace."
+                      ? t("SessionsView.launch_a_confined_isolated_s_f63bba")
+                      : t("SessionsView.no_isolated_session_is_visib_c5783b")
                   }
                   action={
                     offers.prepare ? (
@@ -2960,7 +2833,7 @@ export function SessionsView({
                     ) : onSwitchContexts ? (
                       <Button variant="secondary" size="sm" onClick={onSwitchContexts}>
                         <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>{locale === "fr" ? "Choisir un espace" : "Choose a workspace"}</span>
+                        <span>{t("SessionsView.choose_a_workspace_2927a3")}</span>
                       </Button>
                     ) : undefined
                   }
@@ -2982,11 +2855,9 @@ export function SessionsView({
                           onChange={(e) => setPsSearch(e.target.value)}
                           data-testid="ps-search-input"
                           placeholder={
-                            locale === "fr"
-                              ? "Filtrer par image, statut ou numéro…"
-                              : "Filter by image, state, or number…"
+                            t("SessionsView.filter_by_image_state_or_num_b8a368")
                           }
-                          aria-label={locale === "fr" ? "Filtrer les sessions isolées" : "Filter isolated sessions"}
+                          aria-label={t("SessionsView.filter_isolated_sessions_1a0513")}
                           className="h-8 w-full rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] pl-8 pr-3 text-xs text-[var(--ink)] placeholder:text-[var(--ink-muted)]"
                         />
                       </div>
@@ -2997,7 +2868,7 @@ export function SessionsView({
                           data-testid="ps-search-clear-btn"
                           onClick={() => setPsSearch("")}
                         >
-                          {locale === "fr" ? "Effacer" : "Clear"}
+                          {t("SessionsView.clear_5cf3dd")}
                         </Button>
                       ) : null}
                     </div>
@@ -3019,9 +2890,7 @@ export function SessionsView({
                     data-testid="ps-busy-status"
                     className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3 py-2 text-xs text-[var(--ovpt-text-secondary)]"
                   >
-                    {locale === "fr"
-                      ? "Une opération est en cours sur la session isolée sélectionnée ; les autres actions patientent jusqu’à confirmation."
-                      : "An operation is in progress on the selected isolated session; other actions wait until confirmation."}
+                    {t("SessionsView.an_operation_is_in_progress_7d320e")}
                   </p>
                 ) : null}
 
@@ -3039,7 +2908,7 @@ export function SessionsView({
                       data-testid="ps-page-retry-btn"
                       onClick={() => void retryPersistentPage()}
                     >
-                      {locale === "fr" ? "Réessayer cette page" : "Retry this page"}
+                      {t("SessionsView.retry_this_page_cd2d50")}
                     </Button>
                   </div>
                 ) : null}
@@ -3050,9 +2919,11 @@ export function SessionsView({
                     className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3 py-2 text-xs text-[var(--ovpt-text-secondary)]"
                   >
                     <span data-testid="ps-page-scope" className="tabular-nums">
-                      {locale === "fr"
-                        ? `Page d’historique ${psHistoryPageIndex} · ${pluralCount(psActiveItems.length, "fr", ["active", "actives"], ["active", "active"])}, ${pluralCount(psHistoryItems.length, "fr", ["archivée", "archivées"], ["archived", "archived"])}`
-                        : `History page ${psHistoryPageIndex} · ${psActiveItems.length} active, ${psHistoryItems.length} archived`}
+                      {t("SessionsView.historyPageScope", {
+                        v0: psHistoryPageIndex,
+                        v1: pluralCount(psActiveItems.length, locale, ["active", "actives"], ["active", "active"]),
+                        v2: pluralCount(psHistoryItems.length, locale, ["archivée", "archivées"], ["archived", "archived"]),
+                      })}
                     </span>
                     <div className="flex flex-wrap items-center gap-1.5">
                       {psActiveNext !== null ? (
@@ -3063,7 +2934,7 @@ export function SessionsView({
                           data-testid="ps-active-more-btn"
                           onClick={() => void navigatePersistentHistory("active_more")}
                         >
-                          {locale === "fr" ? "Plus d’actives" : "More active"}
+                          {t("SessionsView.more_active_29ce3e")}
                         </Button>
                       ) : null}
                       <Button
@@ -3073,7 +2944,7 @@ export function SessionsView({
                         data-testid="ps-history-prev-btn"
                         onClick={() => void navigatePersistentHistory("prev")}
                       >
-                        {locale === "fr" ? "Page précédente" : "Previous page"}
+                        {t("SessionsView.previous_page_d6a9ec")}
                       </Button>
                       <Button
                         size="sm"
@@ -3082,7 +2953,7 @@ export function SessionsView({
                         data-testid="ps-history-next-btn"
                         onClick={() => void navigatePersistentHistory("next")}
                       >
-                        {locale === "fr" ? "Page suivante" : "Next page"}
+                        {t("SessionsView.next_page_d105ea")}
                       </Button>
                     </div>
                   </div>
@@ -3094,9 +2965,7 @@ export function SessionsView({
                     className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-[var(--ovpt-border-strong)] bg-[var(--ovpt-surface-elevated)] px-4 py-4 text-xs text-[var(--ovpt-text-secondary)]"
                   >
                     <span>
-                      {locale === "fr"
-                        ? `Aucune session isolée ne correspond à « ${psSearch.trim()} ».`
-                        : `No isolated session matches "${psSearch.trim()}".`}
+                      {t("SessionsView.no_isolated_session_matches_6f28ff", { v0: psSearch.trim() })}
                     </span>
                     <Button
                       size="sm"
@@ -3104,7 +2973,7 @@ export function SessionsView({
                       data-testid="ps-search-empty-clear-btn"
                       onClick={() => setPsSearch("")}
                     >
-                      {locale === "fr" ? "Effacer le filtre" : "Clear filter"}
+                      {t("EgressPolicyWizardModal.clear_filter_01e678")}
                     </Button>
                   </div>
                 ) : null}
@@ -3142,7 +3011,7 @@ export function SessionsView({
                               onClick={() => setPsSelectedId(ps.session_id)}
                               className="text-sm font-semibold text-[var(--ovpt-text-primary)] hover:underline cursor-pointer"
                             >
-                              {locale === "fr" ? `Session isolée #${idx + 1}` : `Isolated Session #${idx + 1}`}
+                              {t("SessionsView.isolated_session_3c8a7e", { v0: idx + 1 })}
                             </button>
                             <Badge tone={persistentStateTone(ps.state)} dot>
                               {humanPersistentSessionState(ps.state, locale)}
@@ -3166,7 +3035,7 @@ export function SessionsView({
                             <span className="whitespace-nowrap">{ps.hardening.cpus_millicores} mCPU</span>
                             {" · "}
                             <span className="whitespace-nowrap">
-                              {ps.hardening.memory_mb} {locale === "fr" ? "Mio" : "MiB"} RAM
+                              {ps.hardening.memory_mb} {t("PersistentSessionWizardModal.mib_d9e091")} RAM
                             </span>
                             {" · "}
                             {pluralCount(ps.exec_count, locale, ["commande", "commandes"], ["exec", "exec"])}
@@ -3186,7 +3055,7 @@ export function SessionsView({
                             size="sm"
                             data-testid="ps-inspect-btn"
                             aria-label={`${t("inspect")} — ${
-                              locale === "fr" ? `Session isolée #${idx + 1}` : `Isolated Session #${idx + 1}`
+                              t("SessionsView.isolated_session_3c8a7e", { v0: idx + 1 })
                             }`}
                             onClick={() => setPsInspectRecord(ps)}
                           >
@@ -3203,7 +3072,7 @@ export function SessionsView({
                               onClick={() => void handlePsAction(ps, "detach")}
                             >
                               <Unlink className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>{locale === "fr" ? "Détacher" : "Detach"}</span>
+                              <span>{t("SessionsView.detach_f80c9e")}</span>
                             </Button>
                           ) : canMessage && ps.state === "detached" ? (
                             <Button
@@ -3215,7 +3084,7 @@ export function SessionsView({
                               onClick={() => void handlePsAction(ps, "attach")}
                             >
                               <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>{locale === "fr" ? "Rattacher" : "Attach"}</span>
+                              <span>{t("SessionsView.attach_7da65c")}</span>
                             </Button>
                           ) : null}
                           {active ? (
@@ -3230,7 +3099,7 @@ export function SessionsView({
                                   onClick={() => void handlePsAction(ps, "checkpoint")}
                                 >
                                   <Camera className="h-3.5 w-3.5" aria-hidden="true" />
-                                  <span>{locale === "fr" ? "Sauvegarder" : "Checkpoint"}</span>
+                                  <span>{t("SessionsView.checkpoint_d15145")}</span>
                                 </Button>
                               ) : null}
                               {canStop ? (
@@ -3244,7 +3113,7 @@ export function SessionsView({
                                     onClick={() => setPsStopTarget(ps)}
                                   >
                                     <Square className="h-3.5 w-3.5" aria-hidden="true" />
-                                    <span>{locale === "fr" ? "Arrêter" : "Stop"}</span>
+                                    <span>{t("SessionsView.stop_cd8009")}</span>
                                   </Button>
                                   <Button
                                     variant="danger"
@@ -3284,11 +3153,9 @@ export function SessionsView({
                             aria-describedby={psCmdError?.sessionId === ps.session_id ? `ps-exec-error-${ps.session_id}` : undefined}
                             data-testid="ps-exec-input"
                             placeholder={
-                              locale === "fr"
-                                ? "Commande structurée (ex. ls -la /workspace)…"
-                                : "Structured command (e.g. ls -la /workspace)…"
+                              t("SessionsView.structured_command_e_g_ls_la_070961")
                             }
-                            aria-label={locale === "fr" ? "Commande structurée" : "Structured command"}
+                            aria-label={t("SessionsView.structured_command_78d4db")}
                             className="h-9 flex-1 rounded-xl border border-[var(--border-strong)] bg-[var(--bg)] px-3 text-xs font-mono text-[var(--ink)]"
                           />
                           <Button
@@ -3300,7 +3167,7 @@ export function SessionsView({
                             onClick={() => void handlePsExec(ps)}
                           >
                             <Send className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>{locale === "fr" ? "Exécuter" : "Run"}</span>
+                            <span>{t("SessionsView.run_fa9aa3")}</span>
                           </Button>
                         </div>
                         {psCmdError?.sessionId === ps.session_id ? (
@@ -3327,9 +3194,7 @@ export function SessionsView({
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-semibold text-[var(--ink)]">
-                        {locale === "fr"
-                          ? `Dernier résultat · Session isolée #${selectedPersistentEntry.idx + 1} (${selectedPersistentEntry.ps.image_ref}) · #${psLastExec.exec_seq}`
-                          : `Last output · Isolated Session #${selectedPersistentEntry.idx + 1} (${selectedPersistentEntry.ps.image_ref}) · #${psLastExec.exec_seq}`}
+                        {t("SessionsView.last_output_isolated_session_6f4c35", { v0: selectedPersistentEntry.idx + 1, v1: selectedPersistentEntry.ps.image_ref, v2: psLastExec.exec_seq })}
                       </span>
                       <Badge tone={psLastExec.exit_code === 0 ? "emerald" : "rose"}>
                         exit {psLastExec.exit_code} · {psLastExec.duration_ms} ms
@@ -3342,9 +3207,7 @@ export function SessionsView({
                     ) : null}
                     {psLastExec.stdout_truncated ? (
                       <p role="status" className="text-[11px] text-[var(--amber-ink)]">
-                        {locale === "fr"
-                          ? "Sortie standard incomplète (stdout)."
-                          : "Incomplete standard output (stdout)."}
+                        {t("SessionsView.incomplete_standard_output_s_0bb273")}
                       </p>
                     ) : null}
                     {psLastExec.stderr ? (
@@ -3354,9 +3217,7 @@ export function SessionsView({
                     ) : null}
                     {psLastExec.stderr_truncated ? (
                       <p role="status" className="text-[11px] text-[var(--amber-ink)]">
-                        {locale === "fr"
-                          ? "Sortie d’erreur incomplète (stderr)."
-                          : "Incomplete error output (stderr)."}
+                        {t("SessionsView.incomplete_error_output_stde_d2bb78")}
                       </p>
                     ) : null}
                   </div>
@@ -3368,11 +3229,9 @@ export function SessionsView({
                     className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--emerald-border)] bg-[var(--emerald-bg)] px-3.5 py-2.5 text-xs text-[var(--emerald-ink)]"
                   >
                     <span className="font-medium">
-                      {locale === "fr"
-                        ? `Dernière sauvegarde vérifiée · Session isolée #${selectedPersistentEntry.idx + 1}`
-                        : `Latest verified checkpoint · Isolated Session #${selectedPersistentEntry.idx + 1}`}{" "}
-                      · {psLastCheckpoint.size_bytes.toLocaleString(locale === "fr" ? "fr-FR" : "en-US")}{" "}
-                      {locale === "fr" ? "octets" : "bytes"}
+                      {t("SessionsView.latest_verified_checkpoint_i_a7f887", { v0: selectedPersistentEntry.idx + 1 })}{" "}
+                      · {psLastCheckpoint.size_bytes.toLocaleString(getLocaleDefinition(locale).intlTag)}{" "}
+                      {t("SessionsView.bytes_b213d2")}
                     </span>
                     <RelativeTime iso={new Date(psLastCheckpoint.created_at_ms).toISOString()} />
                   </div>
@@ -3384,11 +3243,9 @@ export function SessionsView({
       ) : showIsolatedSection && isAdminMode && !persistentEnabled ? (
         <EmptyState
           icon={<Terminal className="h-6 w-6" />}
-          title={locale === "fr" ? "Sessions isolées non activées" : "Isolated sessions disabled"}
+          title={t("SessionsView.isolated_sessions_disabled_da750f")}
           description={
-            locale === "fr"
-              ? "Les sessions isolées de longue durée ne sont pas activées sur cette passerelle."
-              : "Long-lived isolated sessions are not enabled on this gateway."
+            t("SessionsView.long_lived_isolated_sessions_fa31d8")
           }
         />
       ) : null}
@@ -3455,21 +3312,13 @@ export function SessionsView({
               >
                 <p className="font-semibold text-[var(--ovpt-text-primary)]">
                   {context.mode === "administration"
-                    ? locale === "fr"
-                      ? "Consultation uniquement en mode administration"
-                      : "Read-only in administration mode"
-                    : locale === "fr"
-                      ? "Préparation non offerte dans ce contexte"
-                      : "Preparation unavailable in this context"}
+                    ? t("SessionsView.read_only_in_administration_0cd57b")
+                    : t("SessionsView.preparation_unavailable_in_t_aa3c18")}
                 </p>
                 <p className="text-[var(--ovpt-text-secondary)] leading-relaxed">
                   {context.mode === "administration"
-                    ? locale === "fr"
-                      ? "La préparation et le lancement d’une session IA nominative s’effectuent depuis votre espace personnel. Aucune saisie manuelle ne peut préparer une session depuis l’administration."
-                      : "Preparing and launching a nominative AI session must be done from your personal workspace. Manual target entry cannot prepare a session from administration mode."
-                    : locale === "fr"
-                      ? "Ce contexte ne dispose pas du droit de préparation de session. Basculez vers un espace disposant de cette autorisation pour préparer un lancement."
-                      : "This context does not hold the session preparation capability. Switch to an authorized workspace to prepare a launch."}
+                    ? t("SessionsView.preparing_and_launching_a_no_f2c06c")
+                    : t("SessionsView.this_context_does_not_hold_t_35e6bb")}
                 </p>
                 {onSwitchContexts ? (
                   <div>
@@ -3480,7 +3329,7 @@ export function SessionsView({
                       onClick={onSwitchContexts}
                     >
                       <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{locale === "fr" ? "Choisir un espace" : "Choose a workspace"}</span>
+                      <span>{t("SessionsView.choose_a_workspace_2927a3")}</span>
                     </Button>
                   </div>
                 ) : null}
@@ -3505,11 +3354,9 @@ export function SessionsView({
                       ? t("loading")
                       : targetsReadFailed ? t("unavailable")
                       : targets.length === 0 && targetNext
-                        ? locale === "fr" ? "Aucune cible sur cette page" : "No targets on this page"
+                        ? t("SessionsView.no_targets_on_this_page_4199b3")
                       : targets.length === 0
-                        ? locale === "fr"
-                          ? "Aucune cible disponible"
-                          : "No target available"
+                        ? t("SessionsView.no_target_available_ebf1e8")
                         : t("selectTargetPlaceholder")
                   }
                   ariaLabel={t("chooseTarget")}
@@ -3528,7 +3375,7 @@ export function SessionsView({
                 {targetNext && (
                   <Button data-testid="session-targets-more" size="sm" loading={targetsLoading}
                     disabled={launchBusy || prepareReceipt !== null} onClick={() => void loadMoreTargets()}>
-                    {locale === "fr" ? "Charger la suite des cibles" : "Load more targets"}
+                    {t("SessionsView.load_more_targets_446006")}
                   </Button>
                 )}
                 {targetsReadFailed ? (
@@ -3536,18 +3383,14 @@ export function SessionsView({
                     data-testid="session-targets-unavailable-guide"
                     className="text-xs text-[var(--rose-ink)] leading-relaxed"
                   >
-                    {locale === "fr"
-                      ? "La liste des cibles autorisées n’a pas pu être lue. Utilisez « Actualiser » pour relire la liste ou saisissez une référence connue dans les options avancées ci-dessous."
-                      : "The authorized targets list could not be read. Use Refresh to reload the list or enter a known reference in the advanced options below."}
+                    {t("SessionsView.the_authorized_targets_list_6a579e")}
                   </p>
                 ) : !targetsLoading && targets.length === 0 && !targetNext ? (
                   <p
                     data-testid="session-targets-empty-guide"
                     className="text-xs text-[var(--ink-secondary)] leading-relaxed"
                   >
-                    {locale === "fr"
-                      ? "Aucune cible autorisée n’est actuellement attribuée dans cet espace. Demandez l’attribution d’une cible à votre administrateur puis utilisez « Actualiser » pour relire la liste, ou saisissez une référence connue dans les options avancées ci-dessous."
-                      : "No authorized target is currently assigned in this workspace. Request a target assignment from your administrator and click Refresh to reload the list, or enter a known reference in the advanced options below."}
+                    {t("SessionsView.no_authorized_target_is_curr_154da3")}
                   </p>
                 ) : null}
               </div>
@@ -3563,7 +3406,7 @@ export function SessionsView({
                       className="text-[11px] text-[var(--ovpt-text-secondary)]"
                     >
                       {humanConversationProtocol(selectedTarget.conversation.protocol, locale)} ·{" "}
-                      {locale === "fr" ? "rév. client" : "client rev."}{" "}
+                      {t("SessionsView.client_rev_f4fbd6")}{" "}
                       {selectedTarget.conversation.client_revision}
                     </p>
                   </div>
@@ -3580,9 +3423,7 @@ export function SessionsView({
                   data-testid="session-target-conv-unavailable"
                   className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3.5 py-2.5 text-xs text-[var(--amber-ink)]"
                 >
-                  {locale === "fr"
-                    ? "Canal de consignes en direct indisponible sur cette cible avant préparation."
-                    : "Live instruction channel is currently unavailable for this target before preparation."}
+                  {t("SessionsView.live_instruction_channel_is_5697eb")}
                 </div>
               ) : null}
 
@@ -3679,9 +3520,7 @@ export function SessionsView({
                           htmlFor="session-resume-op-input"
                           className="block text-[11px] font-semibold text-[var(--ovpt-text-primary)]"
                         >
-                          {locale === "fr"
-                            ? "Reprendre une préparation existante par référence d’opération"
-                            : "Resume an existing preparation by operation reference"}
+                          {t("SessionsView.resume_an_existing_preparati_03bdf2")}
                         </label>
                         <div className="flex flex-col sm:flex-row gap-2">
                           <input
@@ -3695,9 +3534,7 @@ export function SessionsView({
                             }}
                             data-testid="session-resume-op-input"
                             placeholder={
-                              locale === "fr"
-                                ? "UUID d’opération de préparation…"
-                                : "Preparation operation UUID…"
+                              t("SessionsView.preparation_operation_uuid_b26fe9")
                             }
                             aria-invalid={resumePrepError !== null || undefined}
                             aria-describedby={resumePrepError ? "session-resume-prep-error" : undefined}
@@ -3717,7 +3554,7 @@ export function SessionsView({
                             data-testid="session-resume-prep-btn"
                             onClick={() => void handleResumePreparation()}
                           >
-                            {locale === "fr" ? "Retrouver la préparation" : "Look up preparation"}
+                            {t("SessionsView.look_up_preparation_02976c")}
                           </Button>
                         </div>
                         {resumePrepError ? (
@@ -3756,62 +3593,58 @@ export function SessionsView({
                 <div className="flex items-center justify-between gap-2">
                   {isPrepExpired && !launchJourney.launchUnknown ? (
                     <Badge tone="amber" dot data-testid="session-prepare-expired-badge">
-                      {locale === "fr" ? "Préparation expirée" : "Preparation expired"}
+                      {t("SessionsView.preparation_expired_b14bc1")}
                     </Badge>
                   ) : launchJourney.launchUnknown ? (
                     <Badge tone="amber" dot data-testid="session-launch-reconcile-badge">
-                      {locale === "fr" ? "Résultat de lancement inconnu" : "Launch outcome unknown"}
+                      {t("SessionsView.launch_outcome_unknown_deaf6d")}
                     </Badge>
                   ) : (
                     <Badge tone="emerald" dot>
-                      {locale === "fr" ? "Préparation prête" : "Preparation ready"}
+                      {t("SessionsView.preparation_ready_4f5fe3")}
                     </Badge>
                   )}
                   <RelativeTime iso={prepareReceipt.expires_at} className="text-[var(--ovpt-text-secondary)]" />
                 </div>
                 <p className="text-[var(--ovpt-text-secondary)]">
-                  {preparedTarget?.display_name ?? (locale === "fr" ? "Cible vérifiée" : "Verified target")} ·{" "}
+                  {preparedTarget?.display_name ?? (t("SessionsView.verified_target_89723d"))} ·{" "}
                   {formatRevision(prepareReceipt.target_revision, locale)}
                 </p>
                 {isPrepExpired && !launchJourney.launchUnknown ? (
                   <p role="alert" data-testid="session-prepare-expired-notice" className="text-[var(--amber-ink)] font-medium">
-                    {locale === "fr"
-                      ? "Cette préparation a dépassé son échéance et ne peut plus être confirmée. Relancez une nouvelle préparation."
-                      : "This preparation has passed its deadline and can no longer be confirmed. Start a new preparation."}
+                    {t("SessionsView.this_preparation_has_passed_b1cac5")}
                   </p>
                 ) : launchJourney.launchUnknown ? (
                   <p role="status" className="text-[var(--amber-ink)] font-medium">
-                    {locale === "fr"
-                      ? "La première confirmation reste sans réponse : réessayer réconcilie la même opération sans doublon."
-                      : "The initial confirmation received no reply: retrying reconciles the same operation without duplicating it."}
+                    {t("SessionsView.the_initial_confirmation_rec_825f51")}
                   </p>
                 ) : null}
                 <TechDetailsInline
                   entries={[
                     {
-                      label: locale === "fr" ? "Identifiant de préparation" : "Preparation ID",
+                      label: t("SessionsView.preparation_id_a40881"),
                       value: prepareReceipt.preparation_id,
                     },
                     {
-                      label: locale === "fr" ? "Identifiant d'opération" : "Operation ID",
+                      label: t("SessionsView.operation_id_a23c20"),
                       value: prepareReceipt.operation_id,
                     },
                     {
-                      label: locale === "fr" ? "Empreinte d'entrée (SHA-256)" : "Input Hash (SHA-256)",
+                      label: t("SessionsView.input_hash_sha_256_5a6110"),
                       value: prepareReceipt.input_hash,
                     },
                     {
-                      label: locale === "fr" ? "Empreinte d'audit (SHA-256)" : "Audit Hash (SHA-256)",
+                      label: t("ApprovalsView.audit_hash_sha_256_7085f6"),
                       value: prepareReceipt.audit_hash,
                     },
                     {
-                      label: locale === "fr" ? "Identifiant de cible" : "Target ID",
+                      label: t("SessionsView.target_id_1e4cdb"),
                       value: prepareReceipt.launch_target_id,
                     },
                     ...(prepareReceipt.conversation
                       ? [
                           {
-                            label: locale === "fr" ? "Profil conversation" : "Conversation profile",
+                            label: t("SessionsView.conversation_profile_51d4b8"),
                             value: `${prepareReceipt.conversation.profile} (${prepareReceipt.conversation.protocol} · ${prepareReceipt.conversation.client_revision})`,
                           },
                         ]
@@ -3825,25 +3658,23 @@ export function SessionsView({
               <div className="rounded-xl border border-[var(--emerald-border)] bg-[var(--emerald-bg)] p-4 space-y-2.5 text-xs text-[var(--emerald-ink)]">
                 <div className="flex items-center gap-2 font-semibold">
                   <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                  <span>{locale === "fr" ? "Lancement accepté par le contrôle" : "Launch accepted by control"}</span>
+                  <span>{t("SessionsView.launch_accepted_by_control_b6c81d")}</span>
                 </div>
                 <p className="text-[var(--ovpt-text-secondary)]">
-                  {locale === "fr"
-                    ? "L’autorisation et le reçu durable sont enregistrés ; le démarrage effectif du worker est observé séparément."
-                    : "Authorization and durable receipt are recorded; actual worker start is observed separately."}
+                  {t("SessionsView.authorization_and_durable_re_a6e0fd")}
                 </p>
                 <TechDetailsInline
                   entries={[
                     {
-                      label: locale === "fr" ? "Identifiant de session" : "Session ID",
+                      label: t("EgressView.session_id_918d36"),
                       value: launchReceipt.session_id,
                     },
                     {
-                      label: locale === "fr" ? "Identifiant d'opération de lancement" : "Launch Operation ID",
+                      label: t("SessionsView.launch_operation_id_32764e"),
                       value: launchReceipt.operation_id,
                     },
                     {
-                      label: locale === "fr" ? "Empreinte d'audit" : "Audit Hash",
+                      label: t("SessionsView.audit_hash_af96a9"),
                       value: launchReceipt.audit_hash,
                     },
                   ]}
@@ -3876,9 +3707,7 @@ export function SessionsView({
                   <Play className="h-4 w-4" aria-hidden="true" />
                   <span>
                     {launchJourney.launchUnknown
-                      ? locale === "fr"
-                        ? "Réconcilier le lancement"
-                        : "Reconcile launch"
+                      ? t("SessionsView.reconcile_launch_63c9e6")
                       : t("confirmLaunch")}
                   </span>
                 </Button>
@@ -3899,9 +3728,7 @@ export function SessionsView({
                   }}
                 >
                   {isPrepExpired && !launchReceipt && !launchJourney.launchUnknown
-                    ? locale === "fr"
-                      ? "Préparer à nouveau"
-                      : "Prepare again"
+                    ? t("SessionsView.prepare_again_65a8a9")
                     : t("reset")}
                 </Button>
               ) : null}
@@ -3948,15 +3775,15 @@ export function SessionsView({
               </div>
             ) : null}
             {resourcePage && (resourcePage.next || resourcePage.index > 1) ? (
-              <nav className="flex items-center gap-2" aria-label={locale === "fr" ? "Pages de ressources" : "Resource pages"}>
+              <nav className="flex items-center gap-2" aria-label={t("SessionsView.resource_pages_f437b4")}>
                 {resourcePage.index > 1 && <Button data-testid="sessions-resources-prev" loading={resourcePending} onClick={() => void navigateSessions("prev")}>
-                  {locale === "fr" ? "Précédente" : "Previous"}
+                  {t("SessionsView.previous_14b747")}
                 </Button>}
                 <span className="inline-flex min-h-8 items-center px-2 text-xs font-medium text-[var(--ovpt-text-secondary)] tabular-nums">
                   Page {resourcePage.index}
                 </span>
                 {resourcePage.next && <Button data-testid="sessions-resources-next" loading={resourcePending} onClick={() => void navigateSessions("next")}>
-                  {locale === "fr" ? "Suivante" : "Next"}
+                  {t("SessionsView.next_cab40c")}
                 </Button>}
               </nav>
             ) : null}
@@ -3965,11 +3792,9 @@ export function SessionsView({
             ) : !resourcePage ? null : sessions.length === 0 && (resourcePage.next || resourcePage.index > 1) ? (
               <EmptyState
                 icon={<Terminal className="h-6 w-6" />}
-                title={locale === "fr" ? "Aucune session sur cette page" : "No sessions on this page"}
+                title={t("SessionsView.no_sessions_on_this_page_e2b15d")}
                 description={
-                  locale === "fr"
-                    ? "Parcourez les pages suivantes ou précédentes pour consulter les autres sessions."
-                    : "Browse the next or previous pages to inspect other sessions."
+                  t("SessionsView.browse_the_next_or_previous_9489ad")
                 }
               />
             ) : sessions.length === 0 ? (
@@ -3987,20 +3812,12 @@ export function SessionsView({
                       >
                         {!offers.prepare
                           ? context.mode === "administration"
-                            ? locale === "fr"
-                              ? "Aucune session active dans ce contexte en consultation seule. Basculez vers votre espace personnel pour préparer et lancer une session nominative."
-                              : "No active session in this read-only consultation context. Switch to your personal workspace to prepare and launch a nominative session."
-                            : locale === "fr"
-                              ? "Aucune session active dans ce contexte. Vos droits actuels sont en consultation seule : vous pouvez consulter les sessions visibles sans préparer ni lancer de nouvelle session."
-                              : "No active session in this context. Your current permissions are read-only: you can inspect visible sessions without preparing or launching a new session."
+                            ? t("SessionsView.no_active_session_in_this_re_f0a4cd")
+                            : t("SessionsView.no_active_session_in_this_co_72fa8e")
                           : targetsReadFailed
-                            ? locale === "fr"
-                              ? "La liste des cibles est momentanément indisponible. Actualisez pour réessayer ou utilisez les options avancées avec une référence connue."
-                              : "The targets list is temporarily unavailable. Refresh to retry or use advanced options with a known reference."
+                            ? t("SessionsView.the_targets_list_is_temporar_7ea918")
                             : !targetsLoading && targets.length === 0 && !targetNext
-                              ? locale === "fr"
-                                ? "Aucune cible autorisée n’est encore listée dans cet espace. Demandez une attribution à votre administrateur puis actualisez, ou renseignez une référence connue dans les options avancées."
-                                : "No authorized target is listed in this workspace yet. Request an assignment from your administrator and refresh, or enter a known reference in advanced options."
+                              ? t("SessionsView.no_authorized_target_is_list_477b06")
                               : t("noSessionsDesc")}
                       </p>
                     </div>
@@ -4015,7 +3832,7 @@ export function SessionsView({
                       >
                         <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>
-                          {locale === "fr" ? "Choisir un espace" : "Choose a workspace"}
+                          {t("SessionsView.choose_a_workspace_2927a3")}
                         </span>
                       </Button>
                     ) : null}
@@ -4040,33 +3857,27 @@ export function SessionsView({
                       data-testid="sessions-empty-howto-heading"
                       className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-secondary)]"
                     >
-                      {locale === "fr" ? "Comment fonctionne une session IA" : "How an AI session works"}
+                      {t("SessionsView.how_an_ai_session_works_02bc2a")}
                     </p>
                     <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                       {[
                         {
                           icon: Sparkles,
-                          title: locale === "fr" ? "Préparer et vérifier la cible" : "Prepare and verify target",
+                          title: t("SessionsView.prepare_and_verify_target_d0cfd6"),
                           desc:
-                            locale === "fr"
-                              ? "L’intention sera vérifiée et enregistrée dans le journal d’audit avant tout démarrage."
-                              : "The launch intent will be verified and recorded in the audit log before any start.",
+                            t("SessionsView.the_launch_intent_will_be_ve_a1bfab"),
                         },
                         {
                           icon: Terminal,
-                          title: locale === "fr" ? "Exécuter en confinement strict" : "Run in strict confinement",
+                          title: t("SessionsView.run_in_strict_confinement_7694fe"),
                           desc:
-                            locale === "fr"
-                              ? "La session fonctionnera sans secret hôte exposé et avec un accès réseau refusé par défaut."
-                              : "The session will run with no host secrets exposed and default-deny network filtering.",
+                            t("SessionsView.the_session_will_run_with_no_847f9f"),
                         },
                         {
                           icon: OctagonX,
-                          title: locale === "fr" ? "Suivre et arrêter à tout moment" : "Track and stop anytime",
+                          title: t("SessionsView.track_and_stop_anytime_8fa9b1"),
                           desc:
-                            locale === "fr"
-                              ? "Chaque consigne sera suivie étape par étape avec un bouton d’arrêt d’urgence dédié."
-                              : "Each instruction will be tracked step by step with a dedicated emergency stop button.",
+                            t("SessionsView.each_instruction_will_be_tra_0bd482"),
                         },
                       ].map((item) => {
                         const Icon = item.icon;
@@ -4091,12 +3902,10 @@ export function SessionsView({
                     className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3.5 space-y-1 text-xs"
                   >
                     <p className="font-semibold text-[var(--ovpt-text-primary)]">
-                      {locale === "fr" ? "Droits de consultation seule" : "Read-only permissions"}
+                      {t("SessionsView.read_only_permissions_944c81")}
                     </p>
                     <p className="leading-relaxed text-[var(--ovpt-text-secondary)]">
-                      {locale === "fr"
-                        ? "Ce contexte est en consultation seule : vous pouvez suivre l’état des sessions visibles et leurs journaux d’audit, sans droit de préparation ni de lancement."
-                        : "This context is read-only: you can inspect visible sessions and their audit trails without preparation or launch permissions."}
+                      {t("SessionsView.this_context_is_read_only_yo_b95ebf")}
                     </p>
                   </div>
                 )}
@@ -4112,9 +3921,7 @@ export function SessionsView({
                     className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--indigo-border)] bg-[var(--indigo-bg)] px-3.5 py-2.5 text-xs text-[var(--indigo-ink)]"
                   >
                     <span>
-                      {locale === "fr"
-                        ? `Nouvelle session #${pendingLaunchedSessionId.slice(0, 8)} acceptée et sélectionnée · en attente de visibilité dans la liste des ressources.`
-                        : `New session #${pendingLaunchedSessionId.slice(0, 8)} accepted and selected · awaiting visibility in the resource list.`}
+                      {t("SessionsView.new_session_accepted_and_sel_54aa0f", { v0: pendingLaunchedSessionId.slice(0, 8) })}
                     </span>
                     <Button
                       size="sm"
@@ -4130,7 +3937,7 @@ export function SessionsView({
                 <div
                   className="flex flex-wrap gap-2"
                   role="group"
-                  aria-label={locale === "fr" ? "Sessions autorisées" : "Authorized sessions"}
+                  aria-label={t("activeSessions")}
                 >
                   {sessions.map((s, idx) => {
                     const id = s.resource.resource_id;
@@ -4172,9 +3979,9 @@ export function SessionsView({
                     data-testid="session-stop-uncertain-notice"
                     className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3.5 py-2.5 text-xs text-[var(--amber-ink)]"
                   >
-                    {locale === "fr"
-                      ? `Arrêt d’urgence incertain sur ${selectedSessionLabel ?? "cette session"} : réessayer sur cette même cible réutilise la même référence d’opération.`
-                      : `Uncertain emergency stop on ${selectedSessionLabel ?? "this session"}: retrying on this same target reuses the same operation reference.`}
+                    {t("SessionsView.uncertainStop", {
+                      v0: selectedSessionLabel ?? t("SessionsView.thisSession"),
+                    })}
                   </div>
                 ) : null}
 
@@ -4187,19 +3994,17 @@ export function SessionsView({
                     <div data-testid="session-conv-not-offered" className="space-y-2.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <Badge tone="neutral">
-                          {locale === "fr" ? "Non offert dans ce contexte" : "Not available in this context"}
+                          {t("SessionsView.not_available_in_this_contex_afed9a")}
                         </Badge>
                         {onSwitchContexts ? (
                           <Button size="sm" variant="secondary" onClick={onSwitchContexts}>
                             <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>{locale === "fr" ? "Choisir un espace" : "Choose a workspace"}</span>
+                            <span>{t("SessionsView.choose_a_workspace_2927a3")}</span>
                           </Button>
                         ) : null}
                       </div>
                       <p className="text-xs text-[var(--ovpt-text-secondary)] leading-relaxed">
-                        {locale === "fr"
-                          ? "L’envoi et le suivi du canal de consignes requièrent un contexte personnel disposant de la capacité d’envoi de consigne."
-                          : "Sending and following live instructions require a personal context holding the instruction-send capability."}
+                        {t("SessionsView.sending_and_following_live_i_d5d3f7")}
                       </p>
                     </div>
                   ) : (
@@ -4219,13 +4024,9 @@ export function SessionsView({
                             dot
                           >
                             {convError
-                              ? locale === "fr"
-                                ? "Erreur de lecture"
-                                : "Read error"
+                              ? t("SessionsView.read_error_ee1b95")
                               : convExpired
-                                ? locale === "fr"
-                                  ? "Échéance dépassée"
-                                  : "Deadline elapsed"
+                                ? t("SessionsView.deadline_elapsed_83fba6")
                                 : conversation
                                   ? humanConversationStatus(conversation.status, locale)
                                   : convLoading
@@ -4259,7 +4060,7 @@ export function SessionsView({
                             }}
                           >
                             <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>{locale === "fr" ? "Actualiser le canal" : "Refresh channel"}</span>
+                            <span>{t("SessionsView.refresh_channel_173972")}</span>
                           </Button>
                         </div>
                       </div>
@@ -4269,26 +4070,24 @@ export function SessionsView({
                           data-testid="session-conv-observed-at"
                           className="text-[11px] text-[var(--ovpt-text-secondary)]"
                         >
-                          {locale === "fr" ? "Dernière observation : " : "Last observed: "}
+                          {t("SessionsView.last_observed_583852")}
                           <RelativeTime iso={convObservedAt} />
                         </div>
                       ) : null}
 
                       {conversation?.messages_truncated ? (
                         <p role="status" className="text-xs text-[var(--ovpt-text-secondary)]">
-                          {locale === "fr"
-                            ? "Historique partiel · seules les dernières consignes sont fournies."
-                            : "Partial history · only the latest instructions are included."}
+                          {t("SessionsView.partial_history_only_the_lat_bff2e2")}
                         </p>
                       ) : conversation?.conversation && !conversation.messages?.length ? (
                         <p className="text-xs text-[var(--ovpt-text-secondary)]">
-                          {locale === "fr" ? "Aucune consigne enregistrée." : "No recorded instructions."}
+                          {t("SessionsView.no_recorded_instructions_668df2")}
                         </p>
                       ) : null}
 
                       {latestState ? (
                         <p role="status" className="text-sm font-medium">
-                          {locale === "fr" ? "Dernière étape de la consigne · " : "Latest instruction state · "}
+                          {t("SessionsView.latest_instruction_state_bd22d2")}
                           {humanDeliveryStep(latestState, locale)}
                         </p>
                       ) : null}
@@ -4346,23 +4145,22 @@ export function SessionsView({
                               >
                                 <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                                 <span>
-                                  {locale === "fr"
-                                    ? "Relire le statut (sans renvoi)"
-                                    : "Re-read status (no resend)"}
+                                  {t("SessionsView.re_read_status_no_resend_40bd17")}
                                 </span>
                               </Button>
                             ) : null}
                           </div>
                           {correlatedLastReceipt.status === "unknown" ? (
                             <p role="alert" data-testid="session-message-unknown-warning" className="leading-relaxed">
-                              {locale === "fr"
-                                ? MESSAGE_UNKNOWN_WARNING
-                                : "Possible emission without reconcilable acknowledgement: the instruction is never resent automatically. Write a new instruction on an active channel if needed."}
+                              {pickLocalizedValue(locale, {
+                                fr: MESSAGE_UNKNOWN_WARNING,
+                                en: t("SessionsView.unknownWarning"),
+                              })}
                             </p>
                           ) : null}
                           {correlatedLastReceipt.ack ? (
                             <p className="text-[11px] text-[var(--ovpt-text-secondary)] font-mono">
-                              {locale === "fr" ? "Accusé corrélé" : "Correlated ack"}: rpc #{correlatedLastReceipt.ack.rpc_id} ·{" "}
+                              {t("SessionsView.correlated_ack_40718f")}: rpc #{correlatedLastReceipt.ack.rpc_id} ·{" "}
                               {correlatedLastReceipt.ack.turn_id}
                             </p>
                           ) : null}
@@ -4378,9 +4176,7 @@ export function SessionsView({
                       {conversation?.messages && conversation.messages.length > 0 ? (
                         <div data-testid="session-message-history" className="border-t border-[var(--ovpt-border)] pt-3 space-y-2">
                           <p className="text-[11px] font-semibold text-[var(--ovpt-text-secondary)]">
-                            {locale === "fr"
-                              ? `Chronologie des consignes reçues (${conversation.messages.length})`
-                              : `Received instruction history (${conversation.messages.length})`}
+                            {t("SessionsView.received_instruction_history_660482", { v0: conversation.messages.length })}
                           </p>
                           <div className="space-y-1.5">
                             {[...conversation.messages].reverse().map((msg) => {
@@ -4398,12 +4194,8 @@ export function SessionsView({
                                     <div className="flex flex-wrap items-center gap-1.5">
                                       <Badge tone={isActiveEpoch ? "indigo" : "neutral"}>
                                         {isActiveEpoch
-                                          ? locale === "fr"
-                                            ? `Époque active #${msg.input_epoch}`
-                                            : `Active epoch #${msg.input_epoch}`
-                                          : locale === "fr"
-                                            ? `Époque précédente #${msg.input_epoch}`
-                                            : `Previous epoch #${msg.input_epoch}`}
+                                          ? t("SessionsView.active_epoch_85be93", { v0: msg.input_epoch })
+                                          : t("SessionsView.previous_epoch_44774f", { v0: msg.input_epoch })}
                                       </Badge>
                                       <span className="font-mono text-[11px] text-[var(--ovpt-text-secondary)]">
                                         #{msg.operation_id.slice(0, 8)}
@@ -4442,7 +4234,7 @@ export function SessionsView({
                       loading={convLoading}
                       onClick={() => refreshConversation((n) => n + 1)}
                     >
-                      {locale === "fr" ? "Réessayer" : "Retry"}
+                      {t("retry")}
                     </Button>
                   </div>
                 ) : null}
@@ -4454,9 +4246,7 @@ export function SessionsView({
                     className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3.5 py-2.5 text-xs text-[var(--amber-ink)]"
                   >
                     <span>
-                      {locale === "fr"
-                        ? "L’échéance de ce canal est dépassée. Relisez le canal avant d’envoyer une consigne (votre brouillon reste conservé)."
-                        : "This channel deadline has passed. Re-read the channel before sending an instruction (your draft is preserved)."}
+                      {t("SessionsView.this_channel_deadline_has_pa_8cbc39")}
                     </span>
                     <Button
                       size="sm"
@@ -4465,7 +4255,7 @@ export function SessionsView({
                       data-testid="session-conv-expired-reread-btn"
                       onClick={() => refreshConversation((n) => n + 1)}
                     >
-                      {locale === "fr" ? "Relire le canal" : "Re-read channel"}
+                      {t("SessionsView.re_read_channel_a5106a")}
                     </Button>
                   </div>
                 ) : null}
@@ -4477,7 +4267,7 @@ export function SessionsView({
                         data-testid="session-instruction-destination"
                         className="text-xs font-medium text-[var(--ovpt-text-secondary)]"
                       >
-                        {locale === "fr" ? "Destination : " : "Destination: "}
+                        {t("SessionsView.destination_98f83c")}
                         <span className="font-semibold text-[var(--ovpt-text-primary)]">
                           {selectedSessionLabel}
                         </span>
@@ -4518,9 +4308,12 @@ export function SessionsView({
                       >
                         {humanContentProblem(draftProblem, locale)}
                         {draftProblem === "too_long"
-                          ? locale === "fr"
-                            ? ` Retirez au moins ${excessDraftBytes.toLocaleString("fr-FR")} ${excessDraftBytes > 1 ? "octets" : "octet"} UTF-8.`
-                            : ` Remove at least ${excessDraftBytes.toLocaleString("en-US")} UTF-8 ${excessDraftBytes === 1 ? "byte" : "bytes"}.`
+                          ? t("SessionsView.removeExcessBytes", {
+                              v0: formatCount(excessDraftBytes, locale, {
+                                fr: ["octet", "octets"],
+                                en: ["byte", "bytes"],
+                              }),
+                            })
                           : ""}
                       </p>
                     ) : null}
@@ -4534,9 +4327,9 @@ export function SessionsView({
                             : "text-[var(--ovpt-text-secondary)]",
                         )}
                       >
-                        {draftBytes.toLocaleString(locale === "fr" ? "fr-FR" : "en-US")} /{" "}
-                        {SESSION_MESSAGE_CONTENT_BYTES.toLocaleString(locale === "fr" ? "fr-FR" : "en-US")}{" "}
-                        {locale === "fr" ? "o" : "B"} UTF-8
+                        {draftBytes.toLocaleString(getLocaleDefinition(locale).intlTag)} /{" "}
+                        {SESSION_MESSAGE_CONTENT_BYTES.toLocaleString(getLocaleDefinition(locale).intlTag)}{" "}
+                        {t("charts.QuotaGaugeChart.b_41abca")} UTF-8
                       </span>
                       <Button
                         variant="primary"
@@ -4558,21 +4351,21 @@ export function SessionsView({
                       <TechDetailsInline
                         entries={[
                           {
-                            label: locale === "fr" ? "Identifiant de session" : "Session ID",
+                            label: t("EgressView.session_id_918d36"),
                             value: selectedSessionId,
                           },
                           ...(correlatedLastReceipt
                             ? [
                                 {
-                                  label: locale === "fr" ? "Identifiant du dernier message" : "Last Message ID",
+                                  label: t("SessionsView.last_message_id_e522fd"),
                                   value: correlatedLastReceipt.message_id,
                                 },
                                 {
-                                  label: locale === "fr" ? "Identifiant d’opération" : "Operation ID",
+                                  label: t("EphemeralSandboxesPanel.operation_id_bb2253"),
                                   value: correlatedLastReceipt.operation_id,
                                 },
                                 {
-                                  label: locale === "fr" ? "Empreinte d'audit" : "Audit Hash",
+                                  label: t("SessionsView.audit_hash_af96a9"),
                                   value: correlatedLastReceipt.audit_hash,
                                 },
                               ]
@@ -4588,7 +4381,7 @@ export function SessionsView({
                         onClick={() => openSessionJournal(selectedSessionId)}
                       >
                         <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>{locale === "fr" ? "Journal de la session" : "Session journal"}</span>
+                        <span>{t("SessionsView.session_journal_952fc7")}</span>
                       </Button>
                     ) : null}
                   </div>
@@ -4616,12 +4409,10 @@ export function SessionsView({
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-sm font-semibold text-[var(--ink)]">
-                    {locale === "fr"
-                      ? "Sessions nominatives & canal de consignes"
-                      : "Nominative sessions & instruction channel"}
+                    {t("SessionsView.nominative_sessions_instruct_df36ab")}
                   </span>
                   <Badge tone="neutral">
-                    {locale === "fr" ? "Espace personnel" : "Personal workspace"}
+                    {t("SessionsView.personal_workspace_0916c5")}
                   </Badge>
                 </div>
                 <p
@@ -4629,23 +4420,15 @@ export function SessionsView({
                   className="mt-0.5 text-xs text-[var(--ink-secondary)]"
                 >
                   {adminPersonalDeckOpen
-                    ? locale === "fr"
-                      ? "Le lancement d’une session IA nominative s’effectue depuis votre espace personnel ; replier pour masquer ce volet."
-                      : "Nominative AI session launches happen from your personal workspace; collapse to hide this panel."
-                    : locale === "fr"
-                      ? "Le lancement d’une session IA nominative s’effectue depuis votre espace personnel ; déployer pour consulter ou basculer."
-                      : "Nominative AI session launches happen from your personal workspace; expand to inspect or switch."}
+                    ? t("SessionsView.nominative_ai_session_launch_0dcce6")
+                    : t("SessionsView.nominative_ai_session_launch_0eda2e")}
                 </p>
               </div>
               <span className="inline-flex items-center gap-1.5 shrink-0 text-xs font-medium text-[var(--ink-secondary)]">
                 <span>
                   {adminPersonalDeckOpen
-                    ? locale === "fr"
-                      ? "Replier"
-                      : "Collapse"
-                    : locale === "fr"
-                      ? "Déployer"
-                      : "Expand"}
+                    ? t("SessionsView.collapse_d84293")
+                    : t("SessionsView.expand_06d9e6")}
                 </span>
                 <ChevronDown
                   className={cn(
@@ -4674,18 +4457,17 @@ export function SessionsView({
         const visibleWorkers = workersShowAllLoaded ? workers : workers.slice(0, 10);
         const scopeLabel =
           workers.length > visibleWorkers.length || workersHasMore
-            ? locale === "fr"
-              ? `${visibleWorkers.length} affichés sur ${workers.length} chargés${workersHasMore ? " · suite disponible" : ""}`
-              : `Showing ${visibleWorkers.length} of ${workers.length} loaded${workersHasMore ? " · more available" : ""}`
+            ? t(workersHasMore ? "SessionsView.workersShowingMore" : "SessionsView.workersShowing", {
+                v0: visibleWorkers.length,
+                v1: workers.length,
+              })
             : String(workers.length);
         return (
         <Card data-testid="sessions-workers-summary">
           <CardHeader
             title={t("workers")}
             subtitle={
-              locale === "fr"
-                ? "Workers observés dans votre espace d’exécution."
-                : "Workers observed in your execution workspace."
+              t("SessionsView.workers_observed_in_your_exe_b44adc")
             }
             icon={<Cpu className="h-4 w-4" />}
             action={
@@ -4701,12 +4483,8 @@ export function SessionsView({
                     onClick={() => setWorkersShowAllLoaded((v) => !v)}
                   >
                     {workersShowAllLoaded
-                      ? locale === "fr"
-                        ? "Réduire à 10"
-                        : "Show 10"
-                      : locale === "fr"
-                        ? `Afficher les ${workers.length} chargés`
-                        : `Show all ${workers.length} loaded`}
+                      ? t("SessionsView.show_10_3e4cb4")
+                      : t("SessionsView.show_all_loaded_6fbd96", { v0: workers.length })}
                   </Button>
                 ) : null}
                 {onNavigate && context.mode === "administration" ? (
@@ -4716,7 +4494,7 @@ export function SessionsView({
                     data-testid="sessions-workers-open-supervision-btn"
                     onClick={() => onNavigate("supervision")}
                   >
-                    <span>{locale === "fr" ? "Registre complet" : "Full registry"}</span>
+                    <span>{t("SessionsView.full_registry_c5fbb8")}</span>
                   </Button>
                 ) : null}
               </div>
@@ -4726,12 +4504,12 @@ export function SessionsView({
             <table className="ag-table ag-table-stack">
               <thead>
                 <tr>
-                  <th>{locale === "fr" ? "Instance" : "Worker"}</th>
+                  <th>{t("SessionsView.worker_7be8c8")}</th>
                   <th>{t("status")}</th>
-                  <th>{locale === "fr" ? "Moteur" : "Runtime"}</th>
+                  <th>{t("EphemeralSandboxesPanel.runtime_cdd9de")}</th>
                   <th>CPU / RAM</th>
                   <th>{t("date")}</th>
-                  {canJournal ? <th className="text-right">{locale === "fr" ? "Journal" : "Journal"}</th> : null}
+                  {canJournal ? <th className="text-right">{t("SessionsView.journal_072beb")}</th> : null}
                 </tr>
               </thead>
               <tbody>
@@ -4739,7 +4517,7 @@ export function SessionsView({
                   const workerName = humanWorkerLabel(w, idx, locale);
                   return (
                   <tr key={w.worker_id}>
-                    <td data-label={locale === "fr" ? "Instance" : "Worker"} className="font-medium text-[var(--ovpt-text-primary)]">
+                    <td data-label={t("SessionsView.worker_7be8c8")} className="font-medium text-[var(--ovpt-text-primary)]">
                       {workerName}
                     </td>
                     <td data-label={t("status")}>
@@ -4753,10 +4531,10 @@ export function SessionsView({
                         <Badge tone="rose">{humanAttentionKind("worker_oom_killed", locale)}</Badge>
                       ) : null}
                     </td>
-                    <td data-label={locale === "fr" ? "Moteur" : "Runtime"}>{humanRuntimeLabel(w.runtime_kind)}</td>
+                    <td data-label={t("EphemeralSandboxesPanel.runtime_cdd9de")}>{humanRuntimeLabel(w.runtime_kind)}</td>
                     <td
                       data-label="CPU / RAM"
-                      title={`${w.cpu_millis.toLocaleString(locale === "fr" ? "fr-FR" : "en-US")} mCPU`}
+                      title={`${w.cpu_millis.toLocaleString(getLocaleDefinition(locale).intlTag)} mCPU`}
                       className="tabular-nums text-xs text-[var(--ovpt-text-secondary)]"
                     >
                       <span className="whitespace-nowrap">{formatSessionVcpu(w.cpu_millis, locale)}</span>
@@ -4770,17 +4548,17 @@ export function SessionsView({
                       />
                     </td>
                     {canJournal ? (
-                      <td data-label={locale === "fr" ? "Journal" : "Journal"} className="text-right">
+                      <td data-label={t("SessionsView.journal_072beb")} className="text-right">
                         {w.session_id ? (
                           <Button
                             size="sm"
                             variant="ghost"
                             data-testid={`worker-journal-btn-${w.worker_id}`}
-                            aria-label={`${locale === "fr" ? "Journal" : "Journal"} — ${workerName}`}
+                            aria-label={`${t("SessionsView.journal_072beb")} — ${workerName}`}
                             onClick={() => openSessionJournal(w.session_id)}
                           >
                             <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>{locale === "fr" ? "Journal" : "Journal"}</span>
+                            <span>{t("SessionsView.journal_072beb")}</span>
                           </Button>
                         ) : null}
                       </td>
@@ -4799,21 +4577,19 @@ export function SessionsView({
       <InspectionDrawer
         open={psInspectRecord !== null}
         onClose={() => setPsInspectRecord(null)}
-        title={locale === "fr" ? "Détail de la session isolée" : "Isolated session details"}
+        title={t("SessionsView.isolated_session_details_2e49a2")}
         subtitle={psInspectRecord?.image_ref}
         dataTestId="ps-inspection-drawer"
         summary={
           psInspectRecord
             ? {
-                who: locale === "fr" ? "Propriétaire authentifié" : "Authenticated owner",
+                who: t("SessionsView.authenticated_owner_53dc0e"),
                 what: psInspectRecord.image_ref,
                 decisionLabel: humanPersistentSessionState(psInspectRecord.state, locale),
                 decisionTone: persistentStateTone(psInspectRecord.state),
                 reason:
                   psInspectRecord.termination_reason ??
-                  (locale === "fr"
-                    ? `Confiné sans secret · ${formatSessionVcpu(psInspectRecord.hardening.cpus_millicores, locale)} · ${psInspectRecord.hardening.cpus_millicores} mCPU · ${psInspectRecord.hardening.memory_mb} Mio RAM · réseau coupé par défaut`
-                    : `Zero-secret confined · ${formatSessionVcpu(psInspectRecord.hardening.cpus_millicores, locale)} · ${psInspectRecord.hardening.cpus_millicores} mCPU · ${psInspectRecord.hardening.memory_mb} MiB RAM · default-deny network`),
+                  (t("SessionsView.zero_secret_confined_mcpu_mi_7a8ea1", { v0: formatSessionVcpu(psInspectRecord.hardening.cpus_millicores, locale), v1: psInspectRecord.hardening.cpus_millicores, v2: psInspectRecord.hardening.memory_mb })),
                 timestampIso: new Date(psInspectRecord.created_at_ms).toISOString(),
                 primaryRefId: psInspectRecord.session_id,
               }
@@ -4823,19 +4599,19 @@ export function SessionsView({
           psInspectRecord
             ? [
                 {
-                  label: locale === "fr" ? "Identifiant de session" : "Session ID",
+                  label: t("EgressView.session_id_918d36"),
                   value: psInspectRecord.session_id,
                 },
                 {
-                  label: locale === "fr" ? "Nom du conteneur" : "Container Name",
+                  label: t("SessionsView.container_name_ae3664"),
                   value: psInspectRecord.container_name,
                 },
                 {
-                  label: locale === "fr" ? "Volume d'espace" : "Workspace Volume",
+                  label: t("SessionsView.workspace_volume_55ed93"),
                   value: psInspectRecord.workspace_volume,
                 },
                 {
-                  label: locale === "fr" ? "Version de schéma" : "Schema Version",
+                  label: t("SessionsView.schema_version_1f47a0"),
                   value: psInspectRecord.schema_version,
                 },
                 {
@@ -4888,19 +4664,13 @@ export function SessionsView({
             dataTestId="ps-stop-dialog"
             title={
               psStopTarget
-                ? locale === "fr"
-                  ? `Arrêter la session isolée ${stopNum} (#${psStopTarget.session_id.slice(0, 8)}) ?`
-                  : `Stop isolated session ${stopNum} (#${psStopTarget.session_id.slice(0, 8)})?`
-                : locale === "fr"
-                  ? "Arrêter cette session isolée ?"
-                  : "Stop this isolated session?"
+                ? t("SessionsView.stop_isolated_session_d7a58e", { v0: stopNum, v1: psStopTarget.session_id.slice(0, 8) })
+                : t("SessionsView.stop_this_isolated_session_bbba63")
             }
             body={
-              locale === "fr"
-                ? "Met fin proprement au conteneur actif tout en conservant le volume de travail. Cette action est distincte d’un arrêt d’urgence (révocation)."
-                : "Cleanly stops the active container while preserving the workspace volume. This is distinct from an emergency revocation."
+              t("SessionsView.cleanly_stops_the_active_con_838585")
             }
-            confirmLabel={locale === "fr" ? "Confirmer l’arrêt" : "Confirm stop"}
+            confirmLabel={t("SessionsView.confirm_stop_6c718e")}
             confirmVariant="primary"
           >
             {psStopTarget ? (
@@ -4910,7 +4680,7 @@ export function SessionsView({
               >
                 <div>
                   <dt className="text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
-                    {locale === "fr" ? "Image" : "Image"}
+                    {t("SessionsView.image_9742ed")}
                   </dt>
                   <dd className="font-semibold text-[var(--ovpt-text-primary)] break-all [overflow-wrap:anywhere]">
                     {psStopTarget.image_ref}
@@ -4918,7 +4688,7 @@ export function SessionsView({
                 </div>
                 <div>
                   <dt className="text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
-                    {locale === "fr" ? "Repère stable" : "Stable reference"}
+                    {t("SessionsView.stable_reference_35c048")}
                   </dt>
                   <dd className="font-mono text-[var(--ovpt-text-primary)] break-all [overflow-wrap:anywhere]">
                     {psStopTarget.container_name || `#${psStopTarget.session_id.slice(0, 8)}`} · #
@@ -4928,7 +4698,7 @@ export function SessionsView({
                 {psStopTarget.workspace_volume ? (
                   <div className="sm:col-span-2">
                     <dt className="text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
-                      {locale === "fr" ? "Volume conservé" : "Preserved volume"}
+                      {t("SessionsView.preserved_volume_37eadb")}
                     </dt>
                     <dd className="font-mono text-[var(--ovpt-text-primary)] break-all [overflow-wrap:anywhere]">
                       {psStopTarget.workspace_volume}
@@ -4965,15 +4735,13 @@ export function SessionsView({
             title={
               psRevokeTarget
                 ? `${t("confirmStopTitle")} — ${
-                    locale === "fr" ? `Session isolée ${revNum}` : `Isolated Session ${revNum}`
+                    t("SessionsView.isolated_session_e98c37", { v0: revNum })
                   } (#${psRevokeTarget.session_id.slice(0, 8)})`
                 : t("confirmStopTitle")
             }
             body={
               psRevokeTarget
-                ? locale === "fr"
-                  ? `Révoque immédiatement la session isolée ${revNum} (#${psRevokeTarget.session_id.slice(0, 8)}) et enregistre l’arrêt d’urgence dans l’audit. Par défaut, le volume de travail est conservé sauf si vous cochez sa suppression ci-dessous.`
-                  : `Immediately revokes isolated session ${revNum} (#${psRevokeTarget.session_id.slice(0, 8)}) and records the emergency stop in durable audit. By default, the workspace volume is preserved unless you opt in to removal below.`
+                ? t("SessionsView.immediately_revokes_isolated_7472ea", { v0: revNum, v1: psRevokeTarget.session_id.slice(0, 8) })
                 : t("confirmStopBody")
             }
             confirmLabel={t("emergencyStopAction")}
@@ -4987,7 +4755,7 @@ export function SessionsView({
                 >
                   <div>
                     <dt className="text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
-                      {locale === "fr" ? "Image" : "Image"}
+                      {t("SessionsView.image_9742ed")}
                     </dt>
                     <dd className="font-semibold text-[var(--ovpt-text-primary)] break-all [overflow-wrap:anywhere]">
                       {psRevokeTarget.image_ref}
@@ -4995,7 +4763,7 @@ export function SessionsView({
                   </div>
                   <div>
                     <dt className="text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
-                      {locale === "fr" ? "Conteneur & repère" : "Container & reference"}
+                      {t("SessionsView.container_reference_b61d8e")}
                     </dt>
                     <dd className="font-mono text-[var(--ovpt-text-primary)] break-all [overflow-wrap:anywhere]">
                       {psRevokeTarget.container_name || `#${psRevokeTarget.session_id.slice(0, 8)}`} · #
@@ -5005,7 +4773,7 @@ export function SessionsView({
                   {psRevokeTarget.workspace_volume ? (
                     <div>
                       <dt className="text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
-                        {locale === "fr" ? "Volume" : "Volume"}
+                        {t("SessionsView.volume_9e3b24")}
                       </dt>
                       <dd className="font-mono text-[var(--ovpt-text-primary)] break-all [overflow-wrap:anywhere]">
                         {psRevokeTarget.workspace_volume}
@@ -5015,7 +4783,7 @@ export function SessionsView({
                   {Number.isFinite(psRevokeTarget.created_at_ms) ? (
                     <div>
                       <dt className="text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
-                        {locale === "fr" ? "Créée" : "Created"}
+                        {t("SessionsView.created_73e698")}
                       </dt>
                       <dd className="text-[var(--ovpt-text-primary)]">
                         <RelativeTime iso={new Date(psRevokeTarget.created_at_ms).toISOString()} />
@@ -5030,17 +4798,12 @@ export function SessionsView({
                   data-testid="ps-revoke-submitted-summary"
                   className="rounded-xl border border-[var(--indigo-border)] bg-[var(--indigo-bg)] px-3 py-2 text-xs text-[var(--indigo-ink)]"
                 >
-                  {locale === "fr"
-                    ? `Demande transmise : ${
-                        effectiveRevokeRemoveVol
-                          ? "retrait définitif du volume demandé"
-                          : "volume de travail conservé"
-                      }${effectiveRevokeReason ? ` · Motif : « ${effectiveRevokeReason} »` : " · Motif par défaut"}.`
-                    : `Submitted request: ${
-                        effectiveRevokeRemoveVol
-                          ? "permanent workspace volume removal requested"
-                          : "workspace volume preserved"
-                      }${effectiveRevokeReason ? ` · Reason: "${effectiveRevokeReason}"` : " · Default reason"}.`}
+                  {t("SessionsView.submittedReq", {
+                    v0: t(effectiveRevokeRemoveVol ? "SessionsView.revokeVolRemove" : "SessionsView.revokeVolKeep"),
+                    v1: effectiveRevokeReason
+                      ? t("SessionsView.reasonQuoted", { v0: effectiveRevokeReason })
+                      : t("SessionsView.reasonDefault"),
+                  })}
                 </div>
               ) : null}
               <div className="space-y-1.5">
@@ -5055,7 +4818,7 @@ export function SessionsView({
                   value={effectiveRevokeReason}
                   onChange={(e) => setPsRevokeReason(e.target.value)}
                   data-testid="ps-revoke-reason-input"
-                  placeholder={locale === "fr" ? "Motif de l’arrêt d’urgence…" : "Reason for emergency stop…"}
+                  placeholder={t("SessionsView.reason_for_emergency_stop_4fc18c")}
                   className="h-9 w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg)] px-3 text-sm text-[var(--ink)] disabled:opacity-60 disabled:cursor-not-allowed"
                 />
               </div>
@@ -5074,9 +4837,7 @@ export function SessionsView({
                   className="mt-0.5"
                 />
                 <span>
-                  {locale === "fr"
-                    ? `Demander aussi le retrait définitif du volume de travail${psRevokeTarget?.workspace_volume ? ` (${psRevokeTarget.workspace_volume})` : ""}`
-                    : `Also request permanent removal of the workspace volume${psRevokeTarget?.workspace_volume ? ` (${psRevokeTarget.workspace_volume})` : ""}`}
+                  {t("SessionsView.also_request_permanent_remov_bd541a", { v0: psRevokeTarget?.workspace_volume ? ` (${psRevokeTarget.workspace_volume})` : "" })}
                 </span>
               </label>
             </div>
@@ -5094,26 +4855,23 @@ export function SessionsView({
         loading={wsPauseTarget !== null && wsBusyIds.has(wsPauseTarget.workspace_id)}
         dataTestId="pw-pause-dialog"
         title={
-          locale === "fr"
-            ? `Mettre en veille — ${wsPauseTarget?.label ?? ""}`
-            : `Pause workspace — ${wsPauseTarget?.label ?? ""}`
+          t("SessionsView.pause_workspace_669d39", { v0: wsPauseTarget?.label ?? "" })
         }
         body={
           wsPauseTarget
-            ? locale === "fr"
-              ? `Interrompt la charge active de l’espace « ${wsPauseTarget.label} » (${wsPauseTarget.owner_display_name}, génération #${wsPauseTarget.generation}) tout en conservant le volume persistant. ${
-                  wsPauseTarget.ui_origin
-                    ? "Vous pourrez le réveiller à tout moment depuis cette page via « Réveiller et ouvrir »."
-                    : "L’accès interactif n’est pas configuré pour cet espace : un opérateur devra assurer sa remise en route."
-                }`
-              : `Stops the active workload for workspace "${wsPauseTarget.label}" (${wsPauseTarget.owner_display_name}, generation #${wsPauseTarget.generation}) while preserving the persistent volume. ${
-                  wsPauseTarget.ui_origin
-                    ? 'You can wake it anytime from this page via "Wake and open".'
-                    : "Interactive access is not configured for this workspace: an operator will need to restart it."
-                }`
+            ? t(
+                wsPauseTarget.ui_origin
+                  ? "SessionsView.pauseBodyWithOrigin"
+                  : "SessionsView.pauseBodyNoOrigin",
+                {
+                  v0: wsPauseTarget.label,
+                  v1: wsPauseTarget.owner_display_name,
+                  v2: wsPauseTarget.generation,
+                },
+              )
             : ""
         }
-        confirmLabel={locale === "fr" ? "Confirmer la mise en veille" : "Confirm pause"}
+        confirmLabel={t("SessionsView.confirm_pause_cd9b59")}
         confirmVariant="primary"
       />
 
@@ -5133,14 +4891,10 @@ export function SessionsView({
         loading={wsKillTarget !== null && wsBusyIds.has(wsKillTarget.workspace_id)}
         dataTestId="pw-kill-dialog"
         title={
-          locale === "fr"
-            ? `Arrêt d’urgence — ${wsKillTarget?.label ?? ""}`
-            : `Emergency stop — ${wsKillTarget?.label ?? ""}`
+          t("SessionsView.emergency_stop_e5c095", { v0: wsKillTarget?.label ?? "" })
         }
         body={
-          locale === "fr"
-            ? "Révoque immédiatement toutes les sessions Web UI et WebSockets actifs et détruit le conteneur/Pod."
-            : "Immediately revokes all active Web UI sessions and WebSockets and destroys the container/Pod."
+          t("SessionsView.immediately_revokes_all_acti_e459fe")
         }
         confirmLabel={t("emergencyStopAction")}
         confirmVariant="danger"
@@ -5152,17 +4906,12 @@ export function SessionsView({
               data-testid="pw-kill-submitted-summary"
               className="rounded-xl border border-[var(--indigo-border)] bg-[var(--indigo-bg)] px-3 py-2 text-xs text-[var(--indigo-ink)]"
             >
-              {locale === "fr"
-                ? `Demande transmise : ${
-                    effectiveWsKillRemoveVol
-                      ? "suppression définitive du volume persistant demandée"
-                      : "volume persistant conservé"
-                  }${effectiveWsKillReason ? ` · Motif : « ${effectiveWsKillReason} »` : " · Motif par défaut"}.`
-                : `Submitted request: ${
-                    effectiveWsKillRemoveVol
-                      ? "permanent deletion of persistent volume requested"
-                      : "persistent volume preserved"
-                  }${effectiveWsKillReason ? ` · Reason: "${effectiveWsKillReason}"` : " · Default reason"}.`}
+              {t("SessionsView.submittedReq", {
+                v0: t(effectiveWsKillRemoveVol ? "SessionsView.wsVolRemove" : "SessionsView.wsVolKeep"),
+                v1: effectiveWsKillReason
+                  ? t("SessionsView.reasonQuoted", { v0: effectiveWsKillReason })
+                  : t("SessionsView.reasonDefault"),
+              })}
             </div>
           ) : null}
           <div className="space-y-1.5">
@@ -5178,7 +4927,7 @@ export function SessionsView({
               onChange={(e) => setWsKillReason(e.target.value)}
               data-testid="pw-kill-reason-input"
               placeholder={
-                locale === "fr" ? "Motif de révocation immédiate…" : "Immediate revocation reason…"
+                t("SessionsView.immediate_revocation_reason_76ebe9")
               }
               className="h-9 w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg)] px-3 text-sm text-[var(--ink)] disabled:opacity-60 disabled:cursor-not-allowed"
             />
@@ -5196,9 +4945,7 @@ export function SessionsView({
               onChange={(e) => setWsKillRemoveVolume(e.target.checked)}
               data-testid="pw-kill-remove-volume"
             />
-            {locale === "fr"
-              ? "Supprimer définitivement le volume persistant /workspace"
-              : "Permanently delete the persistent /workspace volume"}
+            {t("SessionsView.permanently_delete_the_persi_2a1c78")}
           </label>
         </div>
       </ConfirmDialog>
@@ -5220,14 +4967,10 @@ export function SessionsView({
         loading={dwsKillBusy}
         dataTestId="dws-kill-dialog"
         title={
-          locale === "fr"
-            ? `Arrêt d’urgence Espace — ${dwsKillTarget?.label ?? ""}`
-            : `Workspace emergency stop — ${dwsKillTarget?.label ?? ""}`
+          t("SessionsView.workspace_emergency_stop_e16111", { v0: dwsKillTarget?.label ?? "" })
         }
         body={
-          locale === "fr"
-            ? "Action définitive et irréversible : révoque immédiatement tous les espaces persistants, connexions temps réel actives et exécutions éphémères de cet espace métier sans affecter les autres espaces de l’organisation. Aucun nouvel espace, aucune mission ni aucune action d’agent ne pourra plus être exécuté dans cet espace, y compris après redémarrage."
-            : "Permanent and irreversible action: immediately revokes all persistent workspaces, active WebSockets/SSE streams, and ephemeral runs in this business workspace without affecting sibling workspaces in the tenant. No new workspace, mission, or agent action will be allowed in this workspace afterwards, even after a restart."
+          t("SessionsView.permanent_and_irreversible_a_2c9ffe")
         }
         confirmLabel={t("emergencyStopAction")}
         confirmVariant="danger"
@@ -5239,17 +4982,12 @@ export function SessionsView({
               data-testid="dws-kill-submitted-summary"
               className="rounded-xl border border-[var(--indigo-border)] bg-[var(--indigo-bg)] px-3 py-2 text-xs text-[var(--indigo-ink)]"
             >
-              {locale === "fr"
-                ? `Demande transmise : ${
-                    effectiveDwsKillRemoveVols
-                      ? "suppression définitive des volumes persistants demandée"
-                      : "volumes persistants conservés"
-                  }${effectiveDwsKillReason ? ` · Motif : « ${effectiveDwsKillReason} »` : " · Motif par défaut"}.`
-                : `Submitted request: ${
-                    effectiveDwsKillRemoveVols
-                      ? "permanent deletion of persistent volumes requested"
-                      : "persistent volumes preserved"
-                  }${effectiveDwsKillReason ? ` · Reason: "${effectiveDwsKillReason}"` : " · Default reason"}.`}
+              {t("SessionsView.submittedReq", {
+                v0: t(effectiveDwsKillRemoveVols ? "SessionsView.dwsVolsRemove" : "SessionsView.dwsVolsKeep"),
+                v1: effectiveDwsKillReason
+                  ? t("SessionsView.reasonQuoted", { v0: effectiveDwsKillReason })
+                  : t("SessionsView.reasonDefault"),
+              })}
             </div>
           ) : null}
           <div className="space-y-1.5">
@@ -5265,7 +5003,7 @@ export function SessionsView({
               onChange={(e) => setDwsKillReason(e.target.value)}
               data-testid="dws-kill-reason-input"
               placeholder={
-                locale === "fr" ? "Motif de l’arrêt d’urgence de l’espace…" : "Reason for workspace emergency stop…"
+                t("SessionsView.reason_for_workspace_emergen_d293c4")
               }
               className="w-full rounded-xl border border-[var(--ovpt-control-border)] bg-[var(--ovpt-surface)] px-3 py-2 text-sm text-[var(--ovpt-text-primary)] resize-none disabled:opacity-60 disabled:cursor-not-allowed"
             />
@@ -5283,9 +5021,7 @@ export function SessionsView({
               onChange={(e) => setDwsKillRemoveVolumes(e.target.checked)}
               data-testid="dws-kill-remove-volumes"
             />
-            {locale === "fr"
-              ? "Supprimer définitivement les volumes persistants /workspace de cet espace (les conserver ne permet pas de remettre cet espace en service)"
-              : "Permanently delete persistent /workspace volumes for this workspace (keeping them does not allow re-enabling this workspace)"}
+            {t("SessionsView.permanently_delete_persisten_7ca98b")}
           </label>
         </div>
       </ConfirmDialog>
@@ -5296,7 +5032,7 @@ export function SessionsView({
       <InspectionDrawer
         open={wsInspectTarget !== null}
         onClose={() => setWsInspectTarget(null)}
-        title={wsInspectTarget?.label ?? (locale === "fr" ? "Détail de l’espace" : "Workspace details")}
+        title={wsInspectTarget?.label ?? (t("SessionsView.workspace_details_98002d"))}
         subtitle={wsInspectTarget ? formatWorkspaceResourcesSummary(wsInspectTarget.resources, locale) : undefined}
         dataTestId="pw-inspection-drawer"
         summary={
@@ -5307,9 +5043,7 @@ export function SessionsView({
                 decisionLabel: persistentWorkspaceStateLabel(wsInspectTarget.state, locale),
                 decisionTone: persistentWorkspaceStateTone(wsInspectTarget.state),
                 reason:
-                  locale === "fr"
-                    ? `Génération #${wsInspectTarget.generation} · ${formatWorkspaceResourcesSummary(wsInspectTarget.resources, locale)} · sans secret`
-                    : `Generation #${wsInspectTarget.generation} · ${formatWorkspaceResourcesSummary(wsInspectTarget.resources, locale)} · zero-secret`,
+                  t("SessionsView.generation_zero_secret_6a64c3", { v0: wsInspectTarget.generation, v1: formatWorkspaceResourcesSummary(wsInspectTarget.resources, locale) }),
                 timestampIso: new Date(wsInspectTarget.updated_at * 1000).toISOString(),
                 primaryRefId: wsInspectTarget.workspace_id,
               }
@@ -5319,13 +5053,13 @@ export function SessionsView({
           wsInspectTarget
             ? [
                 {
-                  label: locale === "fr" ? "Identifiant d'espace" : "Workspace ID",
+                  label: t("SessionsView.workspace_id_ae9cee"),
                   value: wsInspectTarget.workspace_id,
                 },
                 ...(wsInspectTarget.data_workspace_id
                   ? [
                       {
-                        label: locale === "fr" ? "Identifiant d'espace de données" : "Data Workspace ID",
+                        label: t("ApprovalsView.data_workspace_id_2540da"),
                         value: wsInspectTarget.data_workspace_slug
                           ? `${wsInspectTarget.data_workspace_slug} (${wsInspectTarget.data_workspace_id})`
                           : wsInspectTarget.data_workspace_id,
@@ -5333,21 +5067,21 @@ export function SessionsView({
                     ]
                   : []),
                 {
-                  label: locale === "fr" ? "Chemin proxy UI" : "UI Proxy Path",
+                  label: t("SessionsView.ui_proxy_path_287880"),
                   value: wsInspectTarget.ui_base_path,
                 },
                 {
-                  label: locale === "fr" ? "Nom du volume" : "Volume Name",
+                  label: t("SessionsView.volume_name_7c1a91"),
                   value: wsInspectTarget.volume_name,
                 },
                 {
-                  label: locale === "fr" ? "Nom de charge de travail" : "Workload Name",
+                  label: t("SessionsView.workload_name_4256eb"),
                   value: wsInspectTarget.workload_name,
                 },
                 ...(wsInspectTarget.latest_checkpoint_sha256
                   ? [
                       {
-                        label: locale === "fr" ? "Empreinte dernière sauvegarde (SHA-256)" : "Latest Checkpoint SHA-256",
+                        label: t("SessionsView.latest_checkpoint_sha_256_e55efe"),
                         value: wsInspectTarget.latest_checkpoint_sha256,
                       },
                     ]

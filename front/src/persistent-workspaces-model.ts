@@ -1,5 +1,6 @@
 import { HumanContractError, object, uuid, type HumanContext } from "./human-model.ts";
 import { can } from "./access-model.ts";
+import { getLocaleDefinition, translateMessage } from "./i18n/locales/index.ts";
 
 export type PersistentWorkspaceStateV1 =
   | "PROVISIONING"
@@ -367,22 +368,22 @@ export function formatWorkspaceStorageCapacity(
         ? topLevelStorageMib
         : undefined;
   if (mib !== undefined) {
-    return `${mib} ${locale === "fr" ? "Mio" : "MiB"}`;
+    return `${mib} ${translateMessage(locale, "PersistentSessionWizardModal.mib_d9e091")}`;
   }
-  return `${resources.storage_gib} ${locale === "fr" ? "Gio" : "GiB"}`;
+  return `${resources.storage_gib} ${translateMessage(locale, "persistent.workspaces.model.gib_ca0ce6")}`;
 }
 
 export function formatWorkspaceResourcesSummary(
   resources: PersistentWorkspaceResourcesV1,
   locale: "fr" | "en" = "en",
 ): string {
-  const cpu = (resources.cpu_millicores / 1000).toLocaleString(locale === "fr" ? "fr-FR" : "en-US", {
+  const cpu = (resources.cpu_millicores / 1000).toLocaleString(getLocaleDefinition(locale).intlTag, {
     useGrouping: false, maximumFractionDigits: 3,
   });
-  const gib = locale === "fr" ? "Gio" : "GiB";
+  const gib = translateMessage(locale, "persistent.workspaces.model.gib_ca0ce6");
   const ram = resources.memory_mib % 1024 === 0
     ? `${resources.memory_mib / 1024} ${gib}`
-    : `${resources.memory_mib} ${locale === "fr" ? "Mio" : "MiB"}`;
+    : `${resources.memory_mib} ${translateMessage(locale, "PersistentSessionWizardModal.mib_d9e091")}`;
   const storage = formatWorkspaceStorageCapacity(resources, locale);
   return `${cpu} vCPU · ${ram} · ${storage}`;
 }

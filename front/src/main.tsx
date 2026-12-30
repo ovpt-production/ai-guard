@@ -2,6 +2,8 @@ import "./styles/ovpt-v2/tokens.css";
 import "./styles/ovpt-v2/components.css";
 import "./styles/ovpt-v2/auth-gate.css";
 import "./styles/app.css";
+import "./components/tour/OvptGuidedTour.css";
+import "./components/suite/OvptAppSwitcher.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";

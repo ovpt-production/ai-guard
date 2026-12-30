@@ -1,6 +1,7 @@
 import { memo } from "react";
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from "recharts";
 import { useI18n } from "../../i18n/index.tsx";
+import { getLocaleDefinition } from "../../i18n/locales/index.ts";
 
 export interface VerdictData {
   allow: number;
@@ -15,7 +16,7 @@ export const VerdictDistributionChart = memo(function VerdictDistributionChart({
   data: VerdictData;
 }) {
   const { t, locale } = useI18n();
-  const numTag = locale === "fr" ? "fr-FR" : "en-US";
+  const numTag = getLocaleDefinition(locale).intlTag;
   const total = data.allow + data.deny + data.requireApproval + (data.review ?? 0);
 
   const share = (value: number) => {

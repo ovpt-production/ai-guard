@@ -11,6 +11,7 @@ import {
   LIVE_STABLE_MS,
 } from "../journal-store.ts";
 import {
+  formatCount,
   humanEventKind,
   humanEventSource,
   humanResourceKind,
@@ -40,6 +41,7 @@ import { InspectionDrawer } from "../ui/InspectionDrawer.tsx";
 import { ActivityLatencyChart, type ActivityLatencyPoint } from "../components/charts/ActivityLatencyChart.tsx";
 import { useToast } from "../ui/Toast.tsx";
 import { cn } from "../ui/cn.ts";
+import { getLocaleDefinition, translateMessage } from "../i18n/locales/index.ts";
 
 function decisionTone(d: HumanEvent["metadata"]["decision"]): BadgeTone {
   if (d === "allow") return "emerald";
@@ -198,7 +200,7 @@ function writeJournalUrlState(state: {
 function formatTrendBucketRange(startIso: string, endIso: string, locale: "fr" | "en"): string {
   const start = new Date(startIso);
   const end = new Date(endIso);
-  const tag = locale === "fr" ? "fr-FR" : "en-US";
+  const tag = getLocaleDefinition(locale).intlTag;
   const sameUtcDay =
     start.getUTCFullYear() === end.getUTCFullYear() &&
     start.getUTCMonth() === end.getUTCMonth() &&
@@ -340,7 +342,7 @@ export const JournalEventRow = memo(function JournalEventRow({
               data-testid="journal-limit-btn"
               onClick={() => onLimit(ev, resIndex)}
             >
-              {locale === "fr" ? "Limiter" : "Limit"}
+              {translateMessage(locale, "JournalView.limit_86757f")}
             </Button>
           ) : null}
           <Button
@@ -604,18 +606,14 @@ export function JournalView({
       if (!canStream) {
         setLiveStatus("refused");
         setLiveReason(
-          locale === "fr"
-            ? "La capacité de flux en direct n’est pas accordée à ce contexte."
-            : "Live streaming capability is not granted in this context.",
+          t("JournalView.live_streaming_capability_is_17eb04"),
         );
         return;
       }
       if (api.readBudgetStopped) {
         setLiveStatus("refused");
         setLiveReason(
-          locale === "fr"
-            ? "Budget durable de lecture atteint : le direct est arrêté."
-            : "Durable read budget exhausted: live streaming is stopped.",
+          t("JournalView.durable_read_budget_exhauste_fc83e0"),
         );
         return;
       }
@@ -649,9 +647,7 @@ export function JournalView({
         setLiveStatus("exhausted");
         setLiveReason(
           detail ||
-            (locale === "fr"
-              ? `Le direct n’a pas pu être rétabli après ${LIVE_RETRY_DELAYS.length} tentatives. Reprenez manuellement depuis la dernière position.`
-              : `Live stream could not be restored after ${LIVE_RETRY_DELAYS.length} attempts. Reconnect manually from the last position.`),
+            (t("JournalView.live_stream_could_not_be_res_f6ad8d", { v0: LIVE_RETRY_DELAYS.length })),
         );
       };
       const connect = () => {
@@ -724,13 +720,9 @@ export function JournalView({
               setLiveStatus("refused");
               setLiveReason(
                 reason.code === "audit_read_budget_exhausted"
-                  ? locale === "fr"
-                    ? "Budget durable de lecture atteint : le direct est arrêté."
-                    : "Durable read budget exhausted: live streaming is stopped."
+                  ? t("JournalView.durable_read_budget_exhauste_fc83e0")
                   : reason.retryAction === "close_unused_streams"
-                    ? locale === "fr"
-                      ? "Trop de flux ouverts pour ce compte. Fermez les onglets inutilisés."
-                      : "Too many open streams for this account. Close unused tabs."
+                    ? t("JournalView.too_many_open_streams_for_th_edef0a")
                     : reason.message.trim() || t("liveRefused"),
               );
               return;
@@ -745,7 +737,7 @@ export function JournalView({
               setLiveStatus("unavailable");
               setLiveReason(
                 (reason instanceof Error && reason.message.trim()) ||
-                  (locale === "fr" ? "Flux en direct indisponible." : "Live stream unavailable."),
+                  (t("JournalView.live_stream_unavailable_df8ed0")),
               );
               return;
             }
@@ -797,25 +789,19 @@ export function JournalView({
       if (!canStream) {
         setLiveStatus("refused");
         setLiveReason(
-          locale === "fr"
-            ? "La capacité de flux en direct n’est pas accordée à ce contexte."
-            : "Live streaming capability is not granted in this context.",
+          t("JournalView.live_streaming_capability_is_17eb04"),
         );
       } else if (api.readBudgetStopped) {
         setLiveStatus("refused");
         setLiveReason(
-          locale === "fr"
-            ? "Budget durable de lecture atteint : le direct est arrêté."
-            : "Durable read budget exhausted: live streaming is stopped.",
+          t("JournalView.durable_read_budget_exhauste_fc83e0"),
         );
       } else if (page.live_cursor) {
         startStream(page.live_cursor);
       } else {
         setLiveStatus("unavailable");
         setLiveReason(
-          locale === "fr"
-            ? "Position de reprise absente : direct indisponible sur cette lecture."
-            : "Live cursor absent: live stream unavailable for this read.",
+          t("JournalView.live_cursor_absent_live_stre_62a5fd"),
         );
       }
     } catch (err) {
@@ -959,9 +945,12 @@ export function JournalView({
         }
       }
       setLiveAnnouncement(
-        locale === "fr"
-          ? `${addedCount} événement${addedCount > 1 ? "s" : ""} plus ancien${addedCount > 1 ? "s" : ""} chargé${addedCount > 1 ? "s" : ""}.`
-          : `${addedCount} older event${addedCount !== 1 ? "s" : ""} loaded.`,
+        t("JournalView.olderLoaded", {
+          v0: formatCount(addedCount, locale, {
+            fr: ["événement plus ancien chargé", "événements plus anciens chargés"],
+            en: ["older event loaded", "older events loaded"],
+          }),
+        }),
       );
       const button = olderButton.current;
       if (!page.next_cursor && button && button.ownerDocument.activeElement === button) shownCount.current?.focus();
@@ -1044,7 +1033,7 @@ export function JournalView({
   const announced = useRef("");
   const priorFilters = useRef({ search, decisionFilter, workspaceFilter, origin, kind, locale });
   const hasFiltered = useRef(false);
-  const label = locale === "fr" ? "Lignes affichées / chargées" : "Rows shown / loaded";
+  const label = t("JournalView.rows_shown_loaded_f8b15f");
   const countText = `${label} ${filtered.length} / ${events.length}`;
   const currentCount = useRef(countText);
   useEffect(() => {
@@ -1067,13 +1056,9 @@ export function JournalView({
             : liveStatus === "refused"
               ? t("liveRefused")
               : liveStatus === "exhausted"
-                ? locale === "fr"
-                  ? "Direct interrompu après plusieurs tentatives."
-                  : "Live stream stopped after multiple attempts."
+                ? t("JournalView.live_stream_stopped_after_mu_fb0d43")
                 : liveStatus === "unavailable"
-                  ? locale === "fr"
-                    ? "Direct indisponible."
-                    : "Live stream unavailable."
+                  ? t("JournalView.live_stream_unavailable_e7827f")
                   : liveStatus === "off"
                     ? t("liveOff")
                     : "";
@@ -1103,11 +1088,12 @@ export function JournalView({
       if (totalNew <= 0) return;
       announcedReceivedRef.current = receivedRef.current;
       setLiveAnnouncement(
-        localeRef.current === "fr"
-          ? totalNew === 1
-            ? "1 nouvel événement reçu en direct."
-            : `${totalNew} nouveaux événements reçus en direct.`
-          : `${totalNew} new live event${totalNew !== 1 ? "s" : ""} received.`,
+        translateMessage(localeRef.current, "JournalView.liveNewReceived", {
+          v0: formatCount(totalNew, localeRef.current, {
+            fr: ["nouvel événement reçu en direct", "nouveaux événements reçus en direct"],
+            en: ["new live event received", "new live events received"],
+          }),
+        }),
       );
     }, LIVE_BATCH_ANNOUNCE_MS);
   }, [received, liveStatus]);
@@ -1155,12 +1141,12 @@ export function JournalView({
     if (!trends || (trends.window !== undefined && trends.window !== trendWindow)) return [];
     const fmt =
       trendWindow === "7d"
-        ? new Intl.DateTimeFormat(locale === "fr" ? "fr-FR" : "en-US", {
+        ? new Intl.DateTimeFormat(getLocaleDefinition(locale).intlTag, {
             day: "2-digit",
             month: "short",
             timeZone: "UTC",
           })
-        : new Intl.DateTimeFormat(locale === "fr" ? "fr-FR" : "en-US", {
+        : new Intl.DateTimeFormat(getLocaleDefinition(locale).intlTag, {
             hour: "2-digit",
             minute: "2-digit",
             timeZone: "UTC",
@@ -1187,14 +1173,12 @@ export function JournalView({
     const csv = formatAuditEventsCsv(filtered, locale, resourceIndex, workspaceLabel);
     triggerFileDownload(csv, `ai-guard-journal-${dateStamp}.csv`, "text/csv;charset=utf-8");
     toast.success(
-      locale === "fr"
-        ? "Téléchargement CSV demandé (fichier préparé)."
-        : "CSV download requested (file prepared).",
+      t("JournalView.csv_download_requested_file_38f31e"),
     );
   };
 
   const isPartialExportWindow = Boolean(nextCursor || trimmed || headEvicted || cursorExpired);
-  const workspaceCaption = locale === "fr" ? "Espace" : "Workspace";
+  const workspaceCaption = t("export.format.workspace_1a0a9d");
   const handleExportMarkdown = () => {
     const exportedAtIso = new Date().toISOString();
     const dateStamp = exportedAtIso.slice(0, 10);
@@ -1208,7 +1192,7 @@ export function JournalView({
       kind === "all" ? "" : `${t("resourceColumn")} · ${humanResourceKind(kind, locale)}`,
       activeWorkspaceLabel ? `${workspaceCaption}: ${activeWorkspaceLabel}` : "",
       decisionFilter !== "all" ? `${t("decisionLabel")}: ${decisionText(decisionFilter === "none" ? null : decisionFilter)}` : "",
-      search.trim() ? `${locale === "fr" ? "Recherche" : "Search"}: ${search.trim()}` : "",
+      search.trim() ? `${t("JournalView.search_b275bf")}: ${search.trim()}` : "",
     ].filter(Boolean);
     const md = formatAuditEventsMarkdown(filtered, {
       locale,
@@ -1222,9 +1206,7 @@ export function JournalView({
     });
     triggerFileDownload(md, `ai-guard-journal-${dateStamp}.md`, "text/markdown;charset=utf-8");
     toast.success(
-      locale === "fr"
-        ? "Téléchargement Markdown demandé (fichier préparé)."
-        : "Markdown download requested (file prepared).",
+      t("JournalView.markdown_download_requested_84eeef"),
     );
   };
 
@@ -1280,7 +1262,7 @@ export function JournalView({
     const eventLabel = t("eventColumn");
     const resourceColumnLabel = t("resourceColumn");
     const provenanceLabel = t("provenance");
-    const coverageLabel = locale === "fr" ? "Couverture" : "Coverage";
+    const coverageLabel = t("JournalView.coverage_a39c68");
     const decisionColumnLabel = t("decisionLabel");
     const actionsLabel = t("actions");
     const inspectLabel = t("inspect");
@@ -1357,27 +1339,13 @@ export function JournalView({
                         : liveStatus === "refused"
                           ? t("liveRefused")
                           : liveStatus === "exhausted"
-                            ? locale === "fr"
-                              ? "Direct interrompu (tentatives épuisées)"
-                              : "Live off (retries exhausted)"
+                            ? t("JournalView.live_off_retries_exhausted_b331ca")
                             : liveStatus === "unavailable"
-                              ? locale === "fr"
-                                ? "Direct indisponible"
-                                : "Live unavailable"
+                              ? t("JournalView.live_unavailable_e50eb1")
                               : t("liveOff")}
                 {canStream && !loading && !error && !history ? (
                   <span data-testid="journal-live-counter">
-                    {locale === "fr"
-                      ? received === 0
-                        ? " · 0 nouvel événement en direct depuis l’ouverture"
-                        : received === 1
-                          ? " · 1 nouvel événement en direct depuis l’ouverture"
-                          : ` · ${received} nouveaux événements en direct depuis l’ouverture`
-                      : received === 0
-                        ? " · received 0 new live events since load"
-                        : received === 1
-                          ? " · received 1 new live event since load"
-                          : ` · received ${received} new live events since load`}
+                    {(received === 0 ? t("JournalView.received_0_new_live_events_s_6f9be2") : (received === 1 ? t("JournalView.received_1_new_live_event_si_007bc1") : t("JournalView.received_new_live_events_sin_300944", { v0: received })))}
                   </span>
                 ) : null}
               </span>
@@ -1390,7 +1358,7 @@ export function JournalView({
                 onClick={handleManualReconnect}
               >
                 <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{locale === "fr" ? "Reconnecter maintenant" : "Reconnect now"}</span>
+                <span>{t("JournalView.reconnect_now_af5df3")}</span>
               </Button>
             ) : null}
           </div>
@@ -1409,12 +1377,10 @@ export function JournalView({
               data-testid="journal-live-stale-warning"
               className="mt-2 inline-flex flex-wrap items-center gap-1.5 rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3 py-1.5 text-xs font-medium text-[var(--amber-ink)]"
             >
-              <span>{locale === "fr" ? "Liste en direct :" : "Live event list:"}</span>
+              <span>{t("JournalView.live_event_list_b15abf")}</span>
               <span>{t("staleWarning")}</span>
               <span className="font-normal">
-                {locale === "fr"
-                  ? "(les tendances ci-dessous sont évaluées séparément)."
-                  : "(trends below are evaluated separately)."}
+                {t("JournalView.trends_below_are_evaluated_s_3f6955")}
               </span>
             </div>
           ) : null}
@@ -1449,13 +1415,18 @@ export function JournalView({
                   data-testid="journal-export-scope"
                   className="px-3 py-2 text-[11px] leading-snug text-[var(--ovpt-text-secondary)] border-b border-[var(--ovpt-border)] mb-1"
                 >
-                  {locale === "fr"
-                    ? `Limité aux ${filtered.length} ligne${filtered.length > 1 ? "s" : ""} affichée${filtered.length > 1 ? "s" : ""} sur ${events.length} chargée${events.length > 1 ? "s" : ""}.`
-                    : `Limited to ${filtered.length} shown row${filtered.length !== 1 ? "s" : ""} of ${events.length} loaded.`}
+                  {t("JournalView.exportScope", {
+                    v0: formatCount(filtered.length, locale, {
+                      fr: ["ligne affichée", "lignes affichées"],
+                      en: ["shown row", "shown rows"],
+                    }),
+                    v1: formatCount(events.length, locale, {
+                      fr: ["chargée", "chargées"],
+                      en: ["loaded", "loaded"],
+                    }),
+                  })}
                   {isPartialExportWindow
-                    ? locale === "fr"
-                      ? " Fenêtre partielle : des événements hors fenêtre ne sont pas inclus."
-                      : " Partial window: out-of-window events are not included."
+                    ? t("JournalView.partial_window_out_of_window_03495c")
                     : ""}
                 </p>
                 <DropdownMenu.Item
@@ -1484,12 +1455,8 @@ export function JournalView({
               className="text-[11px] text-[var(--ovpt-text-secondary)]"
             >
               {loading
-                ? locale === "fr"
-                  ? "Export disponible après le chargement."
-                  : "Export available after loading."
-                : locale === "fr"
-                  ? "Aucune ligne exportable dans la sélection courante."
-                  : "No exportable rows in the current selection."}
+                ? t("JournalView.export_available_after_loadi_2ae77e")
+                : t("JournalView.no_exportable_rows_in_the_cu_0d8463")}
             </p>
           ) : null}
         </div>
@@ -1508,16 +1475,10 @@ export function JournalView({
         >
           <span>
             {eventLookup.status === "loading"
-              ? locale === "fr"
-                ? "Recherche de l’événement ciblé par le lien…"
-                : "Looking up the event referenced by this link…"
+              ? t("JournalView.looking_up_the_event_referen_c1c99d")
               : eventLookup.status === "not_found"
-                ? locale === "fr"
-                  ? "Événement introuvable : cette référence ne correspond à aucune fiche accessible dans ce contexte."
-                  : "Event not found: this reference does not match any accessible record in this context."
-                : locale === "fr"
-                  ? `Événement indisponible : impossible de lire cette fiche pour le moment${eventLookup.detail ? ` (${eventLookup.detail})` : ""}.`
-                  : `Event unavailable: unable to read this record right now${eventLookup.detail ? ` (${eventLookup.detail})` : ""}.`}
+                ? t("JournalView.event_not_found_this_referen_472e37")
+                : t("JournalView.event_unavailable_unable_to_6043fe", { v0: eventLookup.detail ? ` (${eventLookup.detail})` : "" })}
           </span>
           <div className="flex flex-wrap items-center gap-2">
             {eventLookup.status === "unavailable" ? (
@@ -1542,7 +1503,7 @@ export function JournalView({
                   setEventLookup({ status: "idle" });
                 }}
               >
-                {locale === "fr" ? "Revenir au journal" : "Back to journal"}
+                {t("JournalView.back_to_journal_964665")}
               </Button>
             ) : null}
           </div>
@@ -1569,9 +1530,7 @@ export function JournalView({
           <CardHeader
             title={t("activityOnlyTitle")}
             subtitle={
-              locale === "fr"
-                ? "Événements visibles dans le périmètre courant, par décision et tranche horaire vérifiée (UTC)"
-                : "Visible events in the current scope, by decision and verified time bucket (UTC)"
+              t("JournalView.visible_events_in_the_curren_e82795")
             }
             icon={<Activity className="h-4 w-4" />}
             action={
@@ -1598,7 +1557,7 @@ export function JournalView({
                         : "text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]",
                     )}
                   >
-                    {win === "7d" && locale === "fr" ? "7j" : win}
+                    {win.replace("d", t("unit.daySuffix"))}
                   </button>
                 ))}
               </div>
@@ -1609,16 +1568,14 @@ export function JournalView({
               data-testid="journal-trends-scope-note"
               className="mx-5 mb-3 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3.5 py-2 text-xs text-[var(--ovpt-text-secondary)]"
             >
-              {locale === "fr"
-                ? `Ce graphique couvre l’ensemble du contexte autorisé, indépendamment de la limite appliquée à la liste (${scopeText}).`
-                : `This chart covers the full authorized context, independent of the resource limit applied to the list (${scopeText}).`}
+              {t("JournalView.this_chart_covers_the_full_a_7e28e5", { v0: scopeText })}
             </p>
           ) : null}
           {trends?.read_receipt && (trends.window === undefined || trends.window === trendWindow) ? (
             <div className="flex flex-wrap items-center gap-2 px-5 pb-3 text-xs" data-testid="journal-trends-freshness">
-              <span>{locale === "fr" ? "Tendances évaluées le " : "Trends evaluated at "}</span>
+              <span>{t("JournalView.trends_evaluated_at_1db9b8")}</span>
               <time dateTime={trends.evaluated_at} data-testid="journal-trends-evaluated-at">
-                {new Intl.DateTimeFormat(locale === "fr" ? "fr-FR" : "en-US", {
+                {new Intl.DateTimeFormat(getLocaleDefinition(locale).intlTag, {
                   dateStyle: "medium",
                   timeStyle: "long",
                 }).format(new Date(trends.evaluated_at))}
@@ -1628,7 +1585,7 @@ export function JournalView({
                 className="text-[var(--ovpt-text-secondary)] tabular-nums"
               >
                 (
-                {new Intl.DateTimeFormat(locale === "fr" ? "fr-FR" : "en-US", {
+                {new Intl.DateTimeFormat(getLocaleDefinition(locale).intlTag, {
                   dateStyle: "medium",
                   timeStyle: "medium",
                   timeZone: "UTC",
@@ -1637,19 +1594,17 @@ export function JournalView({
               </span>
               <span className="text-[var(--ovpt-text-secondary)]">
                 ·{" "}
-                {locale === "fr"
-                  ? "Relevé indépendant du flux en direct"
-                  : "Snapshot independent of live stream"}
+                {t("JournalView.snapshot_independent_of_live_c5f881")}
               </span>
               <TechDetailsButton
-                label={locale === "fr" ? "Preuve d’intégrité" : "Integrity proof"}
+                label={t("JournalView.integrity_proof_ac8ca3")}
                 entries={[
                   {
-                    label: locale === "fr" ? "Identifiant de reçu" : "Read receipt ID",
+                    label: t("JournalView.read_receipt_id_530070"),
                     value: trends.read_receipt.request_id,
                   },
                   {
-                    label: locale === "fr" ? "Identifiant d'événement d'audit" : "Audit event ID",
+                    label: t("JournalView.audit_event_id_e96738"),
                     value: trends.read_receipt.audit_event_id,
                   },
                 ]}
@@ -1684,9 +1639,10 @@ export function JournalView({
                 className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-4 py-3 text-xs text-[var(--ovpt-text-secondary)]"
               >
                 <span>
-                  {locale === "fr"
-                    ? `Aucune activité sur les ${trendPoints.length} tranches vérifiées (${trendWindow === "7d" ? "7j" : trendWindow}) : tous les compteurs valent 0.`
-                    : `No activity across ${trendPoints.length} verified time buckets (${trendWindow}): all counts are 0.`}
+                  {t("JournalView.zeroTrendSummary", {
+                    v0: trendPoints.length,
+                    v1: trendWindow.replace("d", t("unit.daySuffix")),
+                  })}
                 </span>
                 <Button
                   type="button"
@@ -1695,7 +1651,7 @@ export function JournalView({
                   data-testid="journal-trends-show-details"
                   onClick={() => setShowZeroTrendChart(true)}
                 >
-                  {locale === "fr" ? "Afficher le graphique et les tranches" : "Show chart and time buckets"}
+                  {t("JournalView.show_chart_and_time_buckets_f700f6")}
                 </Button>
               </div>
             ) : trendPoints.length > 0 ? (
@@ -1728,7 +1684,7 @@ export function JournalView({
               }
             }}
           >
-            {locale === "fr" ? "Retirer la limite" : "Clear limit"}
+            {t("JournalView.clear_limit_fc12a1")}
           </Button>
         </div>
       ) : null}
@@ -1741,7 +1697,7 @@ export function JournalView({
             onChange={(e) => setOrigin(e.target.value as Origin | "all")}
             className="ovpt-select h-9 rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2.5 py-1 text-xs font-medium leading-tight text-[var(--ovpt-text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
           >
-            <option value="all">{locale === "fr" ? "Toutes" : "All"}</option>
+            <option value="all">{t("JournalView.all_d3a0c0")}</option>
             {(["observed", "declared", "inferred"] as const).map((value) => (
               <option key={value} value={value}>
                 {provenanceText(value)}
@@ -1756,7 +1712,7 @@ export function JournalView({
             onChange={(e) => setKind(e.target.value as Kind | "all")}
             className="ovpt-select h-9 rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2.5 py-1 text-xs font-medium leading-tight text-[var(--ovpt-text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
           >
-            <option value="all">{locale === "fr" ? "Toutes" : "All"}</option>
+            <option value="all">{t("JournalView.all_d3a0c0")}</option>
             {(["project", "agent", "session", "sandbox"] as const).map((value) => (
               <option key={value} value={value}>
                 {humanResourceKind(value, locale)}
@@ -1764,6 +1720,22 @@ export function JournalView({
             ))}
           </select>
         </label>
+        {origin !== "all" || kind !== "all" || decisionFilter !== "all" || search.trim() !== "" ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            data-testid="journal-reset-filters-btn"
+            onClick={() => {
+              setOrigin("all");
+              setKind("all");
+              setDecisionFilter("all");
+              setSearch("");
+            }}
+          >
+            {t("resetFilters")}
+          </Button>
+        ) : null}
       </div>
       {/* Filter Bar */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
@@ -1772,7 +1744,7 @@ export function JournalView({
             htmlFor="journal-search-input"
             className="block text-xs font-medium text-[var(--ovpt-text-secondary)]"
           >
-            {locale === "fr" ? "Filtrer les lignes chargées" : "Filter loaded rows"}
+            {t("JournalView.filter_loaded_rows_1a9c77")}
           </label>
           <div className="relative">
             <Search
@@ -1787,11 +1759,9 @@ export function JournalView({
               data-testid="journal-search-input"
               aria-describedby="journal-search-help"
               placeholder={
-                locale === "fr"
-                  ? "Filtrer par type, acteur ou ressource…"
-                  : "Filter by type, actor, or resource…"
+                t("JournalView.filter_by_type_actor_or_reso_2478ad")
               }
-              aria-label={locale === "fr" ? "Filtrer les lignes chargées" : "Filter loaded rows"}
+              aria-label={t("JournalView.filter_loaded_rows_1a9c77")}
               className="h-9 w-full rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] pl-9 pr-3 text-sm text-[var(--ovpt-text-primary)] placeholder:text-[var(--ovpt-text-muted)]"
             />
           </div>
@@ -1800,13 +1770,9 @@ export function JournalView({
             data-testid="journal-search-help"
             className="text-[11px] text-[var(--ovpt-text-secondary)]"
           >
-            {locale === "fr"
-              ? "Portée : lignes déjà chargées uniquement (type, source, acteur, ressource, espace). Utilisez les filtres dédiés pour décision et provenance."
-              : "Scope: loaded rows only (type, source, actor, resource, workspace). Use dedicated controls for decision and provenance."}
+            {t("JournalView.scope_loaded_rows_only_type_3e4140")}
             {nextCursor
-              ? locale === "fr"
-                ? " Chargez les événements plus anciens pour étendre la recherche."
-                : " Load older events to extend the search."
+              ? t("JournalView.load_older_events_to_extend_fae881")
               : ""}
           </p>
         </div>
@@ -1842,7 +1808,7 @@ export function JournalView({
 
       {!loading && !error && recentMatches.length > 0 && (
         <div className="flex flex-wrap items-center gap-3 text-sm">
-          <p>{locale === "fr" ? "Répartition des dernières lignes affichées" : "Latest matching rows"} ({recentMatches.length})</p>
+          <p>{t("JournalView.latest_matching_rows_c62dac")} ({recentMatches.length})</p>
           <dl className="flex flex-wrap gap-3">
             {(["allow", "review", "deny", null] as const).map((outcome) => (
               <div key={outcome ?? "none"} className="flex items-center gap-1">
@@ -1862,7 +1828,7 @@ export function JournalView({
           data-testid="journal-workspace-filter-bar"
         >
           <span className="text-xs font-medium text-[var(--ink-secondary)]">
-            {workspaceCaption}{locale === "fr" ? " :" : ":"}
+            {workspaceCaption}{t("JournalView.msg_508a55")}
           </span>
           <button
             type="button"
@@ -1881,11 +1847,11 @@ export function JournalView({
                 : "border-[var(--border)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:text-[var(--ink)]",
             )}
           >
-            {locale === "fr" ? `Tous (${events.length})` : `All (${events.length})`}
+            {t("EphemeralSandboxesPanel.all_a2dc89", { v0: events.length })}
           </button>
           {missingWorkspace && (
             <span role="status" className="text-xs text-[var(--ink-secondary)]">
-              {locale === "fr" ? "Aucune ligne chargée pour cet espace." : "No loaded rows for this workspace."}
+              {t("JournalView.no_loaded_rows_for_this_work_35ad94")}
             </span>
           )}
           {workspaceOptions.map((opt) => (
@@ -1918,33 +1884,19 @@ export function JournalView({
           description={
             events.length > 0
               ? nextCursor
-                ? locale === "fr"
-                  ? "Modifiez ou réinitialisez les filtres, ou chargez les événements plus anciens pour poursuivre la recherche."
-                  : "Adjust or reset filters, or load older events to continue searching."
+                ? t("JournalView.adjust_or_reset_filters_or_l_e74449")
                 : history
-                  ? locale === "fr"
-                    ? "Modifiez les filtres ou revenez aux plus récents pour reprendre le direct."
-                    : "Adjust filters or return to newest to resume live updates."
-                  : locale === "fr"
-                    ? "Aucune ligne chargée ne correspond aux filtres. Modifiez ou réinitialisez les filtres pour afficher les lignes déjà chargées."
-                    : "No loaded rows match the active filters. Adjust or reset filters to display the already loaded rows."
+                  ? t("JournalView.adjust_filters_or_return_to_d5112d")
+                  : t("JournalView.no_loaded_rows_match_the_act_e4e491")
               : nextCursor
-                ? locale === "fr"
-                  ? "Aucune ligne sur cette page. Chargez les événements plus anciens ou actualisez le journal."
-                  : "No rows on this page. Load older events or refresh the journal."
+                ? t("JournalView.no_rows_on_this_page_load_ol_e6cc98")
                 : history
-                  ? locale === "fr"
-                    ? "Aucun événement sur cette tranche d’historique. Revenez aux plus récents pour reprendre le direct."
-                    : "No events in this history slice. Return to newest to resume live updates."
+                  ? t("JournalView.no_events_in_this_history_sl_34bdc3")
                   : liveStale
-                    ? locale === "fr"
-                      ? "Aucune ligne chargée et le flux en direct est interrompu. Actualisez le journal pour reprendre la lecture."
-                      : "No rows loaded and live updates are interrupted. Refresh the journal to read again."
+                    ? t("JournalView.no_rows_loaded_and_live_upda_1d32fd")
                     : liveStatus === "live"
                       ? t("noEventsDesc")
-                      : locale === "fr"
-                        ? "Aucun événement chargé pour le moment. Actualisez le journal pour lancer une nouvelle lecture."
-                        : "No events loaded yet. Refresh the journal to start a new read."
+                      : t("JournalView.no_events_loaded_yet_refresh_cfd9d1")
           }
           action={
             <div className="flex flex-wrap items-center justify-center gap-2">
@@ -1961,7 +1913,7 @@ export function JournalView({
                     setWorkspaceFilter("all");
                   }}
                 >
-                  {locale === "fr" ? "Réinitialiser les filtres" : "Reset filters"}
+                  {t("resetFilters")}
                 </Button>
               ) : (
                 <Button
@@ -1974,7 +1926,7 @@ export function JournalView({
                   }}
                 >
                   <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{locale === "fr" ? "Actualiser le journal" : "Refresh journal"}</span>
+                  <span>{t("JournalView.refresh_journal_c45a22")}</span>
                 </Button>
               )}
               {nextCursor ? (
@@ -2000,7 +1952,7 @@ export function JournalView({
                   <th>{t("eventColumn")}</th>
                   <th>{t("resourceColumn")}</th>
                   <th>{t("provenance")}</th>
-                  <th>{locale === "fr" ? "Couverture" : "Coverage"}</th>
+                  <th>{t("JournalView.coverage_a39c68")}</th>
                   <th>{t("decisionLabel")}</th>
                   <th className="text-right">{t("actions")}</th>
                 </tr>
@@ -2044,26 +1996,20 @@ export function JournalView({
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-4 py-3 text-xs text-[var(--amber-ink)]">
           <span role="status" className="font-medium">
             {cursorExpired
-              ? locale === "fr"
-                ? "Position perdue. Reprendre depuis les plus récents."
-                : "Page unavailable. Start again from the newest entries."
-              : locale === "fr"
-                ? "Historique"
-                : "History"}
-            {history && canStream ? (locale === "fr" ? " · Direct suspendu" : " · Live updates paused") : null}
+              ? t("JournalView.page_unavailable_start_again_d769f1")
+              : t("JournalView.history_f11edc")}
+            {history && canStream ? (t("JournalView.live_updates_paused_0115f9")) : null}
           </span>
           <Button ref={newestButton} variant="secondary" size="sm" loading={loading} data-testid="journal-newest"
             onClick={() => { if (!readingList.current) void openJournal(); }}>
-            {locale === "fr" ? "Revenir aux plus récents" : "Return to newest"}
+            {t("JournalView.return_to_newest_9cafb3")}
           </Button>
         </div>
       ) : null}
       {trimmed && !history && !loading && !error ? (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--indigo-border)] bg-[var(--indigo-bg)] px-4 py-3 text-xs text-[var(--indigo-ink)]">
           <span role="status" className="font-medium">
-            {locale === "fr"
-              ? "Fenêtre partielle · des lignes plus anciennes ont quitté la liste."
-              : "Partial window · older rows have left the list."}
+            {t("JournalView.partial_window_older_rows_ha_2d2ffd")}
           </span>
           {!nextCursor && !cursorExpired ? (
             <Button
@@ -2075,26 +2021,26 @@ export function JournalView({
                 if (!readingList.current) void openJournal();
               }}
             >
-              {locale === "fr" ? "Relire depuis les plus récents" : "Reload from newest"}
+              {t("JournalView.reload_from_newest_6b4315")}
             </Button>
           ) : null}
         </div>
       ) : null}
       {!loading && !error && lastPageReceipt ? (
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span>{locale === "fr" ? "Dernière page lue" : "Last page read"}</span>
+          <span>{t("JournalView.last_page_read_914fbd")}</span>
           <time dateTime={lastPageReceipt.received_at}>
             {rowTimes.exact.format(new Date(lastPageReceipt.received_at))}
           </time>
           <TechDetailsButton
-            label={locale === "fr" ? "Preuve d’intégrité" : "Integrity proof"}
+            label={t("JournalView.integrity_proof_ac8ca3")}
             entries={[
               {
-                label: locale === "fr" ? "Identifiant de reçu" : "Read receipt ID",
+                label: t("JournalView.read_receipt_id_530070"),
                 value: lastPageReceipt.request_id,
               },
               {
-                label: locale === "fr" ? "Identifiant d'événement d'audit" : "Audit event ID",
+                label: t("JournalView.audit_event_id_e96738"),
                 value: lastPageReceipt.audit_event_id,
               },
             ]}
@@ -2137,9 +2083,7 @@ export function JournalView({
                 decisionLabel: decisionText(selectedEvent.event.metadata.decision),
                 decisionTone: decisionTone(selectedEvent.event.metadata.decision),
                 reason:
-                  locale === "fr"
-                    ? `Motif non fourni dans les métadonnées · Source et provenance : ${humanEventSource(selectedEvent.event.metadata.source, locale)} (${provenanceText(selectedEvent.event.metadata.provenance)})`
-                    : `Reason not supplied in metadata · Source and provenance: ${humanEventSource(selectedEvent.event.metadata.source, locale)} (${provenanceText(selectedEvent.event.metadata.provenance)})`,
+                  t("JournalView.reason_not_supplied_in_metad_1984ae", { v0: humanEventSource(selectedEvent.event.metadata.source, locale), v1: provenanceText(selectedEvent.event.metadata.provenance) }),
                 timestampIso: selectedEvent.event.metadata.received_at,
                 primaryRefId: selectedEvent.event.metadata.id,
                 extraBadges: [
@@ -2152,7 +2096,7 @@ export function JournalView({
           selectedEvent
             ? [
                 {
-                  label: locale === "fr" ? "Événement enregistré et chaîné dans l’audit" : "Event recorded and hash-chained in audit",
+                  label: t("JournalView.event_recorded_and_hash_chai_8fcdcc"),
                   at: selectedEvent.event.metadata.received_at,
                   detail: `${humanEventSource(selectedEvent.event.metadata.source, locale)} · ${decisionText(selectedEvent.event.metadata.decision)}`,
                 },
@@ -2163,13 +2107,13 @@ export function JournalView({
           selectedEvent
             ? [
                 {
-                  label: locale === "fr" ? "Identifiant d'événement" : "Event ID",
+                  label: t("JournalView.event_id_869ef6"),
                   value: selectedEvent.event.metadata.id,
                 },
                 ...(selectedEvent.event.metadata.data_workspace_id
                   ? [
                       {
-                        label: locale === "fr" ? "Identifiant d'espace de données" : "Data Workspace ID",
+                        label: t("ApprovalsView.data_workspace_id_2540da"),
                         value: selectedEvent.event.metadata.data_workspace_slug
                           ? `${selectedEvent.event.metadata.data_workspace_slug} (${selectedEvent.event.metadata.data_workspace_id})`
                           : selectedEvent.event.metadata.data_workspace_id,
@@ -2177,23 +2121,23 @@ export function JournalView({
                     ]
                   : []),
                 {
-                  label: locale === "fr" ? "Type technique" : "Technical Kind",
+                  label: t("JournalView.technical_kind_e46cd0"),
                   value: selectedEvent.event.metadata.kind,
                 },
                 {
-                  label: locale === "fr" ? "Source technique" : "Technical Source",
+                  label: t("JournalView.technical_source_6225f1"),
                   value: selectedEvent.event.metadata.source,
                 },
                 {
-                  label: locale === "fr" ? "Type de ressource" : "Resource Kind",
+                  label: t("JournalView.resource_kind_dc0942"),
                   value: selectedEvent.event.metadata.resource.kind,
                 },
                 {
-                  label: locale === "fr" ? "Identifiant de ressource" : "Resource ID",
+                  label: t("JournalView.resource_id_1318df"),
                   value: selectedEvent.event.metadata.resource.resource_id,
                 },
                 {
-                  label: locale === "fr" ? "Reçu à (UTC)" : "Received At (UTC)",
+                  label: t("JournalView.received_at_utc_c70643"),
                   value: selectedEvent.event.metadata.received_at,
                 },
               ]
@@ -2203,12 +2147,12 @@ export function JournalView({
       >
         {selectedEvent ? (
           <section
-            aria-label={locale === "fr" ? "Source et provenance" : "Source and provenance"}
+            aria-label={t("JournalView.source_and_provenance_231927")}
             data-testid="journal-drawer-source-provenance"
             className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] p-3.5 text-xs space-y-1.5"
           >
             <h2 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
-              {locale === "fr" ? "Source et provenance" : "Source and provenance"}
+              {t("JournalView.source_and_provenance_231927")}
             </h2>
             <p className="text-[var(--ovpt-text-primary)]">
               {humanEventSource(selectedEvent.event.metadata.source, locale)} · {provenanceText(selectedEvent.event.metadata.provenance)} ·{" "}
@@ -2216,12 +2160,8 @@ export function JournalView({
             </p>
             <p className="text-[var(--ovpt-text-secondary)]">
               {can(context, "events_read_content")
-                ? locale === "fr"
-                  ? "Vue limitée aux métadonnées : aucune justification de décision n’est incluse dans cette lecture."
-                  : "Metadata-only view: no decision justification is included in this read."
-                : locale === "fr"
-                  ? "Vue limitée aux métadonnées ; la lecture du contenu détaillé n’est pas accordée à ce contexte."
-                  : "Metadata-only view; detailed content access is not granted in this context."}
+                ? t("JournalView.metadata_only_view_no_decisi_42ec8d")
+                : t("JournalView.metadata_only_view_detailed_de5620")}
             </p>
           </section>
         ) : null}

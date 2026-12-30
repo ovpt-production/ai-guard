@@ -1,3 +1,4 @@
+import { translateMessage } from "./i18n/locales/index.ts";
 /** Public, descriptive build identity. It conveys no readiness or permission. */
 export interface BuildMetadata { id: string | null; revision: string | null }
 export interface FrontendIdentity { version: string; release?: string; build: BuildMetadata }
@@ -346,12 +347,12 @@ export function identityRows(frontend: FrontendIdentity, state: ServiceIdentitie
     message: string;
   }[] = [
     {
-      label: locale === "fr" ? "Interface" : "Frontend",
+      label: translateMessage(locale, "build.identity.frontend_a2360b"),
       component: "frontend",
       version: effective.version,
       release: formatReleaseTag(effective.version, effective.release),
       build: effective.build,
-      message: locale === "fr" ? "Application chargée dans ce navigateur" : "Bundle loaded in this browser",
+      message: translateMessage(locale, "build.identity.bundle_loaded_in_this_browse_46aa7b"),
     },
   ];
   for (const component of ["dashboard", "gateway"] as const) {
@@ -359,25 +360,17 @@ export function identityRows(frontend: FrontendIdentity, state: ServiceIdentitie
     rows.push({
       label:
         component === "dashboard"
-          ? locale === "fr"
-            ? "Tableau de bord"
-            : "Dashboard"
-          : locale === "fr"
-            ? "Passerelle"
-            : "Gateway",
+          ? translateMessage(locale, "build.identity.dashboard_00927c")
+          : translateMessage(locale, "build.identity.gateway_fba14f"),
       component,
       version: reading.kind === "available" ? reading.identity.version : null,
       release: reading.kind === "available" ? formatReleaseTag(reading.identity.version, reading.identity.release) : null,
       build: reading.kind === "available" ? reading.identity.build : null,
       message:
         reading.kind === "available"
-          ? locale === "fr"
-            ? "Identité déclarée par le service"
-            : "Identity declared by service"
+          ? translateMessage(locale, "build.identity.identity_declared_by_service_5d5f5e")
           : reading.kind === "loading"
-            ? locale === "fr"
-              ? "Lecture en cours…"
-              : "Reading…"
+            ? translateMessage(locale, "build.identity.reading_440c76")
             : unavailableLabels[locale][reading.reason],
     });
   }
@@ -397,29 +390,7 @@ export function identitySummary(frontend: FrontendIdentity, state: ServiceIdenti
   const complete = readings.every((reading) => reading.kind === "available");
   const missingBuild = identities.some((identity) => identity.build.id === null);
   const message =
-    locale === "fr"
-      ? versionMismatch
-        ? "Versions différentes"
-        : buildMismatch
-          ? "Builds différents"
-          : readings.some((reading) => reading.kind === "loading")
-            ? "Lecture des identités…"
-            : complete
-              ? missingBuild
-                ? "Version concordante · build inconnu"
-                : "Identités concordantes"
-              : "Identité des services incomplète"
-      : versionMismatch
-        ? "Version mismatch"
-        : buildMismatch
-          ? "Build mismatch"
-          : readings.some((reading) => reading.kind === "loading")
-            ? "Reading identities…"
-            : complete
-              ? missingBuild
-                ? "Matching version · unknown build"
-                : "Matching builds"
-              : "Incomplete service identity";
+    (versionMismatch ? translateMessage(locale, "build.identity.version_mismatch_f66f3e") : (buildMismatch ? translateMessage(locale, "build.identity.build_mismatch_514d22") : (readings.some((reading) => reading.kind === "loading") ? translateMessage(locale, "build.identity.reading_identities_b34e69") : (complete ? (missingBuild ? translateMessage(locale, "build.identity.matching_version_unknown_bui_4d0ae8") : translateMessage(locale, "buildConcordant")) : translateMessage(locale, "build.identity.incomplete_service_identity_2bac70")))));
   return { mismatch, complete, message };
 }
 

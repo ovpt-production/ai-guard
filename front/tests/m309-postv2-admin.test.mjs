@@ -1,3 +1,4 @@
+import { loadI18nMessages, createTestI18n } from "./i18n-test-helper.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -12,14 +13,7 @@ afterEach(() => {
   while (_open.length) _open.pop().close();
 });
 
-function loadI18nMessages() {
-  const file = new URL("../src/i18n/index.tsx", import.meta.url);
-  const src = readFileSync(file, "utf8");
-  const start = src.indexOf("const MESSAGES =");
-  const end = src.indexOf("} as const;", start);
-  const expr = src.slice(start + "const MESSAGES =".length, end + 1);
-  return compileFunction(`return (${expr});`, [])();
-}
+// i18n messages loaded via ./i18n-test-helper.mjs
 
 const I18N_MESSAGES = loadI18nMessages();
 const COMPILED_CACHE = new Map();
@@ -166,10 +160,7 @@ function mountView(viewPath, exportName, initialProps, initialLocale = "fr") {
     if (spec === "lucide-react" || spec === "recharts") return new Proxy({}, { get: (_, k) => String(k) });
     if (spec.endsWith("i18n/index.tsx")) {
       return {
-        useI18n: () => ({
-          locale: currentLocale,
-          t: (key) => I18N_MESSAGES[currentLocale]?.[key] ?? key,
-        }),
+        useI18n: () => createTestI18n(currentLocale),
       };
     }
     if (spec.endsWith("Toast.tsx")) {
@@ -230,7 +221,7 @@ function mountView(viewPath, exportName, initialProps, initialLocale = "fr") {
     close,
     toasts,
     focusedTracker,
-    t: (key) => I18N_MESSAGES[currentLocale]?.[key] ?? key,
+    t: (key, params) => createTestI18n(currentLocale).t(key, params),
     get nodes() {
       return lastNodes;
     },

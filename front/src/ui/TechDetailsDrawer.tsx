@@ -105,7 +105,7 @@ export function TechDetailsButton({
   const { t, locale } = useI18n();
   const filtered = entries.filter((e) => e.value.trim().length > 0);
   const copyLabelFor = (entryLabel: string) =>
-    locale === "fr" ? `${t("copyValue")} : ${entryLabel}` : `${t("copyValue")}: ${entryLabel}`;
+    t("EgressPolicyWizardModal.msg_6d6afd", { v0: t("copyValue"), v1: entryLabel });
   // AUI-4640 / AUI-4754: Qualify repeated "Preuve technique" buttons using explicit ariaLabel or title.
   const visibleLabel = label ?? t("techDetailsShort");
   const resolvedAriaLabel =
@@ -195,7 +195,7 @@ export function TechDetailsInline({
   const filtered = entries.filter((e) => e.value.trim().length > 0);
   if (filtered.length === 0 && rawJson === undefined) return null;
   const copyLabelFor = (entryLabel: string) =>
-    locale === "fr" ? `${t("copyValue")} : ${entryLabel}` : `${t("copyValue")}: ${entryLabel}`;
+    t("EgressPolicyWizardModal.msg_6d6afd", { v0: t("copyValue"), v1: entryLabel });
 
   return (
     <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] overflow-hidden">

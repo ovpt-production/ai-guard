@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { formatRelativeTime, type relativeTimeFormats } from "../human-display.ts";
 import { useI18n } from "../i18n/index.tsx";
 import { cn } from "./cn.ts";
+import { translateMessage } from "../i18n/locales/index.ts";
 
 // AUI-4388 & AUI-5157: Shared adaptive clock across mounted RelativeTime nodes so future expiries
 // cross over to the past without forcing parent re-renders, creating N timers, or scanning O(N²)
@@ -121,13 +122,7 @@ export function RelativeTime({
   }
 
   const accessibleLabel =
-    locale === "fr"
-      ? showExact
-        ? `${exact} (afficher la date relative)`
-        : `${relative} — ${exact} (afficher la date exacte)`
-      : showExact
-        ? `${exact} (show relative time)`
-        : `${relative} — ${exact} (show exact timestamp)`;
+    (showExact ? translateMessage(locale, "RelativeTime.show_relative_time_160769", { v0: exact }) : translateMessage(locale, "RelativeTime.show_exact_timestamp_901336", { v0: relative, v1: exact }));
 
   return (
     <details

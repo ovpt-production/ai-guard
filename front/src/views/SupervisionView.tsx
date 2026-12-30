@@ -18,6 +18,7 @@ import {
   humanWorkerLabel,
   humanWorkerNetwork,
   humanWorkerState,
+  isPlural,
 } from "../human-display.ts";
 import { FILTER_ANNOUNCE_MS, heartbeatOfPreviousIncarnation, principalKey, shownOfLoaded } from "../supervision-model.ts";
 import { useI18n } from "../i18n/index.tsx";
@@ -30,6 +31,7 @@ import { RelativeTime } from "../ui/RelativeTime.tsx";
 import { Tabs } from "../ui/RadixPrimitives.tsx";
 import { InspectionDrawer } from "../ui/InspectionDrawer.tsx";
 import { cn } from "../ui/cn.ts";
+import { getLocaleDefinition, pickLocalizedValue, translateMessage } from "../i18n/locales/index.ts";
 
 function workerTone(state: HumanWorker["state"]): BadgeTone {
   if (state === "running") return "emerald";
@@ -111,7 +113,7 @@ export type AttentionTarget = { kind: "worker" | "broker"; id: string };
 
 function formatSupervisionVcpu(cpuMillis: number, locale: "fr" | "en"): string {
   const vcpu = cpuMillis / 1000;
-  return `${vcpu.toLocaleString(locale === "fr" ? "fr-FR" : "en-US", { maximumFractionDigits: 2 })} vCPU`;
+  return `${vcpu.toLocaleString(getLocaleDefinition(locale).intlTag, { maximumFractionDigits: 2 })} vCPU`;
 }
 
 function readSupervisionUrlState(): { tab: string | null; q: string; hasQ: boolean; detail: DetailUrlRef | null } {
@@ -167,9 +169,9 @@ function writeSupervisionUrlState(
 }
 
 function supervisionSourceLabel(source: RegistrySource, locale: "fr" | "en"): string {
-  if (source === "workers") return "Workers";
-  if (source === "brokers") return locale === "fr" ? "Courtiers" : "Brokers";
-  return locale === "fr" ? "Ressources" : "Resources";
+  if (source === "workers") return translateMessage(locale, "workers");
+  if (source === "brokers") return translateMessage(locale, "brokers");
+  return translateMessage(locale, "resources");
 }
 
 export function SupervisionView({
@@ -200,9 +202,7 @@ export function SupervisionView({
   const canConfiguration = adminDestinationState(context, "configuration") === "view";
   const canJournal = can(context, "events_read_metadata");
 
-  const previousHeartbeat = locale === "fr"
-    ? "Dernier signal d’une ancienne incarnation"
-    : "Heartbeat from a previous incarnation";
+  const previousHeartbeat = t("SupervisionView.heartbeat_from_a_previous_in_16a020");
   const defaultTab = canWorkers ? "workers" : canBrokers ? "brokers" : "resources";
   const initialUrl = useMemo(readSupervisionUrlState, []);
   const initialTab =
@@ -711,7 +711,7 @@ export function SupervisionView({
     if (window.pages >= cap) {
       return (
         <p className="mt-3 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-4 py-2.5 text-xs text-[var(--ovpt-text-secondary)]">
-          {locale === "fr" ? "Limite d’affichage atteinte." : "Display limit reached."}
+          {t("SupervisionView.display_limit_reached_3380b1")}
         </p>
       );
     }
@@ -764,7 +764,7 @@ export function SupervisionView({
         if (!signal.aborted) pending.current.delete(source);
       }
     };
-    const label = locale === "fr" ? "Charger plus" : "Load more";
+    const label = t("egressLoadMore");
     const isBusy = loading || moreStatus === true;
     return (
       <Button
@@ -859,23 +859,31 @@ export function SupervisionView({
   const count = (shown: number, loaded: number | undefined, source: RegistrySource) => {
     if (loaded === undefined) return "—";
     if (!term) return loaded;
-    if (locale === "fr") {
-      const fem = source === "resources" ? "e" : "";
-      const plural = loaded > 1 ? "s" : "";
-      return `${shown} sur ${loaded} chargé${fem}${plural}`;
-    }
-    return `${shown} of ${loaded} loaded`;
+    const isMany = isPlural(loaded, locale);
+    const key =
+      source === "resources"
+        ? isMany
+          ? "SupervisionView.shownLoadedFemMany"
+          : "SupervisionView.shownLoadedFemOne"
+        : isMany
+          ? "SupervisionView.shownLoadedMascMany"
+          : "SupervisionView.shownLoadedMascOne";
+    return t(key, { v0: shown, v1: loaded });
   };
   const noun = tab === "workers" ? "workers" : tab === "brokers" ? "brokers" : "resources";
   const loaded = (noun === "workers" ? workers : noun === "brokers" ? brokers : resources)?.length;
   const shown = (noun === "workers" ? filteredWorkers : noun === "brokers" ? filteredBrokers : filteredResources).length;
   const page = pages[noun]?.pages;
-  const missingLabel = locale === "fr"
-    ? "L’élément choisi est hors de la liste chargée."
-    : "The selected item is not in the loaded list.";
-  const resultLabel = loaded === undefined ? "" : locale === "fr"
-    ? shownOfLoaded(noun, shown, loaded)
-    : `${t(noun)}, ${shown} of ${loaded} loaded`;
+  const missingLabel = t("SupervisionView.the_selected_item_is_not_in_597b00");
+  const resultLabel = loaded === undefined
+    ? ""
+    : pickLocalizedValue(locale, {
+        fr: shownOfLoaded(noun, shown, loaded),
+        en: t("SupervisionView.resultLabelPair", {
+          v0: t(noun),
+          v1: t("SupervisionView.shownLoadedMascMany", { v0: shown, v1: loaded }),
+        }),
+      });
   const [announcement, setAnnouncement] = useState("");
   const focusList = useRef({ tab, search, due: 0, missing: false, announceTarget: false });
   const published = useRef({ message: "", page: undefined as number | undefined, pending: false });
@@ -921,16 +929,14 @@ export function SupervisionView({
     return () => { clearTimeout(timer); clearTimeout(repeat); };
   }, [loading, manualRefreshEpoch, missingLabel, resultLabel, page, search, tab, targetMissing]);
 
-  const noMatch = locale === "fr"
-    ? "Aucune correspondance parmi les lignes chargées."
-    : "No match among the loaded rows.";
+  const noMatch = t("SupervisionView.no_match_among_the_loaded_ro_9d6dab");
 
   const renderFreshnessBar = (source: RegistrySource) => {
     const win = pages[source];
     if (!win) return null;
     const readStamp = win.evaluated_at ?? win.read_receipt?.received_at ?? win.latest_read_at;
     const partial = Boolean(win.has_more || win.next_cursor);
-    const fmt = new Intl.DateTimeFormat(locale === "fr" ? "fr-FR" : "en-US", {
+    const fmt = new Intl.DateTimeFormat(getLocaleDefinition(locale).intlTag, {
       dateStyle: "short",
       timeStyle: "medium",
     });
@@ -940,31 +946,25 @@ export function SupervisionView({
         className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--ovpt-text-secondary)]"
       >
         <span>
-          {locale === "fr" ? "Dernière lecture confirmée : " : "Last confirmed read: "}
+          {t("SupervisionView.last_confirmed_read_b70db7")}
           <time dateTime={readStamp}>{fmt.format(new Date(readStamp))}</time>
         </span>
         {win.pages > 1 && win.oldest_read_at !== win.latest_read_at ? (
           <span>
-            · {locale === "fr" ? "Page la plus ancienne : " : "Oldest page: "}
+            · {t("SupervisionView.oldest_page_6df579")}
             <time dateTime={win.oldest_read_at}>{fmt.format(new Date(win.oldest_read_at))}</time>
           </span>
         ) : null}
         <span>
           ·{" "}
           {partial
-            ? locale === "fr"
-              ? "Portée partielle (autres pages disponibles)"
-              : "Partial scope (more pages available)"
-            : locale === "fr"
-              ? "Fin du registre à cette lecture"
-              : "End of registry at this read"}
+            ? t("SupervisionView.partial_scope_more_pages_ava_fd503a")
+            : t("SupervisionView.end_of_registry_at_this_read_b821ac")}
         </span>
         {source === "workers" && win.runtime_inventory === "unknown" ? (
           <span>
             ·{" "}
-            {locale === "fr"
-              ? "Inventaire runtime inconnu · instantané par page"
-              : "Runtime inventory unknown · snapshot per page"}
+            {t("SupervisionView.runtime_inventory_unknown_sn_c3e671")}
           </span>
         ) : null}
       </p>
@@ -980,18 +980,10 @@ export function SupervisionView({
   }, [canBrokers, canResources, canWorkers, locale]);
 
   const searchAccessibleLabel =
-    locale === "fr"
-      ? `Filtrer les lignes chargées de la flotte (${availableRegistryLabels.join(", ")})`
-      : `Filter loaded fleet rows (${availableRegistryLabels.join(", ")})`;
+    t("SupervisionView.filter_loaded_fleet_rows_d9055d", { v0: availableRegistryLabels.join(", ") });
 
   const searchScopeText =
-    locale === "fr"
-      ? availableRegistryLabels.length > 1
-        ? `Filtre les ${availableRegistryLabels.length} registres chargés : ${availableRegistryLabels.join(", ")}`
-        : `Filtre les lignes chargées : ${availableRegistryLabels[0] ?? ""}`
-      : availableRegistryLabels.length > 1
-        ? `Filters all ${availableRegistryLabels.length} loaded registries: ${availableRegistryLabels.join(", ")}`
-        : `Filters loaded rows: ${availableRegistryLabels[0] ?? ""}`;
+    (availableRegistryLabels.length > 1 ? t("SupervisionView.filters_all_loaded_registrie_d0f1bc", { v0: availableRegistryLabels.length, v1: availableRegistryLabels.join(", ") }) : t("SupervisionView.filters_loaded_rows_9d9be1", { v0: availableRegistryLabels[0] ?? "" }));
 
   return (
     <div ref={viewRef} tabIndex={-1} className="space-y-6" data-testid="supervision-view">
@@ -1007,16 +999,14 @@ export function SupervisionView({
         <div className="flex flex-wrap items-center gap-2">
           <div
             role="group"
-            aria-label={locale === "fr" ? "Cadence d’actualisation de la flotte" : "Fleet refresh cadence"}
+            aria-label={t("SupervisionView.fleet_refresh_cadence_b89bfd")}
             data-testid="supervision-cadence-group"
             className="inline-flex items-center gap-1 rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] p-1"
           >
             {CADENCES.map((ms) => {
               const labelText =
                 ms === 0
-                  ? locale === "fr"
-                    ? "Manuel"
-                    : "Manual"
+                  ? t("manual")
                   : ms === 30000
                     ? "30 s"
                     : "2 min";
@@ -1070,7 +1060,7 @@ export function SupervisionView({
                 data-testid="supervision-search-input"
                 aria-describedby="supervision-search-scope"
                 placeholder={
-                  locale === "fr" ? "Filtrer les lignes chargées de la flotte…" : "Filter loaded fleet rows…"
+                  t("SupervisionView.filter_loaded_fleet_rows_8de23b")
                 }
                 aria-label={searchAccessibleLabel}
                 className="h-9 w-full rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] pl-9 pr-3 text-sm text-[var(--ink)] placeholder:text-[var(--ink-muted)]"
@@ -1084,6 +1074,20 @@ export function SupervisionView({
               {searchScopeText}
             </p>
           </div>
+
+          {search.trim().length > 0 ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              data-testid="supervision-reset-filters-btn"
+              onClick={() => {
+                setSearch("");
+                onSearchChange?.("");
+              }}
+            >
+              {t("resetFilters")}
+            </Button>
+          ) : null}
         </div>
       </div>
 
@@ -1093,16 +1097,10 @@ export function SupervisionView({
           className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-4 py-2 text-xs text-[var(--ovpt-text-secondary)]"
         >
           {autoPaused === "budget"
-            ? locale === "fr"
-              ? "Actualisation automatique arrêtée : budget durable de lecture atteint."
-              : "Automatic refresh stopped: durable read budget exhausted."
+            ? t("SupervisionView.automatic_refresh_stopped_du_d89a7e")
             : autoPaused === "window"
-              ? locale === "fr"
-                ? "Actualisation automatique suspendue au-delà de deux pages chargées."
-                : "Automatic refresh paused beyond two loaded pages."
-              : locale === "fr"
-                ? "Actualisation automatique suspendue tant que l’onglet est masqué."
-                : "Automatic refresh paused while the tab is hidden."}
+              ? t("SupervisionView.automatic_refresh_paused_bey_08a34b")
+              : t("SupervisionView.automatic_refresh_paused_whi_f5decf")}
         </p>
       ) : null}
 
@@ -1113,17 +1111,13 @@ export function SupervisionView({
           className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-4 py-3 text-xs font-medium text-[var(--amber-ink)]"
         >
           <span>
-            {locale === "fr"
-              ? "Élément hors page courante ou introuvable."
-              : "Item outside current page or not found."}
+            {t("SupervisionView.item_outside_current_page_or_40a248")}
             {(pendingUrlDetail.kind === "worker"
               ? pages.workers?.has_more || pages.workers?.next_cursor
               : pendingUrlDetail.kind === "broker"
                 ? pages.brokers?.has_more || pages.brokers?.next_cursor
                 : pages.resources?.has_more || pages.resources?.next_cursor)
-              ? locale === "fr"
-                ? " Chargez la suite pour le retrouver ou effacez la référence."
-                : " Load more pages to locate it or clear the URL reference."
+              ? t("SupervisionView.load_more_pages_to_locate_it_b0a322")
               : ""}
           </span>
           <Button
@@ -1132,7 +1126,7 @@ export function SupervisionView({
             data-testid="supervision-url-detail-clear"
             onClick={clearPendingUrlDetail}
           >
-            {locale === "fr" ? "Effacer la référence" : "Clear reference"}
+            {t("SupervisionView.clear_reference_07322d")}
           </Button>
         </div>
       ) : null}
@@ -1141,9 +1135,7 @@ export function SupervisionView({
         <p className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-4 py-3 text-xs font-medium text-[var(--amber-ink)]">
           {missingLabel}
           {(pendingTarget?.kind === "broker" ? pages.brokers?.has_more || pages.brokers?.next_cursor : pages.workers?.has_more || pages.workers?.next_cursor)
-            ? locale === "fr"
-              ? " D’autres pages existent au contrôle : chargez la suite dans le registre concerné."
-              : " More pages exist in the control plane: load more in the relevant registry."
+            ? t("SupervisionView.more_pages_exist_in_the_cont_71cfe9")
             : ""}
         </p>
       ) : null}
@@ -1155,9 +1147,7 @@ export function SupervisionView({
           className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-5 py-4 text-sm text-[var(--amber-ink)]"
         >
           <span>
-            {locale === "fr"
-              ? "Lectures suspendues : budget durable de lecture épuisé. Après intervention opérateur, vérifiez d’abord une seule source autorisée."
-              : "Reads suspended: durable read budget exhausted. After operator action, verify a single authorized source first."}
+            {t("SupervisionView.reads_suspended_durable_read_783b04")}
           </span>
           <Button
             variant="secondary"
@@ -1166,7 +1156,7 @@ export function SupervisionView({
             data-testid="supervision-budget-resume"
             onClick={() => void resumeAfterBudget()}
           >
-            {locale === "fr" ? "Reprendre après intervention opérateur" : "Resume after operator action"}
+            {t("SupervisionView.resume_after_operator_action_c5e735")}
           </Button>
         </div>
       ) : (errorEntries.length > 0 || retryingError) ? (
@@ -1210,7 +1200,7 @@ export function SupervisionView({
       ) : null}
       <Tabs.Root value={tab} onValueChange={navigateTab} className="space-y-4">
         <Tabs.List
-          aria-label={locale === "fr" ? "Registres de supervision" : "Supervision registries"}
+          aria-label={t("SupervisionView.supervision_registries_dd340c")}
           className="inline-flex flex-wrap gap-1 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] p-1 shadow-[var(--shadow-xs)]"
         >
           {canWorkers ? (
@@ -1275,7 +1265,7 @@ export function SupervisionView({
                         data-testid="supervision-goto-sessions"
                         onClick={() => onNavigate("/workspaces?tab=sessions")}
                       >
-                        <span>{locale === "fr" ? "Ouvrir Sessions & Workers" : "Open Sessions & Workers"}</span>
+                        <span>{t("SupervisionView.open_sessions_workers_a29205")}</span>
                         <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                       </Button>
                     ) : undefined
@@ -1285,25 +1275,19 @@ export function SupervisionView({
                   <div className="grid grid-cols-1 gap-4 md:grid-cols-3" data-testid="supervision-posture-guide">
                     {[
                       {
-                        title: locale === "fr" ? "1. Isolation par conteneur" : "1. Container isolation",
+                        title: t("SupervisionView.1_container_isolation_026f62"),
                         desc:
-                          locale === "fr"
-                            ? "Chaque worker démarre sans privilège, sans secret hôte et sur un espace de travail dédié."
-                            : "Each worker starts unprivileged, without host secrets, on an isolated workspace.",
+                          t("SupervisionView.each_worker_starts_unprivile_2bf223"),
                       },
                       {
-                        title: locale === "fr" ? "2. Plafonds CPU / RAM / PID" : "2. CPU / RAM / PID limits",
+                        title: t("SupervisionView.2_cpu_ram_pid_limits_fa6acd"),
                         desc:
-                          locale === "fr"
-                            ? "Les plafonds configurés sont appliqués au démarrage ; cette vue présente les limites réservées et la date de dernière lecture."
-                            : "Configured ceilings are enforced at launch; this view shows reserved limits and the last read timestamp.",
+                          t("SupervisionView.configured_ceilings_are_enfo_55a4d8"),
                       },
                       {
-                        title: locale === "fr" ? "3. Arrêt d’urgence garanti" : "3. Guaranteed emergency stop",
+                        title: t("SupervisionView.3_guaranteed_emergency_stop_9b236a"),
                         desc:
-                          locale === "fr"
-                            ? "Une révocation opérateur stoppe immédiatement le worker et inscrit la clôture au journal."
-                            : "An operator revocation immediately stops the worker and records closure in the audit log.",
+                          t("SupervisionView.an_operator_revocation_immed_f1f9bf"),
                       },
                     ].map((card) => (
                       <Card key={card.title} className="p-4 space-y-1.5">
@@ -1323,10 +1307,10 @@ export function SupervisionView({
                   <table className="ag-table ag-table-stack">
                     <thead>
                       <tr>
-                        <th>{locale === "fr" ? "Instance" : "Worker"}</th>
+                        <th>{t("SessionsView.worker_7be8c8")}</th>
                         <th>{t("status")}</th>
-                        <th>{locale === "fr" ? "Environnement d’exécution" : "Runtime"}</th>
-                        <th title={locale === "fr" ? "Plafonds configurés" : "Configured limits"}>CPU / RAM</th>
+                        <th>{t("SupervisionView.runtime_e7f3b8")}</th>
+                        <th title={t("SupervisionView.configured_limits_cd72e9")}>CPU / RAM</th>
                         <th>{t("date")}</th>
                         <th className="text-right">{t("actions")}</th>
                       </tr>
@@ -1334,7 +1318,7 @@ export function SupervisionView({
                     <tbody>
                       {filteredWorkers.map(({ item, index, label, stateLabel, allocation, memory }) => (
                         <tr key={item.worker_id}>
-                          <td data-label={locale === "fr" ? "Instance" : "Worker"} className="font-medium text-[var(--ovpt-text-primary)]">
+                          <td data-label={t("SessionsView.worker_7be8c8")} className="font-medium text-[var(--ovpt-text-primary)]">
                             {label}
                           </td>
                           <td data-label={t("status")}>
@@ -1344,10 +1328,10 @@ export function SupervisionView({
                             {allocation && <Badge tone="amber">{allocation}</Badge>}
                             {memory && <Badge tone="rose">{memory}</Badge>}
                           </td>
-                          <td data-label={locale === "fr" ? "Environnement d’exécution" : "Runtime"}>{humanRuntimeLabel(item.runtime_kind)}</td>
+                          <td data-label={t("SupervisionView.runtime_e7f3b8")}>{humanRuntimeLabel(item.runtime_kind)}</td>
                           <td
                             data-label="CPU / RAM"
-                            title={`${item.cpu_millis.toLocaleString(locale === "fr" ? "fr-FR" : "en-US")} mCPU`}
+                            title={`${item.cpu_millis.toLocaleString(getLocaleDefinition(locale).intlTag)} mCPU`}
                             className="tabular-nums text-xs text-[var(--ovpt-text-secondary)]"
                           >
                             {formatSupervisionVcpu(item.cpu_millis, locale)} · {formatGibibytes(item.memory_bytes, locale)}
@@ -1393,15 +1377,13 @@ export function SupervisionView({
                   canConfiguration
                     ? t("noBrokersDesc")
                     : `${t("noBrokersDesc")} ${
-                        locale === "fr"
-                          ? "L’accès à la configuration n’est pas accordé à ce contexte."
-                          : "Configuration access is not granted in this context."
+                        t("SupervisionView.configuration_access_is_not_d7dbca")
                       }`
                 }
                 action={
                   !term && onNavigate && canConfiguration ? (
                     <Button variant="secondary" size="sm" onClick={() => onNavigate("configuration")}>
-                      <span>{locale === "fr" ? "Voir la configuration" : "View configuration"}</span>
+                      <span>{t("SupervisionView.view_configuration_aa0e26")}</span>
                       <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                     </Button>
                   ) : undefined
@@ -1413,10 +1395,10 @@ export function SupervisionView({
                   <table className="ag-table ag-table-stack">
                     <thead>
                       <tr>
-                        <th>{locale === "fr" ? "Courtier" : "Broker"}</th>
+                        <th>{t("SupervisionView.broker_8155a1")}</th>
                         <th>{t("status")}</th>
-                        <th>{locale === "fr" ? "Environnements d’exécution" : "Runtimes"}</th>
-                        <th>{locale === "fr" ? "Dernier signal" : "Heartbeat"}</th>
+                        <th>{t("SupervisionView.runtimes_682ce3")}</th>
+                        <th>{t("SupervisionView.heartbeat_7db3c7")}</th>
                         <th>{t("expiresAt")}</th>
                         <th className="text-right">{t("actions")}</th>
                       </tr>
@@ -1424,7 +1406,7 @@ export function SupervisionView({
                     <tbody>
                       {filteredBrokers.map(({ item, index, label, stateLabel }) => (
                         <tr key={item.broker_id}>
-                          <td data-label={locale === "fr" ? "Courtier" : "Broker"} className="font-medium text-[var(--ovpt-text-primary)]">
+                          <td data-label={t("SupervisionView.broker_8155a1")} className="font-medium text-[var(--ovpt-text-primary)]">
                             {label}
                           </td>
                           <td data-label={t("status")}>
@@ -1432,7 +1414,7 @@ export function SupervisionView({
                               {stateLabel}
                             </Badge>
                           </td>
-                          <td data-label={locale === "fr" ? "Environnements d’exécution" : "Runtimes"}>
+                          <td data-label={t("SupervisionView.runtimes_682ce3")}>
                             <div className="flex flex-wrap gap-1">
                               {item.authorities.map((a, i) => (
                                 <Badge key={i} tone="neutral">
@@ -1441,7 +1423,7 @@ export function SupervisionView({
                               ))}
                             </div>
                           </td>
-                          <td data-label={locale === "fr" ? "Dernier signal" : "Heartbeat"}>
+                          <td data-label={t("SupervisionView.heartbeat_7db3c7")}>
                             {heartbeatOfPreviousIncarnation(item) ? <span>{previousHeartbeat} · </span> : null}
                             <RelativeTime iso={item.last_heartbeat?.received_at} className="text-xs text-[var(--ovpt-text-secondary)]" />
                           </td>
@@ -1465,9 +1447,7 @@ export function SupervisionView({
                 data-testid="supervision-brokers-partial"
                 className="mt-3 rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-4 py-2.5 text-xs font-medium text-[var(--amber-ink)]"
               >
-                {locale === "fr"
-                  ? `Fenêtre limitée aux ${brokers?.length ?? 0} courtiers chargés (limite 100 par lecture) · d’autres courtiers existent au contrôle.`
-                  : `Window limited to ${brokers?.length ?? 0} loaded brokers (100 per read) · more brokers exist in the control plane.`}
+                {t("SupervisionView.window_limited_to_loaded_bro_8a2aa8", { v0: brokers?.length ?? 0 })}
               </p>
             ) : null}
             {showSource("brokers") ? renderFreshnessBar("brokers") : null}
@@ -1555,35 +1535,29 @@ export function SupervisionView({
         summary={
           detail?.kind === "worker"
             ? {
-                whoLabel: locale === "fr" ? "Environnement" : "Runtime",
-                whatLabel: locale === "fr" ? "Limites configurées" : "Configured limits",
-                reasonLabel: locale === "fr" ? "Paramètre réseau" : "Network setting",
+                whoLabel: t("SupervisionView.runtime_064e14"),
+                whatLabel: t("SupervisionView.configured_limits_3a4074"),
+                reasonLabel: t("SupervisionView.network_setting_d6eaf9"),
                 who:
-                  locale === "fr"
-                    ? `Environnement d’exécution : ${humanRuntimeLabel(detail.item.runtime_kind)} (initiateur non fourni par ce registre)`
-                    : `Runtime: ${humanRuntimeLabel(detail.item.runtime_kind)} (initiator not supplied by this registry)`,
+                  t("SupervisionView.runtime_initiator_not_suppli_7d3c0c", { v0: humanRuntimeLabel(detail.item.runtime_kind) }),
                 what:
-                  locale === "fr"
-                    ? `Plafonds configurés : ${formatSupervisionVcpu(detail.item.cpu_millis, locale)} · ${formatGibibytes(detail.item.memory_bytes, locale)}`
-                    : `Configured limits: ${formatSupervisionVcpu(detail.item.cpu_millis, locale)} · ${formatGibibytes(detail.item.memory_bytes, locale)}`,
+                  t("SupervisionView.configured_limits_d4c4db", { v0: formatSupervisionVcpu(detail.item.cpu_millis, locale), v1: formatGibibytes(detail.item.memory_bytes, locale) }),
                 decisionLabel: humanWorkerState(detail.item.state, locale),
                 decisionTone: workerTone(detail.item.state),
                 reason: `${t("networkLabel")} : ${humanWorkerNetwork(detail.item.network, locale)} (${
-                  locale === "fr" ? "paramètre d’exécution, sans motif de décision" : "runtime setting, no decision reason"
+                  t("SupervisionView.runtime_setting_no_decision_29d19f")
                 })`,
                 timestampIso: detail.item.last_observation?.observed_at ?? null,
                 primaryRefId: detail.item.worker_id,
               }
             : detail?.kind === "broker"
               ? {
-                  whoLabel: locale === "fr" ? "Courtier" : "Broker",
-                  whatLabel: locale === "fr" ? "Autorités" : "Authorities",
-                  reasonLabel: locale === "fr" ? "Expiration" : "Expiration",
+                  whoLabel: t("SupervisionView.broker_8155a1"),
+                  whatLabel: t("SupervisionView.authorities_c166b6"),
+                  reasonLabel: t("SupervisionView.expiration_3ae94c"),
                   who:
-                    locale === "fr"
-                      ? `Courtier : ${humanBrokerLabel(detail.item, detail.index, locale)}`
-                      : `Broker: ${humanBrokerLabel(detail.item, detail.index, locale)}`,
-                  what: detail.item.authorities.map((a) => humanRuntimeLabel(a.runtime_kind)).join(", ") || (locale === "fr" ? "Courtier" : "Broker"),
+                    t("SupervisionView.broker_1c702b", { v0: humanBrokerLabel(detail.item, detail.index, locale) }),
+                  what: detail.item.authorities.map((a) => humanRuntimeLabel(a.runtime_kind)).join(", ") || (t("SupervisionView.broker_8155a1")),
                   decisionLabel: humanBrokerState(detail.item.state, locale),
                   decisionTone: brokerTone(detail.item.state),
                   reason: [
@@ -1596,8 +1570,8 @@ export function SupervisionView({
               : detail?.kind === "resource"
                 ? {
                     whoLabel: t("ownerColumn"),
-                    whatLabel: locale === "fr" ? "Type de ressource" : "Resource type",
-                    reasonLabel: locale === "fr" ? "Droits" : "Permissions",
+                    whatLabel: t("SupervisionView.resource_type_a98bf7"),
+                    reasonLabel: t("permissionsColumn"),
                     who: `${t("ownerColumn")} : ${humanPrincipalName(detail.item.owner, {
                       displayName: detail.item.owner_display_name,
                       isSelf: principalKey(detail.item.owner) === principalKey(principal),
@@ -1613,7 +1587,7 @@ export function SupervisionView({
                         detail.item.permissions.export ? t("permExport") : "",
                       ]
                         .filter(Boolean)
-                        .join(" · ") || (locale === "fr" ? "Aucun" : "None")
+                        .join(" · ") || (t("SupervisionView.none_36f476"))
                     }`,
                     primaryRefId: detail.item.resource.resource_id,
                   }
@@ -1623,23 +1597,23 @@ export function SupervisionView({
           detail?.kind === "worker"
             ? [
                 {
-                  label: locale === "fr" ? "Identifiant d'instance" : "Worker ID",
+                  label: t("EgressView.worker_id_6f520e"),
                   value: detail.item.worker_id,
                 },
                 {
-                  label: locale === "fr" ? "Identifiant de session" : "Session ID",
+                  label: t("EgressView.session_id_918d36"),
                   value: detail.item.session_id,
                 },
                 {
-                  label: locale === "fr" ? "Identifiant de requête" : "Request ID",
+                  label: t("integrityRequestId"),
                   value: detail.item.request_id,
                 },
                 {
-                  label: locale === "fr" ? "Identifiant de tentative" : "Attempt ID",
+                  label: t("EgressView.attempt_id_806f31"),
                   value: detail.item.attempt_id,
                 },
                 {
-                  label: locale === "fr" ? "Révision" : "Revision",
+                  label: t("revisionLabel"),
                   value: detail.item.revision,
                 },
                 {
@@ -1650,30 +1624,30 @@ export function SupervisionView({
             : detail?.kind === "broker"
               ? [
                   {
-                    label: locale === "fr" ? "Identifiant de courtier" : "Broker ID",
+                    label: t("SupervisionView.broker_id_a35628"),
                     value: detail.item.broker_id,
                   },
                   {
-                    label: locale === "fr" ? "Identifiant d'incarnation" : "Incarnation ID",
+                    label: t("SupervisionView.incarnation_id_206c5e"),
                     value: detail.item.incarnation_id,
                   },
                   {
-                    label: locale === "fr" ? "Révision d'autorisation" : "Grant Revision",
+                    label: t("SupervisionView.grant_revision_5a0ac8"),
                     value: detail.item.grant_revision,
                   },
                   {
-                    label: locale === "fr" ? "Révision de signal" : "Heartbeat Revision",
+                    label: t("SupervisionView.heartbeat_revision_28baf9"),
                     value: detail.item.heartbeat_revision,
                   },
                 ]
               : detail?.kind === "resource"
                 ? [
                     {
-                      label: locale === "fr" ? "Identifiant de ressource" : "Resource ID",
+                      label: t("JournalView.resource_id_1318df"),
                       value: detail.item.resource.resource_id,
                     },
                     {
-                      label: locale === "fr" ? "Propriétaire technique" : "Owner Principal",
+                      label: t("SupervisionView.owner_principal_79f57d"),
                       value:
                         detail.item.owner.kind === "human_oidc"
                           ? `${detail.item.owner.issuer} :: ${detail.item.owner.subject}`
@@ -1693,7 +1667,7 @@ export function SupervisionView({
               <>
                 <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3">
                   <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
-                    {locale === "fr" ? "Courtier" : "Broker"}
+                    {t("SupervisionView.broker_8155a1")}
                   </dt>
                   <dd className="mt-1 font-semibold text-[var(--ovpt-text-primary)] break-words">
                     {humanBrokerLabel(detail.item, detail.index, locale)}
@@ -1701,7 +1675,7 @@ export function SupervisionView({
                 </div>
                 <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3">
                   <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
-                    {locale === "fr" ? "Expiration" : "Expiration"}
+                    {t("SupervisionView.expiration_3ae94c")}
                   </dt>
                   <dd className="mt-1 font-semibold text-[var(--ovpt-text-primary)] break-words">
                     {detail.item.not_after}
@@ -1724,7 +1698,7 @@ export function SupervisionView({
                 </div>
                 <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3">
                   <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
-                    {locale === "fr" ? "Droits" : "Permissions"}
+                    {t("permissionsColumn")}
                   </dt>
                   <dd className="mt-1 font-semibold text-[var(--ovpt-text-primary)] break-words">
                     {[
@@ -1733,7 +1707,7 @@ export function SupervisionView({
                       detail.item.permissions.export ? t("permExport") : "",
                     ]
                       .filter(Boolean)
-                      .join(" · ") || (locale === "fr" ? "Aucun" : "None")}
+                      .join(" · ") || (t("SupervisionView.none_36f476"))}
                   </dd>
                 </div>
               </>
@@ -1741,7 +1715,7 @@ export function SupervisionView({
               <>
                 <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3">
                   <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
-                    {locale === "fr" ? "Environnement d’exécution" : "Runtime"}
+                    {t("SupervisionView.runtime_e7f3b8")}
                   </dt>
                   <dd className="mt-1 font-semibold text-[var(--ovpt-text-primary)] break-words">
                     {humanRuntimeLabel(detail.item.runtime_kind)}
@@ -1762,9 +1736,7 @@ export function SupervisionView({
         {detail?.kind === "worker" && canJournal && onNavigate ? (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] px-4 py-3 text-xs">
             <span className="text-[var(--ovpt-text-secondary)]">
-              {locale === "fr"
-                ? "Consulter les événements d’audit associés à cette session déclarée."
-                : "Inspect audit events associated with this declared session."}
+              {t("SupervisionView.inspect_audit_events_associa_2ef6c9")}
             </span>
             <Button
               variant="secondary"
@@ -1777,7 +1749,7 @@ export function SupervisionView({
                 onNavigate("journal");
               }}
             >
-              <span>{locale === "fr" ? "Ouvrir le journal de cette session" : "Open this session's journal"}</span>
+              <span>{t("SupervisionView.open_this_session_s_journal_4b2411")}</span>
               <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
             </Button>
           </div>

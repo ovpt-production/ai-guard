@@ -149,7 +149,11 @@ test("zéro style inline dans les composants TSX et zéro jargon technique banni
   }
 
   // Ban raw internal jargon from user-facing i18n copy
-  const i18nCode = readFileSync(join(srcRoot, "i18n", "index.tsx"), "utf8");
+  const i18nCode = [
+    readFileSync(join(srcRoot, "i18n", "index.tsx"), "utf8"),
+    readFileSync(join(srcRoot, "i18n", "locales", "fr.json"), "utf8"),
+    readFileSync(join(srcRoot, "i18n", "locales", "en.json"), "utf8"),
+  ].join("\n");
   const bannedFacadeTerms = [
     /\bowned_sources\b/,
     /\bJCS\b/,

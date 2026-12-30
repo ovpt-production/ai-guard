@@ -1,6 +1,7 @@
 import type { HumanCapabilitiesV1, SecurityPresetV1 } from "../../capabilities-model.ts";
 import type { EgressGrantStatus } from "../../egress-model.ts";
 import { humanGuardScopeLabel } from "../../human-display.ts";
+import { translateMessage } from "../../i18n/locales/index.ts";
 
 /**
  * AUI-4807: Normalizes French/English scope titles so "Tenant X" / "tenant:X" uses
@@ -9,17 +10,14 @@ import { humanGuardScopeLabel } from "../../human-display.ts";
  */
 export function formatEgressScopeLabel(raw: string | null | undefined, locale: "fr" | "en"): string {
   const base = humanGuardScopeLabel(raw, locale);
-  if (locale === "fr") {
-    return base.replace(/^Tenant(?=\s)/i, "Organisation");
-  }
-  return base.replace(/^Tenant(?=\s)/i, "Organization");
+  return base.replace(/^Tenant(?=\s)/i, translateMessage(locale, "organization"));
 }
 
 /** Formats TTL hours cleanly in FR/EN without repeating units awkwardly. */
 export function formatEgressTtlBadgeLabel(hours: number, locale: "fr" | "en"): string {
-  if (hours === 1) return locale === "fr" ? "1 heure" : "1 hour";
-  if (hours === 168) return locale === "fr" ? "7 jours" : "7 days";
-  return locale === "fr" ? `${hours} heures` : `${hours} hours`;
+  if (hours === 1) return translateMessage(locale, "PersistentSessionWizardModal.1_hour_febe73");
+  if (hours === 168) return translateMessage(locale, "egress.egress.ui.helpers.7_days_77e266");
+  return translateMessage(locale, "egress.egress.ui.helpers.hours_4c4486", { v0: hours });
 }
 
 /**

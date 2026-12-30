@@ -7,6 +7,7 @@ import { compileFunction } from "node:vm";
 import ts from "typescript";
 import { HumanApiClient, HumanApiError } from "../src/human-api.ts";
 import { catalogue, context, identity, principal, resource, secondUuid, uuid } from "./human-fixtures.mjs";
+import { createTestI18n } from "./i18n-test-helper.mjs";
 
 // Shallow render the real TSX handlers in memory. Child components are opaque.
 const source = new URL("../src/views/SessionsView.tsx", import.meta.url);
@@ -43,7 +44,7 @@ async function dashboard(overrides, locale = "fr") {
       return effect;
     }, deps),
   };
-  const view = {}, i18n = { locale, t: key => key };
+  const view = {}, i18n = createTestI18n(locale);
   load(view, name => {
     if (name === "react") return hooks;
     if (name.endsWith(".tsx")) return { useI18n: () => i18n, useToast: () => ({ success() {}, error() {} }) };

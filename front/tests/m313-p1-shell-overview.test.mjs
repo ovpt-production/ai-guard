@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { test } from "node:test";
+import { loadI18nMessages } from "./i18n-test-helper.mjs";
 import { compileFunction, runInNewContext } from "node:vm";
 import ts from "typescript";
 import * as routerMod from "../src/router.ts";
@@ -449,8 +450,10 @@ test("R2-VIS-B-005: router persists non-secret selected context ID in sessionSto
   const appSrc = readSrc("src/App.tsx");
   assert.ok(appSrc.includes("saveSelectedContextId("), "App.tsx must persist selected context ID");
   assert.ok(appSrc.includes("clearSelectedContextId("), "App.tsx must clear stored context ID on sign out");
+  const { fr: frDict } = loadI18nMessages();
   assert.ok(
-    appSrc.includes("Accès réservé à l’administration"),
+    appSrc.includes("App.administration_access_requir_c1c9d8") &&
+      frDict["App.administration_access_requir_c1c9d8"]?.includes("Accès réservé à l’administration"),
     "App.tsx must display explicit RBAC toast when redirecting non-admin away from admin route",
   );
 });
@@ -646,7 +649,7 @@ test("R2-VIS-B-006: ContextsView distinguishes Administration/Personal titles & 
   const adminCta = textOf([nodes.find((n) => n["data-testid"] === "context-enter-administration")]);
   const personalCta = textOf([nodes.find((n) => n["data-testid"] === "context-enter-personal")]);
   assert.ok(adminCta.includes("Ouvrir la console d’administration"), `Admin CTA wrong: ${adminCta}`);
-  assert.ok(personalCta.includes("Ouvrir mon espace Unleash"), `Personal CTA wrong: ${personalCta}`);
+  assert.ok(personalCta.includes("Accéder à mon atelier sécurisé"), `Personal CTA wrong: ${personalCta}`);
 
   // Primary Volt accent badge on Administration, neutral on Personal
   const badges = nodes.filter((n) => n.tone !== undefined && typeof n.tag !== "string");
@@ -866,6 +869,8 @@ test("R2-VIS-B-012: OverviewView uses 'Preuve d’intégrité' instead of 'Reçu
     "src/views/WorkspaceLaunchView.tsx",
     "src/App.tsx",
     "src/i18n/index.tsx",
+    "src/i18n/locales/fr.json",
+    "src/i18n/locales/en.json",
   ]) {
     const src = readSrc(rel);
     assert.doesNotMatch(src, /Reçu des tendances|Reçu de page|\bJev\b/, `${rel} must not contain 'Reçu des tendances', 'Reçu de page', or 'Jev'`);
@@ -990,7 +995,13 @@ test("R2-VIS-B-013: App header shows short role badge from xl:inline-flex with x
   assert.ok(modeIdx >= 0);
   const modeBlock = headerBlock.slice(modeIdx, modeIdx + 700);
   assert.ok(modeBlock.includes("hidden xl:inline-flex"), "header-context-mode must be visible from xl (>=1280px)");
-  assert.ok(modeBlock.includes('"Admin"') && modeBlock.includes('"Perso"'), "header-context-mode must render short Admin/Perso labels at xl");
+  const { fr: frLabels } = loadI18nMessages();
+  assert.ok(
+    modeBlock.includes('"Admin"') &&
+      modeBlock.includes('t("App.personal_452181")') &&
+      frLabels["App.personal_452181"] === "Perso",
+    "header-context-mode must render short Admin/Perso labels at xl",
+  );
 
   assert.ok(drawerBlock.includes("flex-col"), "Mobile drawer must use flex-col structure");
   assert.ok(drawerBlock.includes("flex-1 overflow-y-auto"), "Mobile drawer navigation region must be scrollable");

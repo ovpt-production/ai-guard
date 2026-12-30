@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { loadI18nMessages } from "./i18n-test-helper.mjs";
 import { runInNewContext } from "node:vm";
 import { parseRoute } from "../src/router.ts";
 import { parseHumanCapabilities } from "../src/capabilities-model.ts";
@@ -510,7 +511,12 @@ test("AUI-4410, AUI-4409, AUI-4411, AUI-4412, AUI-4726, AUI-4790: BuildIdentity 
   assert.ok(healthSrc.includes("state.checkedAt") && !healthSrc.includes("setVersionsCheckedAt"), "AUI-4409/4790: checkedAt recorded in store at fetch completion, never reset on locale switch");
   assert.ok(healthSrc.includes("identityRowDiverges"), "AUI-4410: shared divergence helper used");
   assert.ok(healthSrc.includes("break-all") && buildPillSrc.includes("break-all"), "AUI-4412: long build IDs wrap cleanly");
-  assert.ok(healthSrc.includes("Explication des décisions"), "AUI-4726: distinguishes explanation analyzer from decision engine");
+  const { fr } = loadI18nMessages();
+  assert.ok(
+    healthSrc.includes("HealthStatusPill.decision_explanations_") &&
+      fr["HealthStatusPill.decision_explanations_057751"]?.includes("Explication des décisions"),
+    "AUI-4726: distinguishes explanation analyzer from decision engine",
+  );
 });
 
 test("AUI-3192, AUI-3194, AUI-4407, AUI-4428, AUI-4608, AUI-4753, AUI-4878: LoginView & AuthGate contracts", () => {
@@ -522,7 +528,13 @@ test("AUI-3192, AUI-3194, AUI-4407, AUI-4428, AUI-4608, AUI-4753, AUI-4878: Logi
   assert.ok(loginSrc.includes("loadingLabel={"), "AUI-3192: initial auth discovery distinct from SSO redirect");
   assert.ok(loginSrc.includes("h-11 w-11 min-h-[44px] min-w-[44px]"), "AUI-4753: token visibility toggle >= 44x44px");
   assert.ok(loginSrc.includes("max-w-[28rem]"), "AUI-4608: login top bar aligned with AuthGate container");
-  assert.ok(loginSrc.includes("targetLangCode"), "AUI-4878: language toggle shows destination code contained in aria-label");
+  const langSelectorSrc = readSrc("src/components/LanguageSelector.tsx");
+  assert.ok(
+    loginSrc.includes("LanguageSelector") &&
+      langSelectorSrc.includes("localeMeta.label") &&
+      langSelectorSrc.includes("aria-label={triggerAriaLabel}"),
+    "AUI-4878 / SUITE-A01: login language selector displays active locale code contained in aria-label",
+  );
 });
 
 test("AUI-3202..3205, AUI-3214, AUI-3227, AUI-4104, AUI-4319, AUI-4321, AUI-4322, AUI-4399, AUI-4406, AUI-4609, AUI-4640, AUI-4650, AUI-4713, AUI-4720, AUI-4722, AUI-4749, AUI-4785..4789, AUI-4846: Shell & UI invariants", () => {
@@ -557,7 +569,12 @@ test("AUI-3202..3205, AUI-3214, AUI-3227, AUI-4104, AUI-4319, AUI-4321, AUI-4322
 
   // AUI-4650, AUI-4713, AUI-4720, AUI-4722, AUI-4749, AUI-4785, AUI-4787, AUI-4846, AUI-4878
   assert.ok(!appSrc.includes("max-w-[1440px]"), "AUI-4650: header aligned on max-w-7xl");
-  assert.ok(appSrc.includes("Cet accès expire dans"), "AUI-4713: explicit remaining expiry label");
+  const { fr: frMessages } = loadI18nMessages();
+  assert.ok(
+    appSrc.includes("App.this_access_expires_in_71d605") &&
+      frMessages["App.this_access_expires_in_71d605"]?.includes("Cet accès expire dans"),
+    "AUI-4713: explicit remaining expiry label",
+  );
   assert.ok(appSrc.includes('data-testid="header-context-expiring"') && appSrc.includes("<Clock"), "AUI-4720: clock icon + text when < 45s");
   assert.ok(appSrc.includes('data-testid="mobile-palette-btn"'), "AUI-4722: mobile touch trigger for command palette");
   assert.ok(appSrc.includes("text-[var(--ovpt-text-primary)]") && appSrc.includes("⌘K"), "AUI-4749: high-contrast kbd chip");

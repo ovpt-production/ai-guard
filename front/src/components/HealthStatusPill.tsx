@@ -21,6 +21,7 @@ import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
 import { useI18n } from "../i18n/index.tsx";
+import { getLocaleDefinition } from "../i18n/locales/index.ts";
 
 export function HealthStatusPill({
   capabilities,
@@ -105,7 +106,7 @@ export function HealthStatusPill({
 
   const modeLabel = effectiveMode ? humanDeploymentModeLabel(effectiveMode, locale) : t("unavailable");
   const result = loading ? t("healthChecking") : versionsMatch ? t("versionsAgree") : t("versionsUnconfirmed");
-  const compactResult = loading ? "…" : versionsMatch ? "OK" : locale === "fr" ? "À vérifier" : "Check";
+  const compactResult = loading ? "…" : versionsMatch ? "OK" : t("HealthStatusPill.check_8cc399");
 
   const handleRefresh = () => {
     void storeRef.current?.refresh();
@@ -185,9 +186,7 @@ export function HealthStatusPill({
             <span>
               {onRefreshCapabilities
                 ? t("refresh")
-                : locale === "fr"
-                  ? "Actualiser les versions"
-                  : "Refresh versions"}
+                : t("HealthStatusPill.refresh_versions_a14358")}
             </span>
           </Button>
         }
@@ -215,21 +214,17 @@ export function HealthStatusPill({
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 text-xs">
             <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] p-3">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
-                {locale === "fr" ? "Authentification" : "Authentication"}
+                {t("HealthStatusPill.authentication_5ceba9")}
               </p>
               <p className="mt-1 font-semibold text-[var(--ovpt-text-primary)]">
                 {authMethod === "oidc"
-                  ? locale === "fr"
-                    ? "SSO d’organisation"
-                    : "Organization SSO"
-                  : locale === "fr"
-                    ? "Jeton personnel local"
-                    : "Local personal token"}
+                  ? t("HealthStatusPill.organization_sso_f3d6b3")
+                  : t("HealthStatusPill.local_personal_token_cba724")}
               </p>
             </div>
             <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] p-3">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
-                {locale === "fr" ? "Moteur de décision" : "Decision engine"}
+                {t("HealthStatusPill.decision_engine_b8b360")}
               </p>
               <p className="mt-1 font-semibold text-[var(--ovpt-text-primary)]">
                 {capabilities?.decision_engine.label ?? t("unavailable")}
@@ -254,19 +249,15 @@ export function HealthStatusPill({
                 {copied ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
                 <span>
                   {copied
-                    ? locale === "fr"
-                      ? "Copié"
-                      : "Copied"
-                    : locale === "fr"
-                      ? "Copier"
-                      : "Copy"}
+                    ? t("BuildIdentityPill.copied_4d474c")
+                    : t("copyValue")}
                 </span>
               </Button>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ovpt-text-secondary)]">
                 <Server className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{locale === "fr" ? "Services observés" : "Observed services"}</span>
+                <span>{t("HealthStatusPill.observed_services_51b1b1")}</span>
               </p>
               {loading ? (
                 <span className="text-[11px] text-[var(--ovpt-text-secondary)]">
@@ -274,8 +265,8 @@ export function HealthStatusPill({
                 </span>
               ) : versionsCheckedAt ? (
                 <time dateTime={versionsCheckedAt} className="text-[11px] text-[var(--ovpt-text-secondary)] tabular-nums">
-                  {locale === "fr" ? "Dernière vérification : " : "Last checked: "}
-                  {new Intl.DateTimeFormat(locale === "fr" ? "fr-FR" : "en-US", {
+                  {t("BuildIdentityPill.last_checked_0c52d0")}
+                  {new Intl.DateTimeFormat(getLocaleDefinition(locale).intlTag, {
                     day: "2-digit",
                     month: "2-digit",
                     hour: "2-digit",
@@ -304,14 +295,14 @@ export function HealthStatusPill({
                     <div className="flex flex-wrap items-center gap-1.5">
                       <p className="font-semibold text-[var(--ovpt-text-primary)]">{row.label}</p>
                       {divergent ? (
-                        <Badge tone="rose">{locale === "fr" ? "Divergent" : "Divergent"}</Badge>
+                        <Badge tone="rose">{t("BuildIdentityPill.divergent_b9e726")}</Badge>
                       ) : null}
                     </div>
                     <p className="text-[var(--ovpt-text-secondary)]">{row.message}</p>
                     {ok ? (
                       <p className="mt-1 text-[11px] font-mono text-[var(--ovpt-text-secondary)] break-all">
-                        {locale === "fr" ? "Révision : " : "Revision: "}
-                        {row.build?.revision ?? (locale === "fr" ? "indisponible" : "unavailable")}
+                        {t("BuildIdentityPill.revision_b73c31")}
+                        {row.build?.revision ?? (t("BuildIdentityPill.unavailable_427da6"))}
                       </p>
                     ) : null}
                   </div>
@@ -334,12 +325,8 @@ export function HealthStatusPill({
                 <ShieldCheck className="h-3.5 w-3.5 text-[var(--ovpt-ok-solid)] shrink-0" aria-hidden="true" />
                 <span>
                   {capabilities.features.ai_assistant_enabled
-                    ? locale === "fr"
-                      ? `Explication des décisions : ${t("aiSourceAssistant")} (${capabilities.features.ai_assistant_provider_label ?? t("active")})`
-                      : `Decision explanations: ${t("aiSourceAssistant")} (${capabilities.features.ai_assistant_provider_label ?? t("active")})`
-                    : locale === "fr"
-                      ? `Explication des décisions : ${t("aiSourceDeterministic")}`
-                      : `Decision explanations: ${t("aiSourceDeterministic")}`}
+                    ? t("HealthStatusPill.decision_explanations_55ffff", { v0: t("aiSourceAssistant"), v1: capabilities.features.ai_assistant_provider_label ?? t("active") })
+                    : t("HealthStatusPill.decision_explanations_057751", { v0: t("aiSourceDeterministic") })}
                 </span>
                 {capabilities.features.persistent_sessions_enabled ? (
                   <span className="inline-flex items-center gap-1">
@@ -349,9 +336,7 @@ export function HealthStatusPill({
               </div>
               {!onRefreshCapabilities ? (
                 <p className="text-[11px] text-[var(--ovpt-text-secondary)]" data-testid="health-capabilities-scope-note">
-                  {locale === "fr"
-                    ? "Mode, moteur de décision et fonctions reflètent les capacités du contexte actif ; le bouton ci-dessous relit uniquement les versions des services."
-                    : "Mode, decision engine, and features reflect the active context capabilities; the button below refreshes service versions only."}
+                  {t("HealthStatusPill.mode_decision_engine_and_fea_4138c8")}
                 </p>
               ) : null}
             </div>

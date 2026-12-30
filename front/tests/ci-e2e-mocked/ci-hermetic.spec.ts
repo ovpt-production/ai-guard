@@ -98,7 +98,13 @@ test("@ci-hermetic full web journey: login fail-closed, contexts, overview, appr
   await page.getByTestId("egress-sim-host-input").fill("api.github.com");
   await page.getByTestId("egress-sim-submit-btn").click();
   await expect(page.getByTestId("egress-sim-result")).toContainText("api.github.com:443");
-  for (const tabId of ["egress-tab-coverage", "egress-tab-grants", "egress-tab-attempts"]) {
+  // AIG-B01: Exercise all 3 business poles and their sub-views
+  for (const [poleId, tabId] of [
+    ["egress-pole-coverage", "egress-tab-coverage"],
+    ["egress-pole-policies", "egress-tab-grants"],
+    ["egress-pole-traffic", "egress-tab-attempts"],
+  ] as const) {
+    await page.getByTestId(poleId).click();
     await page.getByTestId(tabId).click();
   }
 

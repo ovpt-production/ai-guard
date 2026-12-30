@@ -6,6 +6,7 @@ import { setImmediate } from "node:timers/promises";
 import { compileFunction } from "node:vm";
 import ts from "typescript";
 import { catalogue, context, principal, resource, secondUuid, uuid } from "./human-fixtures.mjs";
+import { createTestI18n } from "./i18n-test-helper.mjs";
 
 const thirdUuid = "33333333-3333-4333-8333-333333333333";
 const opUuidA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -182,9 +183,8 @@ function createShallowHarness(relPath, exportName, { locale = "fr", onRef } = {}
       }, deps),
   };
 
-  const dict = locale === "fr" ? I18N_FR : I18N_EN;
   const exportsObj = {};
-  const i18n = { locale, t: (k) => dict[k] ?? k };
+  const i18n = createTestI18n(locale);
   fn(exportsObj, (spec) => {
     if (spec === "react") return hooks;
     if (spec === "lucide-react") return new Proxy({}, { get: (_, k) => String(k) });
