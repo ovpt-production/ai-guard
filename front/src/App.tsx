@@ -92,6 +92,7 @@ import { HealthStatusPill } from "./components/HealthStatusPill.tsx";
 import { LanguageSelector } from "./components/LanguageSelector.tsx";
 import { OvptAppSwitcher } from "./components/suite/OvptAppSwitcher.tsx";
 import {
+  OVPT_ALLOWED_APP_IDS,
   parseSuiteInboundContext,
   resolveOvptSuiteContext,
   type OvptAppId,
@@ -880,8 +881,8 @@ function WorkspaceApp() {
           if (controller.signal.aborted) return;
           const byApp: Partial<Record<OvptAppId, number>> = {};
           for (const src of feed.sources ?? []) {
-            if (src.app === "ai-guard" || src.app === "hector" || src.app === "unleash") {
-              byApp[src.app] = src.total_pending;
+            if (OVPT_ALLOWED_APP_IDS.has(src.app as OvptAppId)) {
+              byApp[src.app as OvptAppId] = src.total_pending;
             }
           }
           setSuitePending({ total: feed.total_pending ?? 0, byApp });

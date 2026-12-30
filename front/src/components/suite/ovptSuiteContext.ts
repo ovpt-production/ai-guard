@@ -96,6 +96,7 @@ function sanitizeOverrideUrl(raw?: string): string | null {
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    if (parsed.username || parsed.password) return null;
     return parsed.toString().replace(/\/+$/, "");
   } catch {
     return null;
@@ -218,7 +219,7 @@ export function resolveOvptSuiteContext(options: {
         });
       }
 
-      if (!publicDemo) {
+      if (!publicDemo && lane !== "standalone") {
         const opsUrl =
           sanitizeOverrideUrl(overrides["ops-console"]) ??
           buildOrigin(protocol, `ops.${baseDomain}`, port);
@@ -232,7 +233,7 @@ export function resolveOvptSuiteContext(options: {
       }
     } else {
       for (const item of [...ALL_SIX_APPS, { id: "ops-console" as const, category: "operations" as const }]) {
-        if (item.id === "ops-console" && publicDemo) continue;
+        if (item.id === "ops-console" && (publicDemo || lane === "standalone")) continue;
         const ov = sanitizeOverrideUrl(overrides[item.id]);
         if (ov) {
           byId[item.id] = ov;
@@ -298,6 +299,9 @@ export const OVPT_ALLOWED_ACTIONS = [
   "health",
   "compare",
   "handoff",
+  "import",
+  "provision",
+  "revoke",
 ] as const;
 
 export type OvptSuiteAction = (typeof OVPT_ALLOWED_ACTIONS)[number];
@@ -309,6 +313,7 @@ export const OVPT_ALLOWED_REASONS = [
   "quota",
   "secret",
   "kill",
+  "policy",
 ] as const;
 
 export type OvptSuiteReason = (typeof OVPT_ALLOWED_REASONS)[number];

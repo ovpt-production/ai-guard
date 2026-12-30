@@ -2092,7 +2092,7 @@ export class HumanApiClient {
   ): Promise<EmergencyContainResponseV1> {
     const snapshot = this.#snapshot(true);
     const extraHeaders: Record<string, string> = {};
-    if (stepUpToken?.trim()) extraHeaders["X-AI-Guard-Step-Up"] = stepUpToken.trim();
+    if (stepUpToken?.trim()) extraHeaders["X-AIGuard-Step-Up"] = stepUpToken.trim();
     const response = await this.#request(
       M321_URLS.emergencyContain(),
       snapshot,
@@ -2148,7 +2148,7 @@ export class HumanApiClient {
   ): Promise<SuiteEmergencyRevokeReceiptV1> {
     const snapshot = this.#snapshot(true);
     const extraHeaders: Record<string, string> = {};
-    if (stepUpToken?.trim()) extraHeaders["X-AI-Guard-Step-Up"] = stepUpToken.trim();
+    if (stepUpToken?.trim()) extraHeaders["X-AIGuard-Step-Up"] = stepUpToken.trim();
     const response = await this.#request(
       M321_URLS.suiteEmergencyRevoke(),
       snapshot,

@@ -106,16 +106,19 @@ pub(super) fn extract_mfa_verified_at(claims: &Value) -> Option<i64> {
                 )
             })
         });
-    let acr_has_mfa = claims.get("acr").and_then(Value::as_str).is_some_and(|acr| {
-        let low = acr.to_ascii_lowercase();
-        low.contains("mfa")
-            || low.contains("aal2")
-            || low.contains("aal3")
-            || low.contains("loa2")
-            || low.contains("loa3")
-            || low == "2"
-            || low == "3"
-    });
+    let acr_has_mfa = claims
+        .get("acr")
+        .and_then(Value::as_str)
+        .is_some_and(|acr| {
+            let low = acr.to_ascii_lowercase();
+            low.contains("mfa")
+                || low.contains("aal2")
+                || low.contains("aal3")
+                || low.contains("loa2")
+                || low.contains("loa3")
+                || low == "2"
+                || low == "3"
+        });
     if !(amr_has_mfa || acr_has_mfa) {
         return None;
     }

@@ -94,7 +94,11 @@ impl HumanAccessState {
     ) -> (String, i64, i64) {
         let now = chrono::Utc::now().timestamp();
         let expires_at = now.saturating_add(ttl_secs);
-        let token = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
+        let token = format!(
+            "{}{}",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        );
         if let Ok(mut map) = self.mfa_step_up.lock() {
             map.retain(|_, grant| grant.expires_at > now);
             if map.len() >= 4096 {

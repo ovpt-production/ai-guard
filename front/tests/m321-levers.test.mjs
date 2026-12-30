@@ -4,7 +4,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
+  OVPT_ALLOWED_ACTIONS,
   OVPT_ALLOWED_APP_IDS,
+  OVPT_ALLOWED_REASONS,
   buildReturnUrlWithResolution,
   buildSuiteDeepLink,
   parseSuiteInboundContext,
@@ -114,6 +116,30 @@ test("M321 LEV-16: validateSuiteReturnUrl blocks open-redirects, cross-lane, jav
     validateSuiteReturnUrl("https://unleash.airgap.demo.ovpt.ai/atelier", airgapCtx, null),
     "https://unleash.airgap.demo.ovpt.ai/atelier",
     "Airgap allows strictly same-lane airgap peer",
+  );
+
+  // W-02/W-07: Addendum §9.3 enums, userinfo rejection in overrides, Pattern B standalone Ops Console exclusion
+  for (const act of ["provision", "revoke", "handoff", "import"]) {
+    assert.ok(OVPT_ALLOWED_ACTIONS.includes(act), `OVPT_ALLOWED_ACTIONS must include ${act}`);
+  }
+  assert.ok(OVPT_ALLOWED_REASONS.includes("policy"), "OVPT_ALLOWED_REASONS must include policy");
+
+  const withCredOverride = resolveOvptSuiteContext({
+    currentApp: "ai-guard",
+    location: { protocol: "https:", hostname: "localhost", port: "3000" },
+    overrides: { unleash: "https://user:pass@unleash.demo.ovpt.ai" },
+  });
+  assert.equal(withCredOverride.byId.unleash, undefined, "sanitizeOverrideUrl must reject userinfo credentials");
+
+  const standalonePatternB = resolveOvptSuiteContext({
+    currentApp: "dam",
+    location: { protocol: "https:", hostname: "dam-standalone.dev.k8s.home.arpa", port: "" },
+  });
+  assert.equal(standalonePatternB.lane, "standalone");
+  assert.equal(
+    standalonePatternB.apps.some((a) => a.id === "ops-console"),
+    false,
+    "Pattern B standalone lane must exclude ops-console",
   );
 });
 
@@ -661,7 +687,7 @@ test("M321 LEV-21: PersonalBlocksPanel loads strictly personal items and creates
 // 8. API Client Allowlist, Presets, Volt / Tour Contracts, and i18n Parity
 // ---------------------------------------------------------------------------
 
-test("M321 API Client: forwards X-AI-Guard-Step-Up header on emergencyContain and suiteEmergencyRevoke", async () => {
+test("M321 API Client: forwards X-AIGuard-Step-Up header on emergencyContain and suiteEmergencyRevoke", async () => {
   const captured = [];
   const fakeFetch = async (url, init) => {
     if (String(url).endsWith("/api/v1/human/identity")) {
@@ -701,9 +727,9 @@ test("M321 API Client: forwards X-AI-Guard-Step-Up header on emergencyContain an
 
   assert.equal(captured.length, 2);
   assert.equal(captured[0].url, M321_URLS.emergencyContain());
-  assert.equal(captured[0].headers["X-AI-Guard-Step-Up"], "step-up-token-abc");
+  assert.equal(captured[0].headers["X-AIGuard-Step-Up"], "step-up-token-abc");
   assert.equal(captured[1].url, M321_URLS.suiteEmergencyRevoke());
-  assert.equal(captured[1].headers["X-AI-Guard-Step-Up"], "step-up-token-def");
+  assert.equal(captured[1].headers["X-AIGuard-Step-Up"], "step-up-token-def");
 
   assert.equal(isMfaStepUpRequiredError(new HumanApiError(428, "mfa_step_up_required", "MFA")), true);
   assert.equal(isMfaStepUpRequiredError(new HumanApiError(403, "forbidden", "Nope")), false);

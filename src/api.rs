@@ -3187,16 +3187,32 @@ fn dashboard_router_with_bounds(
                 get(dashboard_proxy).put(dashboard_proxy),
             )
             .route(HUMAN_M321_MFA_STEP_UP_PATH, post(dashboard_proxy))
-            .route(HUMAN_M321_APPROVALS_BATCH_DECIDE_PATH, post(dashboard_proxy))
+            .route(
+                HUMAN_M321_APPROVALS_BATCH_DECIDE_PATH,
+                post(dashboard_proxy),
+            )
             .route(HUMAN_M321_SUITE_PENDING_SUMMARY_PATH, get(dashboard_proxy))
             .route(HUMAN_M321_SUITE_APPROVALS_FEED_PATH, get(dashboard_proxy))
-            .route(HUMAN_M321_POLICIES_MODELS_TOGGLE_PATH, post(dashboard_proxy))
+            .route(
+                HUMAN_M321_POLICIES_MODELS_TOGGLE_PATH,
+                post(dashboard_proxy),
+            )
             .route(HUMAN_M321_ME_REQUESTS_AND_BLOCKS_PATH, get(dashboard_proxy))
             .route(HUMAN_M321_ME_EGRESS_REQUEST_PATH, post(dashboard_proxy))
             .route(HUMAN_M321_EMERGENCY_CONTAIN_PATH, post(dashboard_proxy))
-            .route(HUMAN_M321_SUITE_PROVISION_WORKSPACE_PATH, post(dashboard_proxy))
-            .route(HUMAN_M321_SUITE_IDP_MAPPING_PREVIEW_PATH, get(dashboard_proxy))
-            .route(HUMAN_M321_SUITE_EMERGENCY_REVOKE_PATH, post(dashboard_proxy))
+            .route(
+                HUMAN_M321_SUITE_PROVISION_WORKSPACE_PATH,
+                post(dashboard_proxy),
+            )
+            .route(
+                HUMAN_M321_SUITE_IDP_MAPPING_PREVIEW_PATH,
+                get(dashboard_proxy),
+            )
+            .route(
+                HUMAN_M321_SUITE_EMERGENCY_REVOKE_PATH,
+                post(dashboard_proxy),
+            )
+            .route(HUMAN_M321_SUITE_SKILLS_SYNC_PATH, post(dashboard_proxy))
             .route(HUMAN_M321_ADMIN_USAGE_EXPORT_PATH, get(dashboard_proxy));
         if persistent_sessions_enabled {
             owned_router
@@ -3841,6 +3857,7 @@ const HUMAN_M321_EMERGENCY_CONTAIN_PATH: &str = "/api/v1/human/emergency/contain
 const HUMAN_M321_SUITE_PROVISION_WORKSPACE_PATH: &str = "/api/v1/human/suite/provision-workspace";
 const HUMAN_M321_SUITE_IDP_MAPPING_PREVIEW_PATH: &str = "/api/v1/human/suite/idp-mapping-preview";
 const HUMAN_M321_SUITE_EMERGENCY_REVOKE_PATH: &str = "/api/v1/human/suite/emergency-revoke";
+const HUMAN_M321_SUITE_SKILLS_SYNC_PATH: &str = "/api/v1/human/suite/skills/sync";
 const HUMAN_M321_ADMIN_USAGE_EXPORT_PATH: &str = "/api/v1/human/admin/usage/export";
 
 #[derive(Clone, Copy)]
@@ -4066,6 +4083,7 @@ async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> A
                     | HUMAN_M321_EMERGENCY_CONTAIN_PATH
                     | HUMAN_M321_SUITE_PROVISION_WORKSPACE_PATH
                     | HUMAN_M321_SUITE_EMERGENCY_REVOKE_PATH
+                    | HUMAN_M321_SUITE_SKILLS_SYNC_PATH
             ) {
                 if request.uri().query().is_some() {
                     return Err(human::m321_suite::invalid_m321_request());
@@ -4350,6 +4368,25 @@ async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> A
             .filter(|v| !v.is_empty() && v.len() <= 128 && v.is_ascii())
         {
             call = call.header(human::m321_suite::M321_CORRELATION_HEADER, corr_hdr);
+        }
+        if let Some(bridge_hdr) = request
+            .headers()
+            .get(human::m321_suite::M321_SUITE_BRIDGE_TOKEN_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| !v.is_empty() && v.len() <= 512 && v.is_ascii())
+        {
+            call = call.header(
+                human::m321_suite::M321_SUITE_BRIDGE_TOKEN_HEADER,
+                bridge_hdr,
+            );
+        }
+        if let Some(actor_hdr) = request
+            .headers()
+            .get(human::m321_suite::M321_SUITE_ACTOR_SUB_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| !v.is_empty() && v.len() <= 256 && v.is_ascii())
+        {
+            call = call.header(human::m321_suite::M321_SUITE_ACTOR_SUB_HEADER, actor_hdr);
         }
     }
     if let Some(change) = change {

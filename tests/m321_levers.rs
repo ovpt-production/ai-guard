@@ -11,7 +11,10 @@
 mod support;
 
 use agentsandbox::{
-    api::{GatewayState, TenantGateway, gateway_router, validate_suite_peer_url},
+    api::{
+        GatewayState, TenantGateway, dashboard_router_with_human_mode, gateway_router,
+        validate_suite_peer_url,
+    },
     audit::{EventQuery, Store},
     identity::*,
     model::{Decision, Event, Outcome},
@@ -19,15 +22,54 @@ use agentsandbox::{
     redaction::Redactor,
 };
 use axum::{
-    Router,
+    Json as AxumJson, Router,
     body::{Body, to_bytes},
-    http::{Method, Request, StatusCode},
+    http::{HeaderMap, Method, Request, StatusCode},
+    routing::post,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, Mutex as StdMutex},
+};
 use tower::ServiceExt;
 use uuid::Uuid;
+
+static SUITE_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+struct EnvGuard {
+    saved: Vec<(String, Option<String>)>,
+}
+
+impl EnvGuard {
+    fn set(vars: &[(&str, Option<&str>)]) -> Self {
+        let mut saved = Vec::with_capacity(vars.len());
+        for (k, v) in vars {
+            saved.push(((*k).to_owned(), std::env::var(k).ok()));
+            unsafe {
+                match v {
+                    Some(val) => std::env::set_var(k, val),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+        Self { saved }
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        for (k, prev) in self.saved.drain(..).rev() {
+            unsafe {
+                match prev {
+                    Some(val) => std::env::set_var(&k, val),
+                    None => std::env::remove_var(&k),
+                }
+            }
+        }
+    }
+}
 
 fn principal(account_id: &str) -> PrincipalRefV1 {
     PrincipalRefV1::HumanLocal {
@@ -286,15 +328,21 @@ impl M321Fixture {
             .unwrap();
         let status = resp.status();
         let bytes = to_bytes(resp.into_body(), 262_144).await.unwrap();
-        let json = serde_json::from_slice(&bytes).unwrap_or_else(|_| {
-            Value::String(String::from_utf8_lossy(&bytes).into_owned())
-        });
+        let json = serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()));
         (status, json)
     }
 
     async fn context_for(&self, bearer: &str, mode: &str) -> String {
         let (st, id) = self
-            .call(Method::GET, "/api/v1/human/identity", bearer, None, None, None)
+            .call(
+                Method::GET,
+                "/api/v1/human/identity",
+                bearer,
+                None,
+                None,
+                None,
+            )
             .await;
         assert_eq!(st, StatusCode::OK, "identity failed: {id}");
         id["contexts"]
@@ -717,7 +765,11 @@ async fn m321_emergency_contain_mfa_step_up_428_to_200_and_audit() {
             Some(payload.clone()),
         )
         .await;
-    assert_eq!(st, StatusCode::PRECONDITION_REQUIRED, "expected 428, got {mfa_err}");
+    assert_eq!(
+        st,
+        StatusCode::PRECONDITION_REQUIRED,
+        "expected 428, got {mfa_err}"
+    );
     assert_eq!(mfa_err["error"], "mfa_step_up_required");
     assert_eq!(mfa_err["expires_in_secs"], 0);
     assert!(mfa_err["step_up_url"].as_str().is_some());
@@ -803,6 +855,14 @@ async fn m321_emergency_contain_mfa_step_up_428_to_200_and_audit() {
 
 #[tokio::test]
 async fn m321_suite_emergency_revoke_mfa_428_confirm_subject_and_audit() {
+    let _env_lock = SUITE_ENV_LOCK.lock().await;
+    let _env_guard = EnvGuard::set(&[
+        ("OVPT_SUITE_AIFM_URL", None),
+        ("OVPT_SUITE_DAM_URL", None),
+        ("OVPT_SUITE_HECTOR_URL", None),
+        ("OVPT_SUITE_SCRIBE_URL", None),
+        ("OVPT_SUITE_UNLEASH_URL", None),
+    ]);
     let f = M321Fixture::new();
     let admin_ctx = f.context_for(&f.admin_token, "administration").await;
     let alice_ctx = f.context_for(&f.alice_token, "personal").await;
@@ -893,12 +953,27 @@ async fn m321_suite_emergency_revoke_mfa_428_confirm_subject_and_audit() {
         )
         .await;
     assert_eq!(st, StatusCode::OK, "emergency-revoke failed: {ok}");
-    assert!(ok["revocation_receipt_id"].as_str().unwrap().starts_with("rev_"));
+    assert!(
+        ok["revocation_receipt_id"]
+            .as_str()
+            .unwrap()
+            .starts_with("rev_")
+    );
     assert_eq!(ok["target_subject"], "bob@corp.example");
     assert!(ok["audit_event_id"].as_str().is_some());
     assert!(ok["audit_hash"].as_str().is_some());
     let results = ok["results"].as_array().unwrap();
-    assert!(results.iter().any(|r| r["app"] == "ai-guard" && r["status"] == "revoked"));
+    assert!(
+        results
+            .iter()
+            .any(|r| r["app"] == "ai-guard" && r["status"] == "revoked")
+    );
+    assert!(
+        results.iter().any(|r| r["app"] == "aifm"
+            && r["status"] == "skipped"
+            && r["detail"] == "peer_not_configured"),
+        "Unconfigured peers must report status=skipped: {results:?}"
+    );
 
     let audited = f
         .store
@@ -923,11 +998,36 @@ async fn m321_suite_pending_summary_and_approvals_feed_ssrf_allowlist() {
         "169.254.169.254".to_owned(), // Even if misconfigured in allowlist, metadata IP MUST be blocked!
     ];
     assert_eq!(
-        validate_suite_peer_url("http://169.254.169.254/latest/meta-data", "aifm", "cloud", false, &allowlist),
+        validate_suite_peer_url(
+            "http://169.254.169.254/latest/meta-data",
+            "aifm",
+            "cloud",
+            false,
+            &allowlist
+        ),
         Err("ssrf_metadata_or_unroutable_ip")
     );
     assert_eq!(
-        validate_suite_peer_url("http://[fd00:ec2::254]/", "aifm", "cloud", false, &allowlist),
+        validate_suite_peer_url(
+            "http://[fd00:ec2::254]/",
+            "aifm",
+            "cloud",
+            false,
+            &allowlist
+        ),
+        Err("ssrf_metadata_or_unroutable_ip")
+    );
+    assert_eq!(
+        validate_suite_peer_url(
+            "http://[::ffff:169.254.169.254]/latest/meta-data/",
+            "aifm",
+            "cloud",
+            false,
+            &[
+                "::ffff:169.254.169.254".into(),
+                "[::ffff:169.254.169.254]".into()
+            ],
+        ),
         Err("ssrf_metadata_or_unroutable_ip")
     );
     assert_eq!(
@@ -935,26 +1035,64 @@ async fn m321_suite_pending_summary_and_approvals_feed_ssrf_allowlist() {
         Err("forbidden_scheme")
     );
     assert_eq!(
-        validate_suite_peer_url("https://user:pass@aifm.cloud.corp.test", "aifm", "cloud", false, &allowlist),
+        validate_suite_peer_url(
+            "https://user:pass@aifm.cloud.corp.test",
+            "aifm",
+            "cloud",
+            false,
+            &allowlist
+        ),
         Err("userinfo_forbidden")
     );
     assert_eq!(
-        validate_suite_peer_url("https://ops.demo.ovpt.ai", "ops-console", "cloud", true, &["ops.demo.ovpt.ai".into()]),
+        validate_suite_peer_url(
+            "https://ops.demo.ovpt.ai",
+            "ops-console",
+            "cloud",
+            true,
+            &["ops.demo.ovpt.ai".into()]
+        ),
         Err("ops_console_forbidden_in_demo")
     );
     assert_eq!(
-        validate_suite_peer_url("https://aifm.cloud.corp.test", "aifm", "airgap", false, &allowlist),
+        validate_suite_peer_url(
+            "https://aifm.cloud.corp.test",
+            "aifm",
+            "airgap",
+            false,
+            &allowlist
+        ),
         Err("airgap_cross_lane_forbidden")
     );
     assert_eq!(
-        validate_suite_peer_url("https://evil.attacker.invalid", "aifm", "cloud", false, &allowlist),
+        validate_suite_peer_url(
+            "https://evil.attacker.invalid",
+            "aifm",
+            "cloud",
+            false,
+            &allowlist
+        ),
         Err("host_not_in_allowlist")
     );
     assert!(
-        validate_suite_peer_url("https://aifm.cloud.corp.test", "aifm", "cloud", false, &allowlist).is_ok()
+        validate_suite_peer_url(
+            "https://aifm.cloud.corp.test",
+            "aifm",
+            "cloud",
+            false,
+            &allowlist
+        )
+        .is_ok()
     );
     assert!(
-        validate_suite_peer_url("https://aifm.airgap.corp.test", "aifm", "airgap", false, &allowlist).is_ok()
+        validate_suite_peer_url(
+            "https://aifm.airgap.corp.test",
+            "aifm",
+            "airgap",
+            false,
+            &allowlist
+        )
+        .is_ok()
     );
 
     // HTTP pending-summary & approvals-feed tests
@@ -1016,6 +1154,13 @@ async fn m321_suite_pending_summary_and_approvals_feed_ssrf_allowlist() {
 
 #[tokio::test]
 async fn m321_suite_provision_workspace_idempotent_and_idp_mapping_preview() {
+    let _env_lock = SUITE_ENV_LOCK.lock().await;
+    let _env_guard = EnvGuard::set(&[
+        ("OVPT_SUITE_AIFM_URL", None),
+        ("OVPT_SUITE_DAM_URL", None),
+        ("OVPT_SUITE_HECTOR_URL", None),
+        ("OVPT_SUITE_UNLEASH_URL", None),
+    ]);
     let f = M321Fixture::new();
     let admin_ctx = f.context_for(&f.admin_token, "administration").await;
     let idem = Uuid::new_v4().to_string();
@@ -1041,7 +1186,24 @@ async fn m321_suite_provision_workspace_idempotent_and_idp_mapping_preview() {
         .await;
     assert_eq!(st1, StatusCode::OK, "provision 1 failed: {r1}");
     assert_eq!(r1["replayed"], false);
-    assert_eq!(r1["results"].as_array().unwrap().len(), 5);
+    let r1_results = r1["results"].as_array().unwrap();
+    assert_eq!(r1_results.len(), 5);
+    assert!(
+        r1_results
+            .iter()
+            .any(|r| r["app"] == "ai-guard" && r["status"] == "created"),
+        "ai-guard local workspace must be created: {r1_results:?}"
+    );
+    for unconfigured in ["aifm", "dam", "hector", "unleash"] {
+        assert!(
+            r1_results.iter().any(|r| {
+                r["app"] == unconfigured
+                    && r["status"] == "skipped"
+                    && r["detail"] == "peer_not_configured"
+            }),
+            "Unconfigured peer {unconfigured} MUST report skipped (never fabricated created): {r1_results:?}"
+        );
+    }
 
     // Exact replay with same idempotency_key -> same receipt_id, replayed=true
     let (st2, r2) = f
@@ -1150,5 +1312,458 @@ async fn m321_journal_and_usage_server_search_and_export() {
         )
         .await;
     assert_eq!(st, StatusCode::OK, "usage export csv failed: {csv_exp}");
-    assert!(csv_exp.as_str().unwrap().starts_with("product,period,workspace,"));
+    assert!(
+        csv_exp
+            .as_str()
+            .unwrap()
+            .starts_with("product,period,workspace,")
+    );
+}
+
+// ============================================================================
+// 9. B-01: Dashboard Proxy -> Gateway End-to-End X-AIGuard-Step-Up Forwarding
+// ============================================================================
+
+#[tokio::test]
+async fn m321_dashboard_proxy_forwards_x_aiguard_step_up_header_end_to_end() {
+    let _env_lock = SUITE_ENV_LOCK.lock().await;
+    let _env_guard = EnvGuard::set(&[
+        ("OVPT_SUITE_AIFM_URL", None),
+        ("OVPT_SUITE_DAM_URL", None),
+        ("OVPT_SUITE_HECTOR_URL", None),
+        ("OVPT_SUITE_SCRIBE_URL", None),
+        ("OVPT_SUITE_UNLEASH_URL", None),
+    ]);
+    let f = M321Fixture::new();
+    let admin_ctx = f.context_for(&f.admin_token, "administration").await;
+
+    // Bind real upstream gateway on ephemeral loopback port
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let upstream_router = f.router.clone();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, upstream_router).await;
+    });
+
+    let front_dir = tempfile::tempdir().unwrap();
+    let proxy = dashboard_router_with_human_mode(
+        &format!("http://{addr}"),
+        None,
+        front_dir.path().to_path_buf(),
+        None,
+        true,
+    )
+    .unwrap();
+
+    let call_proxy = |router: Router,
+                      path: &'static str,
+                      bearer: String,
+                      ctx: String,
+                      step_up: Option<String>,
+                      body: Value| async move {
+        let mut builder = Request::builder()
+            .method(Method::POST)
+            .uri(path)
+            .header("authorization", format!("Bearer {bearer}"))
+            .header("x-aiguard-context", ctx)
+            .header("content-type", "application/json");
+        if let Some(su) = step_up {
+            builder = builder.header("X-AIGuard-Step-Up", su);
+        }
+        let req = builder
+            .body(Body::from(serde_json::to_vec(&body).unwrap()))
+            .unwrap();
+        let resp = router.oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+        let parsed: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        (status, parsed)
+    };
+
+    // 1. Obtain step-up token through dashboard proxy
+    let (st_su, su_resp) = call_proxy(
+        proxy.clone(),
+        "/api/v1/human/auth/step-up",
+        f.admin_token.clone(),
+        admin_ctx.clone(),
+        None,
+        json!({
+            "method": "reauth_credential",
+            "confirm_credential": f.admin_token.clone()
+        }),
+    )
+    .await;
+    assert_eq!(st_su, StatusCode::OK, "proxy step-up failed: {su_resp}");
+    let step_up_token = su_resp["step_up_token"].as_str().unwrap().to_owned();
+
+    // 2. emergency/contain WITHOUT X-AIGuard-Step-Up -> 428
+    let contain_payload = json!({
+        "target_kind": "workspace",
+        "target_id": "ws-proxy-test",
+        "reason": "Proxy forwarding verification test",
+        "cut_workspace": true,
+        "cut_sessions": true,
+        "revoke_egress": true
+    });
+    let (st_428, _) = call_proxy(
+        proxy.clone(),
+        "/api/v1/human/emergency/contain",
+        f.admin_token.clone(),
+        admin_ctx.clone(),
+        None,
+        contain_payload.clone(),
+    )
+    .await;
+    assert_eq!(st_428, StatusCode::PRECONDITION_REQUIRED);
+
+    // 3. emergency/contain WITH X-AIGuard-Step-Up -> forwarded by dashboard_proxy -> 200 OK
+    let (st_200, ok_contain) = call_proxy(
+        proxy.clone(),
+        "/api/v1/human/emergency/contain",
+        f.admin_token.clone(),
+        admin_ctx.clone(),
+        Some(step_up_token.clone()),
+        contain_payload,
+    )
+    .await;
+    assert_eq!(
+        st_200,
+        StatusCode::OK,
+        "proxy contain with X-AIGuard-Step-Up failed: {ok_contain}"
+    );
+    assert_eq!(ok_contain["kill_switch_active"], true);
+
+    // 4. suite/emergency-revoke WITH X-AIGuard-Step-Up -> forwarded by dashboard_proxy -> 200 OK
+    let (st_rev, ok_rev) = call_proxy(
+        proxy.clone(),
+        "/api/v1/human/suite/emergency-revoke",
+        f.admin_token.clone(),
+        admin_ctx.clone(),
+        Some(step_up_token),
+        json!({
+            "target_subject": "bob@corp.example",
+            "confirm_subject": "bob@corp.example",
+            "reason": "Proxy step-up revoke verification"
+        }),
+    )
+    .await;
+    assert_eq!(
+        st_rev,
+        StatusCode::OK,
+        "proxy emergency-revoke failed: {ok_rev}"
+    );
+    assert!(
+        ok_rev["revocation_receipt_id"]
+            .as_str()
+            .unwrap()
+            .starts_with("rev_")
+    );
+
+    server.abort();
+}
+
+// ============================================================================
+// 10. B-07: Real HTTP Fan-Out for Provision & Emergency-Revoke + Bridge Token
+// ============================================================================
+
+#[tokio::test]
+async fn m321_suite_real_http_fanout_provision_and_emergency_revoke_with_bridge_token() {
+    let _env_lock = SUITE_ENV_LOCK.lock().await;
+
+    #[derive(Clone, Default)]
+    struct RecordedPeerCalls {
+        provision_calls: Arc<StdMutex<Vec<(Option<String>, Option<String>, Value)>>>,
+        revoke_calls: Arc<StdMutex<Vec<(Option<String>, Option<String>, Value)>>>,
+    }
+
+    let recorded = RecordedPeerCalls::default();
+    let rec_prov = recorded.provision_calls.clone();
+    let rec_rev = recorded.revoke_calls.clone();
+
+    let mock_peer = Router::new()
+        .route(
+            "/api/v1/console/suite/workspaces/provision",
+            post(move |headers: HeaderMap, AxumJson(body): AxumJson<Value>| {
+                let rec = rec_prov.clone();
+                async move {
+                    let bt = headers
+                        .get("x-ovpt-suite-bridge-token")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_owned);
+                    let actor = headers
+                        .get("x-ovpt-actor-sub")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_owned);
+                    rec.lock().unwrap().push((bt, actor, body));
+                    AxumJson(json!({
+                        "status": "created",
+                        "resource_id": "aifm-ws-real-01",
+                        "deep_link": "/workspaces/real-fanout"
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/api/v1/console/suite/emergency-revoke",
+            post(move |headers: HeaderMap, AxumJson(body): AxumJson<Value>| {
+                let rec = rec_rev.clone();
+                async move {
+                    let bt = headers
+                        .get("x-ovpt-suite-bridge-token")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_owned);
+                    let actor = headers
+                        .get("x-ovpt-actor-sub")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_owned);
+                    rec.lock().unwrap().push((bt, actor, body));
+                    AxumJson(json!({ "status": "revoked" }))
+                }
+            }),
+        );
+
+    let peer_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let peer_addr = peer_listener.local_addr().unwrap();
+    let peer_base = format!("http://{peer_addr}");
+    let peer_host_port = format!("127.0.0.1:{}", peer_addr.port());
+    let peer_server = tokio::spawn(async move {
+        let _ = axum::serve(peer_listener, mock_peer).await;
+    });
+
+    let bridge_secret = "m321-test-bridge-token-99";
+    let _env_guard = EnvGuard::set(&[
+        ("OVPT_SUITE_LANE", Some("cloud")),
+        ("OVPT_SUITE_PUBLIC_DEMO", Some("false")),
+        ("OVPT_SUITE_PEER_ALLOWLIST", Some(&peer_host_port)),
+        ("OVPT_SUITE_BRIDGE_TOKEN", Some(bridge_secret)),
+        ("OVPT_SUITE_AIFM_URL", Some(&peer_base)),
+        ("OVPT_SUITE_DAM_URL", None),
+        ("OVPT_SUITE_HECTOR_URL", None),
+        ("OVPT_SUITE_SCRIBE_URL", None),
+        ("OVPT_SUITE_UNLEASH_URL", None),
+    ]);
+
+    let f = M321Fixture::new();
+    let admin_ctx = f.context_for(&f.admin_token, "administration").await;
+
+    // 1. Provision workspace -> real HTTP POST to AIFM peer, skipped for unconfigured DAM
+    let (st_p, prov_resp) = f
+        .call(
+            Method::POST,
+            "/api/v1/human/suite/provision-workspace",
+            &f.admin_token,
+            Some(&admin_ctx),
+            None,
+            Some(json!({
+                "slug": "real-fanout",
+                "display_name": "Real Fanout Workspace",
+                "idp_group": "ovpt-ws-real-fanout",
+                "security_profile": "strict",
+                "apps": ["ai-guard", "aifm", "dam"],
+                "idempotency_key": Uuid::new_v4().to_string()
+            })),
+        )
+        .await;
+    assert_eq!(
+        st_p,
+        StatusCode::OK,
+        "real fanout provision failed: {prov_resp}"
+    );
+    let prov_results = prov_resp["results"].as_array().unwrap();
+    assert!(prov_results.iter().any(|r| {
+        r["app"] == "aifm" && r["status"] == "created" && r["resource_id"] == "aifm-ws-real-01"
+    }));
+    assert!(prov_results.iter().any(|r| {
+        r["app"] == "dam" && r["status"] == "skipped" && r["detail"] == "peer_not_configured"
+    }));
+    {
+        let calls = recorded.provision_calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0.as_deref(), Some(bridge_secret));
+        assert!(
+            calls[0]
+                .1
+                .as_deref()
+                .is_some_and(|s| s.starts_with("local:"))
+        );
+        assert_eq!(calls[0].2["slug"], "real-fanout");
+    }
+
+    // 2. Step-up + emergency-revoke -> real HTTP POST to AIFM canonical route + canonical payload
+    let (st_su, su) = f
+        .call(
+            Method::POST,
+            "/api/v1/human/auth/step-up",
+            &f.admin_token,
+            Some(&admin_ctx),
+            None,
+            Some(json!({
+                "method": "reauth_credential",
+                "confirm_credential": f.admin_token.clone()
+            })),
+        )
+        .await;
+    assert_eq!(st_su, StatusCode::OK);
+    let step_up_token = su["step_up_token"].as_str().unwrap().to_owned();
+
+    let (st_r, rev_resp) = f
+        .call(
+            Method::POST,
+            "/api/v1/human/suite/emergency-revoke",
+            &f.admin_token,
+            Some(&admin_ctx),
+            Some(&step_up_token),
+            Some(json!({
+                "target_subject": "compromised@ovpt.ai",
+                "confirm_subject": "compromised@ovpt.ai",
+                "reason": "Confirmed compromise incident"
+            })),
+        )
+        .await;
+    assert_eq!(
+        st_r,
+        StatusCode::OK,
+        "real fanout revoke failed: {rev_resp}"
+    );
+    let rev_results = rev_resp["results"].as_array().unwrap();
+    assert!(
+        rev_results
+            .iter()
+            .any(|r| r["app"] == "aifm" && r["status"] == "revoked")
+    );
+    assert!(
+        rev_results
+            .iter()
+            .any(|r| r["app"] == "dam" && r["status"] == "skipped")
+    );
+    {
+        let calls = recorded.revoke_calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0.as_deref(), Some(bridge_secret));
+        assert!(
+            calls[0]
+                .1
+                .as_deref()
+                .is_some_and(|s| s.starts_with("local:"))
+        );
+        assert_eq!(calls[0].2["subject"], "compromised@ovpt.ai");
+        assert_eq!(calls[0].2["confirm_subject"], "compromised@ovpt.ai");
+        assert_eq!(calls[0].2["reason"], "Confirmed compromise incident");
+        assert!(
+            calls[0].2["revocation_receipt_id"]
+                .as_str()
+                .unwrap()
+                .starts_with("rev_")
+        );
+        assert!(calls[0].2["correlation_id"].as_str().is_some());
+    }
+
+    peer_server.abort();
+}
+
+// ============================================================================
+// 11. B-07: POST /api/v1/human/suite/skills/sync Receiver (Bridge Token & Admin)
+// ============================================================================
+
+#[tokio::test]
+async fn m321_suite_skills_sync_bridge_token_and_admin_session_audit() {
+    let _env_lock = SUITE_ENV_LOCK.lock().await;
+    let f = M321Fixture::new();
+    let admin_ctx = f.context_for(&f.admin_token, "administration").await;
+    let alice_ctx = f.context_for(&f.alice_token, "personal").await;
+
+    let payload = json!({
+        "skill_slug": "compliance-audit-v2",
+        "version": "2.1.0",
+        "source_app": "aifm",
+        "workspace_id": "ws-finance",
+        "manifest": { "entrypoint": "run.py" }
+    });
+
+    // 1. Bridge token header when OVPT_SUITE_BRIDGE_TOKEN is NOT set -> fail-closed 401
+    {
+        let _unset = EnvGuard::set(&[("OVPT_SUITE_BRIDGE_TOKEN", None)]);
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/api/v1/human/suite/skills/sync")
+            .header("content-type", "application/json")
+            .header("x-ovpt-suite-bridge-token", "any-token")
+            .header("x-ovpt-actor-sub", "aifm-operator@ovpt.ai")
+            .body(Body::from(serde_json::to_vec(&payload).unwrap()))
+            .unwrap();
+        let resp = f.router.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    // 2. Wrong bridge token when env IS set -> fail-closed 401
+    let bridge_secret = "m321-skills-sync-bridge-secret";
+    let _env_guard = EnvGuard::set(&[("OVPT_SUITE_BRIDGE_TOKEN", Some(bridge_secret))]);
+    {
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/api/v1/human/suite/skills/sync")
+            .header("content-type", "application/json")
+            .header("x-ovpt-suite-bridge-token", "wrong-secret")
+            .body(Body::from(serde_json::to_vec(&payload).unwrap()))
+            .unwrap();
+        let resp = f.router.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    // 3. Valid X-OVPT-Suite-Bridge-Token + X-OVPT-Actor-Sub -> 200 OK + hash-chained audit
+    {
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/api/v1/human/suite/skills/sync")
+            .header("content-type", "application/json")
+            .header("x-ovpt-suite-bridge-token", bridge_secret)
+            .header("x-ovpt-actor-sub", "aifm-operator@ovpt.ai")
+            .body(Body::from(serde_json::to_vec(&payload).unwrap()))
+            .unwrap();
+        let resp = f.router.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["status"], "synced");
+        assert_eq!(body["skill_slug"], "compliance-audit-v2");
+        assert_eq!(body["actor_sub"], "aifm-operator@ovpt.ai");
+        assert!(body["audit_event_id"].as_str().is_some());
+        assert!(body["audit_hash"].as_str().is_some());
+    }
+
+    // 4. Personal human session -> 403 Forbidden
+    let (st_p, _) = f
+        .call(
+            Method::POST,
+            "/api/v1/human/suite/skills/sync",
+            &f.alice_token,
+            Some(&alice_ctx),
+            None,
+            Some(payload.clone()),
+        )
+        .await;
+    assert_eq!(st_p, StatusCode::FORBIDDEN);
+
+    // 5. Admin human session -> 200 OK + audited
+    let (st_a, body_a) = f
+        .call(
+            Method::POST,
+            "/api/v1/human/suite/skills/sync",
+            &f.admin_token,
+            Some(&admin_ctx),
+            None,
+            Some(payload),
+        )
+        .await;
+    assert_eq!(st_a, StatusCode::OK, "admin skills/sync failed: {body_a}");
+    assert_eq!(body_a["status"], "synced");
+
+    let audited = f
+        .store
+        .events(&EventQuery {
+            kind: Some("m321.suite.skills_synced".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(audited.len(), 2);
 }

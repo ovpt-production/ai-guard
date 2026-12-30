@@ -1631,7 +1631,8 @@ impl OwnedHumanGateway {
         scope: &AuthorizedScopeV1,
         idempotency_key: &str,
         slug: &str,
-    ) -> ApiResult<Option<crate::audit::human::m321_suite::StoredProvisionedWorkspaceReceiptV1>> {
+    ) -> ApiResult<Option<crate::audit::human::m321_suite::StoredProvisionedWorkspaceReceiptV1>>
+    {
         self.with_guard_store_access(index, store, |access| {
             store.m321_find_provisioned_workspace(Some(access), scope, idempotency_key, slug)
         })

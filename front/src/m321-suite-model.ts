@@ -264,6 +264,7 @@ export interface SuiteProvisionWorkspaceReceiptV1 {
     status: string;
     resource_id?: string;
     deep_link?: string;
+    detail?: string;
   }>;
   audited_at: string;
   audit_event_id: string;

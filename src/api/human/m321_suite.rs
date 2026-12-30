@@ -20,8 +20,8 @@ use crate::audit::human::{
     guard_telemetry::HumanEgressAttemptsQueryV1,
     m321_suite::{
         M321_BATCH_APPROVAL_KIND, M321_EGRESS_TEMP_GRANT_KIND, M321_EMERGENCY_CONTAIN_KIND,
-        M321_MFA_STEP_UP_KIND, M321_PERSONAL_EGRESS_REQUEST_KIND,
-        M321_SUITE_EMERGENCY_REVOKE_KIND, M321_SUITE_PROVISION_WORKSPACE_KIND, M321WriteAuth,
+        M321_MFA_STEP_UP_KIND, M321_PERSONAL_EGRESS_REQUEST_KIND, M321_SUITE_EMERGENCY_REVOKE_KIND,
+        M321_SUITE_PROVISION_WORKSPACE_KIND, M321_SUITE_SKILLS_SYNC_KIND, M321WriteAuth,
         PersonalBlockItemV1, PersonalUnlockRequestItemV1, StoredProvisionedWorkspaceReceiptV1,
     },
 };
@@ -46,10 +46,13 @@ pub(crate) const M321_EMERGENCY_CONTAIN_ROUTE: &str = "/human/emergency/contain"
 pub(crate) const M321_SUITE_PROVISION_WORKSPACE_ROUTE: &str = "/human/suite/provision-workspace";
 pub(crate) const M321_SUITE_IDP_MAPPING_PREVIEW_ROUTE: &str = "/human/suite/idp-mapping-preview";
 pub(crate) const M321_SUITE_EMERGENCY_REVOKE_ROUTE: &str = "/human/suite/emergency-revoke";
+pub(crate) const M321_SUITE_SKILLS_SYNC_ROUTE: &str = "/human/suite/skills/sync";
 pub(crate) const M321_ADMIN_USAGE_EXPORT_ROUTE: &str = "/human/admin/usage/export";
 
 pub(crate) const M321_STEP_UP_HEADER: &str = "x-aiguard-step-up";
 pub(crate) const M321_CORRELATION_HEADER: &str = "x-ovpt-correlation-id";
+pub(crate) const M321_SUITE_BRIDGE_TOKEN_HEADER: &str = "x-ovpt-suite-bridge-token";
+pub(crate) const M321_SUITE_ACTOR_SUB_HEADER: &str = "x-ovpt-actor-sub";
 pub(crate) const M321_MFA_FRESHNESS_SECS: i64 = 900; // 15 minutes
 pub(crate) const M321_BODY_MAX_BYTES: usize = 32 * 1024;
 const MAX_BATCH_DECIDE_ITEMS: usize = 50;
@@ -71,6 +74,7 @@ pub(in crate::api) fn is_m321_suite_template(template: &str) -> bool {
                 | M321_SUITE_PROVISION_WORKSPACE_ROUTE
                 | M321_SUITE_IDP_MAPPING_PREVIEW_ROUTE
                 | M321_SUITE_EMERGENCY_REVOKE_ROUTE
+                | M321_SUITE_SKILLS_SYNC_ROUTE
                 | M321_ADMIN_USAGE_EXPORT_ROUTE
         )
     )
@@ -117,6 +121,11 @@ pub(in crate::api) fn routes() -> Router<GatewayState> {
         .route(
             M321_SUITE_EMERGENCY_REVOKE_ROUTE,
             post(suite_emergency_revoke).layer(axum::extract::DefaultBodyLimit::max(8192)),
+        )
+        .route(
+            M321_SUITE_SKILLS_SYNC_ROUTE,
+            post(suite_skills_sync)
+                .layer(axum::extract::DefaultBodyLimit::max(M321_BODY_MAX_BYTES)),
         )
         .route(M321_ADMIN_USAGE_EXPORT_ROUTE, get(admin_usage_export))
 }
@@ -258,22 +267,80 @@ fn verify_fresh_mfa_step_up(
 // Anti-SSRF & Same-Lane Peer Allowlist Validator (M321 Contract Section 0)
 // ============================================================================
 
+fn is_forbidden_v4(v4: std::net::Ipv4Addr) -> bool {
+    v4.is_unspecified()
+        || v4.is_link_local() // blocks 169.254.169.254 and entire 169.254.0.0/16
+        || v4.is_multicast()
+        || v4.is_broadcast()
+        || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xc0) == 64) // CGNAT/cloud metadata 100.64.0.0/10
+}
+
 fn is_forbidden_metadata_or_unroutable_ip(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v4) => {
-            v4.is_unspecified()
-                || v4.is_link_local() // blocks 169.254.169.254 and entire 169.254.0.0/16
-                || v4.is_multicast()
-                || v4.is_broadcast()
-                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xc0) == 64) // CGNAT/cloud metadata 100.64.0.0/10
-        }
+        IpAddr::V4(v4) => is_forbidden_v4(v4),
         IpAddr::V6(v6) => {
             v6.is_unspecified()
                 || v6.is_multicast()
                 || (v6.segments()[0] & 0xffc0) == 0xfe80 // link-local fe80::/10
                 || v6.segments()[0] == 0xfd00 && v6.segments()[1] == 0x0ec2 // AWS IPv6 IMDS fd00:ec2::254
+                || v6.to_ipv4_mapped().is_some_and(is_forbidden_v4) // IPv4-mapped IPv6 e.g. ::ffff:169.254.169.254
         }
     }
+}
+
+fn configured_suite_bridge_token() -> Option<String> {
+    std::env::var("OVPT_SUITE_BRIDGE_TOKEN")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+
+/// Constant-time, fail-closed verification of `X-OVPT-Suite-Bridge-Token` (Addendum §9.1).
+/// - Returns `Ok(None)` when the header is absent (caller falls back to human session auth).
+/// - Returns `Err(401)` when the header is present but `OVPT_SUITE_BRIDGE_TOKEN` is unset/empty or mismatches.
+/// - Returns `Ok(Some(actor_sub))` when verified.
+fn verify_suite_bridge_token(
+    headers: &HeaderMap,
+    redactor: &Redactor,
+) -> ApiResult<Option<String>> {
+    let Some(raw_provided) = headers.get(M321_SUITE_BRIDGE_TOKEN_HEADER) else {
+        return Ok(None);
+    };
+    let provided = raw_provided
+        .to_str()
+        .ok()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 512)
+        .ok_or_else(|| {
+            failure(
+                StatusCode::UNAUTHORIZED,
+                "invalid_bridge_token",
+                "Invalid suite bridge authentication token.",
+                "reauthenticate",
+            )
+        })?;
+    let Some(expected) = configured_suite_bridge_token() else {
+        return Err(failure(
+            StatusCode::UNAUTHORIZED,
+            "bridge_token_not_configured",
+            "Suite bridge token authentication is not configured on this gateway.",
+            "reauthenticate",
+        ));
+    };
+    if !crate::audit::constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
+        return Err(failure(
+            StatusCode::UNAUTHORIZED,
+            "invalid_bridge_token",
+            "Invalid suite bridge authentication token.",
+            "reauthenticate",
+        ));
+    }
+    let actor_sub = headers
+        .get(M321_SUITE_ACTOR_SUB_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| validate_safe_text(s, 1, 256, redactor).ok())
+        .unwrap_or_else(|| "suite-bridge".to_owned());
+    Ok(Some(actor_sub))
 }
 
 /// Strictly validates a configured backend peer URL against anti-SSRF rules, lane isolation,
@@ -310,7 +377,10 @@ pub fn validate_suite_peer_url(
     if parsed.fragment().is_some() {
         return Err("fragment_forbidden");
     }
-    let host = parsed.host_str().ok_or("missing_host")?.to_ascii_lowercase();
+    let host = parsed
+        .host_str()
+        .ok_or("missing_host")?
+        .to_ascii_lowercase();
     let host_unbracketed = host.trim_matches(['[', ']']);
 
     // Unconditionally block metadata IPs (169.254.169.254, fe80::, fd00:ec2::254, 0.0.0.0, etc.)
@@ -450,9 +520,9 @@ async fn mfa_step_up(
                 }
             }
             HumanProofSource::Oidc(oidc_proof) => {
-                let fresh = oidc_proof
-                    .mfa_verified_at
-                    .is_some_and(|at| at <= now + 60 && now.saturating_sub(at) <= M321_MFA_FRESHNESS_SECS);
+                let fresh = oidc_proof.mfa_verified_at.is_some_and(|at| {
+                    at <= now + 60 && now.saturating_sub(at) <= M321_MFA_FRESHNESS_SECS
+                });
                 if !fresh {
                     return Err(mfa_step_up_required());
                 }
@@ -478,16 +548,20 @@ async fn mfa_step_up(
             &proof.redactor,
             &context,
         )?;
-        let (token, verified_at, expires_at) =
-            state
-                .human
-                .issue_mfa_step_up(proof.digest, &context.id, &principal_key, M321_MFA_FRESHNESS_SECS);
+        let (token, verified_at, expires_at) = state.human.issue_mfa_step_up(
+            proof.digest,
+            &context.id,
+            &principal_key,
+            M321_MFA_FRESHNESS_SECS,
+        );
         let verified_iso = DateTime::from_timestamp(verified_at, 0)
             .map(|d| d.to_rfc3339())
             .unwrap_or_else(|| Utc::now().to_rfc3339());
         let expires_iso = DateTime::from_timestamp(expires_at, 0)
             .map(|d| d.to_rfc3339())
-            .unwrap_or_else(|| (Utc::now() + ChronoDuration::seconds(M321_MFA_FRESHNESS_SECS)).to_rfc3339());
+            .unwrap_or_else(|| {
+                (Utc::now() + ChronoDuration::seconds(M321_MFA_FRESHNESS_SECS)).to_rfc3339()
+            });
         Ok(Json(MfaStepUpResponseV1 {
             version: 1,
             step_up_token: token,
@@ -598,19 +672,25 @@ async fn approvals_batch_decide(
     // Pre-body authorization check: fail closed 403 before parsing body
     let preflight_headers = headers.clone();
     let preflight_selected = headers.clone();
-    run_human_writer(&state, &proof, Some(&preflight_selected), move |state, proof| {
-        let (_, tenant, scope) = selected_context_for_writer(&state, &proof, &preflight_headers)?;
-        if !M321WriteAuth::AdminApproveLaunch.permits(&scope) {
-            return Err(failure(
-                StatusCode::FORBIDDEN,
-                "permission_denied",
-                "This administration context does not hold ApproveLaunch.",
-                "review_permissions",
-            ));
-        }
-        let _ = tenant.store.sqlite_api()?;
-        Ok(())
-    })
+    run_human_writer(
+        &state,
+        &proof,
+        Some(&preflight_selected),
+        move |state, proof| {
+            let (_, tenant, scope) =
+                selected_context_for_writer(&state, &proof, &preflight_headers)?;
+            if !M321WriteAuth::AdminApproveLaunch.permits(&scope) {
+                return Err(failure(
+                    StatusCode::FORBIDDEN,
+                    "permission_denied",
+                    "This administration context does not hold ApproveLaunch.",
+                    "review_permissions",
+                ));
+            }
+            let _ = tenant.store.sqlite_api()?;
+            Ok(())
+        },
+    )
     .await?;
 
     let (_, req) = delegated_change_body::<BatchDecideRequestV1>(
@@ -768,7 +848,10 @@ async fn approvals_batch_decide(
             }
 
             // 2. Egress temporary authorization (1-click TTL) or personal egress request decision
-            if kind == "egress_request" || item_id.starts_with("req_") || item_id.starts_with("egress:") {
+            if kind == "egress_request"
+                || item_id.starts_with("req_")
+                || item_id.starts_with("egress:")
+            {
                 let per_item_data = json!({
                     "batch_id": batch_id,
                     "request_id": item_id,
@@ -974,7 +1057,8 @@ fn build_local_pending_summary(
                 allowed.is_some_and(|a| a.allows_str(dws_id, dws_slug))
             };
             let egress_filter = allowed.map(|_| {
-                &egress_visible as crate::audit::human::guard_telemetry::DataWorkspaceScopePredicate<'_>
+                &egress_visible
+                    as crate::audit::human::guard_telemetry::DataWorkspaceScopePredicate<'_>
             });
             let query = HumanEgressAttemptsQueryV1 {
                 limit: 50,
@@ -983,9 +1067,14 @@ fn build_local_pending_summary(
                 session_id: None,
                 host: None,
             };
-            if let Ok(attempts) =
-                owned.human_egress_attempts(index, store, scope, &query, egress_filter, &proof.redactor)
-            {
+            if let Ok(attempts) = owned.human_egress_attempts(
+                index,
+                store,
+                scope,
+                &query,
+                egress_filter,
+                &proof.redactor,
+            ) {
                 for attempt in attempts.items {
                     if attempt.outcome != "review" {
                         continue;
@@ -999,7 +1088,10 @@ fn build_local_pending_summary(
                         priority: "normal".to_owned(),
                         created_at: attempt.observed_at,
                         expires_at: None,
-                        target_path: format!("/approvals?tab=egress&inspect={}", attempt.attempt_id),
+                        target_path: format!(
+                            "/approvals?tab=egress&inspect={}",
+                            attempt.attempt_id
+                        ),
                         actor: None,
                         app: Some("ai-guard".to_owned()),
                     });
@@ -1159,14 +1251,17 @@ async fn suite_approvals_feed(
     let corr_id = correlation_id_from_headers(&headers);
     let headers_for_local = headers.clone();
     let selected = headers.clone();
-    let local_summary = run_human(&state, &proof, Some(&selected), move |state, proof| {
-        let (context, tenant, scope) = selected_context(&state, &proof, &headers_for_local)?;
-        let summary = build_local_pending_summary(&state, &proof, &tenant, &scope)?;
-        reauthenticate(&state, &proof)?;
-        context.ensure_valid().map_err(state_failure)?;
-        Ok(summary)
-    })
-    .await?;
+    let (local_summary, actor_sub_for_peers) =
+        run_human(&state, &proof, Some(&selected), move |state, proof| {
+            let (context, tenant, scope) = selected_context(&state, &proof, &headers_for_local)?;
+            let summary = build_local_pending_summary(&state, &proof, &tenant, &scope)?;
+            let actor_sub = canonical_principal_id(scope.principal())?;
+            reauthenticate(&state, &proof)?;
+            context.ensure_valid().map_err(state_failure)?;
+            Ok((summary, actor_sub))
+        })
+        .await?;
+    let bridge_token = configured_suite_bridge_token();
 
     let (lane, is_public_demo, allowlist) = load_suite_peer_allowlist();
     let mut sources = vec![SuiteFeedSourceStatusV1 {
@@ -1179,11 +1274,27 @@ async fn suite_approvals_feed(
     let mut all_items = local_summary.items;
 
     let peer_specs: [(&str, &str, &str); 5] = [
-        ("aifm", "OVPT_SUITE_AIFM_URL", "/api/v1/console/suite/pending-summary"),
+        (
+            "aifm",
+            "OVPT_SUITE_AIFM_URL",
+            "/api/v1/console/suite/pending-summary",
+        ),
         ("dam", "OVPT_SUITE_DAM_URL", "/v1/suite/pending-summary"),
-        ("hector", "OVPT_SUITE_HECTOR_URL", "/v1/suite/pending-summary"),
-        ("unleash", "OVPT_SUITE_UNLEASH_URL", "/api/v1/suite/pending-summary"),
-        ("ops-console", "OVPT_SUITE_OPS_CONSOLE_URL", "/api/suite/pending-summary"),
+        (
+            "hector",
+            "OVPT_SUITE_HECTOR_URL",
+            "/v1/suite/pending-summary",
+        ),
+        (
+            "unleash",
+            "OVPT_SUITE_UNLEASH_URL",
+            "/api/v1/suite/pending-summary",
+        ),
+        (
+            "ops-console",
+            "OVPT_SUITE_OPS_CONSOLE_URL",
+            "/api/suite/pending-summary",
+        ),
     ];
 
     if let Some(client) = build_suite_peer_client() {
@@ -1202,11 +1313,17 @@ async fn suite_approvals_feed(
                     let client = client.clone();
                     let auth = bearer_header.clone();
                     let corr = corr_id.clone();
+                    let bridge = bridge_token.clone();
+                    let actor = actor_sub_for_peers.clone();
                     futures.push(tokio::spawn(async move {
                         let mut req = client
                             .get(target_url)
                             .header(header::ACCEPT, "application/json")
-                            .header(M321_CORRELATION_HEADER, corr);
+                            .header(M321_CORRELATION_HEADER, corr)
+                            .header(M321_SUITE_ACTOR_SUB_HEADER, actor);
+                        if let Some(bt) = bridge {
+                            req = req.header(M321_SUITE_BRIDGE_TOKEN_HEADER, bt);
+                        }
                         if let Some(auth_val) = auth {
                             req = req.header(header::AUTHORIZATION, auth_val);
                         }
@@ -1391,19 +1508,25 @@ async fn policies_models_toggle(
 
     let preflight_headers = headers.clone();
     let preflight_selected = headers.clone();
-    run_human_writer(&state, &proof, Some(&preflight_selected), move |state, proof| {
-        let (_, tenant, scope) = selected_context_for_writer(&state, &proof, &preflight_headers)?;
-        if !has_enterprise_governance_write(&scope) {
-            return Err(failure(
-                StatusCode::FORBIDDEN,
-                "permission_denied",
-                "An org-admin Administration context is required to toggle policy models.",
-                "review_permissions",
-            ));
-        }
-        let _ = tenant.store.sqlite_api()?;
-        Ok(())
-    })
+    run_human_writer(
+        &state,
+        &proof,
+        Some(&preflight_selected),
+        move |state, proof| {
+            let (_, tenant, scope) =
+                selected_context_for_writer(&state, &proof, &preflight_headers)?;
+            if !has_enterprise_governance_write(&scope) {
+                return Err(failure(
+                    StatusCode::FORBIDDEN,
+                    "permission_denied",
+                    "An org-admin Administration context is required to toggle policy models.",
+                    "review_permissions",
+                ));
+            }
+            let _ = tenant.store.sqlite_api()?;
+            Ok(())
+        },
+    )
     .await?;
 
     let (_, req) = delegated_change_body::<TogglePolicyModelRequestV1>(
@@ -1624,8 +1747,11 @@ async fn me_requests_and_blocks(
         let mut owned_ids = HashSet::new();
         if let Some(aifm) = &state.aifm
             && let Some(tenant_uuid) = aifm.resolve_human_tenant_uuid(&tenant.tenant_id)
-            && let Ok(ws_list) =
-                aifm.list_persistent_workspaces_for_human_scoped(tenant_uuid, Some(&caller_id), None)
+            && let Ok(ws_list) = aifm.list_persistent_workspaces_for_human_scoped(
+                tenant_uuid,
+                Some(&caller_id),
+                None,
+            )
         {
             for ws in ws_list.items {
                 owned_ids.insert(ws.workspace_id.to_string());
@@ -2086,10 +2212,12 @@ struct SuiteProvisionWorkspaceRequestV1 {
 struct SuiteProvisionAppResultV1 {
     app: String,
     status: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     resource_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     deep_link: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -2163,7 +2291,10 @@ async fn suite_provision_workspace(
     let mut seen_apps = BTreeSet::new();
     for a in &req.apps {
         let clean = a.trim().to_ascii_lowercase();
-        if !matches!(clean.as_str(), "aifm" | "dam" | "hector" | "ai-guard" | "unleash") {
+        if !matches!(
+            clean.as_str(),
+            "aifm" | "dam" | "hector" | "ai-guard" | "unleash"
+        ) {
             return Err(invalid_m321_request());
         }
         if seen_apps.insert(clean.clone()) {
@@ -2173,8 +2304,270 @@ async fn suite_provision_workspace(
     let display_name = validate_safe_text(&req.display_name, 2, 128, &proof.redactor)?;
     let idp_group = validate_safe_text(&req.idp_group, 2, 128, &proof.redactor)?;
     let corr_id = correlation_id_from_headers(&headers);
-    let selected = headers.clone();
+    let bearer_header = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
 
+    // 1. Check idempotency / existing workspace inside checked transaction first
+    let check_headers = headers.clone();
+    let check_selected = headers.clone();
+    let check_idem = idempotency_key.clone();
+    let check_slug = slug.clone();
+    let (existing, actor_sub) =
+        run_human_writer(&state, &proof, Some(&check_selected), move |state, proof| {
+            let (_context, tenant, scope) =
+                selected_context_for_writer(&state, &proof, &check_headers)?;
+            if !has_enterprise_governance_write(&scope) {
+                return Err(failure(
+                    StatusCode::FORBIDDEN,
+                    "permission_denied",
+                    "An org-admin Administration context is required to provision a Suite workspace.",
+                    "review_permissions",
+                ));
+            }
+            let actor_sub = canonical_principal_id(scope.principal())?;
+            let store = tenant.store.sqlite_api()?;
+            let existing = if let Some(owned) = &state.owned_human {
+                let index = owned_context_source(&state, &proof, &tenant)?;
+                owned.m321_find_provisioned_workspace(
+                    index,
+                    store,
+                    &scope,
+                    &check_idem,
+                    &check_slug,
+                )?
+            } else {
+                store
+                    .m321_find_provisioned_workspace(None, &scope, &check_idem, &check_slug)
+                    .map_err(store_failure)?
+            };
+            Ok((existing, actor_sub))
+        })
+        .await?;
+
+    if let Some(prev) = existing {
+        if prev.idempotency_key == idempotency_key {
+            let results = prev
+                .results
+                .into_iter()
+                .filter_map(|v| serde_json::from_value::<SuiteProvisionAppResultV1>(v).ok())
+                .collect();
+            return Ok(Json(SuiteProvisionWorkspaceReceiptV1 {
+                version: 1,
+                receipt_id: prev.receipt_id,
+                idempotency_key: prev.idempotency_key,
+                slug: prev.slug,
+                display_name: prev.display_name,
+                idp_group: prev.idp_group,
+                security_profile: prev.security_profile,
+                replayed: true,
+                results,
+                audited_at: prev.audited_at,
+                audit_event_id: prev.audit_event_id,
+                audit_hash: prev.audit_hash,
+            }));
+        }
+        // Slug already provisioned under a different idempotency_key -> return existing per-app statuses honestly
+        let prev_by_app: BTreeMap<String, SuiteProvisionAppResultV1> = prev
+            .results
+            .into_iter()
+            .filter_map(|v| serde_json::from_value::<SuiteProvisionAppResultV1>(v).ok())
+            .map(|r| (r.app.clone(), r))
+            .collect();
+        let mut results = Vec::new();
+        for app in &apps {
+            if let Some(prev_res) = prev_by_app.get(app) {
+                let status = if prev_res.status == "created" || prev_res.status == "already_exists"
+                {
+                    "already_exists".to_owned()
+                } else {
+                    prev_res.status.clone()
+                };
+                results.push(SuiteProvisionAppResultV1 {
+                    app: app.clone(),
+                    status,
+                    resource_id: prev_res.resource_id.clone(),
+                    deep_link: prev_res.deep_link.clone(),
+                    detail: prev_res.detail.clone(),
+                });
+            } else {
+                results.push(SuiteProvisionAppResultV1 {
+                    app: app.clone(),
+                    status: "skipped".to_owned(),
+                    resource_id: None,
+                    deep_link: None,
+                    detail: Some("peer_not_configured".to_owned()),
+                });
+            }
+        }
+        return Ok(Json(SuiteProvisionWorkspaceReceiptV1 {
+            version: 1,
+            receipt_id: prev.receipt_id,
+            idempotency_key,
+            slug,
+            display_name,
+            idp_group,
+            security_profile,
+            replayed: true,
+            results,
+            audited_at: prev.audited_at,
+            audit_event_id: prev.audit_event_id,
+            audit_hash: prev.audit_hash,
+        }));
+    }
+
+    // 2. Real async HTTP fan-out to configured allowlisted peers (NEVER fabricate "created" without HTTP 2xx)
+    let (lane, is_public_demo, allowlist) = load_suite_peer_allowlist();
+    let bridge_token = configured_suite_bridge_token();
+    let peer_client = build_suite_peer_client();
+    let receipt_id = format!("prov_{}", Uuid::new_v4().simple());
+    let audited_at = Utc::now().to_rfc3339();
+    let mut results = Vec::new();
+
+    for app in &apps {
+        if app == "ai-guard" {
+            results.push(SuiteProvisionAppResultV1 {
+                app: "ai-guard".to_owned(),
+                status: "created".to_owned(),
+                resource_id: Some(format!("ws-policy:{slug}")),
+                deep_link: Some(format!("/workspaces?ws={slug}")),
+                detail: None,
+            });
+            continue;
+        }
+        let (env_key, peer_path) = match app.as_str() {
+            "aifm" => (
+                "OVPT_SUITE_AIFM_URL",
+                "/api/v1/console/suite/workspaces/provision",
+            ),
+            "dam" => ("OVPT_SUITE_DAM_URL", "/v1/suite/workspaces/provision"),
+            "hector" => ("OVPT_SUITE_HECTOR_URL", "/v1/projects"),
+            "unleash" => (
+                "OVPT_SUITE_UNLEASH_URL",
+                "/api/v1/suite/workspaces/provision",
+            ),
+            _ => ("", ""),
+        };
+        let configured_peer = std::env::var(env_key)
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let Some(raw_peer) = configured_peer else {
+            results.push(SuiteProvisionAppResultV1 {
+                app: app.clone(),
+                status: "skipped".to_owned(),
+                resource_id: None,
+                deep_link: None,
+                detail: Some("peer_not_configured".to_owned()),
+            });
+            continue;
+        };
+        let mut target_url =
+            match validate_suite_peer_url(&raw_peer, app, &lane, is_public_demo, &allowlist) {
+                Ok(u) => u,
+                Err(err_code) => {
+                    results.push(SuiteProvisionAppResultV1 {
+                        app: app.clone(),
+                        status: "skipped".to_owned(),
+                        resource_id: None,
+                        deep_link: None,
+                        detail: Some(format!("blocked_ssrf_policy:{err_code}")),
+                    });
+                    continue;
+                }
+            };
+        let Some(client) = peer_client.as_ref() else {
+            results.push(SuiteProvisionAppResultV1 {
+                app: app.clone(),
+                status: "error".to_owned(),
+                resource_id: None,
+                deep_link: None,
+                detail: Some("peer_client_unavailable".to_owned()),
+            });
+            continue;
+        };
+        target_url.set_path(peer_path);
+        target_url.set_query(None);
+        let mut req_builder = client
+            .post(target_url)
+            .header(header::ACCEPT, "application/json")
+            .header(M321_CORRELATION_HEADER, &corr_id)
+            .header(M321_SUITE_ACTOR_SUB_HEADER, &actor_sub)
+            .json(&json!({
+                "slug": slug,
+                "display_name": display_name,
+                "name": display_name,
+                "idp_group": idp_group,
+                "security_profile": security_profile,
+                "apps": [app],
+                "idempotency_key": idempotency_key,
+            }));
+        if let Some(bt) = &bridge_token {
+            req_builder = req_builder.header(M321_SUITE_BRIDGE_TOKEN_HEADER, bt);
+        }
+        if let Some(auth_val) = &bearer_header {
+            req_builder = req_builder.header(header::AUTHORIZATION, auth_val);
+        }
+        match req_builder.send().await {
+            Ok(resp) if resp.status().is_success() => {
+                let mut status_out = "created".to_owned();
+                let mut res_id: Option<String> = None;
+                let mut link: Option<String> = Some(format!("?ws={slug}&from=ai-guard"));
+                if let Ok(bytes) = resp.bytes().await
+                    && bytes.len() <= SUITE_PEER_MAX_BODY_BYTES
+                    && let Ok(val) = serde_json::from_slice::<Value>(&bytes)
+                {
+                    if val.get("already_exists").and_then(Value::as_bool) == Some(true)
+                        || val.get("status").and_then(Value::as_str) == Some("already_exists")
+                    {
+                        status_out = "already_exists".to_owned();
+                    }
+                    if let Some(id_val) = val
+                        .get("resource_id")
+                        .or_else(|| val.get("workspace_id"))
+                        .or_else(|| val.get("project_id"))
+                        .or_else(|| val.get("id"))
+                        .or_else(|| val.get("receipt_id"))
+                        .and_then(Value::as_str)
+                    {
+                        res_id = Some(id_val.to_owned());
+                    }
+                    if let Some(dl) = val.get("deep_link").and_then(Value::as_str) {
+                        link = Some(dl.to_owned());
+                    }
+                }
+                results.push(SuiteProvisionAppResultV1 {
+                    app: app.clone(),
+                    status: status_out,
+                    resource_id: res_id.or_else(|| Some(format!("{app}:{slug}"))),
+                    deep_link: link,
+                    detail: None,
+                });
+            }
+            Ok(resp) => {
+                results.push(SuiteProvisionAppResultV1 {
+                    app: app.clone(),
+                    status: "error".to_owned(),
+                    resource_id: None,
+                    deep_link: None,
+                    detail: Some(format!("http_{}", resp.status().as_u16())),
+                });
+            }
+            Err(_) => {
+                results.push(SuiteProvisionAppResultV1 {
+                    app: app.clone(),
+                    status: "error".to_owned(),
+                    resource_id: None,
+                    deep_link: None,
+                    detail: Some("peer_timeout_or_unreachable".to_owned()),
+                });
+            }
+        }
+    }
+
+    // 3. Commit consolidated audited receipt inside checked writer transaction
+    let selected = headers.clone();
     run_human_writer(&state, &proof, Some(&selected), move |state, proof| {
         let (context, tenant, scope) = selected_context_for_writer(&state, &proof, &headers)?;
         if !has_enterprise_governance_write(&scope) {
@@ -2186,116 +2579,6 @@ async fn suite_provision_workspace(
             ));
         }
         let store = tenant.store.sqlite_api()?;
-        let existing = if let Some(owned) = &state.owned_human {
-            let index = owned_context_source(&state, &proof, &tenant)?;
-            owned.m321_find_provisioned_workspace(index, store, &scope, &idempotency_key, &slug)?
-        } else {
-            store
-                .m321_find_provisioned_workspace(None, &scope, &idempotency_key, &slug)
-                .map_err(store_failure)?
-        };
-
-        if let Some(prev) = existing {
-            if prev.idempotency_key == idempotency_key {
-                let results = prev
-                    .results
-                    .into_iter()
-                    .filter_map(|v| serde_json::from_value::<SuiteProvisionAppResultV1>(v).ok())
-                    .collect();
-                return Ok(Json(SuiteProvisionWorkspaceReceiptV1 {
-                    version: 1,
-                    receipt_id: prev.receipt_id,
-                    idempotency_key: prev.idempotency_key,
-                    slug: prev.slug,
-                    display_name: prev.display_name,
-                    idp_group: prev.idp_group,
-                    security_profile: prev.security_profile,
-                    replayed: true,
-                    results,
-                    audited_at: prev.audited_at,
-                    audit_event_id: prev.audit_event_id,
-                    audit_hash: prev.audit_hash,
-                }));
-            }
-            // Slug already provisioned under a different idempotency_key -> idempotent `already_exists`
-            let mut results = Vec::new();
-            for app in &apps {
-                results.push(SuiteProvisionAppResultV1 {
-                    app: app.clone(),
-                    status: "already_exists".to_owned(),
-                    resource_id: Some(format!("{app}:{slug}")),
-                    deep_link: Some(format!("/workspaces?ws={slug}")),
-                });
-            }
-            return Ok(Json(SuiteProvisionWorkspaceReceiptV1 {
-                version: 1,
-                receipt_id: prev.receipt_id,
-                idempotency_key,
-                slug,
-                display_name,
-                idp_group,
-                security_profile,
-                replayed: true,
-                results,
-                audited_at: prev.audited_at,
-                audit_event_id: prev.audit_event_id,
-                audit_hash: prev.audit_hash,
-            }));
-        }
-
-        let (lane, is_public_demo, allowlist) = load_suite_peer_allowlist();
-        let receipt_id = format!("prov_{}", Uuid::new_v4().simple());
-        let audited_at = Utc::now().to_rfc3339();
-        let mut results = Vec::new();
-
-        for app in &apps {
-            if app == "ai-guard" {
-                results.push(SuiteProvisionAppResultV1 {
-                    app: "ai-guard".to_owned(),
-                    status: "created".to_owned(),
-                    resource_id: Some(format!("ws-policy:{slug}")),
-                    deep_link: Some(format!("/workspaces?ws={slug}")),
-                });
-            } else {
-                let env_key = match app.as_str() {
-                    "aifm" => "OVPT_SUITE_AIFM_URL",
-                    "dam" => "OVPT_SUITE_DAM_URL",
-                    "hector" => "OVPT_SUITE_HECTOR_URL",
-                    "unleash" => "OVPT_SUITE_UNLEASH_URL",
-                    _ => "",
-                };
-                let configured_peer = std::env::var(env_key).ok().filter(|s| !s.trim().is_empty());
-                if let Some(raw_peer) = configured_peer {
-                    match validate_suite_peer_url(&raw_peer, app, &lane, is_public_demo, &allowlist)
-                    {
-                        Ok(_) => {
-                            results.push(SuiteProvisionAppResultV1 {
-                                app: app.clone(),
-                                status: "created".to_owned(),
-                                resource_id: Some(format!("{app}:{slug}")),
-                                deep_link: Some(format!("?ws={slug}&from=ai-guard")),
-                            });
-                        }
-                        Err(_) => {
-                            results.push(SuiteProvisionAppResultV1 {
-                                app: app.clone(),
-                                status: "skipped".to_owned(),
-                                resource_id: None,
-                                deep_link: None,
-                            });
-                        }
-                    }
-                } else {
-                    results.push(SuiteProvisionAppResultV1 {
-                        app: app.clone(),
-                        status: "created".to_owned(),
-                        resource_id: Some(format!("{app}:{slug}")),
-                        deep_link: Some(format!("?ws={slug}&from=ai-guard")),
-                    });
-                }
-            }
-        }
-
         let stored_payload = StoredProvisionedWorkspaceReceiptV1 {
             receipt_id: receipt_id.clone(),
             idempotency_key: idempotency_key.clone(),
@@ -2458,7 +2741,10 @@ async fn suite_idp_mapping_preview(
                 app: "unleash".to_owned(),
                 effective_role: unleash_role.to_owned(),
                 scope: ws_scope,
-                capabilities: vec!["aiguard_confined".to_owned(), format!("studio:{unleash_role}")],
+                capabilities: vec![
+                    "aiguard_confined".to_owned(),
+                    format!("studio:{unleash_role}"),
+                ],
             },
         ];
 
@@ -2636,6 +2922,7 @@ async fn suite_emergency_revoke(
 
     // 3. Fanout strictly to server-allowlisted same-lane peers (anti-SSRF, timeout <= 1400ms)
     let (lane, is_public_demo, allowlist) = load_suite_peer_allowlist();
+    let bridge_token = configured_suite_bridge_token();
     let mut results = vec![SuiteEmergencyRevokeAppResultV1 {
         app: "ai-guard".to_owned(),
         status: "revoked".to_owned(),
@@ -2643,38 +2930,63 @@ async fn suite_emergency_revoke(
     }];
 
     let peer_targets: [(&str, &str, &str); 5] = [
-        ("unleash", "OVPT_SUITE_UNLEASH_URL", "/api/v1/suite/emergency-revoke"),
-        ("aifm", "OVPT_SUITE_AIFM_URL", "/api/v1/console/suite/emergency-revoke"),
+        (
+            "aifm",
+            "OVPT_SUITE_AIFM_URL",
+            "/api/v1/console/suite/emergency-revoke",
+        ),
         ("dam", "OVPT_SUITE_DAM_URL", "/v1/suite/emergency-revoke"),
-        ("hector", "OVPT_SUITE_HECTOR_URL", "/v1/suite/emergency-revoke"),
-        ("scribe", "OVPT_SUITE_SCRIBE_URL", "/api/suite/emergency-revoke"),
+        (
+            "hector",
+            "OVPT_SUITE_HECTOR_URL",
+            "/v1/suite/emergency-revoke",
+        ),
+        (
+            "scribe",
+            "OVPT_SUITE_SCRIBE_URL",
+            "/api/suite/emergency-revoke",
+        ),
+        (
+            "unleash",
+            "OVPT_SUITE_UNLEASH_URL",
+            "/api/v1/suite/emergency-revoke",
+        ),
     ];
 
     if let Some(client) = build_suite_peer_client() {
         for (app_id, env_var, path) in peer_targets {
-            let Ok(raw_base) = std::env::var(env_var) else {
+            let configured = std::env::var(env_var)
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+            let Some(raw_base) = configured else {
                 results.push(SuiteEmergencyRevokeAppResultV1 {
                     app: app_id.to_owned(),
-                    status: "not_configured".to_owned(),
-                    detail: "Peer endpoint not configured in this environment.".to_owned(),
+                    status: "skipped".to_owned(),
+                    detail: "peer_not_configured".to_owned(),
                 });
                 continue;
             };
-            if raw_base.trim().is_empty() {
-                continue;
-            }
             match validate_suite_peer_url(&raw_base, app_id, &lane, is_public_demo, &allowlist) {
                 Ok(mut url) => {
                     url.set_path(path);
                     url.set_query(None);
                     let mut req_builder = client
                         .post(url)
+                        .header(header::ACCEPT, "application/json")
                         .header(M321_CORRELATION_HEADER, &corr_id)
+                        .header(M321_SUITE_ACTOR_SUB_HEADER, &actor_sub)
                         .json(&json!({
+                            "subject": target_subject,
                             "target_subject": target_subject,
+                            "confirm_subject": confirm_subject,
                             "reason": clean_reason,
                             "revocation_receipt_id": receipt_id,
+                            "correlation_id": corr_id,
                         }));
+                    if let Some(bt) = &bridge_token {
+                        req_builder = req_builder.header(M321_SUITE_BRIDGE_TOKEN_HEADER, bt);
+                    }
                     if let Some(auth_val) = &bearer_header {
                         req_builder = req_builder.header(header::AUTHORIZATION, auth_val);
                     }
@@ -2683,7 +2995,10 @@ async fn suite_emergency_revoke(
                             results.push(SuiteEmergencyRevokeAppResultV1 {
                                 app: app_id.to_owned(),
                                 status: "revoked".to_owned(),
-                                detail: format!("Peer acknowledged revocation (HTTP {}).", resp.status().as_u16()),
+                                detail: format!(
+                                    "Peer acknowledged revocation (HTTP {}).",
+                                    resp.status().as_u16()
+                                ),
                             });
                         }
                         Ok(resp) => {
@@ -2740,33 +3055,38 @@ async fn suite_emergency_revoke(
     let headers_audit = headers.clone();
     let selected_audit = headers.clone();
 
-    let audit_receipt = run_human_writer(&state, &proof, Some(&selected_audit), move |state, proof| {
-        let (context, tenant, scope) =
-            selected_context_for_writer(&state, &proof, &headers_audit)?;
-        let store = tenant.store.sqlite_api()?;
-        let data = json!({
-            "revocation_receipt_id": receipt_id_audit,
-            "target_subject": target_audit,
-            "actor_sub": actor_audit,
-            "reason": clean_reason,
-            "mfa_verified_at": mfa_verified_at,
-            "correlation_id": corr_audit,
-            "audited_at": audited_at_audit,
-            "results": results_json,
-        });
-        append_m321_audit(
-            &state,
-            &proof,
-            &tenant,
-            store,
-            &scope,
-            M321WriteAuth::AdminEmergencyRevoke,
-            M321_SUITE_EMERGENCY_REVOKE_KIND,
-            data,
-            &proof.redactor,
-            &context,
-        )
-    })
+    let audit_receipt = run_human_writer(
+        &state,
+        &proof,
+        Some(&selected_audit),
+        move |state, proof| {
+            let (context, tenant, scope) =
+                selected_context_for_writer(&state, &proof, &headers_audit)?;
+            let store = tenant.store.sqlite_api()?;
+            let data = json!({
+                "revocation_receipt_id": receipt_id_audit,
+                "target_subject": target_audit,
+                "actor_sub": actor_audit,
+                "reason": clean_reason,
+                "mfa_verified_at": mfa_verified_at,
+                "correlation_id": corr_audit,
+                "audited_at": audited_at_audit,
+                "results": results_json,
+            });
+            append_m321_audit(
+                &state,
+                &proof,
+                &tenant,
+                store,
+                &scope,
+                M321WriteAuth::AdminEmergencyRevoke,
+                M321_SUITE_EMERGENCY_REVOKE_KIND,
+                data,
+                &proof.redactor,
+                &context,
+            )
+        },
+    )
     .await?;
 
     Ok(Json(SuiteEmergencyRevokeReceiptV1 {
@@ -2837,7 +3157,12 @@ async fn admin_usage_export(
         .filter(|s| matches!(*s, "json" | "csv"))
         .unwrap_or("json")
         .to_owned();
-    let from_dt = match query.from_ts.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let from_dt = match query
+        .from_ts
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(s) => Some(
             DateTime::parse_from_rfc3339(s)
                 .map_err(|_| invalid_m321_request())?
@@ -2845,7 +3170,12 @@ async fn admin_usage_export(
         ),
         None => None,
     };
-    let to_dt = match query.to_ts.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let to_dt = match query
+        .to_ts
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(s) => Some(
             DateTime::parse_from_rfc3339(s)
                 .map_err(|_| invalid_m321_request())?
@@ -2986,4 +3316,274 @@ async fn admin_usage_export(
         Ok((StatusCode::OK, Json(payload)).into_response())
     })
     .await
+}
+
+// ============================================================================
+// 11. POST /api/v1/human/suite/skills/sync (LEV-18 — AIFM -> AI-Guard receiver)
+// ============================================================================
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SuiteSkillsSyncRequestV1 {
+    #[serde(default, alias = "skill_id", alias = "id")]
+    skill_slug: String,
+    #[serde(default)]
+    version: Option<String>,
+    #[serde(default)]
+    source_app: Option<String>,
+    #[serde(default)]
+    workspace_id: Option<String>,
+    #[serde(default)]
+    tenant_id: Option<String>,
+    #[serde(default)]
+    action: Option<String>,
+    #[serde(default)]
+    manifest: Option<Value>,
+}
+
+#[derive(Serialize)]
+struct SuiteSkillsSyncReceiptV1 {
+    version: u8,
+    status: String,
+    skill_slug: String,
+    skill_version: String,
+    source_app: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspace_id: Option<String>,
+    actor_sub: String,
+    correlation_id: String,
+    synced_at: String,
+    audit_event_id: String,
+    audit_hash: String,
+}
+
+async fn suite_skills_sync(
+    State(state): State<GatewayState>,
+    request: Request,
+) -> ApiResult<Json<SuiteSkillsSyncReceiptV1>> {
+    let (mut parts, body) = request.into_parts();
+    if parts.uri.query().is_some() {
+        return Err(invalid_m321_request());
+    }
+    let headers = parts.headers.clone();
+    let corr_id = correlation_id_from_headers(&headers);
+
+    // Path A: Service-to-service bridge token (constant-time, fail-closed 401 when header present & invalid/unconfigured)
+    if let Some(bridge_actor_sub) = verify_suite_bridge_token(&headers, &state.redactor)? {
+        let (_, req) = delegated_change_body::<SuiteSkillsSyncRequestV1>(
+            Request::from_parts(parts, body),
+            M321_BODY_MAX_BYTES,
+            invalid_m321_request,
+        )
+        .await?;
+        let skill_slug = validate_safe_text(&req.skill_slug, 2, 128, &state.redactor)?;
+        let skill_version = match req.version.as_deref() {
+            Some(v) if !v.trim().is_empty() => validate_safe_text(v, 1, 64, &state.redactor)?,
+            _ => "1.0.0".to_owned(),
+        };
+        let source_app = match req.source_app.as_deref() {
+            Some(s) if !s.trim().is_empty() => validate_safe_text(s, 2, 32, &state.redactor)?,
+            _ => "aifm".to_owned(),
+        };
+        let workspace_id = match req.workspace_id.as_deref() {
+            Some(w) if !w.trim().is_empty() => {
+                Some(validate_safe_text(w, 1, 128, &state.redactor)?)
+            }
+            _ => None,
+        };
+        let action = match req.action.as_deref() {
+            Some(a) if !a.trim().is_empty() => validate_safe_text(a, 1, 32, &state.redactor)?,
+            _ => "sync".to_owned(),
+        };
+        if let Some(manifest) = &req.manifest
+            && state.redactor.value(manifest) != *manifest
+        {
+            return Err(invalid_m321_request());
+        }
+        let target_tenant = if let Some(tid) = req
+            .tenant_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            state
+                .tenants
+                .iter()
+                .find(|t| t.tenant_id == tid)
+                .ok_or_else(|| {
+                    failure(
+                        StatusCode::NOT_FOUND,
+                        "tenant_not_found",
+                        "Requested tenant was not found on this gateway.",
+                        "retry",
+                    )
+                })?
+        } else {
+            state.tenants.first().ok_or_else(|| {
+                failure(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "no_tenant_configured",
+                    "No tenant store is available on this gateway.",
+                    "retry",
+                )
+            })?
+        };
+        let store = target_tenant.store.sqlite_api()?;
+        let synced_at = Utc::now().to_rfc3339();
+        let mut ev = crate::model::Event::new(M321_SUITE_SKILLS_SYNC_KIND);
+        ev.source = format!("suite_bridge:{source_app}");
+        ev.data = json!({
+            "skill_slug": skill_slug,
+            "skill_version": skill_version,
+            "source_app": source_app,
+            "workspace_id": workspace_id,
+            "action": action,
+            "actor_sub": bridge_actor_sub,
+            "correlation_id": corr_id,
+            "synced_at": synced_at,
+            "manifest_present": req.manifest.is_some(),
+        });
+        let stored = store.append(ev).map_err(store_failure)?;
+        return Ok(Json(SuiteSkillsSyncReceiptV1 {
+            version: 1,
+            status: "synced".to_owned(),
+            skill_slug,
+            skill_version,
+            source_app,
+            workspace_id,
+            actor_sub: bridge_actor_sub,
+            correlation_id: corr_id,
+            synced_at,
+            audit_event_id: stored.event.id,
+            audit_hash: stored.hash,
+        }));
+    }
+
+    // Path B: Authenticated Administration human session
+    let proof = VerifiedHuman::from_request_parts_for_writer(&mut parts, &state).await?;
+    let (_, req) = delegated_change_body::<SuiteSkillsSyncRequestV1>(
+        Request::from_parts(parts, body),
+        M321_BODY_MAX_BYTES,
+        invalid_m321_request,
+    )
+    .await?;
+    let skill_slug = validate_safe_text(&req.skill_slug, 2, 128, &proof.redactor)?;
+    let skill_version = match req.version.as_deref() {
+        Some(v) if !v.trim().is_empty() => validate_safe_text(v, 1, 64, &proof.redactor)?,
+        _ => "1.0.0".to_owned(),
+    };
+    let source_app = match req.source_app.as_deref() {
+        Some(s) if !s.trim().is_empty() => validate_safe_text(s, 2, 32, &proof.redactor)?,
+        _ => "aifm".to_owned(),
+    };
+    let workspace_id = match req.workspace_id.as_deref() {
+        Some(w) if !w.trim().is_empty() => Some(validate_safe_text(w, 1, 128, &proof.redactor)?),
+        _ => None,
+    };
+    let action = match req.action.as_deref() {
+        Some(a) if !a.trim().is_empty() => validate_safe_text(a, 1, 32, &proof.redactor)?,
+        _ => "sync".to_owned(),
+    };
+    if let Some(manifest) = &req.manifest
+        && proof.redactor.value(manifest) != *manifest
+    {
+        return Err(invalid_m321_request());
+    }
+    let manifest_present = req.manifest.is_some();
+    let selected = headers.clone();
+
+    run_human_writer(&state, &proof, Some(&selected), move |state, proof| {
+        let (context, tenant, scope) = selected_context_for_writer(&state, &proof, &headers)?;
+        if !has_enterprise_governance_write(&scope) {
+            return Err(failure(
+                StatusCode::FORBIDDEN,
+                "permission_denied",
+                "An org-admin Administration context is required to synchronize Suite skills.",
+                "review_permissions",
+            ));
+        }
+        let actor_sub = canonical_principal_id(scope.principal())?;
+        let store = tenant.store.sqlite_api()?;
+        let synced_at = Utc::now().to_rfc3339();
+        let data = json!({
+            "skill_slug": skill_slug,
+            "skill_version": skill_version,
+            "source_app": source_app,
+            "workspace_id": workspace_id,
+            "action": action,
+            "actor_sub": actor_sub,
+            "correlation_id": corr_id,
+            "synced_at": synced_at,
+            "manifest_present": manifest_present,
+        });
+        let receipt = append_m321_audit(
+            &state,
+            &proof,
+            &tenant,
+            store,
+            &scope,
+            M321WriteAuth::AdminGovernanceWrite,
+            M321_SUITE_SKILLS_SYNC_KIND,
+            data,
+            &proof.redactor,
+            &context,
+        )?;
+        reauthenticate_for_writer(&state, &proof)?;
+        context.ensure_valid().map_err(state_failure)?;
+        Ok(Json(SuiteSkillsSyncReceiptV1 {
+            version: 1,
+            status: "synced".to_owned(),
+            skill_slug,
+            skill_version,
+            source_app,
+            workspace_id,
+            actor_sub,
+            correlation_id: corr_id,
+            synced_at,
+            audit_event_id: receipt.audit_event_id,
+            audit_hash: receipt.audit_hash,
+        }))
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ssrf_validator_blocks_ipv4_mapped_ipv6_metadata_and_unroutable() {
+        let allow = vec![
+            "[::ffff:169.254.169.254]".to_owned(),
+            "::ffff:169.254.169.254".to_owned(),
+            "::ffff:169.254.0.1".to_owned(),
+            "::ffff:0.0.0.0".to_owned(),
+            "::ffff:100.64.0.1".to_owned(),
+            "169.254.169.254".to_owned(),
+            "aifm.dev.k8s.home.arpa".to_owned(),
+        ];
+        for bad in [
+            "http://[::ffff:169.254.169.254]/latest/meta-data/",
+            "http://[::ffff:a9fe:a9fe]/latest/meta-data/",
+            "http://[::ffff:0.0.0.0]/",
+            "http://[::ffff:100.64.0.1]/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[fd00:ec2::254]/latest/meta-data/",
+            "http://[fe80::1]/",
+        ] {
+            let err = validate_suite_peer_url(bad, "aifm", "cloud", false, &allow)
+                .expect_err(&format!("must reject SSRF metadata/mapped IPv6 URL: {bad}"));
+            assert_eq!(err, "ssrf_metadata_or_unroutable_ip", "URL={bad}");
+        }
+        assert!(
+            validate_suite_peer_url(
+                "https://aifm.dev.k8s.home.arpa",
+                "aifm",
+                "cloud",
+                false,
+                &allow
+            )
+            .is_ok()
+        );
+    }
 }
