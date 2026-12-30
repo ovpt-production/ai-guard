@@ -14,6 +14,7 @@ export function OnboardingGuide({
   egressPolicyStatus,
   canManageEgress,
   hasSimulatedAction = false,
+  hasOpenedWorkspaceOrSession = false,
   onOpenHealth,
   onOpenEgressWizard,
   onOpenSimulator,
@@ -25,6 +26,7 @@ export function OnboardingGuide({
   egressPolicyStatus?: OnboardingEgressPolicyStatus;
   canManageEgress: boolean;
   hasSimulatedAction?: boolean;
+  hasOpenedWorkspaceOrSession?: boolean;
   onOpenHealth: () => void;
   onOpenEgressWizard: () => void;
   onOpenSimulator: () => void;
@@ -33,9 +35,11 @@ export function OnboardingGuide({
 }) {
   const { t, locale } = useI18n();
   const [mobileExpanded, setMobileExpanded] = useState(false);
+  const [collapsedOverrideExpanded, setCollapsedOverrideExpanded] = useState<boolean | null>(null);
   const stepsRegionId = useId();
   const resolvedEgressStatus: OnboardingEgressPolicyStatus =
     egressPolicyStatus ?? (hasEgressRules === undefined ? "unknown" : hasEgressRules ? "configured" : "none");
+  const tryDone = Boolean(hasSimulatedAction || hasOpenedWorkspaceOrSession);
 
   const steps = [
     {
@@ -96,8 +100,8 @@ export function OnboardingGuide({
     {
       id: "try",
       number: "03",
-      done: hasSimulatedAction,
-      badgeText: hasSimulatedAction ? "OK" : null,
+      done: tryDone,
+      badgeText: tryDone ? "OK" : null,
       icon: <Play className="h-4 w-4" aria-hidden="true" />,
       title: locale === "fr" ? "Tester ou démarrer" : "Test or launch",
       desc:
@@ -113,6 +117,9 @@ export function OnboardingGuide({
   ];
 
   const completedCount = steps.filter((step) => step.done).length;
+  // R2-VIS-B-009: Collapse onboarding checklist by default on all viewports once >= 1 step is completed.
+  const collapsedByDefault = completedCount >= 1;
+  const isExpanded = collapsedByDefault ? (collapsedOverrideExpanded ?? false) : mobileExpanded;
 
   return (
     <Card
@@ -129,7 +136,10 @@ export function OnboardingGuide({
               <h2 className="text-sm font-semibold text-[var(--ovpt-text-primary)]">{t("onboardingTitle")}</h2>
               <span
                 data-testid="onboarding-mobile-progress"
-                className="inline-flex md:hidden items-center rounded-full border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--ovpt-text-secondary)] tabular-nums"
+                className={cn(
+                  "inline-flex items-center rounded-full border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--ovpt-text-secondary)] tabular-nums",
+                  !collapsedByDefault && "md:hidden",
+                )}
               >
                 {completedCount}/{steps.length}
               </span>
@@ -145,13 +155,19 @@ export function OnboardingGuide({
           <Button
             variant="secondary"
             size="sm"
-            onClick={() => setMobileExpanded((prev) => !prev)}
-            aria-expanded={mobileExpanded}
+            onClick={() => {
+              if (collapsedByDefault) {
+                setCollapsedOverrideExpanded((prev) => !(prev ?? false));
+              } else {
+                setMobileExpanded((prev) => !prev);
+              }
+            }}
+            aria-expanded={isExpanded}
             aria-controls={stepsRegionId}
             data-testid="onboarding-mobile-toggle"
-            className="md:hidden min-h-[44px]"
+            className={cn("min-h-[44px] md:min-h-0", !collapsedByDefault && "md:hidden")}
           >
-            {mobileExpanded ? (
+            {isExpanded ? (
               <>
                 <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{locale === "fr" ? "Replier les étapes" : "Collapse steps"}</span>
@@ -180,10 +196,16 @@ export function OnboardingGuide({
       <div
         id={stepsRegionId}
         data-testid="onboarding-steps-grid"
-        className={cn(
-          mobileExpanded ? "grid grid-cols-1 gap-3" : "hidden md:grid",
-          "md:grid-cols-3 md:gap-3",
-        )}
+        className={
+          collapsedByDefault
+            ? isExpanded
+              ? "grid grid-cols-1 md:grid-cols-3 gap-3"
+              : "hidden"
+            : cn(
+                mobileExpanded ? "grid grid-cols-1 gap-3" : "hidden md:grid",
+                "md:grid-cols-3 md:gap-3",
+              )
+        }
       >
         {steps.map((step) => (
           <div

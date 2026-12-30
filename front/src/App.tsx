@@ -44,13 +44,14 @@ import {
 import { HumanApiClient, HumanApiError, HumanSuperseded } from "./human-api.ts";
 import { HumanContractError, type HumanContext, type HumanIdentity } from "./human-model.ts";
 import type { HumanCapabilitiesV1 } from "./capabilities-model.ts";
-import { OidcSession, OidcSessionError, oidcErrorMessage, type OidcLogout } from "./oidc-session.ts";
+import { OidcSession, OidcSessionError } from "./oidc-session.ts";
 import { translateControlMessage } from "./human-messages.ts";
 import { can } from "./access-model.ts";
 import { defaultViewForContext, navDestinations, type NavDestination } from "./nav-model.ts";
 import {
   clearManualLogout,
   clearOidcAutoAttempted,
+  clearSelectedContextId,
   consumeReturnTo,
   isAdminOnlyView,
   isDirectUnleashLaunchRoute,
@@ -58,7 +59,9 @@ import {
   navDestinationToView,
   parseRelativeUrl,
   parseRoute,
+  readSelectedContextId,
   routeToPath,
+  saveSelectedContextId,
   viewToNavDestination,
   type AppViewId,
   type ParsedRoute,
@@ -67,7 +70,6 @@ import { sessionLaunchAvailable } from "./session-launch-model.ts";
 import {
   formatCount,
   formatDurationSeconds,
-  humanProviderLogoutStatus,
   humanTenantName,
   type Locale,
 } from "./human-display.ts";
@@ -83,7 +85,7 @@ import { BuildIdentityPill } from "./components/BuildIdentityPill.tsx";
 import { HealthStatusPill } from "./components/HealthStatusPill.tsx";
 import type { PaletteAction } from "./components/CommandPaletteModal.tsx";
 import type { EgressWizardInitialDraft } from "./components/EgressPolicyWizardModal.tsx";
-import { LoginView } from "./views/LoginView.tsx";
+import { LoginView, oidcMessageToNoticeCode, type LoginNoticeCode } from "./views/LoginView.tsx";
 import { ContextsView, type InterruptedContextResume } from "./views/ContextsView.tsx";
 import type { AttentionTarget } from "./views/SupervisionView.tsx";
 import type { UsageNavigationState } from "./views/UsageView.tsx";
@@ -183,89 +185,135 @@ export function __resetSharedOidcCallbackForTests(): void {
   activeOidcCallback = null;
 }
 
-type LoginNoticeState =
-  | { kind: "raw"; text: string; tone: "error" | "info" }
-  | { kind: "oidc_code"; code: string }
-  | { kind: "api_error"; code: string; status: number }
-  | { kind: "signout_local" }
-  | { kind: "signout_oidc"; result: OidcLogout }
-  | { kind: "signout_oidc_unconfirmed" };
-
-function resolveLoginNotice(
-  notice: LoginNoticeState | null,
+// R2-V1-AUI-1560: Shared approvals badge formatter distinguishing unavailable/error ("!") from real 0.
+export function formatApprovalsBadge(
+  state: { count: number | null; malformedCount: number; error?: boolean } | null | undefined,
   locale: Locale,
-): { text: string; tone: "error" | "info" } | null {
-  if (!notice) return null;
-  switch (notice.kind) {
-    case "raw":
-      return { text: notice.text, tone: notice.tone };
-    case "oidc_code":
-      return { text: oidcErrorMessage(notice.code, locale), tone: "error" };
-    case "api_error":
-      return {
-        text:
-          notice.code === "credential_expired"
-            ? locale === "fr"
-              ? "Votre session a expiré. Reconnectez-vous."
-              : "Your session has expired. Sign in again."
-            : notice.status === 401
-              ? locale === "fr"
-                ? "Jeton d’accès refusé ou expiré. Reconnectez-vous."
-                : "Access token rejected or expired. Sign in again."
-              : locale === "fr"
-                ? "Connexion au contrôle impossible. Vérifiez le service puis réessayez."
-                : "Unable to reach the control plane. Check the service and try again.",
-        tone: "error",
-      };
-    case "signout_local":
-      return {
-        text: locale === "fr" ? "Session locale fermée." : "Local session closed.",
-        tone: "info",
-      };
-    case "signout_oidc": {
-      // AUI-1665: Report local_session, provider_logout, and audit independently.
-      const { result } = notice;
-      const clean =
-        result.local_session === "closed" &&
-        result.provider_logout === "accepted" &&
-        result.audit === "recorded";
-      const providerDetail = humanProviderLogoutStatus(result.provider_logout, locale);
-      if (locale === "fr") {
-        if (clean) {
-          return {
-            text: "Session locale fermée, déconnexion fournisseur acceptée et audit enregistré.",
-            tone: "info",
-          };
-        }
-        const localPart =
-          result.local_session === "closed"
-            ? "Session locale fermée"
-            : "Clôture locale côté service inconnue (jetons effacés du navigateur)";
-        const auditPart = result.audit === "recorded" ? "audit enregistré" : "audit indisponible";
-        return { text: `${localPart} · ${providerDetail} · ${auditPart}.`, tone: "error" };
-      }
-      if (clean) {
-        return {
-          text: "Local session closed, provider sign-out accepted, and audit recorded.",
-          tone: "info",
-        };
-      }
-      const localPart =
-        result.local_session === "closed"
-          ? "Local session closed"
-          : "Server-side local session closure unknown (browser tokens cleared)";
-      const auditPart = result.audit === "recorded" ? "audit recorded" : "audit unavailable";
-      return { text: `${localPart} · ${providerDetail} · ${auditPart}.`, tone: "error" };
-    }
-    case "signout_oidc_unconfirmed":
-      return {
-        text:
-          locale === "fr"
-            ? "Jetons retirés du navigateur. Clôture locale côté service, fermeture fournisseur et audit non confirmés."
-            : "Browser tokens cleared. Server-side local closure, provider sign-out, and audit status could not be confirmed.",
-        tone: "error",
-      };
+): { badge?: string; badgeAriaLabel?: string } {
+  if (!state) return {};
+  if (state.error || state.count === null) {
+    return {
+      badge: "!",
+      badgeAriaLabel:
+        locale === "fr"
+          ? "Validations en attente : état indisponible"
+          : "Pending approvals: status unavailable",
+    };
   }
+  const count = state.count;
+  const malformed = state.malformedCount ?? 0;
+  const badge =
+    malformed > 0
+      ? count > 0
+        ? `${count}+`
+        : "!"
+      : count > 0
+        ? String(count)
+        : undefined;
+  const badgeAriaLabel =
+    malformed > 0
+      ? locale === "fr"
+        ? `${count} validation(s) lisible(s), ${malformed} entrée(s) illisible(s)`
+        : `${count} readable approval(s), ${malformed} unreadable entry(ies)`
+      : count > 0
+        ? formatCount(count, locale, {
+            fr: ["validation en attente", "validations en attente"],
+            en: ["pending approval", "pending approvals"],
+          })
+        : undefined;
+  return { badge, badgeAriaLabel };
+}
+
+function isContextCompatibleWithRoute(ctx: HumanContext, parsed: ParsedRoute | null): boolean {
+  if (
+    !parsed ||
+    parsed.view === "root" ||
+    parsed.view === "login" ||
+    parsed.view === "oidc_complete" ||
+    parsed.view === "contexts" ||
+    parsed.view === "not_found"
+  ) {
+    return true;
+  }
+  const isAdmin = ctx.mode === "administration";
+  const directUnleash = isDirectUnleashLaunchRoute(parsed);
+  if (directUnleash && isAdmin) return false;
+  if (!isAdmin && isAdminOnlyView(parsed.view)) return false;
+  const dest = viewToNavDestination(directUnleash ? "launch_unleash" : parsed.view);
+  if (!dest) return true;
+  const offered = navDestinations(ctx, false);
+  return offered.primary.includes(dest) || offered.admin.includes(dest);
+}
+
+// R2-VIS-B-005: Restore previously selected context (or route-compatible context for deep-link F5)
+// when an identity has multiple contexts and is not in an OIDC renewal confirmation flow.
+export function pickRestoredContextForConnect(
+  contexts: ReadonlyArray<HumanContext>,
+  savedContextId: string | null,
+  pendingPath: string | null,
+  currentView?: AppViewId,
+): HumanContext | null {
+  if (contexts.length === 0) return null;
+  if (currentView === "contexts" && !pendingPath) return null;
+  const parsedPending = pendingPath ? parseRelativeUrl(pendingPath).route : null;
+  const isSpecificTarget = Boolean(
+    parsedPending &&
+      parsedPending.view !== "root" &&
+      parsedPending.view !== "login" &&
+      parsedPending.view !== "oidc_complete" &&
+      parsedPending.view !== "contexts" &&
+      parsedPending.view !== "not_found",
+  );
+  const saved = savedContextId ? contexts.find((c) => c.id === savedContextId) ?? null : null;
+  if (saved && isContextCompatibleWithRoute(saved, parsedPending)) {
+    return saved;
+  }
+  if (isSpecificTarget && parsedPending) {
+    const compatible = contexts.filter((c) => isContextCompatibleWithRoute(c, parsedPending));
+    if (compatible.length === 1 || (compatible.length > 0 && isAdminOnlyView(parsedPending.view))) {
+      return compatible[0]!;
+    }
+  }
+  return null;
+}
+
+function isElementHiddenForHeadingFocus(el: HTMLElement): boolean {
+  let cur: HTMLElement | null = el;
+  while (cur) {
+    if (
+      cur.hidden ||
+      cur.hasAttribute("hidden") ||
+      cur.getAttribute("aria-hidden") === "true" ||
+      cur.hasAttribute("inert") ||
+      Boolean(cur.closest?.("dialog:not([open])"))
+    ) {
+      return true;
+    }
+    if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+      try {
+        const style = window.getComputedStyle(cur);
+        if (style.display === "none" || style.visibility === "hidden") return true;
+      } catch {
+        // Ignore computed style errors in synthetic DOMs
+      }
+    }
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
+// R2-V1-AUI-1668: Prefer dedicated visible h1[data-view-heading] over generic h1, skipping hidden views.
+export function findVisibleViewHeading(root: ParentNode | null): HTMLElement | null {
+  if (!root || typeof root.querySelectorAll !== "function") return null;
+  const dedicated = Array.from(root.querySelectorAll<HTMLElement>("h1[data-view-heading]"));
+  for (const heading of dedicated) {
+    if (!isElementHiddenForHeadingFocus(heading)) return heading;
+  }
+  const fallback = Array.from(root.querySelectorAll<HTMLElement>("h1"));
+  for (const heading of fallback) {
+    if (!isElementHiddenForHeadingFocus(heading)) return heading;
+  }
+  return null;
 }
 
 // AUI-1673 / AUI-4720: Isolate the 5s TTL countdown timer strictly inside the header indicator & label
@@ -484,8 +532,9 @@ interface InterruptedSessionRecord {
 
 interface ApprovalsBadgeState {
   contextId: string;
-  count: number;
+  count: number | null;
   malformedCount: number;
+  error: boolean;
   observedAt: number;
 }
 
@@ -493,6 +542,28 @@ interface OvptThemeGlobal {
   getTheme: () => "light" | "dark";
   toggle: () => { theme: "light" | "dark" };
   subscribe: (cb: (snap: { theme: "light" | "dark"; preference: string }) => void) => () => void;
+}
+
+const SHARED_THEME_COOKIE_SUFFIXES = [
+  "qa.k8s.home.arpa",
+  "dev.k8s.home.arpa",
+  "demo.ovpt.ai",
+  "ovpt.test",
+] as const;
+
+// R2-VIS-B-007: Share ovpt_theme cookie across demo/homelab subdomains in fallback writes too.
+export function resolveSharedThemeCookieDomain(hostname: string | undefined | null): string | null {
+  if (!hostname) return null;
+  const host = hostname.trim().toLowerCase().replace(/\.$/, "");
+  if (!host || host === "localhost" || host.includes(":") || /^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
+    return null;
+  }
+  for (const suffix of SHARED_THEME_COOKIE_SUFFIXES) {
+    if (host === suffix || host.endsWith(`.${suffix}`)) {
+      return `.${suffix}`;
+    }
+  }
+  return null;
 }
 
 function getOvptTheme(): OvptThemeGlobal | null {
@@ -522,12 +593,19 @@ function readPersistedThemeFallback(): "light" | "dark" | null {
 function writePersistedThemeFallback(theme: "light" | "dark"): void {
   if (typeof document !== "undefined") {
     document.documentElement.dataset.theme = theme;
+    document.documentElement.dataset.themePreference = theme;
     document.documentElement.style.colorScheme = theme;
     const meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
     if (meta) meta.setAttribute("content", theme);
     try {
       const secure = typeof window !== "undefined" && window.location?.protocol === "https:" ? "; Secure" : "";
-      document.cookie = `ovpt_theme=${theme}; Path=/; Max-Age=31536000; SameSite=Lax${secure}`;
+      const domain = typeof window !== "undefined" ? resolveSharedThemeCookieDomain(window.location?.hostname) : null;
+      if (domain) {
+        document.cookie = `ovpt_theme=; Path=/; Max-Age=0; SameSite=Lax${secure}`;
+        document.cookie = `ovpt_theme=${theme}; Path=/; Max-Age=31536000; SameSite=Lax; Domain=${domain}${secure}`;
+      } else {
+        document.cookie = `ovpt_theme=${theme}; Path=/; Max-Age=31536000; SameSite=Lax${secure}`;
+      }
     } catch {
       // Ignore restricted cookie access
     }
@@ -540,7 +618,11 @@ function readInitialDark(): boolean {
   const persisted = readPersistedThemeFallback();
   if (persisted) return persisted === "dark";
   if (typeof document !== "undefined") {
-    return document.documentElement.dataset.theme === "dark";
+    const domTheme = document.documentElement.dataset.theme;
+    if (domTheme === "dark" || domTheme === "light") return domTheme === "dark";
+  }
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    return window.matchMedia("(prefers-color-scheme: dark)").matches;
   }
   return false;
 }
@@ -628,7 +710,9 @@ function WorkspaceApp() {
   const oidcRef = useRef<OidcSession | null>(null);
   const capsAbortRef = useRef<AbortController | null>(null);
   const pendingReturnPathRef = useRef<string | null>(null);
+  const identityRef = useRef<HumanIdentity | null>(null);
   const contextRef = useRef<HumanContext | null>(null);
+  const renewalConfirmationRequiredRef = useRef(false);
   const routeRef = useRef<ParsedRoute>(readBrowserRoute());
   const fleetFilterRef = useRef<{ id: string; term: string } | null>(null);
   const pendingFocusTransferRef = useRef(false);
@@ -638,7 +722,7 @@ function WorkspaceApp() {
   const [context, setContext] = useState<HumanContext | null>(null);
   const [runtimeCaps, setRuntimeCaps] = useState<HumanCapabilitiesV1 | null>(null);
   const [route, setRoute] = useState<ParsedRoute>(readBrowserRoute);
-  const [loginNotice, setLoginNotice] = useState<LoginNoticeState | null>(null);
+  const [loginNotice, setLoginNotice] = useState<LoginNoticeCode | null>(null);
   const [identityLoading, setIdentityLoading] = useState(false);
   const [bootstrappingPersonal, setBootstrappingPersonal] = useState(false);
   const [identityError, setIdentityError] = useState<string | null>(null);
@@ -651,6 +735,7 @@ function WorkspaceApp() {
   const [refreshSignal, setRefreshSignal] = useState(0);
   const [approvalsBadge, setApprovalsBadge] = useState<ApprovalsBadgeState | null>(null);
   const [simulatedContextIds, setSimulatedContextIds] = useState<Set<string>>(() => new Set());
+  const [openedWorkspaceContextIds, setOpenedWorkspaceContextIds] = useState<Set<string>>(() => new Set());
   const [interruptedSession, setInterruptedSession] = useState<InterruptedSessionRecord | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [simulatorOpen, setSimulatorOpen] = useState(false);
@@ -684,6 +769,10 @@ function WorkspaceApp() {
   const [fleetFilter, setFleetFilter] = useState<{ id: string; term: string } | null>(null);
 
   useEffect(() => {
+    identityRef.current = identity;
+  }, [identity]);
+
+  useEffect(() => {
     contextRef.current = context;
   }, [context]);
 
@@ -697,6 +786,24 @@ function WorkspaceApp() {
 
   const view = route.view;
   const isAdminContext = context?.mode === "administration";
+
+  // R2-V1-AUI-1684: Mark onboarding step 3 ('try') completed when user opens a workspace/session view.
+  useEffect(() => {
+    if (!context) return;
+    if (
+      view === "workspaces" ||
+      view === "workspace_detail" ||
+      view === "workspace_launch" ||
+      view === "launch_unleash"
+    ) {
+      setOpenedWorkspaceContextIds((prev) => {
+        if (prev.has(context.id)) return prev;
+        const next = new Set(prev);
+        next.add(context.id);
+        return next;
+      });
+    }
+  }, [context, view]);
 
   useEffect(() => {
     if (view !== "supervision") setAttentionTarget(undefined);
@@ -792,15 +899,31 @@ function WorkspaceApp() {
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
-  // AUI-1668: Transfer keyboard focus to the destination heading on real route changes
-  // (including after lazy Suspense mount and after closing the mobile navigation drawer).
+  // R2-V1-AUI-1668: Transfer keyboard focus to visible h1[data-view-heading] on real route mount
+  // (without a 600ms timeout cutoff that drops focus on lazy Suspense chunks).
   useEffect(() => {
     if (!pendingFocusTransferRef.current || mobileMenuOpen || !identity) return;
     if (typeof document === "undefined") return;
+    const hasOpenOverlayFocus = (): boolean => {
+      if (typeof document.querySelector === "function" && document.querySelector('[role="menu"], dialog[open]')) {
+        return true;
+      }
+      const active = document.activeElement;
+      if (!(active instanceof HTMLElement)) return false;
+      return Boolean(
+        active.closest(
+          '[role="menu"], [role="menuitem"], [role="dialog"], dialog[open], [data-radix-popper-content-wrapper], [aria-expanded="true"]',
+        ),
+      );
+    };
     const focusHeading = (): boolean => {
+      if (hasOpenOverlayFocus()) {
+        pendingFocusTransferRef.current = false;
+        return true;
+      }
       const mainEl = document.getElementById("main-content");
       if (!mainEl) return false;
-      const heading = mainEl.querySelector<HTMLElement>("h1");
+      const heading = findVisibleViewHeading(mainEl);
       if (heading) {
         if (!heading.hasAttribute("tabindex")) heading.setAttribute("tabindex", "-1");
         heading.focus();
@@ -821,19 +944,45 @@ function WorkspaceApp() {
         observer.disconnect();
       }
     });
-    observer.observe(mainEl, { childList: true, subtree: true });
-    const fallbackTimer = setTimeout(() => {
-      observer.disconnect();
-      if (pendingFocusTransferRef.current) {
-        if (!focusHeading()) mainEl.focus();
-        pendingFocusTransferRef.current = false;
-      }
-    }, 600);
+    observer.observe(mainEl, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["hidden", "data-view-heading", "aria-hidden", "inert"],
+    });
     return () => {
       observer.disconnect();
-      clearTimeout(fallbackTimer);
     };
   }, [context?.id, identity, mobileMenuOpen, route.pathname, route.view]);
+
+  // R2-V1-AUI-2657: Close and mark inert any active top-layer <dialog> elements during SSO renewal.
+  useEffect(() => {
+    if (!ssoRenewing) return;
+    setMobileMenuOpen(false);
+    setPaletteOpen(false);
+    setSimulatorOpen(false);
+    setHealthOpen(false);
+    if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return;
+    const openDialogs = document.querySelectorAll<HTMLDialogElement>("dialog[open]");
+    for (const dialog of openDialogs) {
+      try {
+        dialog.inert = true;
+        if (typeof dialog.close === "function") {
+          dialog.close();
+        } else {
+          dialog.removeAttribute("open");
+        }
+      } catch {
+        // Ignore dialog close restrictions in synthetic DOMs
+      }
+    }
+    return () => {
+      if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return;
+      for (const dialog of document.querySelectorAll<HTMLDialogElement>("dialog")) {
+        if (dialog.inert) dialog.inert = false;
+      }
+    };
+  }, [ssoRenewing]);
 
   // Global Cmd+K / Ctrl+K shortcut for Quick Command Palette
   useEffect(() => {
@@ -848,17 +997,21 @@ function WorkspaceApp() {
   }, [identity, ssoRenewing]);
 
   const teardownSession = useCallback(
-    (notice?: LoginNoticeState | string, tone: "error" | "info" = "error") => {
+    (notice?: LoginNoticeCode | null) => {
       toast.clear();
+      clearSelectedContextId(identityRef.current?.principal);
+      renewalConfirmationRequiredRef.current = false;
       capsAbortRef.current?.abort();
       apiRef.current?.close();
       apiRef.current = null;
       contextRef.current = null;
+      identityRef.current = null;
       setIdentity(null);
       setContext(null);
       setRuntimeCaps(null);
       setApprovalsBadge(null);
       setSimulatedContextIds(new Set());
+      setOpenedWorkspaceContextIds(new Set());
       setInterruptedSession(null);
       setIdentityError(null);
       bootstrappingPersonalRef.current = false;
@@ -876,7 +1029,7 @@ function WorkspaceApp() {
       setSessionAutoWizard(false);
       setUsageNavigation(INITIAL_USAGE_NAVIGATION);
       if (notice) {
-        setLoginNotice(typeof notice === "string" ? { kind: "raw", text: notice, tone } : notice);
+        setLoginNotice(notice);
       }
     },
     [toast],
@@ -919,14 +1072,16 @@ function WorkspaceApp() {
     return () => controller.abort();
   }, [context, refreshSignal]);
 
-  // AUI-1666 / AUI-1694: Context-scoped approvals badge update ignoring stale context replies.
+  // AUI-1666 / AUI-1694 / R2-V1-AUI-1560: Context-scoped approvals badge update ignoring stale context replies
+  // and preserving unavailable/error state distinct from real 0.
   const updateApprovalsBadge = useCallback(
-    (ctxId: string, count: number, malformedCount = 0) => {
+    (ctxId: string, count: number | null, malformedCount = 0, error = false) => {
       if (contextRef.current?.id !== ctxId) return;
       setApprovalsBadge({
         contextId: ctxId,
         count,
         malformedCount,
+        error: error || count === null,
         observedAt: Date.now(),
       });
     },
@@ -969,11 +1124,19 @@ function WorkspaceApp() {
           return;
         }
         if (parsed.view !== "root" && parsed.view !== "login" && parsed.view !== "oidc_complete" && parsed.view !== "contexts") {
-          toast.info(
-            localeRef.current === "fr"
-              ? "La destination demandée n’est pas disponible dans cet espace. Redirection vers votre vue d’accueil autorisée."
-              : "The requested destination is not available in this workspace. Redirected to your authorized home view.",
-          );
+          if (!isAdmin && isAdminOnlyView(parsed.view)) {
+            toast.info(
+              localeRef.current === "fr"
+                ? "Accès réservé à l’administration : votre compte ne dispose pas d’un contexte d’administration pour cette vue. Redirection vers votre espace."
+                : "Administration access required: your account does not have an administration context for this view. Redirected to your workspace.",
+            );
+          } else {
+            toast.info(
+              localeRef.current === "fr"
+                ? "La destination demandée n’est pas disponible dans cet espace. Redirection vers votre vue d’accueil autorisée."
+                : "The requested destination is not available in this workspace. Redirected to your authorized home view.",
+            );
+          }
         }
       }
 
@@ -1010,7 +1173,7 @@ function WorkspaceApp() {
           if (oidcRef.current) {
             const session = oidcRef.current;
             oidcRef.current = null;
-            session.close(errorMessage(err, localeRef.current));
+            session.close();
           }
           teardownSession({ kind: "api_error", code: err.code, status: err.status });
         },
@@ -1132,10 +1295,12 @@ function WorkspaceApp() {
         const wantsDirectUnleash = Boolean(pendingParsed && isDirectUnleashLaunchRoute(pendingParsed));
         // Security invariant (docs/sso.md): after OIDC token renewal, require explicit confirmation.
         if (!isRenewal && wantsDirectUnleash) {
+          renewalConfirmationRequiredRef.current = false;
           const personalCtx = id.contexts.find((c) => c.mode === "personal");
           if (personalCtx) {
             pendingReturnPathRef.current = null;
             const selected = client.selectContext(personalCtx.id);
+            saveSelectedContextId(id.principal, selected.id);
             contextRef.current = selected;
             setContext(selected);
             navigateRoute("launch_unleash", { pushHistory: false });
@@ -1148,6 +1313,7 @@ function WorkspaceApp() {
               if (createdPersonal) {
                 pendingReturnPathRef.current = null;
                 const selected = client.selectContext(createdPersonal.id);
+                saveSelectedContextId(bootstrapped.principal, selected.id);
                 contextRef.current = selected;
                 setContext(selected);
                 navigateRoute("launch_unleash", { pushHistory: false });
@@ -1175,12 +1341,51 @@ function WorkspaceApp() {
             navigateRoute("contexts", { pushHistory: false });
           }
         } else if (!isRenewal && id.contexts.length === 1) {
+          renewalConfirmationRequiredRef.current = false;
           const only = id.contexts[0]!;
           const selected = client.selectContext(only.id);
+          saveSelectedContextId(id.principal, selected.id);
           contextRef.current = selected;
           setContext(selected);
           resolveLandingForContext(selected, false);
+        } else if (!isRenewal && id.contexts.length > 1) {
+          renewalConfirmationRequiredRef.current = false;
+          // R2-VIS-B-005 (UX-30): Restore persisted non-secret context ID (or route-compatible context) on F5/deep-link.
+          const savedContextId = readSelectedContextId(id.principal);
+          const currentView =
+            typeof window !== "undefined"
+              ? parseRoute(window.location.pathname, window.location.search, window.location.hash).view
+              : routeRef.current.view;
+          const restored = pickRestoredContextForConnect(
+            id.contexts,
+            savedContextId,
+            pendingReturnPathRef.current,
+            currentView,
+          );
+          if (restored) {
+            const selected = client.selectContext(restored.id);
+            saveSelectedContextId(id.principal, selected.id);
+            contextRef.current = selected;
+            setContext(selected);
+            resolveLandingForContext(selected, false);
+          } else {
+            if (
+              pendingParsed &&
+              isAdminOnlyView(pendingParsed.view) &&
+              !id.contexts.some((c) => c.mode === "administration")
+            ) {
+              toast.info(
+                localeRef.current === "fr"
+                  ? "Accès réservé à l’administration : votre compte ne dispose pas d’un contexte d’administration pour cette vue."
+                  : "Administration access required: your account does not have an administration context for this view.",
+              );
+            }
+            contextRef.current = null;
+            setContext(null);
+            navigateRoute("contexts", { pushHistory: false });
+          }
         } else {
+          if (isRenewal) renewalConfirmationRequiredRef.current = true;
           contextRef.current = null;
           setContext(null);
           navigateRoute("contexts", { pushHistory: false });
@@ -1216,11 +1421,21 @@ function WorkspaceApp() {
       shared.hasConnectedOnce = true;
       shared.deliveredToCurrentMount = true;
       void connectWithToken(token, { isRenewal }).catch((cause) => {
-        const code = cause instanceof OidcSessionError ? cause.code : undefined;
-        if (code) {
-          setLoginNotice({ kind: "oidc_code", code });
+        const typedNotice: LoginNoticeCode =
+          cause instanceof OidcSessionError
+            ? { kind: "oidc_code", code: cause.code }
+            : cause instanceof HumanApiError
+              ? { kind: "api_error", code: cause.code, status: cause.status }
+              : cause instanceof HumanContractError
+                ? { kind: "contract" }
+                : { kind: "control_unreachable" };
+        if (activeOidcCallback === shared) activeOidcCallback = null;
+        if (oidcRef.current === shared.session) oidcRef.current = null;
+        shared.session.close();
+        if (window.location.pathname === "/auth/oidc/complete") {
+          window.history.replaceState(null, "", "/login");
         }
-        shared.session.close(errorMessage(cause, localeRef.current));
+        teardownSession(typedNotice);
       });
     };
 
@@ -1244,7 +1459,7 @@ function WorkspaceApp() {
           if (window.location.pathname === "/auth/oidc/complete") {
             window.history.replaceState(null, "", "/login");
           }
-          teardownSession({ kind: "raw", text: msg, tone: "error" });
+          teardownSession(oidcMessageToNoticeCode(msg));
         },
       };
     };
@@ -1317,6 +1532,8 @@ function WorkspaceApp() {
     toast.clear();
     markManualLogout();
     clearOidcAutoAttempted();
+    clearSelectedContextId(identityRef.current?.principal);
+    renewalConfirmationRequiredRef.current = false;
     const oidc = oidcRef.current;
     oidcRef.current = null;
     if (activeOidcCallback?.session === oidc) activeOidcCallback = null;
@@ -1324,11 +1541,13 @@ function WorkspaceApp() {
     apiRef.current?.close();
     apiRef.current = null;
     contextRef.current = null;
+    identityRef.current = null;
     setIdentity(null);
     setContext(null);
     setRuntimeCaps(null);
     setApprovalsBadge(null);
     setSimulatedContextIds(new Set());
+    setOpenedWorkspaceContextIds(new Set());
     setInterruptedSession(null);
     setIdentityError(null);
     bootstrappingPersonalRef.current = false;
@@ -1347,12 +1566,12 @@ function WorkspaceApp() {
     if (oidc) {
       try {
         const res = await oidc.logout();
-        setLoginNotice({ kind: "signout_oidc", result: res });
+        setLoginNotice({ kind: "signed_out_oidc", result: res });
       } catch {
-        setLoginNotice({ kind: "signout_oidc_unconfirmed" });
+        setLoginNotice({ kind: "signed_out_oidc_unconfirmed" });
       }
     } else {
-      setLoginNotice({ kind: "signout_local" });
+      setLoginNotice({ kind: "signed_out_local" });
     }
   };
 
@@ -1361,6 +1580,10 @@ function WorkspaceApp() {
     if (!api || ssoRenewing) return;
     try {
       const selected = api.selectContext(next.id);
+      renewalConfirmationRequiredRef.current = false;
+      if (identityRef.current) {
+        saveSelectedContextId(identityRef.current.principal, selected.id);
+      }
       toast.clear();
       contextRef.current = selected;
       setContext(selected);
@@ -1384,6 +1607,10 @@ function WorkspaceApp() {
       if (!api || ssoRenewing) return;
       try {
         const selected = api.selectContext(next.id);
+        renewalConfirmationRequiredRef.current = false;
+        if (identityRef.current) {
+          saveSelectedContextId(identityRef.current.principal, selected.id);
+        }
         toast.clear();
         contextRef.current = selected;
         setContext(selected);
@@ -1423,6 +1650,8 @@ function WorkspaceApp() {
         return;
       }
       const selected = api.selectContext(personalCtx.id);
+      renewalConfirmationRequiredRef.current = false;
+      saveSelectedContextId(fresh.principal, selected.id);
       toast.clear();
       contextRef.current = selected;
       setContext(selected);
@@ -1452,6 +1681,10 @@ function WorkspaceApp() {
       if (!api || !saved || ssoRenewing) return;
       try {
         const selected = api.selectContext(next.id);
+        renewalConfirmationRequiredRef.current = false;
+        if (identityRef.current) {
+          saveSelectedContextId(identityRef.current.principal, selected.id);
+        }
         toast.clear();
         contextRef.current = selected;
         setContext(selected);
@@ -1563,27 +1796,7 @@ function WorkspaceApp() {
             icon: <FolderKanban className="h-4 w-4" aria-hidden="true" />,
           };
         case "approvals": {
-          const count = currentApprovalsBadge?.count ?? 0;
-          const malformed = currentApprovalsBadge?.malformedCount ?? 0;
-          const badge =
-            malformed > 0
-              ? count > 0
-                ? `${count}+`
-                : "!"
-              : count > 0
-                ? String(count)
-                : undefined;
-          const badgeAriaLabel =
-            malformed > 0
-              ? locale === "fr"
-                ? `${count} validation(s) lisible(s), ${malformed} entrée(s) illisible(s)`
-                : `${count} readable approval(s), ${malformed} unreadable entry(ies)`
-              : count > 0
-                ? formatCount(count, locale, {
-                    fr: ["validation en attente", "validations en attente"],
-                    en: ["pending approval", "pending approvals"],
-                  })
-                : undefined;
+          const { badge, badgeAriaLabel } = formatApprovalsBadge(currentApprovalsBadge, locale);
           return {
             id: "approvals",
             view: "approvals",
@@ -1671,8 +1884,37 @@ function WorkspaceApp() {
     };
   }, [context, currentApprovalsBadge, enterpriseGovernanceEnabled, locale, runtimeCaps, t]);
 
-  // UX-25 / AUI-3550 / AUI-3575: Enforce strict RBAC route guard without silently hiding not_found
-  // or storage-unavailable enterprise governance pages.
+  // R2-VIS-B-006: Auto-redirect single-context accounts directly into their authorized home without stopping on /contexts.
+  useEffect(() => {
+    const api = apiRef.current;
+    if (
+      !api ||
+      !identity ||
+      identity.contexts.length !== 1 ||
+      identityLoading ||
+      identityError ||
+      ssoRenewing ||
+      interruptedSession ||
+      renewalConfirmationRequiredRef.current
+    ) {
+      return;
+    }
+    if (context && view !== "contexts") return;
+    const only = identity.contexts[0]!;
+    if (Date.parse(only.expires_at) <= Date.now()) return;
+    try {
+      const selected = context?.id === only.id ? context : api.selectContext(only.id);
+      saveSelectedContextId(identity.principal, selected.id);
+      contextRef.current = selected;
+      if (context?.id !== selected.id) setContext(selected);
+      resolveLandingForContext(selected, false);
+    } catch {
+      // Leave on /contexts if server context selection fails
+    }
+  }, [context, identity, identityError, identityLoading, interruptedSession, resolveLandingForContext, ssoRenewing, view]);
+
+  // UX-25 / AUI-3550 / AUI-3575 / R2-VIS-B-005: Enforce strict RBAC route guard with explicit RBAC toast
+  // without silently hiding not_found or storage-unavailable enterprise governance pages.
   useEffect(() => {
     if (!context || view === "contexts" || view === "not_found") return;
     if (view === "root" || view === "login" || view === "oidc_complete") {
@@ -1685,6 +1927,11 @@ function WorkspaceApp() {
       return;
     }
     if (!isAdminContext && isAdminOnlyView(view)) {
+      toast.info(
+        localeRef.current === "fr"
+          ? "Accès réservé à l’administration : votre compte ne dispose pas d’un contexte d’administration pour cette vue. Redirection vers votre espace."
+          : "Administration access required: your account does not have an administration context for this view. Redirected to your workspace.",
+      );
       navigateRoute("workspaces", { pushHistory: false });
       return;
     }
@@ -1695,7 +1942,7 @@ function WorkspaceApp() {
     if (activeDest && allNavItems.length > 0 && !allNavItems.some((item) => item.id === activeDest)) {
       navigateRoute(allNavItems[0]!.view, { pushHistory: false });
     }
-  }, [allNavItems, context, enterpriseGovernanceEnabled, isAdminContext, navigateRoute, runtimeCaps, view]);
+  }, [allNavItems, context, enterpriseGovernanceEnabled, isAdminContext, navigateRoute, runtimeCaps, toast, view]);
 
   // UX-13 / UX-25: Strictly filter Command Palette actions by role (ZERO admin/infra actions for `user`)
   const paletteActions = useMemo<PaletteAction[]>(() => {
@@ -1847,17 +2094,11 @@ function WorkspaceApp() {
     };
   }, [handleResumeInterruptedContext, interruptedSession, t]);
 
-  const resolvedLoginNotice = useMemo(
-    () => resolveLoginNotice(loginNotice, locale),
-    [locale, loginNotice],
-  );
-
-  // Unauthenticated view (AUI-4407: separate federated SSO completion from local token submission)
+  // Unauthenticated view (AUI-4407 / R2-V1-AUI-1660: pass typed LoginNoticeCode for dynamic FR/EN translation)
   if (!identity || !apiRef.current) {
     return (
       <LoginView
-        notice={resolvedLoginNotice?.text}
-        noticeTone={resolvedLoginNotice?.tone ?? "error"}
+        noticeCode={loginNotice}
         completingSso={oidcCompleting}
         localAuthLoading={identityLoading && !oidcCompleting}
         dark={dark}
@@ -1901,9 +2142,9 @@ function WorkspaceApp() {
         {t("skipToMain")}
       </a>
 
-      {/* UX-08 / AUI-2659 / AUI-4650 / AUI-5032 / M311: Compact Mono-Bar OVPT v2.1 Header aligned with main & footer (max-w-[1640px]) */}
+      {/* UX-08 / AUI-2659 / AUI-4650 / AUI-5032 / R2-VIS-B-003 / R2-VIS-B-013: Compact Mono-Bar OVPT v2.1 Header aligned with main & footer (max-w-[1640px]) */}
       <header className="sticky top-0 z-30 h-14 max-h-16 border-b border-[var(--ovpt-border)] bg-[var(--ovpt-surface)]">
-        <div className="w-full max-w-[1640px] mx-auto flex h-full items-center justify-between gap-1 sm:gap-2 px-4 sm:px-6 lg:px-8">
+        <div className="w-full max-w-[1640px] mx-auto flex h-full items-center justify-between gap-2 px-4 sm:px-6 lg:px-8">
           <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
             {context ? (
               <button
@@ -2060,7 +2301,7 @@ function WorkspaceApp() {
               />
             ) : null}
 
-            {/* AUI-3227 / AUI-4846: Hide global Refresh during live workspace_launch polling; >= 44px target */}
+            {/* AUI-3227 / AUI-4846 / R2-VIS-B-003: Hide global Refresh during live workspace_launch & below sm even when !context */}
             {showGlobalRefresh ? (
               <Button
                 variant="ghost"
@@ -2069,10 +2310,7 @@ function WorkspaceApp() {
                 data-testid="nav-refresh-btn"
                 aria-label={t("refresh")}
                 onClick={handleGlobalRefresh}
-                className={cn(
-                  "min-h-[44px] min-w-[44px] h-11 w-11 shrink-0",
-                  context ? "hidden sm:inline-flex" : "inline-flex",
-                )}
+                className="hidden sm:inline-flex min-h-[44px] min-w-[44px] h-11 w-11 shrink-0"
               >
                 <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
               </Button>
@@ -2085,10 +2323,7 @@ function WorkspaceApp() {
               aria-label={`${t("commandPaletteTitle")} (${paletteShortcutLabel})`}
               title={`${t("commandPaletteTitle")} (${paletteShortcutLabel})`}
               data-testid="header-palette-btn"
-              className={cn(
-                "h-8 items-center gap-1.5 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2 text-xs text-[var(--ovpt-text-secondary)] hover:border-[var(--ovpt-control-border-hover)] hover:text-[var(--ovpt-text-primary)] cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed",
-                context ? "hidden md:inline-flex" : "inline-flex",
-              )}
+              className="hidden sm:inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2 text-xs text-[var(--ovpt-text-secondary)] hover:border-[var(--ovpt-control-border-hover)] hover:text-[var(--ovpt-text-primary)] cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Search className="h-3.5 w-3.5" aria-hidden="true" />
               <kbd
@@ -2105,7 +2340,7 @@ function WorkspaceApp() {
               onClick={toggleLocale}
               aria-label={`${t("switchLanguage")} (${targetLangCode})`}
               data-testid="header-lang-toggle"
-              className={cn("h-8 min-w-8 px-1.5 shrink-0", context ? "hidden sm:inline-flex" : "inline-flex")}
+              className="hidden sm:inline-flex h-8 min-w-8 px-1.5 shrink-0"
             >
               <Globe className="hidden xl:inline h-3.5 w-3.5" aria-hidden="true" />
               <span className="uppercase">{targetLangCode}</span>
@@ -2117,7 +2352,7 @@ function WorkspaceApp() {
               onClick={handleToggleTheme}
               aria-label={dark ? t("lightTheme") : t("darkTheme")}
               data-testid="header-theme-toggle"
-              className={cn("h-8 w-8 shrink-0", context ? "hidden sm:inline-flex" : "inline-flex")}
+              className="hidden sm:inline-flex h-8 w-8 shrink-0"
             >
               {dark ? <Sun className="h-4 w-4" aria-hidden="true" /> : <Moon className="h-4 w-4" aria-hidden="true" />}
             </Button>
@@ -2129,7 +2364,7 @@ function WorkspaceApp() {
                   type="button"
                   disabled={ssoRenewing}
                   data-testid="header-identity-trigger"
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2 text-xs font-medium text-[var(--ovpt-text-primary)] hover:border-[var(--ovpt-control-border-hover)] cursor-pointer max-w-[130px] sm:max-w-[180px] lg:max-w-[150px] xl:max-w-[180px] 2xl:max-w-[260px] shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2 text-xs font-medium text-[var(--ovpt-text-primary)] hover:border-[var(--ovpt-control-border-hover)] cursor-pointer max-w-[130px] sm:max-w-[180px] lg:max-w-[150px] xl:max-w-[240px] 2xl:max-w-[260px] shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <ContextTtlDot expiresAt={context?.expires_at ?? null} locale={locale} />
                   <span className="min-w-0 truncate font-semibold" title={identity.display_name}>
@@ -2138,9 +2373,18 @@ function WorkspaceApp() {
                   {context ? (
                     <span
                       data-testid="header-context-mode"
-                      className="hidden 2xl:inline-flex shrink-0 rounded-md bg-[var(--ovpt-surface-elevated)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ovpt-text-secondary)]"
+                      className="hidden xl:inline-flex shrink-0 rounded-md bg-[var(--ovpt-surface-elevated)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ovpt-text-secondary)] whitespace-nowrap"
                     >
-                      {context.mode === "administration" ? t("adminMode") : t("personalMode")}
+                      <span className="2xl:hidden">
+                        {context.mode === "administration"
+                          ? "Admin"
+                          : locale === "fr"
+                            ? "Perso"
+                            : "Personal"}
+                      </span>
+                      <span className="hidden 2xl:inline">
+                        {context.mode === "administration" ? t("adminMode") : t("personalMode")}
+                      </span>
                     </span>
                   ) : null}
                   <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--ovpt-text-secondary)]" aria-hidden="true" />
@@ -2184,6 +2428,48 @@ function WorkspaceApp() {
                       </DropdownMenu.Item>
                     </>
                   ) : null}
+                  {/* R2-VIS-B-003: Compact mobile utilities inside identity menu so /contexts has zero header collision */}
+                  <div className="sm:hidden">
+                    <DropdownMenu.Separator className="my-1 h-px bg-[var(--ovpt-border)]" />
+                    <DropdownMenu.Item
+                      onSelect={() => setPaletteOpen(true)}
+                      data-testid="identity-menu-palette-btn"
+                      className="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-xs text-[var(--ovpt-text-primary)] outline-none data-[highlighted]:bg-[var(--ovpt-accent-subtle)] data-[highlighted]:text-[var(--ovpt-accent-subtle-ink)] focus:bg-[var(--ovpt-accent-subtle)]"
+                    >
+                      <Search className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>{t("commandPaletteTitle")}</span>
+                    </DropdownMenu.Item>
+                    <DropdownMenu.Item
+                      onSelect={handleGlobalRefresh}
+                      data-testid="identity-menu-refresh-btn"
+                      className="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-xs text-[var(--ovpt-text-primary)] outline-none data-[highlighted]:bg-[var(--ovpt-accent-subtle)] data-[highlighted]:text-[var(--ovpt-accent-subtle-ink)] focus:bg-[var(--ovpt-accent-subtle)]"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>{t("refresh")}</span>
+                    </DropdownMenu.Item>
+                    <DropdownMenu.Item
+                      onSelect={toggleLocale}
+                      data-testid="identity-menu-lang-toggle"
+                      className="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-xs text-[var(--ovpt-text-primary)] outline-none data-[highlighted]:bg-[var(--ovpt-accent-subtle)] data-[highlighted]:text-[var(--ovpt-accent-subtle-ink)] focus:bg-[var(--ovpt-accent-subtle)]"
+                    >
+                      <Globe className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>
+                        {t("switchLanguage")} ({targetLangCode})
+                      </span>
+                    </DropdownMenu.Item>
+                    <DropdownMenu.Item
+                      onSelect={handleToggleTheme}
+                      data-testid="identity-menu-theme-toggle"
+                      className="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-xs text-[var(--ovpt-text-primary)] outline-none data-[highlighted]:bg-[var(--ovpt-accent-subtle)] data-[highlighted]:text-[var(--ovpt-accent-subtle-ink)] focus:bg-[var(--ovpt-accent-subtle)]"
+                    >
+                      {dark ? (
+                        <Sun className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      ) : (
+                        <Moon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      )}
+                      <span>{dark ? t("lightTheme") : t("darkTheme")}</span>
+                    </DropdownMenu.Item>
+                  </div>
                 </DropdownMenu.Content>
               </DropdownMenu.Portal>
             </DropdownMenu.Root>
@@ -2204,7 +2490,7 @@ function WorkspaceApp() {
         </div>
       </header>
 
-      {/* Mobile Slide-Out Navigation Drawer (adaptive Light/Dark OVPT v2) */}
+      {/* Mobile Slide-Out Navigation Drawer (adaptive Light/Dark OVPT v2, R2-VIS-B-013 sticky footer) */}
       <NativeDialog
         open={mobileMenuOpen}
         onClose={() => setMobileMenuOpen(false)}
@@ -2213,126 +2499,133 @@ function WorkspaceApp() {
         subtitle={context ? humanTenantName(context, locale) : undefined}
         dataTestId="mobile-nav-drawer"
       >
-        <div className="space-y-1.5">
-          {primaryNavItems.map((item) => {
-            const active = activeDest === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                disabled={ssoRenewing}
-                aria-current={active ? "page" : undefined}
-                onClick={() => {
-                  navigateRoute(item.view);
-                  setMobileMenuOpen(false);
-                }}
-                className={cn(
-                  "flex min-h-[44px] w-full items-center justify-between gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors cursor-pointer disabled:opacity-50",
-                  active
-                    ? "bg-[var(--ovpt-accent-subtle)] text-[var(--ovpt-accent-subtle-ink)] font-semibold"
-                    : "text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)]",
-                )}
-              >
-                <span className="flex items-center gap-2.5">
-                  {item.icon}
-                  <span>{item.label}</span>
-                </span>
-                {item.badge ? (
-                  <span
-                    aria-label={item.badgeAriaLabel}
-                    className="rounded-full border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] px-2 py-0.5 text-[11px] font-bold text-[var(--ovpt-warn-ink)] tabular-nums"
-                  >
-                    {item.badge}
-                  </span>
-                ) : null}
-              </button>
-            );
-          })}
-
-          {adminNavItems.length > 0 ? (
-            <div className="pt-2 mt-2 border-t border-[var(--ovpt-border)] space-y-1">
-              <p className="px-3.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
-                {t("navAdminMenu")}
-              </p>
-              {adminNavItems.map((item) => {
-                const active = activeDest === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    disabled={ssoRenewing}
-                    aria-current={active ? "page" : undefined}
-                    onClick={() => {
-                      navigateRoute(item.view);
-                      setMobileMenuOpen(false);
-                    }}
-                    className={cn(
-                      "flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors cursor-pointer disabled:opacity-50",
-                      active
-                        ? "bg-[var(--ovpt-accent-subtle)] text-[var(--ovpt-accent-subtle-ink)] font-semibold"
-                        : "text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)]",
-                    )}
-                  >
+        <div className="flex min-h-full flex-col">
+          <div className="flex-1 overflow-y-auto space-y-1.5 pb-3">
+            {primaryNavItems.map((item) => {
+              const active = activeDest === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  disabled={ssoRenewing}
+                  aria-current={active ? "page" : undefined}
+                  onClick={() => {
+                    navigateRoute(item.view);
+                    setMobileMenuOpen(false);
+                  }}
+                  className={cn(
+                    "flex min-h-[44px] w-full items-center justify-between gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors cursor-pointer disabled:opacity-50",
+                    active
+                      ? "bg-[var(--ovpt-accent-subtle)] text-[var(--ovpt-accent-subtle-ink)] font-semibold"
+                      : "text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)]",
+                  )}
+                >
+                  <span className="flex items-center gap-2.5">
                     {item.icon}
                     <span>{item.label}</span>
-                  </button>
-                );
-              })}
-              {isAdminContext && !enterpriseGovernanceEnabled ? (
-                <p className="px-3.5 py-1.5 text-[11px] text-[var(--ovpt-text-secondary)]">
-                  {locale === "fr"
-                    ? "Fournisseurs & Politiques : requiert stockage SQLite."
-                    : "Providers & Policies: SQLite storage required."}
+                  </span>
+                  {item.badge ? (
+                    <span
+                      aria-label={item.badgeAriaLabel}
+                      className="rounded-full border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] px-2 py-0.5 text-[11px] font-bold text-[var(--ovpt-warn-ink)] tabular-nums"
+                    >
+                      {item.badge}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+
+            {adminNavItems.length > 0 ? (
+              <div className="pt-2 mt-2 border-t border-[var(--ovpt-border)] space-y-1">
+                <p className="px-3.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
+                  {t("navAdminMenu")}
                 </p>
+                {adminNavItems.map((item) => {
+                  const active = activeDest === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      disabled={ssoRenewing}
+                      aria-current={active ? "page" : undefined}
+                      onClick={() => {
+                        navigateRoute(item.view);
+                        setMobileMenuOpen(false);
+                      }}
+                      className={cn(
+                        "flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors cursor-pointer disabled:opacity-50",
+                        active
+                          ? "bg-[var(--ovpt-accent-subtle)] text-[var(--ovpt-accent-subtle-ink)] font-semibold"
+                          : "text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)]",
+                      )}
+                    >
+                      {item.icon}
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+                {isAdminContext && !enterpriseGovernanceEnabled ? (
+                  <p className="px-3.5 py-1.5 text-[11px] text-[var(--ovpt-text-secondary)]">
+                    {locale === "fr"
+                      ? "Fournisseurs & Politiques : requiert stockage SQLite."
+                      : "Providers & Policies: SQLite storage required."}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+
+            <div className="pt-3 mt-3 border-t border-[var(--ovpt-border)] space-y-1">
+              {/* AUI-4722: Explicit touch trigger for Command Palette at <= 390px */}
+              <button
+                type="button"
+                disabled={ssoRenewing}
+                data-testid="mobile-palette-btn"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setPaletteOpen(true);
+                }}
+                className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)] cursor-pointer disabled:opacity-50"
+              >
+                <Search className="h-4 w-4" aria-hidden="true" />
+                <span>{t("commandPaletteTitle")}</span>
+              </button>
+              {isAdminContext ? (
+                <button
+                  type="button"
+                  disabled={ssoRenewing}
+                  data-testid="mobile-health-btn"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    setHealthOpen(true);
+                  }}
+                  className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)] cursor-pointer disabled:opacity-50"
+                >
+                  <Activity className="h-4 w-4" aria-hidden="true" />
+                  <span>{t("serviceVersions")}</span>
+                </button>
               ) : null}
             </div>
-          ) : null}
+          </div>
 
-          <div className="pt-3 mt-3 border-t border-[var(--ovpt-border)] space-y-1">
-            {/* AUI-4722: Explicit touch trigger for Command Palette at <= 390px */}
+          {/* R2-VIS-B-013: Pinned mobile drawer footer grouping Theme, Language, and Refresh */}
+          <div
+            data-testid="mobile-nav-footer"
+            className="sticky bottom-0 z-10 -mx-5 -mb-4 mt-auto flex items-center justify-between gap-1.5 border-t border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] px-4 py-2.5"
+          >
             <button
               type="button"
-              disabled={ssoRenewing}
-              data-testid="mobile-palette-btn"
               onClick={() => {
+                handleToggleTheme();
                 setMobileMenuOpen(false);
-                setPaletteOpen(true);
               }}
-              className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)] cursor-pointer disabled:opacity-50"
+              data-testid="mobile-theme-toggle"
+              aria-label={dark ? t("lightTheme") : t("darkTheme")}
+              className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface-elevated)] px-2.5 py-2 text-xs font-medium text-[var(--ovpt-text-primary)] hover:border-[var(--ovpt-control-border-hover)] cursor-pointer"
             >
-              <Search className="h-4 w-4" aria-hidden="true" />
-              <span>{t("commandPaletteTitle")}</span>
+              {dark ? <Sun className="h-4 w-4 shrink-0" aria-hidden="true" /> : <Moon className="h-4 w-4 shrink-0" aria-hidden="true" />}
+              <span className="truncate">{dark ? (locale === "fr" ? "Clair" : "Light") : (locale === "fr" ? "Sombre" : "Dark")}</span>
             </button>
-            {isAdminContext ? (
-              <button
-                type="button"
-                disabled={ssoRenewing}
-                data-testid="mobile-health-btn"
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  setHealthOpen(true);
-                }}
-                className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)] cursor-pointer disabled:opacity-50"
-              >
-                <Activity className="h-4 w-4" aria-hidden="true" />
-                <span>{t("serviceVersions")}</span>
-              </button>
-            ) : null}
-            {showGlobalRefresh ? (
-              <button
-                type="button"
-                disabled={ssoRenewing}
-                data-testid="mobile-refresh-btn"
-                onClick={() => {
-                  handleGlobalRefresh();
-                  setMobileMenuOpen(false);
-                }}
-                className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)] cursor-pointer disabled:opacity-50"
-              >
-                <RefreshCw className="h-4 w-4" aria-hidden="true" />
-                <span>{t("refresh")}</span>
-              </button>
-            ) : null}
             <button
               type="button"
               onClick={() => {
@@ -2340,24 +2633,28 @@ function WorkspaceApp() {
                 setMobileMenuOpen(false);
               }}
               data-testid="mobile-lang-toggle"
-              className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)] cursor-pointer"
+              aria-label={`${t("switchLanguage")} (${locale === "fr" ? "EN" : "FR"})`}
+              className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface-elevated)] px-3 py-2 text-xs font-medium text-[var(--ovpt-text-primary)] hover:border-[var(--ovpt-control-border-hover)] cursor-pointer shrink-0"
             >
-              <Globe className="h-4 w-4" aria-hidden="true" />
-              <span>
-                {t("switchLanguage")} ({locale === "fr" ? "EN" : "FR"})
-              </span>
+              <Globe className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span className="uppercase">{targetLangCode}</span>
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                handleToggleTheme();
-                setMobileMenuOpen(false);
-              }}
-              className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)] cursor-pointer"
-            >
-              {dark ? <Sun className="h-4 w-4" aria-hidden="true" /> : <Moon className="h-4 w-4" aria-hidden="true" />}
-              <span>{dark ? t("lightTheme") : t("darkTheme")}</span>
-            </button>
+            {showGlobalRefresh ? (
+              <button
+                type="button"
+                disabled={ssoRenewing}
+                data-testid="mobile-refresh-btn"
+                aria-label={t("refresh")}
+                onClick={() => {
+                  handleGlobalRefresh();
+                  setMobileMenuOpen(false);
+                }}
+                className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface-elevated)] px-2.5 py-2 text-xs font-medium text-[var(--ovpt-text-primary)] hover:border-[var(--ovpt-control-border-hover)] cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span className="truncate">{t("refresh")}</span>
+              </button>
+            ) : null}
           </div>
         </div>
       </NativeDialog>
@@ -2385,8 +2682,8 @@ function WorkspaceApp() {
           </div>
         ) : null}
 
-        {/* AUI-1722: Persistent common read-budget banner across ALL views with explicit operator recovery */}
-        {readBudgetStopped && context ? (
+        {/* AUI-1722 / R2-V1-AUI-1722: Persistent common read-budget banner across ALL views, even when context is null */}
+        {readBudgetStopped ? (
           <div
             role="status"
             data-testid="read-budget-banner"
@@ -2411,7 +2708,7 @@ function WorkspaceApp() {
 
         <div
           className={cn(ssoRenewing && "pointer-events-none opacity-60")}
-          {...(ssoRenewing ? { inert: "" as unknown as boolean } : {})}
+          inert={ssoRenewing}
         >
         <ViewErrorBoundary
           resetKey={`${view}:${context?.id ?? ""}`}
@@ -2437,7 +2734,11 @@ function WorkspaceApp() {
               data-testid="route-not-found"
               className="mx-auto max-w-3xl w-full rounded-2xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] p-6 text-center space-y-4 shadow-[var(--shadow-sm)]"
             >
-              <h1 className="text-xl font-semibold text-[var(--ovpt-text-primary)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]">
+              <h1
+                data-view-heading=""
+                tabIndex={-1}
+                className="text-xl font-semibold text-[var(--ovpt-text-primary)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]"
+              >
                 {locale === "fr" ? "Page introuvable" : "Page not found"}
               </h1>
               <p className="text-sm text-[var(--ovpt-text-secondary)]">
@@ -2487,7 +2788,11 @@ function WorkspaceApp() {
                   role="status"
                   className="mx-auto max-w-3xl w-full rounded-2xl border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] p-6 space-y-3 text-sm text-[var(--ovpt-warn-ink)]"
                 >
-                  <h1 className="text-lg font-semibold focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]">
+                  <h1
+                    data-view-heading=""
+                    tabIndex={-1}
+                    className="text-lg font-semibold focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]"
+                  >
                     {view === "providers"
                       ? locale === "fr"
                         ? "Fournisseurs IA & modèles indisponibles sur MySQL"
@@ -2529,6 +2834,7 @@ function WorkspaceApp() {
               key={JSON.stringify([context.id, context.authorization_version, "direct-unleash"])}
               api={api}
               directUnleash
+              hideBrandMark
               onBack={() => navigateRoute("workspaces")}
             />
           ) : view === "workspace_launch" && route.workspaceId ? (
@@ -2536,6 +2842,7 @@ function WorkspaceApp() {
               key={JSON.stringify([context.id, context.authorization_version])}
               api={api}
               workspaceId={route.workspaceId}
+              hideBrandMark
               onBack={() => navigateRoute("workspaces")}
             />
           ) : view === "workspaces" || view === "workspace_detail" ? (
@@ -2565,6 +2872,7 @@ function WorkspaceApp() {
               refreshSignal={refreshSignal}
               versionsMatched={versionsMatched}
               hasSimulatedAction={simulatedContextIds.has(context.id)}
+              hasOpenedWorkspaceOrSession={openedWorkspaceContextIds.has(context.id)}
               onboardingDismissed={onboardingDismissed}
               hideBudgetBanner={readBudgetStopped}
               onDismissOnboarding={() => {
@@ -2590,8 +2898,8 @@ function WorkspaceApp() {
                 navigateByName(v);
               }}
               onAccessDoubt={() => void refreshIdentity()}
-              onPendingApprovalsState={({ count, malformedCount }) =>
-                updateApprovalsBadge(context.id, count, malformedCount)
+              onPendingApprovalsState={({ count, malformedCount, error }: { count: number | null; malformedCount: number; error?: boolean }) =>
+                updateApprovalsBadge(context.id, count, malformedCount, error)
               }
               onBudgetRecovered={() => setReadBudgetStopped(false)}
             />
@@ -2623,8 +2931,8 @@ function WorkspaceApp() {
               key={JSON.stringify([context.id, context.authorization_version])}
               api={api}
               refreshSignal={refreshSignal}
-              onApprovalsStateChange={({ count, malformedCount }) =>
-                updateApprovalsBadge(context.id, count, malformedCount)
+              onApprovalsStateChange={({ count, malformedCount, error }: { count: number | null; malformedCount: number; error?: boolean }) =>
+                updateApprovalsBadge(context.id, count, malformedCount, error)
               }
               onOpenSimulator={() => navigateRoute("simulator")}
               onNavigate={(v) => navigateByName(v)}

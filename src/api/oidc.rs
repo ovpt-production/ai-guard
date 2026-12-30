@@ -366,10 +366,11 @@ fn safe_text(value: &str, max: usize) -> bool {
 impl OidcClaimsMappingV1 {
     /// Build a fail-closed OVPT standard claims mapping (`ovpt-cloud` / `ovpt-airgap`)
     /// with empty `default_capabilities` and explicit rules for `user`, `auditor`,
-    /// `org-admin`, and `tenant-admin` on both `realm_access.roles` and
-    /// `resource_access.<client_id>.roles`.
+    /// `org-admin`, and `tenant-admin` on `realm_access.roles`,
+    /// `resource_access.<client_id>.roles`, and `resource_access.ai-guard-api.roles`.
     pub fn ovpt_standard(revision: impl Into<String>, client_id: &str) -> Self {
         let mut rules = Vec::new();
+        let trimmed_client = client_id.trim();
         for role in [
             OVPT_OIDC_ROLE_USER,
             OVPT_OIDC_ROLE_AUDITOR,
@@ -382,11 +383,22 @@ impl OidcClaimsMappingV1 {
                     equals: role.into(),
                     capabilities: capabilities.clone(),
                 });
-                if !client_id.trim().is_empty() {
+                if !trimmed_client.is_empty() {
                     rules.push(OidcClaimRuleV1 {
                         claim_path: vec![
                             "resource_access".into(),
-                            client_id.trim().into(),
+                            trimmed_client.into(),
+                            "roles".into(),
+                        ],
+                        equals: role.into(),
+                        capabilities: capabilities.clone(),
+                    });
+                }
+                if trimmed_client != "ai-guard-api" {
+                    rules.push(OidcClaimRuleV1 {
+                        claim_path: vec![
+                            "resource_access".into(),
+                            "ai-guard-api".into(),
                             "roles".into(),
                         ],
                         equals: role.into(),
@@ -1545,5 +1557,107 @@ mod ux25_oidc_role_mapping_tests {
             .capabilities(&json!({ "realm_access": { "roles": ["guest"] } }))
             .unwrap();
         assert!(unmapped.is_empty());
+    }
+
+    #[test]
+    fn r2_vis_b_005_auditor_role_opens_readonly_administration_context() {
+        use crate::identity::{
+            ContextModeV1, HumanOperationV1, OperationFactsV1, OperationPermissionV1,
+            context_operations,
+        };
+
+        let mapping = OidcClaimsMappingV1::ovpt_standard("ovpt-cloud-v1", "ai-guard-web");
+        // Verify no duplicate (claim_path, equals) rules even when client_id == "ai-guard-api".
+        for cid in ["ai-guard-web", "ai-guard-api"] {
+            let m = OidcClaimsMappingV1::ovpt_standard("ovpt-cloud-v1", cid);
+            let mut seen = BTreeSet::new();
+            for rule in &m.rules {
+                assert!(
+                    seen.insert((rule.claim_path.clone(), rule.equals.clone())),
+                    "duplicate rule for client_id={cid}: {:?}",
+                    rule.claim_path
+                );
+            }
+            assert!(m.rules.len() <= 64);
+        }
+
+        let claim_sources = [
+            json!({ "realm_access": { "roles": ["auditor"] } }),
+            json!({ "resource_access": { "ai-guard-web": { "roles": ["auditor"] } } }),
+            json!({ "resource_access": { "ai-guard-api": { "roles": ["auditor"] } } }),
+        ];
+
+        for claims in claim_sources {
+            let caps = mapping
+                .capabilities(&claims)
+                .expect("auditor claims must map cleanly");
+            assert!(
+                caps.iter().any(|c| c.opens_administration_context()),
+                "R2-VIS-B-005: auditor must open the administration context for claims={claims}"
+            );
+
+            // Strictly zero mutation capabilities.
+            for forbidden in [
+                HumanCapabilityV1::ApproveLaunch,
+                HumanCapabilityV1::ApproveEgress,
+                HumanCapabilityV1::ManageMemberships,
+                HumanCapabilityV1::ManageGrants,
+                HumanCapabilityV1::SettleExecution,
+                HumanCapabilityV1::LaunchSession,
+                HumanCapabilityV1::SendSessionMessage,
+                HumanCapabilityV1::StopSession,
+            ] {
+                assert!(
+                    !caps.contains(&forbidden),
+                    "R2-VIS-B-005: auditor must never hold {forbidden:?}"
+                );
+            }
+
+            let ops = context_operations(
+                ContextModeV1::Administration,
+                &caps,
+                &caps,
+                OperationFactsV1 {
+                    native_event_content: true,
+                    owned_profile: true,
+                    human_rights_marker: true,
+                },
+            );
+            let perm_of = |op: HumanOperationV1| {
+                ops.iter()
+                    .find(|entry| entry.operation == op)
+                    .expect("operation present in closed catalogue")
+                    .permission
+            };
+
+            // Read-only administration views are granted.
+            assert_eq!(
+                perm_of(HumanOperationV1::SummaryRead),
+                OperationPermissionV1::Granted
+            );
+            assert_eq!(
+                perm_of(HumanOperationV1::EventsReadMetadata),
+                OperationPermissionV1::Granted
+            );
+            assert_eq!(
+                perm_of(HumanOperationV1::JournalTrendsRead),
+                OperationPermissionV1::Granted
+            );
+
+            // All mutation operations stay strictly denied.
+            for denied_op in [
+                HumanOperationV1::LaunchApprove,
+                HumanOperationV1::EgressGrantApprove,
+                HumanOperationV1::EgressGrantRevoke,
+                HumanOperationV1::MembershipsManage,
+                HumanOperationV1::GrantsManage,
+            ] {
+                assert_eq!(
+                    perm_of(denied_op),
+                    OperationPermissionV1::NotGranted,
+                    "R2-VIS-B-005: auditor must be denied {denied_op:?}"
+                );
+            }
+        }
     }
 }

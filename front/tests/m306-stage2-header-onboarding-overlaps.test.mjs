@@ -38,9 +38,9 @@ test("P1-NAV-1024-OVERLAP: HealthStatusPill pill is hidden below xl without trap
     "primary nav items must use compact lg horizontal padding",
   );
 
-  // Identity trigger bounded at lg (150px) and xl (180px)
+  // Identity trigger bounded at lg (150px) and xl (240px per R2-VIS-B-013)
   assert.ok(
-    headerBlock.includes("max-w-[130px] sm:max-w-[180px] lg:max-w-[150px] xl:max-w-[180px] 2xl:max-w-[260px]"),
+    headerBlock.includes("max-w-[130px] sm:max-w-[180px] lg:max-w-[150px] xl:max-w-[240px] 2xl:max-w-[260px]"),
     "header-identity-trigger must bound width cleanly across mobile, lg, xl, and 2xl",
   );
 
@@ -85,9 +85,8 @@ test("P1-MOBILE-390-LOGO-OVERLAP: nav-refresh-btn hides below sm when context is
     appSrc.indexOf('data-testid="header-palette-btn"'),
   );
   assert.ok(
-    refreshSection.includes('min-h-[44px] min-w-[44px] h-11 w-11 shrink-0') &&
-      refreshSection.includes('context ? "hidden sm:inline-flex" : "inline-flex"'),
-    "nav-refresh-btn must hide below sm when context is active so it never overlaps the mobile brand logo",
+    refreshSection.includes('hidden sm:inline-flex min-h-[44px] min-w-[44px] h-11 w-11 shrink-0'),
+    "nav-refresh-btn must stay hidden below sm even when !context so it never overlaps the mobile brand logo (R2-VIS-B-003)",
   );
 
   const drawerBlock = appSrc.slice(appSrc.indexOf('dataTestId="mobile-nav-drawer"'), appSrc.indexOf('id="main-content"'));

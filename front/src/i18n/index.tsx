@@ -68,7 +68,7 @@ const MESSAGES = {
     enterWorkspace: "Ouvrir cet espace",
     activeWorkspace: "Actif",
     capabilitiesCount: "capacités",
-    rereadAccess: "Relire mes accès",
+    rereadAccess: "Actualiser mes accès",
     noContextsTitle: "Aucun espace autorisé",
     noContextsDesc: "Ce compte ne dispose d’aucun contexte actif pour le moment. Contactez votre administrateur.",
     createSpaceOpenUnleash: "Créer mon espace et ouvrir Unleash",
@@ -110,7 +110,7 @@ const MESSAGES = {
     quotasTitle: "Quotas & sessions actives",
     quotasSub: "Allocation temps réel de l’organisation",
     notBillable: "Hors facturation",
-    workers: "Workers",
+    workers: "Agents d’exécution",
     cpu: "CPU",
     memory: "Mémoire",
     egressKillSwitchTitle: "Accès réseau & Arrêts d’urgence",
@@ -128,7 +128,7 @@ const MESSAGES = {
     latencyP95: "Latence p95",
     openView: "Voir le détail",
     scopeSummary: "Périmètre & droits",
-    runtimeInventoryUnknown: "Nombre de workers connectés inconnu",
+    runtimeInventoryUnknown: "Nombre d’agents d’exécution connectés inconnu",
 
     // Technical details & Structured inspection drawer
     techDetails: "Détails techniques (audit)",
@@ -206,7 +206,7 @@ const MESSAGES = {
     detailsColumn: "Détails",
 
     // Sessions
-    sessionsTitle: "Sessions & Workers",
+    sessionsTitle: "Sessions & agents d’exécution",
     sessionsSub: "Lancez une session isolée, envoyez une consigne en direct ou déclenchez un arrêt d’urgence immédiat.",
     newSession: "Nouvelle session IA",
     stepTarget: "1. Cible",
@@ -306,12 +306,12 @@ const MESSAGES = {
 
     // Supervision
     supervisionTitle: "Supervision de la flotte",
-    supervisionSub: "Workers, brokers et ressources autorisées avec provenance explicite.",
+    supervisionSub: "Agents d’exécution, brokers et ressources autorisées avec provenance explicite.",
     brokers: "Brokers",
     resources: "Ressources",
     filterPlaceholder: "Filtrer…",
-    noWorkersTitle: "Aucun worker enregistré",
-    noWorkersDesc: "Aucun worker actif ou historique sur cette page.",
+    noWorkersTitle: "Aucun agent d’exécution enregistré",
+    noWorkersDesc: "Aucun agent d’exécution actif ou historique sur cette page.",
     noBrokersTitle: "Aucun broker enregistré",
     noBrokersDesc: "Aucun bail de broker déclaré pour ce tenant.",
     noResourcesTitle: "Aucune ressource autorisée",

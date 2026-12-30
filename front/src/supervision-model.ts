@@ -138,6 +138,8 @@ export function workerBrokerIds(worker: HumanWorker): string[] {
 export const SEARCH_MAX_LENGTH = 128;
 /** The count of a list is announced once the person stopped typing or choosing for this long, in every view. */
 export const FILTER_ANNOUNCE_MS = 500;
+/** Grouping window for live SSE batch announcements in the audit journal (docs/ui.md). */
+export const LIVE_BATCH_ANNOUNCE_MS = 15_000;
 /** Lower-cased literal terms. No pattern syntax is interpreted. */
 export function searchTerms(text: string): string[] {
   return text.slice(0, SEARCH_MAX_LENGTH).toLowerCase().split(/\s+/).filter(Boolean);

@@ -1,5 +1,5 @@
 /* OVPT Design System v2 — Cross-Subdomain Theme Synchronization (UX-05)
- * Default preference: "light" when neither cookie nor localStorage is set.
+ * Default preference: "system" (follows prefers-color-scheme) when neither cookie nor localStorage is set.
  * Supported preferences: "light" | "dark" | "system".
  * Syncs across *.qa.k8s.home.arpa, *.dev.k8s.home.arpa, *.demo.ovpt.ai, *.ovpt.test
  * via shared cookie `ovpt_theme`, localStorage + storage event, matchMedia listener,
@@ -21,7 +21,7 @@
   var STORAGE_KEY = "ovpt_theme";
   var MESSAGE_TYPE = "ovpt:theme";
   var MAX_AGE_SECONDS = 31536000;
-  var DEFAULT_PREFERENCE = "light";
+  var DEFAULT_PREFERENCE = "system";
 
   var SHARED_COOKIE_SUFFIXES = [
     "qa.k8s.home.arpa",

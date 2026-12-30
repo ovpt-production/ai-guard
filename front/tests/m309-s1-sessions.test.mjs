@@ -1911,6 +1911,11 @@ test("P2 AUI-1613, AUI-1616, AUI-1617, AUI-1618, AUI-1619: readable protocol/rev
     },
   );
   try {
+    const nomTab = uiAdminEmpty.get("sessions-family-tab-nominative");
+    if (nomTab) {
+      nomTab.onClick();
+      uiAdminEmpty.render();
+    }
     assert.match(uiAdminEmpty.text("sessions-switch-personal-btn"), /Choisir un espace/);
   } finally {
     uiAdminEmpty.unmount();
@@ -2001,6 +2006,11 @@ test("P2 AUI-1622 & AUI-1623: workers table shows 10/12 scope + expand + supervi
     },
   );
   try {
+    const nomTab = uiAdmin.get("sessions-family-tab-nominative");
+    if (nomTab) {
+      nomTab.onClick();
+      uiAdmin.render();
+    }
     // AUI-1622: scope displays 10 affichés sur 12 chargés + suite disponible, expand reveals all 12, link opens supervision
     assert.match(uiAdmin.text("sessions-workers-scope"), /10 affichés sur 12 chargés/);
     assert.match(uiAdmin.text("sessions-workers-scope"), /suite disponible/i);

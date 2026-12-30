@@ -26,7 +26,7 @@ import {
   journalResourceWindow,
   journalWorkspaces,
 } from "../export-format.ts";
-import { FILTER_ANNOUNCE_MS } from "../supervision-model.ts";
+import { FILTER_ANNOUNCE_MS, LIVE_BATCH_ANNOUNCE_MS } from "../supervision-model.ts";
 import { useI18n } from "../i18n/index.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
 import { Badge, type BadgeTone } from "../ui/Badge.tsx";
@@ -250,6 +250,10 @@ export const JournalEventRow = memo(function JournalEventRow({
   inspectLabel,
   provenanceDisplay,
   decisionDisplay,
+  kindLabel,
+  resLabel: precomputedResLabel,
+  actorLabel: precomputedActorLabel,
+  coverageDisplay,
   onLimit,
   onInspect,
 }: {
@@ -270,15 +274,23 @@ export const JournalEventRow = memo(function JournalEventRow({
   inspectLabel: string;
   provenanceDisplay: string;
   decisionDisplay: string;
+  kindLabel?: string;
+  resLabel?: string;
+  actorLabel?: string;
+  coverageDisplay?: string;
   onLimit: (ev: HumanEvent, resIndex: number) => void;
   onInspect: (ev: HumanEvent, idx: number) => void;
 }) {
-  const resLabel = humanResourceLabel(
-    { resource: ev.metadata.resource, display_name: ev.metadata.resource_display_name },
-    resIndex,
-    locale,
-  );
-  const actorLabel = eventActorLabel(ev.metadata.actor_display_name, locale);
+  const resLabel =
+    precomputedResLabel ??
+    humanResourceLabel(
+      { resource: ev.metadata.resource, display_name: ev.metadata.resource_display_name },
+      resIndex,
+      locale,
+    );
+  const actorLabel = precomputedActorLabel ?? eventActorLabel(ev.metadata.actor_display_name, locale);
+  const resolvedKindLabel = kindLabel ?? humanEventKind(ev.metadata.kind, locale);
+  const resolvedCoverageDisplay = coverageDisplay ?? eventCoverageLabel(ev.metadata.coverage, locale);
   return (
     <tr>
       <td data-label={dateLabel}>
@@ -287,7 +299,7 @@ export const JournalEventRow = memo(function JournalEventRow({
       <td data-label={eventLabel}>
         <div className="min-w-0 flex-1 max-w-full">
           <div className="flex flex-wrap items-center gap-1.5">
-            <p className="font-medium text-[var(--ink)] break-words min-w-0">{humanEventKind(ev.metadata.kind, locale)}</p>
+            <p className="font-medium text-[var(--ink)] break-words min-w-0">{resolvedKindLabel}</p>
             {wsLabel ? (
               <Badge tone="indigo" data-testid="journal-workspace-badge">
                 {wsLabel}
@@ -310,7 +322,7 @@ export const JournalEventRow = memo(function JournalEventRow({
       </td>
       <td data-label={coverageLabel}>
         <Badge tone={ev.metadata.coverage === "partial" ? "amber" : "neutral"}>
-          {eventCoverageLabel(ev.metadata.coverage, locale)}
+          {resolvedCoverageDisplay}
         </Badge>
       </td>
       <td data-label={decisionColumnLabel}>
@@ -377,10 +389,11 @@ export function JournalView({
   const canStream = can(context, "events_stream");
   const canTrends = can(context, "journal_trends_read");
 
-  const [{ events, references, history, trimmed, received }, setList] = useState({
+  const [{ events, references, history, trimmed, headEvicted, received }, setList] = useState({
     ...journalRows([]),
     history: false,
     trimmed: false,
+    headEvicted: false,
     received: 0,
   });
   const eventsRef = useRef<HumanEvent[]>(events);
@@ -411,7 +424,7 @@ export function JournalView({
   const allWorkspaces = useRef<HTMLButtonElement>(null);
   const scopeBannerRef = useRef<HTMLDivElement>(null);
   const clearScopeRef = useRef<HTMLButtonElement>(null);
-  const pendingScopeFocusRef = useRef<"scope" | "clear" | null>(null);
+  const pendingScopeFocusRef = useRef<"scope" | "clear-pending" | "clear-loading" | null>(null);
   const [scope, setScope] = useState<JournalScope | null>(initialUrl.scope);
   const scopeText = scope ? `${humanResourceKind(scope.resource.kind, locale)} · ${humanResourceLabel(scope, scope.index, locale)}` : "";
   const [selectedEvent, setSelectedEvent] = useState<{ event: HumanEvent; index: number } | null>(null);
@@ -673,6 +686,7 @@ export function JournalView({
                   history: false,
                   received: prev.received + fresh.length,
                   trimmed: prev.trimmed || rows.length > JOURNAL_MAX_EVENTS,
+                  headEvicted: prev.headEvicted,
                 };
               });
             },
@@ -768,6 +782,7 @@ export function JournalView({
         ...journalRows(page.items, prev.references),
         history: false,
         trimmed: false,
+        headEvicted: false,
         received: 0,
       }));
       if (pendingEventIdRef.current) {
@@ -810,6 +825,7 @@ export function JournalView({
           ...journalRows([], prev.references),
           history: false,
           trimmed: false,
+          headEvicted: false,
           received: 0,
         }));
         setNextCursor(null);
@@ -888,7 +904,9 @@ export function JournalView({
     if (pendingScopeFocusRef.current === "scope" && scope) {
       pendingScopeFocusRef.current = null;
       (clearScopeRef.current ?? scopeBannerRef.current)?.focus();
-    } else if (pendingScopeFocusRef.current === "clear" && !scope && !loading) {
+    } else if (pendingScopeFocusRef.current === "clear-pending" && !scope && loading) {
+      pendingScopeFocusRef.current = "clear-loading";
+    } else if (pendingScopeFocusRef.current === "clear-loading" && !scope && !loading) {
       pendingScopeFocusRef.current = null;
       (shownCount.current ?? journal.current)?.focus();
     }
@@ -917,15 +935,18 @@ export function JournalView({
             ...journalRows(older, prev.references),
             history: true,
             trimmed: false,
+            headEvicted: true,
             received: prev.received,
           };
         }
         const rows = [...prev.events, ...older];
+        const evicted = rows.length > JOURNAL_MAX_EVENTS;
         return {
           ...journalRows(rows.slice(-JOURNAL_MAX_EVENTS), prev.references),
           received: prev.received,
-          history: prev.history || rows.length > JOURNAL_MAX_EVENTS,
+          history: prev.history || evicted,
           trimmed: false,
+          headEvicted: prev.headEvicted || evicted,
         };
       });
       if (requestedEventId) {
@@ -1010,9 +1031,16 @@ export function JournalView({
   const rowTimes = useMemo(() => relativeTimeFormats(locale), [locale]);
 
   const [announcement, setAnnouncement] = useState("");
+  const announcementRef = useRef(announcement);
+  announcementRef.current = announcement;
   const [liveAnnouncement, setLiveAnnouncement] = useState("");
   const prevLiveStatusRef = useRef<JournalLiveStatus>(liveStatus);
   const announcedReceivedRef = useRef(0);
+  const receivedRef = useRef(received);
+  receivedRef.current = received;
+  const liveBatchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
   const announced = useRef("");
   const priorFilters = useRef({ search, decisionFilter, workspaceFilter, origin, kind, locale });
   const hasFiltered = useRef(false);
@@ -1021,8 +1049,8 @@ export function JournalView({
   const currentCount = useRef(countText);
   useEffect(() => {
     currentCount.current = countText;
-    // A data-only update invalidates an old notice without announcing each batch.
-    setAnnouncement("");
+    // A data-only update invalidates an old notice without announcing each batch (skip no-op re-render).
+    if (announcementRef.current !== "") setAnnouncement("");
   }, [countText]);
   useEffect(() => {
     const prev = prevLiveStatusRef.current;
@@ -1054,25 +1082,41 @@ export function JournalView({
   useEffect(() => {
     if (received === 0) {
       announcedReceivedRef.current = 0;
+      if (liveBatchTimerRef.current !== null) {
+        clearTimeout(liveBatchTimerRef.current);
+        liveBatchTimerRef.current = null;
+      }
       return;
     }
-    if (liveStatus !== "live") return;
+    if (liveStatus !== "live") {
+      if (liveBatchTimerRef.current !== null) {
+        clearTimeout(liveBatchTimerRef.current);
+        liveBatchTimerRef.current = null;
+      }
+      return;
+    }
     const delta = received - announcedReceivedRef.current;
-    if (delta <= 0) return;
-    const timer = setTimeout(() => {
-      const totalNew = received - announcedReceivedRef.current;
+    if (delta <= 0 || liveBatchTimerRef.current !== null) return;
+    liveBatchTimerRef.current = setTimeout(() => {
+      liveBatchTimerRef.current = null;
+      const totalNew = receivedRef.current - announcedReceivedRef.current;
       if (totalNew <= 0) return;
-      announcedReceivedRef.current = received;
+      announcedReceivedRef.current = receivedRef.current;
       setLiveAnnouncement(
-        locale === "fr"
+        localeRef.current === "fr"
           ? totalNew === 1
             ? "1 nouvel événement reçu en direct."
             : `${totalNew} nouveaux événements reçus en direct.`
           : `${totalNew} new live event${totalNew !== 1 ? "s" : ""} received.`,
       );
-    }, FILTER_ANNOUNCE_MS);
-    return () => clearTimeout(timer);
-  }, [received, liveStatus, locale]);
+    }, LIVE_BATCH_ANNOUNCE_MS);
+  }, [received, liveStatus]);
+  useEffect(() => () => {
+    if (liveBatchTimerRef.current !== null) {
+      clearTimeout(liveBatchTimerRef.current);
+      liveBatchTimerRef.current = null;
+    }
+  }, []);
   useEffect(() => {
     const prior = priorFilters.current;
     priorFilters.current = { search, decisionFilter, workspaceFilter, origin, kind, locale };
@@ -1149,6 +1193,7 @@ export function JournalView({
     );
   };
 
+  const isPartialExportWindow = Boolean(nextCursor || trimmed || headEvicted || cursorExpired);
   const workspaceCaption = locale === "fr" ? "Espace" : "Workspace";
   const handleExportMarkdown = () => {
     const exportedAtIso = new Date().toISOString();
@@ -1170,7 +1215,7 @@ export function JournalView({
       workspaceName: humanTenantName(context, locale),
       exportedAtIso,
       loadedCount: events.length,
-      partialWindow: Boolean(nextCursor || trimmed),
+      partialWindow: isPartialExportWindow,
       resourceIndex,
       workspaceLabel,
       filterSummary: filterParts.join(" · "),
@@ -1284,7 +1329,7 @@ export function JournalView({
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <div className="flex flex-wrap items-center gap-2.5">
-            <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--ink)]">{t("journalTitle")}</h1>
+            <h1 data-view-heading tabIndex={-1} className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--ink)]">{t("journalTitle")}</h1>
             <Badge
               tone={
                 liveStatus === "live"
@@ -1407,7 +1452,7 @@ export function JournalView({
                   {locale === "fr"
                     ? `Limité aux ${filtered.length} ligne${filtered.length > 1 ? "s" : ""} affichée${filtered.length > 1 ? "s" : ""} sur ${events.length} chargée${events.length > 1 ? "s" : ""}.`
                     : `Limited to ${filtered.length} shown row${filtered.length !== 1 ? "s" : ""} of ${events.length} loaded.`}
-                  {nextCursor || trimmed
+                  {isPartialExportWindow
                     ? locale === "fr"
                       ? " Fenêtre partielle : des événements hors fenêtre ne sont pas inclus."
                       : " Partial window: out-of-window events are not included."
@@ -1597,7 +1642,7 @@ export function JournalView({
                   : "Snapshot independent of live stream"}
               </span>
               <TechDetailsButton
-                label={locale === "fr" ? "Reçu des tendances" : "Trends receipt"}
+                label={locale === "fr" ? "Preuve d’intégrité" : "Integrity proof"}
                 entries={[
                   {
                     label: locale === "fr" ? "Identifiant de reçu" : "Read receipt ID",
@@ -1677,7 +1722,7 @@ export function JournalView({
             data-testid="journal-clear-scope-btn"
             onClick={() => {
               if (!readingList.current) {
-                pendingScopeFocusRef.current = "clear";
+                pendingScopeFocusRef.current = "clear-pending";
                 setSelectedEvent(null);
                 setScope(null);
               }
@@ -1694,7 +1739,7 @@ export function JournalView({
           <select
             value={origin}
             onChange={(e) => setOrigin(e.target.value as Origin | "all")}
-            className="h-9 rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2.5 py-1 text-xs font-medium leading-tight text-[var(--ovpt-text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--focus-ring)]"
+            className="ovpt-select h-9 rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2.5 py-1 text-xs font-medium leading-tight text-[var(--ovpt-text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
           >
             <option value="all">{locale === "fr" ? "Toutes" : "All"}</option>
             {(["observed", "declared", "inferred"] as const).map((value) => (
@@ -1709,7 +1754,7 @@ export function JournalView({
           <select
             value={kind}
             onChange={(e) => setKind(e.target.value as Kind | "all")}
-            className="h-9 rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2.5 py-1 text-xs font-medium leading-tight text-[var(--ovpt-text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--focus-ring)]"
+            className="ovpt-select h-9 rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2.5 py-1 text-xs font-medium leading-tight text-[var(--ovpt-text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
           >
             <option value="all">{locale === "fr" ? "Toutes" : "All"}</option>
             {(["project", "agent", "session", "sandbox"] as const).map((value) => (
@@ -1722,7 +1767,7 @@ export function JournalView({
       </div>
       {/* Filter Bar */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div className="flex-1 max-w-md space-y-1">
+        <div className="flex-1 min-w-[260px] max-w-xl space-y-1">
           <label
             htmlFor="journal-search-input"
             className="block text-xs font-medium text-[var(--ovpt-text-secondary)]"
@@ -1743,8 +1788,8 @@ export function JournalView({
               aria-describedby="journal-search-help"
               placeholder={
                 locale === "fr"
-                  ? "Type, source, acteur, ressource ou espace (lignes chargées)…"
-                  : "Type, source, actor, resource, or workspace (loaded rows)…"
+                  ? "Filtrer par type, acteur ou ressource…"
+                  : "Filter by type, actor, or resource…"
               }
               aria-label={locale === "fr" ? "Filtrer les lignes chargées" : "Filter loaded rows"}
               className="h-9 w-full rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] pl-9 pr-3 text-sm text-[var(--ovpt-text-primary)] placeholder:text-[var(--ovpt-text-muted)]"
@@ -1962,68 +2007,32 @@ export function JournalView({
               </thead>
               <tbody>
                 {preparedRows.map((row) => (
-                  <tr key={row.ev.metadata.id}>
-                    <td data-label={row.dateLabel}>
-                      <RelativeTime formats={rowTimes} iso={row.ev.metadata.received_at} className="text-xs text-[var(--ink-muted)]" />
-                    </td>
-                    <td data-label={row.eventLabel}>
-                      <div className="min-w-0 flex-1 max-w-full">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <p className="font-medium text-[var(--ink)] break-words min-w-0">{row.kindLabel}</p>
-                          {row.wsLabel ? (
-                            <Badge tone="indigo" data-testid="journal-workspace-badge">
-                              {row.wsLabel}
-                            </Badge>
-                          ) : null}
-                        </div>
-                        <p
-                          className="text-xs text-[var(--ink-muted)] break-all [overflow-wrap:anywhere] min-w-0 max-w-full"
-                          data-testid="journal-row-actor"
-                        >
-                          {row.actorLabel}
-                        </p>
-                      </div>
-                    </td>
-                    <td data-label={row.resourceColumnLabel} className="text-sm text-[var(--ink-secondary)] break-words">
-                      {row.resLabel}
-                    </td>
-                    <td data-label={row.provenanceLabel}>
-                      <Badge tone="neutral">{row.provenanceDisplay}</Badge>
-                    </td>
-                    <td data-label={row.coverageLabel}>
-                      <Badge tone={row.ev.metadata.coverage === "partial" ? "amber" : "neutral"}>
-                        {row.coverageDisplay}
-                      </Badge>
-                    </td>
-                    <td data-label={row.decisionColumnLabel}>
-                      <Badge tone={decisionTone(row.ev.metadata.decision)} dot>
-                        {row.decisionDisplay}
-                      </Badge>
-                    </td>
-                    <td data-label={row.actionsLabel} className="text-right">
-                      <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                        {!row.hasScope ? (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            data-testid="journal-limit-btn"
-                            onClick={() => handleLimitResource(row.ev, row.resIndex)}
-                          >
-                            {locale === "fr" ? "Limiter" : "Limit"}
-                          </Button>
-                        ) : null}
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          data-testid="journal-inspect-btn"
-                          onClick={() => handleInspectEvent(row.ev, row.resIndex)}
-                        >
-                          {row.inspectLabel}
-                        </Button>
-                      </div>
-                    </td>
-                  </tr>
+                  <JournalEventRow
+                    key={row.ev.metadata.id}
+                    ev={row.ev}
+                    idx={row.idx}
+                    resIndex={row.resIndex}
+                    wsLabel={row.wsLabel}
+                    hasScope={row.hasScope}
+                    rowTimes={rowTimes}
+                    locale={locale}
+                    dateLabel={row.dateLabel}
+                    eventLabel={row.eventLabel}
+                    resourceColumnLabel={row.resourceColumnLabel}
+                    provenanceLabel={row.provenanceLabel}
+                    coverageLabel={row.coverageLabel}
+                    decisionColumnLabel={row.decisionColumnLabel}
+                    actionsLabel={row.actionsLabel}
+                    inspectLabel={row.inspectLabel}
+                    provenanceDisplay={row.provenanceDisplay}
+                    decisionDisplay={row.decisionDisplay}
+                    kindLabel={row.kindLabel}
+                    resLabel={row.resLabel}
+                    actorLabel={row.actorLabel}
+                    coverageDisplay={row.coverageDisplay}
+                    onLimit={handleLimitResource}
+                    onInspect={handleInspectEvent}
+                  />
                 ))}
               </tbody>
             </table>
@@ -2078,7 +2087,7 @@ export function JournalView({
             {rowTimes.exact.format(new Date(lastPageReceipt.received_at))}
           </time>
           <TechDetailsButton
-            label={locale === "fr" ? "Reçu de page" : "Page receipt"}
+            label={locale === "fr" ? "Preuve d’intégrité" : "Integrity proof"}
             entries={[
               {
                 label: locale === "fr" ? "Identifiant de reçu" : "Read receipt ID",

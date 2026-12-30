@@ -54,6 +54,9 @@ import { cn } from "../ui/cn.ts";
 
 export type OverviewPeriod = "1h" | "24h" | "7d" | "30d";
 
+const OVERVIEW_LOAD_TIMEOUT_MS = 12_000;
+const OVERVIEW_TIMEOUT_SENTINEL = Symbol("overview_timeout");
+
 const ACTIVE_REGISTRY_WORKER_STATES = [
   "reserved",
   "preparing",
@@ -160,8 +163,10 @@ export function OverviewView({
   refreshSignal,
   versionsMatched = false,
   hasSimulatedAction = false,
+  hasOpenedWorkspaceOrSession = false,
   onboardingDismissed = false,
   hideBudgetBanner = false,
+  loadTimeoutMs = OVERVIEW_LOAD_TIMEOUT_MS,
   onDismissOnboarding,
   onOpenSimulator,
   onOpenHealth,
@@ -177,19 +182,23 @@ export function OverviewView({
   refreshSignal: number;
   versionsMatched?: boolean;
   hasSimulatedAction?: boolean;
+  hasOpenedWorkspaceOrSession?: boolean;
   onboardingDismissed?: boolean;
   hideBudgetBanner?: boolean;
+  loadTimeoutMs?: number;
   onDismissOnboarding?: () => void;
   onOpenSimulator?: () => void;
   onOpenHealth?: () => void;
   onOpenEgressWizard?: () => void;
   onNavigate: (view: string, target?: AttentionTarget) => void;
   onAccessDoubt: () => void;
-  onPendingApprovalsCount?: (count: number) => void;
-  onPendingApprovalsState?: (state: { count: number; malformedCount: number }) => void;
+  onPendingApprovalsCount?: (count: number | null) => void;
+  onPendingApprovalsState?: (state: { count: number | null; malformedCount: number; error?: boolean }) => void;
   onBudgetRecovered?: () => void;
 }) {
   const { t, locale } = useI18n();
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
   const [telemetryUnavailable, setTelemetryUnavailable] = useState(false);
   const [period, setPeriodState] = useState<OverviewPeriod>(() => readPeriodFromUrl(context.id));
   const setPeriod = useCallback(
@@ -213,15 +222,19 @@ export function OverviewView({
   const [egressPolicyStatus, setEgressPolicyStatus] = useState<OnboardingEgressPolicyStatus>("unknown");
   const [showAllFacts, setShowAllFacts] = useState(false);
   const [showFleetGroups, setShowFleetGroups] = useState(false);
+  const [freshnessExpanded, setFreshnessExpanded] = useState(false);
   const [pendingCount, setPendingCount] = useState<number | null>(null);
   const [pendingMalformedCount, setPendingMalformedCount] = useState<number>(0);
   const [loading, setLoading] = useState(true);
   const [operatorRetrying, setOperatorRetrying] = useState(false);
+  const [timedOut, setTimedOut] = useState(false);
+  const [transientServiceUnavailable, setTransientServiceUnavailable] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const policiesAbortRef = useRef<AbortController | null>(null);
   const reading = useRef(false);
   const hasLoadedRef = useRef(false);
+  const lastGoodSummaryRef = useRef<HumanSummary | null>(null);
   const onAccessDoubtRef = useRef(onAccessDoubt);
   onAccessDoubtRef.current = onAccessDoubt;
   const onBudgetRecoveredRef = useRef(onBudgetRecovered);
@@ -242,6 +255,10 @@ export function OverviewView({
 
   useEffect(() => {
     hasLoadedRef.current = false;
+    lastGoodSummaryRef.current = null;
+    setTimedOut(false);
+    setTransientServiceUnavailable(false);
+    setFreshnessExpanded(false);
   }, [context.id]);
 
   // AUI-1699: Sync period on browser Back/Forward when URL ?period= changes.
@@ -286,17 +303,21 @@ export function OverviewView({
         } else {
           setPendingCount(null);
           setPendingMalformedCount(0);
-          onPendingApprovalsCountRef.current?.(0);
-          onPendingApprovalsStateRef.current?.({ count: 0, malformedCount: 0 });
+          if (canApprovals) {
+            onPendingApprovalsCountRef.current?.(null);
+            onPendingApprovalsStateRef.current?.({ count: null, malformedCount: 0, error: true });
+          }
         }
       } else if (!(approvalsRes.reason instanceof HumanSuperseded)) {
         setPendingCount(null);
         setPendingMalformedCount(0);
-        onPendingApprovalsCountRef.current?.(0);
-        onPendingApprovalsStateRef.current?.({ count: 0, malformedCount: 0 });
+        if (canApprovals) {
+          onPendingApprovalsCountRef.current?.(null);
+          onPendingApprovalsStateRef.current?.({ count: null, malformedCount: 0, error: true });
+        }
       }
     },
-    [],
+    [canApprovals],
   );
 
   // AUI-4429: Keep onboarding egress-policy lookup strictly independent from general overview reads
@@ -324,6 +345,14 @@ export function OverviewView({
     return () => controller.abort();
   }, [api, canEgressRead, context.id, onboardingDismissed, refreshSignal]);
 
+  const isServiceUnavailableError = (cause: unknown): boolean => {
+    if (cause instanceof HumanApiError && cause.status === 503) return true;
+    if (typeof cause === "object" && cause !== null && "status" in cause && (cause as { status?: unknown }).status === 503) {
+      return true;
+    }
+    return cause instanceof Error && /\b503\b/.test(cause.message);
+  };
+
   const loadData = useCallback(async () => {
     abortRef.current?.abort();
     const controller = new AbortController();
@@ -331,37 +360,101 @@ export function OverviewView({
     reading.current = true;
     if (!hasLoadedRef.current) {
       setError(null);
+      setTimedOut(false);
+      setTransientServiceUnavailable(false);
       setLoading(true);
     }
 
+    // R2-VIS-B-002: Enforce 12s timeout combined with view AbortController so /overview never locks on skeletons.
+    let didTimeout = false;
+    let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+    const clearLoadTimeout = () => {
+      if (timeoutHandle !== null) {
+        clearTimeout(timeoutHandle);
+        timeoutHandle = null;
+      }
+    };
+    const timeoutPromise = new Promise<typeof OVERVIEW_TIMEOUT_SENTINEL>((resolve) => {
+      timeoutHandle = setTimeout(() => {
+        didTimeout = true;
+        controller.abort(new DOMException("Overview load timed out", "TimeoutError"));
+        resolve(OVERVIEW_TIMEOUT_SENTINEL);
+      }, loadTimeoutMs);
+    });
+    controller.signal.addEventListener("abort", clearLoadTimeout, { once: true });
+
     // Parallel fetches — eliminates request waterfalls (react-best-practices: async-parallel)
-    const [summaryRes, trendsRes, telemetryRes, approvalsRes] = await Promise.allSettled([
+    const batchPromise = Promise.allSettled([
       canSummary ? api.summary(PERIOD_TO_SUMMARY[period], controller.signal) : Promise.resolve(null),
       canTrends ? api.journalTrends(PERIOD_TO_TREND[period], controller.signal) : Promise.resolve(null),
       canSummary ? api.guardTelemetry(PERIOD_TO_GUARD[period], controller.signal) : Promise.resolve(null),
       canApprovals ? api.pendingApprovals(controller.signal) : Promise.resolve(null),
     ]);
 
+    const raceResult = await Promise.race([batchPromise, timeoutPromise]);
+    clearLoadTimeout();
+
+    if (raceResult === OVERVIEW_TIMEOUT_SENTINEL || didTimeout) {
+      if (abortRef.current !== controller) return;
+      reading.current = false;
+      setTimedOut(true);
+      setTransientServiceUnavailable(false);
+      setError(
+        localeRef.current === "fr"
+          ? "Le chargement de la synthèse a dépassé le délai maximal de 12 s."
+          : "Overview loading exceeded the 12-second timeout.",
+      );
+      if (lastGoodSummaryRef.current) {
+        setSummary(lastGoodSummaryRef.current);
+      }
+      setLoading(false);
+      return;
+    }
+
     if (controller.signal.aborted) return;
     reading.current = false;
 
+    const [summaryRes, trendsRes, telemetryRes, approvalsRes] = raceResult;
+
     if (summaryRes.status === "fulfilled") {
       setError(null);
+      setTimedOut(false);
+      setTransientServiceUnavailable(false);
       setSummary(summaryRes.value);
-      if (summaryRes.value) hasLoadedRef.current = true;
-    } else if (!(summaryRes.reason instanceof HumanSuperseded)) {
+      if (summaryRes.value) {
+        hasLoadedRef.current = true;
+        lastGoodSummaryRef.current = summaryRes.value;
+      }
+    } else if (summaryRes.reason instanceof HumanSuperseded) {
+      // Never remain trapped on skeletons when an earlier request is superseded without a loaded snapshot.
+      if (!lastGoodSummaryRef.current && abortRef.current === controller) {
+        setError(t("unavailable"));
+      }
+    } else {
       if (summaryRes.reason instanceof HumanApiError && summaryRes.reason.status === 403) {
         hasLoadedRef.current = false;
+        lastGoodSummaryRef.current = null;
         setSummary(null);
         setTrends(null);
         setTelemetry(null);
         setPendingCount(null);
         setPendingMalformedCount(0);
-        onPendingApprovalsCountRef.current?.(0);
-        onPendingApprovalsStateRef.current?.({ count: 0, malformedCount: 0 });
+        setTimedOut(false);
+        setTransientServiceUnavailable(false);
+        if (canApprovals) {
+          onPendingApprovalsCountRef.current?.(null);
+          onPendingApprovalsStateRef.current?.({ count: null, malformedCount: 0, error: true });
+        }
         onAccessDoubtRef.current();
         setLoading(false);
         return;
+      }
+      const is503 = isServiceUnavailableError(summaryRes.reason);
+      const isTimeoutErr = summaryRes.reason instanceof DOMException && summaryRes.reason.name === "TimeoutError";
+      setTimedOut(isTimeoutErr);
+      setTransientServiceUnavailable(is503);
+      if (lastGoodSummaryRef.current) {
+        setSummary(lastGoodSummaryRef.current);
       }
       setError((summaryRes.reason instanceof Error && summaryRes.reason.message.trim()) || t("unavailable"));
     }
@@ -374,52 +467,110 @@ export function OverviewView({
     canApprovals,
     canSummary,
     canTrends,
+    loadTimeoutMs,
     period,
     t,
   ]);
 
-  // AUI-1723: Operator budget recovery authorizes ONE single read first; only after that probe
-  // succeeds (clearing api.readBudgetStopped) are the remaining authorized sources refreshed.
+  // AUI-1723 / R2-VIS-B-002: Operator recovery / manual retry authorizes ONE single probe read first
+  // (with 12s timeout guard) before refreshing secondary sources.
   const handleOperatorRetry = useCallback(async () => {
-    if (operatorRetrying) return;
+    if (operatorRetrying || reading.current) return;
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
     reading.current = true;
     setOperatorRetrying(true);
-    setError(null);
-    setLoading(true);
-    api.allowReadAfterOperatorAction();
+    if (!lastGoodSummaryRef.current) {
+      setError(null);
+      setTimedOut(false);
+      setTransientServiceUnavailable(false);
+      setLoading(true);
+    }
+    api.allowReadAfterOperatorAction?.();
+
+    let didTimeout = false;
+    let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+    const clearRetryTimeout = () => {
+      if (timeoutHandle !== null) {
+        clearTimeout(timeoutHandle);
+        timeoutHandle = null;
+      }
+    };
+    const timeoutPromise = new Promise<typeof OVERVIEW_TIMEOUT_SENTINEL>((resolve) => {
+      timeoutHandle = setTimeout(() => {
+        didTimeout = true;
+        controller.abort(new DOMException("Overview load timed out", "TimeoutError"));
+        resolve(OVERVIEW_TIMEOUT_SENTINEL);
+      }, loadTimeoutMs);
+    });
+    controller.signal.addEventListener("abort", clearRetryTimeout, { once: true });
 
     try {
-      if (canSummary) {
-        const probeSummary = await api.summary(PERIOD_TO_SUMMARY[period], controller.signal);
-        if (controller.signal.aborted) return;
-        setSummary(probeSummary);
-        if (probeSummary) hasLoadedRef.current = true;
-      } else if (canTrends) {
-        const probeTrends = await api.journalTrends(PERIOD_TO_TREND[period], controller.signal);
-        if (controller.signal.aborted) return;
-        setTrends(probeTrends);
-      } else if (canApprovals) {
-        const probeApprovals = await api.pendingApprovals(controller.signal);
-        if (controller.signal.aborted) return;
-        const pending = probeApprovals.items.filter((i) => i.status === "pending").length;
-        const malformed = probeApprovals.malformed_count ?? 0;
-        setPendingCount(pending);
-        setPendingMalformedCount(malformed);
-        onPendingApprovalsCountRef.current?.(pending);
-        onPendingApprovalsStateRef.current?.({ count: pending, malformedCount: malformed });
+      const probePromise = (async () => {
+        if (canSummary) {
+          const probeSummary = await api.summary(PERIOD_TO_SUMMARY[period], controller.signal);
+          if (controller.signal.aborted) return;
+          setError(null);
+          setTimedOut(false);
+          setTransientServiceUnavailable(false);
+          setSummary(probeSummary);
+          if (probeSummary) {
+            hasLoadedRef.current = true;
+            lastGoodSummaryRef.current = probeSummary;
+          }
+        } else if (canTrends) {
+          const probeTrends = await api.journalTrends(PERIOD_TO_TREND[period], controller.signal);
+          if (controller.signal.aborted) return;
+          setError(null);
+          setTimedOut(false);
+          setTransientServiceUnavailable(false);
+          setTrends(probeTrends);
+        } else if (canApprovals) {
+          const probeApprovals = await api.pendingApprovals(controller.signal);
+          if (controller.signal.aborted) return;
+          setError(null);
+          setTimedOut(false);
+          setTransientServiceUnavailable(false);
+          const pending = probeApprovals.items.filter((i) => i.status === "pending").length;
+          const malformed = probeApprovals.malformed_count ?? 0;
+          setPendingCount(pending);
+          setPendingMalformedCount(malformed);
+          onPendingApprovalsCountRef.current?.(pending);
+          onPendingApprovalsStateRef.current?.({ count: pending, malformedCount: malformed });
+        }
+      })();
+      const probeResult = await Promise.race([probePromise, timeoutPromise]);
+      if (probeResult === OVERVIEW_TIMEOUT_SENTINEL || didTimeout) {
+        clearRetryTimeout();
+        if (abortRef.current !== controller) return;
+        reading.current = false;
+        setOperatorRetrying(false);
+        setTimedOut(true);
+        setError(
+          localeRef.current === "fr"
+            ? "Le chargement de la synthèse a dépassé le délai maximal de 12 s."
+            : "Overview loading exceeded the 12-second timeout.",
+        );
+        if (lastGoodSummaryRef.current) setSummary(lastGoodSummaryRef.current);
+        setLoading(false);
+        return;
       }
+      if (controller.signal.aborted) return;
       onBudgetRecoveredRef.current?.();
     } catch (err) {
-      if (controller.signal.aborted) return;
+      clearRetryTimeout();
+      if (controller.signal.aborted && !didTimeout) return;
       reading.current = false;
       setOperatorRetrying(false);
       if (!(err instanceof HumanSuperseded)) {
         if (err instanceof HumanApiError && err.status === 403) {
+          lastGoodSummaryRef.current = null;
           onAccessDoubtRef.current();
         } else {
+          setTimedOut(didTimeout || (err instanceof DOMException && err.name === "TimeoutError"));
+          setTransientServiceUnavailable(isServiceUnavailableError(err));
+          if (lastGoodSummaryRef.current) setSummary(lastGoodSummaryRef.current);
           setError((err instanceof Error && err.message.trim()) || t("unavailable"));
         }
       }
@@ -427,13 +578,25 @@ export function OverviewView({
       return;
     }
 
-    const [trendsRes, telemetryRes, approvalsRes] = await Promise.allSettled([
-      canTrends && canSummary ? api.journalTrends(PERIOD_TO_TREND[period], controller.signal) : Promise.resolve(null),
-      canSummary ? api.guardTelemetry(PERIOD_TO_GUARD[period], controller.signal) : Promise.resolve(null),
-      canApprovals && (canSummary || canTrends) ? api.pendingApprovals(controller.signal) : Promise.resolve(null),
+    const secondaryResult = await Promise.race([
+      Promise.allSettled([
+        canTrends && canSummary ? api.journalTrends(PERIOD_TO_TREND[period], controller.signal) : Promise.resolve(null),
+        canSummary ? api.guardTelemetry(PERIOD_TO_GUARD[period], controller.signal) : Promise.resolve(null),
+        canApprovals && (canSummary || canTrends) ? api.pendingApprovals(controller.signal) : Promise.resolve(null),
+      ]),
+      timeoutPromise,
     ]);
+    clearRetryTimeout();
+    if (secondaryResult === OVERVIEW_TIMEOUT_SENTINEL || didTimeout) {
+      if (abortRef.current !== controller) return;
+      reading.current = false;
+      setOperatorRetrying(false);
+      setLoading(false);
+      return;
+    }
     if (controller.signal.aborted) return;
     reading.current = false;
+    const [trendsRes, telemetryRes, approvalsRes] = secondaryResult;
     applySecondaryResponses(trendsRes, telemetryRes, approvalsRes);
     setOperatorRetrying(false);
     setLoading(false);
@@ -443,6 +606,7 @@ export function OverviewView({
     canApprovals,
     canSummary,
     canTrends,
+    loadTimeoutMs,
     operatorRetrying,
     period,
     t,
@@ -450,7 +614,11 @@ export function OverviewView({
 
   useEffect(() => {
     void loadData();
-    return () => abortRef.current?.abort();
+    return () => {
+      const prev = abortRef.current;
+      abortRef.current = null;
+      prev?.abort();
+    };
   }, [context.id, loadData, refreshSignal]);
 
   const latestLoad = useRef(loadData);
@@ -472,7 +640,10 @@ export function OverviewView({
   const killSwitchesObserved = isTelemetrySectionObserved(telemetry, "kill_switches");
   const egressOrKillSwitchesObserved = Boolean(telemetry && (egressObserved || killSwitchesObserved));
   const verdictsFromTelemetry = Boolean(telemetry && telemetry.window === period && verdictsObserved);
-  const verdictsTruncated = Boolean(verdictsFromTelemetry && telemetry?.coverage?.verdicts?.truncated);
+  // R2-V1-AUI-1691: Surface verdictsTruncated whenever the rendered telemetry verdicts series is capped,
+  // including when a 30d selection renders the 7d telemetry window.
+  const verdictsTruncated = Boolean(telemetry && verdictsObserved && telemetry.coverage?.verdicts?.truncated);
+  const verdictDistributionTruncated = Boolean(verdictsFromTelemetry && verdictsTruncated);
   const verdictsSampleLimit = telemetry?.coverage?.verdicts?.sample_limit ?? 4096;
   const egressDecisionsTruncated = Boolean(egressObserved && telemetry?.coverage?.egress?.truncated);
   const egressDecisionsSampleLimit = telemetry?.coverage?.egress?.sample_limit ?? 2000;
@@ -605,7 +776,7 @@ export function OverviewView({
     if (!summary) return [] as { key: string; label: string; code: SummaryUnavailable }[];
     const entries: { key: keyof HumanSummary["sections"]; labelFr: string; labelEn: string }[] = [
       { key: "decisions", labelFr: "Décisions du journal", labelEn: "Journal decisions" },
-      { key: "workers", labelFr: "Workers", labelEn: "Workers" },
+      { key: "workers", labelFr: "Agents d’exécution", labelEn: "Workers" },
       { key: "brokers", labelFr: "Brokers", labelEn: "Brokers" },
       { key: "quota", labelFr: "Quotas", labelEn: "Quotas" },
       { key: "usage", labelFr: "Usage observé", labelEn: "Observed usage" },
@@ -665,6 +836,13 @@ export function OverviewView({
     return BigInt(brokersSec.by_state.current ?? "0");
   }, [brokersSec]);
 
+  const hasObservedWorkspaceOrSession = Boolean(
+    hasOpenedWorkspaceOrSession ||
+      (totalResources !== null && totalResources > 0n) ||
+      (activeWorkersCount !== null && activeWorkersCount > 0n) ||
+      (workersSec && Object.values(workersSec.by_state).some((v) => BigInt(v) > 0n)),
+  );
+
   const partialSummary =
     !verdictData &&
     summary?.period.window === period &&
@@ -679,147 +857,205 @@ export function OverviewView({
     { value: "0", label: t("manual") },
   ];
   const cadenceLabel = cadenceOptions.find((item) => item.value === String(cadenceMs))?.label;
+  const partialTelemetryDetail = useMemo(() => {
+    if (!telemetrySectionsUnavailable) return "";
+    const missingList = joinLocalizedList(missingTelemetryCategories, locale);
+    const hasJournalDecisionsFallback = !verdictsObserved && verdictData !== null;
+    const hasJournalTrendsFallback = !verdictsObserved && Boolean(trends && trends.buckets.length > 0);
+    const fallbackNote =
+      hasJournalDecisionsFallback && hasJournalTrendsFallback
+        ? locale === "fr"
+          ? " Source de remplacement active : le journal vérifié alimente la répartition et les tendances de décisions (sans mesure de latence)."
+          : " Active fallback source: the verified journal supplies decision counts and activity trends (without latency measurements)."
+        : hasJournalDecisionsFallback
+          ? locale === "fr"
+            ? " Source de remplacement active : le journal vérifié alimente les totaux et la répartition des décisions (sans mesure de latence)."
+            : " Active fallback source: the verified journal supplies decision totals and distribution (without latency measurements)."
+          : hasJournalTrendsFallback
+            ? locale === "fr"
+              ? " Source de remplacement active : les tendances du journal alimentent le graphique d’activité (sans mesure de latence)."
+              : " Active fallback source: journal trends supply the activity chart (without latency measurements)."
+            : "";
+    return locale === "fr"
+      ? `Couverture télémétrie partielle — catégories non mesurées sur ce périmètre : ${missingList}. Ces compteurs restent indiqués comme non mesurés ; les autres indicateurs restent actifs.${fallbackNote}`
+      : `Partial telemetry coverage — categories not measured for this scope: ${missingList}. Those counters remain marked as not measured; other available indicators remain active.${fallbackNote}`;
+  }, [locale, missingTelemetryCategories, telemetrySectionsUnavailable, trends, verdictData, verdictsObserved]);
 
   return (
     <div className="space-y-6">
-      {/* Page Header */}
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--ink)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]">
-              {isAdmin ? t("overviewAdminTitle") : t("overviewPersonalTitle")}
-            </h1>
-            <Badge tone={isAdmin ? "accent" : "neutral"}>{tenantLabel}</Badge>
-          </div>
-          <p className="mt-1 text-sm text-[var(--ink-secondary)]">
-            {isAdmin ? t("overviewAdminSub") : t("overviewPersonalSub")}
-          </p>
-        </div>
-
-        {/* Single unified toolbar: 1-Click Action Simulator CTA + Period pills + Auto-refresh cadence */}
-        <div className="flex flex-wrap items-center gap-2">
-          {!isAdmin ? (
-            <Button
-              variant="primary"
-              size="sm"
-              data-testid="overview-open-workspaces-btn"
-              onClick={() => navigateSpa("/workspaces")}
-            >
-              <span>{locale === "fr" ? "Ouvrir mon espace Unleash" : "Open my Unleash workspace"}</span>
-              <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
-            </Button>
-          ) : null}
-          {isAdmin && onOpenSimulator ? (
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={onOpenSimulator}
-              data-testid="open-action-simulator"
-            >
-              <Play className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{t("simulateActionCta")}</span>
-            </Button>
-          ) : null}
-
-          <div
-            role="group"
-            aria-label={t("periodLabel")}
-            className="inline-flex rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] p-1 shadow-[var(--shadow-xs)]"
-          >
-            {(["1h", "24h", "7d", "30d"] as const).map((win) => (
-              <button
-                key={win}
-                type="button"
-                aria-pressed={period === win}
-                data-testid={`overview-period-${win}`}
-                onClick={() => {
-                  if (period === win) return;
-                  setLoading(true);
-                  setPeriod(win);
-                }}
-                className={cn(
-                  "min-h-[26px] min-w-[32px] rounded-lg px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
-                  period === win
-                    ? "bg-[var(--primary)] text-[var(--primary-ink)]"
-                    : "text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]",
-                )}
+      {/* Page Header with merged compact collapsible Freshness + Telemetry pill (R2-VIS-B-009) */}
+      <div className="space-y-3">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1
+                data-view-heading=""
+                tabIndex={-1}
+                className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--ink)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]"
               >
-                {win === "7d" && locale === "fr" ? "7j" : win === "30d" && locale === "fr" ? "30j" : win}
-              </button>
-            ))}
+                {isAdmin ? t("overviewAdminTitle") : t("overviewPersonalTitle")}
+              </h1>
+              <Badge tone={isAdmin ? "accent" : "neutral"}>{tenantLabel}</Badge>
+              {summary ? (
+                <div data-testid="overview-freshness-strip" className="inline-flex items-center">
+                  <button
+                    type="button"
+                    data-testid="overview-freshness-toggle"
+                    aria-expanded={freshnessExpanded}
+                    onClick={() => setFreshnessExpanded((prev) => !prev)}
+                    className="inline-flex flex-wrap items-center gap-1.5 rounded-full border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] px-2.5 py-1 text-xs text-[var(--ovpt-text-secondary)] hover:border-[var(--ovpt-control-border-hover)] hover:text-[var(--ovpt-text-primary)] cursor-pointer transition-colors"
+                  >
+                    <Badge tone={error || unavailableSections.length > 0 ? "amber" : "emerald"} dot>
+                      {error
+                        ? t("staleWarning")
+                        : unavailableSections.length > 0
+                          ? locale === "fr"
+                            ? "Instantané partiel"
+                            : "Partial snapshot"
+                          : t("snapshotVerified")}
+                    </Badge>
+                    {telemetrySectionsUnavailable ? (
+                      <span className="rounded-full border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--ovpt-warn-ink)]">
+                        {locale === "fr" ? "Télémétrie partielle" : "Partial telemetry"}
+                      </span>
+                    ) : null}
+                    <span className="inline-flex items-center gap-1 text-[var(--ink-muted)]">
+                      <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <RelativeTime iso={summary.evaluated_at} />
+                    </span>
+                    <ChevronDown
+                      className={cn("h-3.5 w-3.5 shrink-0 transition-transform", freshnessExpanded && "rotate-180")}
+                      aria-hidden="true"
+                    />
+                  </button>
+                </div>
+              ) : null}
+            </div>
+            <p className="mt-1 text-sm text-[var(--ink-secondary)]">
+              {isAdmin ? t("overviewAdminSub") : t("overviewPersonalSub")}
+            </p>
           </div>
 
-          <RadixSelect
-            value={String(cadenceMs)}
-            onValueChange={(v) => setCadenceMs(Number(v))}
-            ariaLabel={`${locale === "fr" ? "Actualisation" : "Refresh interval"} · ${cadenceLabel ?? t("autoRefresh")}`}
-            placeholder={t("autoRefresh")}
-            className="h-9 text-xs"
-            options={cadenceOptions}
-          />
-        </div>
-      </div>
+          {/* Single unified toolbar: 1-Click Action Simulator CTA + Period pills + Auto-refresh cadence */}
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {!isAdmin ? (
+              <Button
+                variant="primary"
+                size="sm"
+                data-testid="overview-open-workspaces-btn"
+                onClick={() => navigateSpa("/workspaces")}
+              >
+                <span>{locale === "fr" ? "Ouvrir mon espace Unleash" : "Open my Unleash workspace"}</span>
+                <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+            ) : null}
+            {isAdmin && onOpenSimulator ? (
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={onOpenSimulator}
+                data-testid="open-action-simulator"
+              >
+                <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t("simulateActionCta")}</span>
+              </Button>
+            ) : null}
 
-      {/* Freshness / Authority / Provenance Status Strip (zero raw UUIDs!) */}
-      <div
-        data-testid="overview-freshness-strip"
-        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 text-xs"
-      >
-        <div className="flex flex-wrap items-center gap-3">
-          {summary ? (
-            <Badge tone={error || unavailableSections.length > 0 ? "amber" : "emerald"} dot>
-              {error
-                ? t("staleWarning")
-                : unavailableSections.length > 0
-                  ? locale === "fr"
-                    ? "Instantané partiel"
-                    : "Partial snapshot"
-                  : t("snapshotVerified")}
-            </Badge>
-          ) : null}
-          {summary ? (
-            <span className="inline-flex items-center gap-1.5 text-[var(--ink-muted)]">
-              <Clock className="h-3.5 w-3.5" aria-hidden="true" />
-              <RelativeTime iso={summary.evaluated_at} />
-            </span>
-          ) : null}
-          {workersSec?.runtime_inventory === "unknown" ? (
-            <span data-testid="overview-runtime-inventory-unknown" className="text-[var(--ink-muted)]">
-              · {t("runtimeInventoryUnknown")}
-            </span>
-          ) : null}
-        </div>
+            <div
+              role="group"
+              aria-label={t("periodLabel")}
+              className="inline-flex rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] p-1 shadow-[var(--shadow-xs)]"
+            >
+              {(["1h", "24h", "7d", "30d"] as const).map((win) => (
+                <button
+                  key={win}
+                  type="button"
+                  aria-pressed={period === win}
+                  data-testid={`overview-period-${win}`}
+                  onClick={() => {
+                    if (period === win) return;
+                    setLoading(true);
+                    setPeriod(win);
+                  }}
+                  className={cn(
+                    "min-h-[26px] min-w-[32px] rounded-lg px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
+                    period === win
+                      ? "bg-[var(--primary)] text-[var(--primary-ink)]"
+                      : "text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]",
+                  )}
+                >
+                  {win === "7d" && locale === "fr" ? "7j" : win === "30d" && locale === "fr" ? "30j" : win}
+                </button>
+              ))}
+            </div>
 
-        <div className="flex items-center gap-2">
-          {summary ? (
-            <TechDetailsButton
-              label={t("techDetailsShort")}
-              entries={[
-                { label: locale === "fr" ? "Identifiant locataire" : "Tenant ID", value: context.tenant_id },
-                { label: locale === "fr" ? "Périmètre d'organisation" : "Organization Scope", value: context.organization_scope },
-                { label: locale === "fr" ? "Identifiant de requête (reçu)" : "Read Receipt Request ID", value: summary.read_receipt.request_id },
-                { label: locale === "fr" ? "Identifiant d'événement d'audit" : "Audit Event ID", value: summary.read_receipt.audit_event_id },
-                { label: locale === "fr" ? "Version d'autorisation" : "Authorization Version", value: summary.authorization_version },
-                ...(telemetry
-                  ? [{ label: locale === "fr" ? "Identifiant de reçu télémétrie" : "Telemetry Receipt ID", value: telemetry.read_receipt.request_id }]
-                  : []),
-              ]}
+            <RadixSelect
+              value={String(cadenceMs)}
+              onValueChange={(v) => setCadenceMs(Number(v))}
+              ariaLabel={`${locale === "fr" ? "Actualisation" : "Refresh interval"} · ${cadenceLabel ?? t("autoRefresh")}`}
+              placeholder={t("autoRefresh")}
+              className="h-9 text-xs"
+              options={cadenceOptions}
             />
-          ) : null}
+          </div>
         </div>
-      </div>
 
-      {error ? (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-5 py-4 text-sm text-[var(--rose-ink)]"
-        >
-          <span>{error}</span>
-          <Button variant="secondary" size="sm" onClick={() => { if (!reading.current) void loadData(); }}>
-            {t("retry")}
-          </Button>
-        </div>
-      ) : null}
+        {/* Collapsible Freshness / Partial Telemetry / Audit Proof Details */}
+        {summary ? (
+          <div
+            hidden={!freshnessExpanded}
+            data-testid="overview-freshness-details"
+            className={cn(
+              "rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] px-4 py-3 text-xs space-y-2.5",
+              !freshnessExpanded && "hidden",
+            )}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 text-[var(--ovpt-text-secondary)]">
+                <span>
+                  {locale === "fr" ? "Dernier instantané vérifié" : "Last verified snapshot"}{" "}
+                  <RelativeTime iso={summary.evaluated_at} />
+                </span>
+                {workersSec?.runtime_inventory === "unknown" ? (
+                  <>
+                    <span aria-hidden="true" className="hidden sm:inline">·</span>
+                    <span data-testid="overview-runtime-inventory-unknown">{t("runtimeInventoryUnknown")}</span>
+                  </>
+                ) : null}
+              </div>
+              <TechDetailsButton
+                label={t("techDetailsShort")}
+                entries={[
+                  { label: locale === "fr" ? "Identifiant locataire" : "Tenant ID", value: context.tenant_id },
+                  { label: locale === "fr" ? "Périmètre d’organisation" : "Organization Scope", value: context.organization_scope },
+                  { label: locale === "fr" ? "Identifiant de requête (preuve)" : "Read Receipt Request ID", value: summary.read_receipt.request_id },
+                  { label: locale === "fr" ? "Identifiant d’événement d’audit" : "Audit Event ID", value: summary.read_receipt.audit_event_id },
+                  { label: locale === "fr" ? "Version d’autorisation" : "Authorization Version", value: summary.authorization_version },
+                  ...(telemetry
+                    ? [{ label: locale === "fr" ? "Identifiant de preuve télémétrie" : "Telemetry Receipt ID", value: telemetry.read_receipt.request_id }]
+                    : []),
+                ]}
+              />
+            </div>
+            {telemetrySectionsUnavailable ? (
+              <p
+                role="status"
+                data-testid="overview-telemetry-partial"
+                className="rounded-lg border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] px-3.5 py-2 text-xs text-[var(--ovpt-warn-ink)]"
+              >
+                {partialTelemetryDetail}
+              </p>
+            ) : null}
+            {telemetryUnavailable && !telemetry && trends ? (
+              <p role="status" className="text-xs text-[var(--ovpt-warn-ink)]">
+                {locale === "fr"
+                  ? "Télémétrie indisponible. Le graphique présente les événements du journal sans mesure de latence."
+                  : "Telemetry unavailable. The chart shows journal events without latency measurements."}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
 
       {api.readBudgetStopped && !hideBudgetBanner ? (
         <div
@@ -840,109 +1076,86 @@ export function OverviewView({
         </div>
       ) : null}
 
-      {unavailableSections.length > 0 ? (
+      {/* R2-VIS-B-002: Discreet stale-snapshot banner when a transient 503/error occurs while last good snapshot is preserved */}
+      {(error || timedOut) && summary ? (
         <div
-          role="status"
-          data-testid="overview-unavailable-sections"
-          className="flex flex-wrap items-start justify-between gap-3 rounded-2xl border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] px-5 py-3.5 text-xs text-[var(--ovpt-warn-ink)]"
+          role="alert"
+          data-testid="overview-stale-fallback-banner"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] px-4 py-2.5 text-xs text-[var(--ovpt-warn-ink)]"
         >
-          <div className="space-y-1">
-            <p className="font-semibold">
-              {locale === "fr"
-                ? "Certaines sections de la synthèse sont temporairement indisponibles :"
-                : "Some overview sections are temporarily unavailable:"}
-            </p>
-            <ul className="list-disc pl-4 space-y-0.5">
-              {unavailableSections.map((sec) => (
-                <li key={sec.key}>
-                  <span className="font-medium">{sec.label}</span> —{" "}
-                  {sec.code === "capacity_exceeded"
-                    ? locale === "fr"
-                      ? "Capacité dépassée"
-                      : "Capacity exceeded"
-                    : locale === "fr"
-                      ? "Profil de lecture indisponible"
-                      : "Read profile unavailable"}
-                </li>
-              ))}
-            </ul>
-          </div>
-          <Button variant="secondary" size="sm" onClick={() => { if (!reading.current) void loadData(); }}>
+          <span className="flex flex-wrap items-center gap-1.5">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="font-medium">
+              {transientServiceUnavailable
+                ? locale === "fr"
+                  ? "Données de la dernière lecture · Service momentanément indisponible (503)"
+                  : "Showing last successful read · Service temporarily unavailable (503)"
+                : locale === "fr"
+                  ? "Données de la dernière lecture"
+                  : "Showing last successful read"}
+            </span>
+            {error && !transientServiceUnavailable ? (
+              <>
+                <span aria-hidden="true" className="hidden sm:inline">·</span>
+                <span>{error}</span>
+              </>
+            ) : null}
+          </span>
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={operatorRetrying}
+            data-testid="overview-stale-retry-btn"
+            onClick={() => void handleOperatorRetry()}
+          >
             {t("retry")}
           </Button>
         </div>
       ) : null}
 
-      {telemetrySectionsUnavailable ? (
-        <p
-          role="status"
-          data-testid="overview-telemetry-partial"
-          className="rounded-xl border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] px-4 py-2.5 text-xs text-[var(--ovpt-warn-ink)]"
+      {/* R2-VIS-B-002: Explicit Direction 1 fallback card when initial load fails or times out (never trapped on skeletons) */}
+      {(error || timedOut) && !summary ? (
+        <Card
+          data-testid="overview-error-fallback"
+          className="border-[var(--ovpt-danger-border)] bg-[var(--ovpt-surface)] p-6"
         >
-          {(() => {
-            const missingList = joinLocalizedList(missingTelemetryCategories, locale);
-            const hasJournalDecisionsFallback = !verdictsObserved && verdictData !== null;
-            const hasJournalTrendsFallback = !verdictsObserved && Boolean(trends && trends.buckets.length > 0);
-            const fallbackNote =
-              hasJournalDecisionsFallback && hasJournalTrendsFallback
-                ? locale === "fr"
-                  ? " Source de remplacement active : le journal vérifié alimente la répartition et les tendances de décisions (sans mesure de latence)."
-                  : " Active fallback source: the verified journal supplies decision counts and activity trends (without latency measurements)."
-                : hasJournalDecisionsFallback
-                  ? locale === "fr"
-                    ? " Source de remplacement active : le journal vérifié alimente les totaux et la répartition des décisions (sans mesure de latence)."
-                    : " Active fallback source: the verified journal supplies decision totals and distribution (without latency measurements)."
-                  : hasJournalTrendsFallback
+          <div role="alert" className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div className="flex items-start gap-3 min-w-0">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--ovpt-danger-border)] bg-[var(--ovpt-danger-bg)] text-[var(--ovpt-danger-ink)]">
+                <AlertTriangle className="h-5 w-5" aria-hidden="true" />
+              </span>
+              <div className="space-y-1 min-w-0">
+                <h2 className="text-base font-semibold text-[var(--ovpt-text-primary)]">
+                  {timedOut
                     ? locale === "fr"
-                      ? " Source de remplacement active : les tendances du journal alimentent le graphique d’activité (sans mesure de latence)."
-                      : " Active fallback source: journal trends supply the activity chart (without latency measurements)."
-                    : "";
-            return locale === "fr"
-              ? `Couverture télémétrie partielle — catégories non mesurées sur ce périmètre : ${missingList}. Ces compteurs restent indiqués comme non mesurés ; les autres indicateurs restent actifs.${fallbackNote}`
-              : `Partial telemetry coverage — categories not measured for this scope: ${missingList}. Those counters remain marked as not measured; other available indicators remain active.${fallbackNote}`;
-          })()}
-        </p>
+                      ? "Délai de chargement dépassé"
+                      : "Overview load timed out"
+                    : locale === "fr"
+                      ? "Synthèse momentanément indisponible"
+                      : "Overview temporarily unavailable"}
+                </h2>
+                <p className="text-sm text-[var(--ovpt-text-secondary)]">
+                  {error || t("unavailable")}
+                </p>
+              </div>
+            </div>
+            <Button
+              variant="primary"
+              size="sm"
+              loading={operatorRetrying}
+              data-testid="overview-error-retry-btn"
+              onClick={() => void handleOperatorRetry()}
+            >
+              {t("retry")}
+            </Button>
+          </div>
+        </Card>
       ) : null}
 
-      {verdictsTruncated ? (
-        <p
-          role="status"
-          data-testid="overview-verdicts-truncated"
-          className="rounded-xl border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] px-4 py-2.5 text-xs text-[var(--ovpt-warn-ink)]"
-        >
-          {locale === "fr"
-            ? `Échantillon plafonné aux ${verdictsSampleLimit.toLocaleString("fr-FR")} évaluations les plus récentes sur ${windowLabel(telemetry!.window)} : les totaux et graphiques peuvent sous-estimer l’activité réelle.`
-            : `Sample capped at the ${verdictsSampleLimit.toLocaleString("en-US")} most recent evaluations in ${windowLabel(telemetry!.window)}: totals and charts may undercount total activity.`}
-        </p>
-      ) : null}
-
-      {telemetryUnavailable && !telemetry && trends ? (
-        <p role="status" className="text-sm text-[var(--amber-ink)]">
-          {locale === "fr"
-            ? "Télémétrie indisponible. Le graphique présente les événements du journal sans mesure de latence."
-            : "Telemetry unavailable. The chart shows journal events without latency measurements."}
-        </p>
-      ) : null}
-
-      {/* First-Run Onboarding Guide (placed after freshness & read limits so mobile keeps status on first screen) */}
-      {!onboardingDismissed && !loading && verdictData !== null && totalVerdicts === 0 && onDismissOnboarding && onOpenHealth && onOpenSimulator && onOpenEgressWizard ? (
-        <OnboardingGuide
-          versionsMatched={versionsMatched}
-          egressPolicyStatus={egressPolicyStatus}
-          canManageEgress={can(context, "egress_grant_approve")}
-          hasSimulatedAction={hasSimulatedAction}
-          onOpenHealth={onOpenHealth}
-          onOpenEgressWizard={onOpenEgressWizard}
-          onOpenSimulator={onOpenSimulator}
-          onOpenSessions={() => onNavigate("sessions")}
-          onDismiss={onDismissOnboarding}
-        />
-      ) : null}
-
-      {/* Smart KPI Row — Disciplined 4-card max symmetrical row (zero orphan gaps!) */}
-      {loading && !summary ? (
+      {/* R2-VIS-B-009: Smart KPI Row placed IMMEDIATELY below the page header for above-the-fold clarity */}
+      {loading && !summary && !error && !timedOut ? (
         <KpiGridSkeleton count={4} />
-      ) : (
+      ) : !summary && (error || timedOut) ? null : (
         (() => {
             const numTag = locale === "fr" ? "fr-FR" : "en-US";
             const cards: ReactNode[] = [];
@@ -974,7 +1187,7 @@ export function OverviewView({
                   formatCount(verdictData.deny, locale, { fr: ["refusé", "refusés"], en: ["denied", "denied"] }),
                 );
               }
-              if (verdictsTruncated) {
+              if (verdictDistributionTruncated) {
                 breakdownParts.push(
                   locale === "fr"
                     ? `échantillon max ${verdictsSampleLimit.toLocaleString("fr-FR")}`
@@ -986,13 +1199,13 @@ export function OverviewView({
                   key="decisions"
                   label={t("decisionsTotal")}
                   value={
-                    verdictsTruncated
+                    verdictDistributionTruncated
                       ? `${totalVerdicts.toLocaleString(numTag)}+`
                       : totalVerdicts.toLocaleString(numTag)
                   }
                   sublabel={breakdownParts.join(" · ")}
                   icon={<ShieldCheck className="h-4 w-4" />}
-                  tone={verdictData.deny > 0 || verdictsTruncated ? "amber" : "emerald"}
+                  tone={verdictData.deny > 0 || verdictDistributionTruncated ? "amber" : "emerald"}
                   onClick={canJournal ? () => onNavigate("journal") : undefined}
                 />,
               );
@@ -1119,24 +1332,30 @@ export function OverviewView({
               const includedStatesLabel = ACTIVE_REGISTRY_WORKER_STATES.map((state) =>
                 humanWorkerState(state, locale),
               ).join(", ");
-              const workerScopeParts = [
-                workerSub,
-                ...(workersSec.runtime_inventory === "unknown"
-                  ? [locale === "fr" ? "inventaire connecté inconnu" : "connected inventory unknown"]
-                  : []),
-                locale === "fr"
-                  ? `6 états inclus (${includedStatesLabel}), distinct des réservations de quota`
-                  : `6 states included (${includedStatesLabel}), distinct from quota reservations`,
-              ];
               cards.push(
-                <KpiCard
-                  key="workers"
-                  label={locale === "fr" ? "Workers du registre" : "Registry workers"}
-                  value={formatGroupedInteger(activeWorkersCount.toString(), locale)}
-                  sublabel={workerScopeParts.join(" · ")}
-                  icon={<Cpu className="h-4 w-4" />}
-                  onClick={canSupervision ? () => onNavigate("supervision") : undefined}
-                />,
+                <div key="workers" className="flex flex-col gap-1">
+                  <KpiCard
+                    key="workers-kpi"
+                    label={locale === "fr" ? "Agents d’exécution du registre" : "Registry workers"}
+                    value={formatGroupedInteger(activeWorkersCount.toString(), locale)}
+                    sublabel={workerSub}
+                    icon={<Cpu className="h-4 w-4" />}
+                    onClick={canSupervision ? () => onNavigate("supervision") : undefined}
+                  />
+                  <details
+                    data-testid="overview-workers-scope-details"
+                    className="px-2 text-[11px] text-[var(--ovpt-text-secondary)]"
+                  >
+                    <summary className="cursor-pointer font-medium hover:text-[var(--ovpt-text-primary)]">
+                      {locale === "fr" ? "Détails du périmètre registre" : "Registry scope details"}
+                    </summary>
+                    <p className="mt-1 leading-relaxed">
+                      {locale === "fr"
+                        ? `6 états inclus (${includedStatesLabel}), distinct des réservations de quota.${workersSec.runtime_inventory === "unknown" ? " Nombre de workers connectés inconnu." : ""}`
+                        : `6 states included (${includedStatesLabel}), distinct from quota reservations.${workersSec.runtime_inventory === "unknown" ? " Number of connected workers unknown." : ""}`}
+                    </p>
+                  </details>
+                </div>,
               );
             }
             if (cards.length < 4 && membershipsSec) {
@@ -1197,6 +1416,67 @@ export function OverviewView({
             );
           })()
       )}
+
+      {verdictsTruncated ? (
+        <p
+          role="status"
+          data-testid="overview-verdicts-truncated"
+          className="rounded-xl border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] px-4 py-2.5 text-xs text-[var(--ovpt-warn-ink)]"
+        >
+          {locale === "fr"
+            ? `Échantillon plafonné aux ${verdictsSampleLimit.toLocaleString("fr-FR")} évaluations les plus récentes sur ${windowLabel(telemetry!.window)} : les totaux et graphiques peuvent sous-estimer l’activité réelle.`
+            : `Sample capped at the ${verdictsSampleLimit.toLocaleString("en-US")} most recent evaluations in ${windowLabel(telemetry!.window)}: totals and charts may undercount total activity.`}
+        </p>
+      ) : null}
+
+      {unavailableSections.length > 0 ? (
+        <div
+          role="status"
+          data-testid="overview-unavailable-sections"
+          className="flex flex-wrap items-start justify-between gap-3 rounded-2xl border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] px-5 py-3.5 text-xs text-[var(--ovpt-warn-ink)]"
+        >
+          <div className="space-y-1">
+            <p className="font-semibold">
+              {locale === "fr"
+                ? "Certaines sections de la synthèse sont temporairement indisponibles :"
+                : "Some overview sections are temporarily unavailable:"}
+            </p>
+            <ul className="list-disc pl-4 space-y-0.5">
+              {unavailableSections.map((sec) => (
+                <li key={sec.key}>
+                  <span className="font-medium">{sec.label}</span> —{" "}
+                  {sec.code === "capacity_exceeded"
+                    ? locale === "fr"
+                      ? "Capacité dépassée"
+                      : "Capacity exceeded"
+                    : locale === "fr"
+                      ? "Profil de lecture indisponible"
+                      : "Read profile unavailable"}
+                </li>
+              ))}
+            </ul>
+          </div>
+          <Button variant="secondary" size="sm" onClick={() => void handleOperatorRetry()}>
+            {t("retry")}
+          </Button>
+        </div>
+      ) : null}
+
+      {/* First-Run Onboarding Guide (placed below above-the-fold KPIs; collapses automatically once >=1 step done) */}
+      {!onboardingDismissed && !loading && verdictData !== null && totalVerdicts === 0 && onDismissOnboarding && onOpenHealth && onOpenSimulator && onOpenEgressWizard ? (
+        <OnboardingGuide
+          versionsMatched={versionsMatched}
+          egressPolicyStatus={egressPolicyStatus}
+          canManageEgress={can(context, "egress_grant_approve")}
+          hasSimulatedAction={hasSimulatedAction}
+          hasOpenedWorkspaceOrSession={hasObservedWorkspaceOrSession}
+          onOpenHealth={onOpenHealth}
+          onOpenEgressWizard={onOpenEgressWizard}
+          onOpenSimulator={onOpenSimulator}
+          onOpenSessions={() => onNavigate("sessions")}
+          onDismiss={onDismissOnboarding}
+        />
+      ) : null}
 
       {workersSec ? (
         <Card className="overflow-hidden">
@@ -1364,7 +1644,7 @@ export function OverviewView({
             title={t("verdictDistribution")}
             subtitle={
               verdictData
-                ? `${t("verdictDistributionSub")} · ${verdictSource}${verdictsTruncated ? (locale === "fr" ? ` (plafonné à ${verdictsSampleLimit.toLocaleString("fr-FR")})` : ` (capped at ${verdictsSampleLimit.toLocaleString("en-US")})`) : ""}`
+                ? `${t("verdictDistributionSub")} · ${verdictSource}${verdictDistributionTruncated ? (locale === "fr" ? ` (plafonné à ${verdictsSampleLimit.toLocaleString("fr-FR")})` : ` (capped at ${verdictsSampleLimit.toLocaleString("en-US")})`) : ""}`
                 : undefined
             }
             icon={<ShieldCheck className="h-4 w-4" />}
@@ -1443,14 +1723,14 @@ export function OverviewView({
                 }).format(new Date(trends.evaluated_at))}
               </time>
               <TechDetailsButton
-                label={locale === "fr" ? "Reçu des tendances" : "Trends receipt"}
+                label={locale === "fr" ? "Preuve d’intégrité" : "Integrity proof"}
                 entries={[
                   {
-                    label: locale === "fr" ? "Identifiant de reçu" : "Read receipt ID",
+                    label: locale === "fr" ? "Identifiant de preuve" : "Read receipt ID",
                     value: trends.read_receipt.request_id,
                   },
                   {
-                    label: locale === "fr" ? "Identifiant d'événement d'audit" : "Audit event ID",
+                    label: locale === "fr" ? "Identifiant d’événement d’audit" : "Audit event ID",
                     value: trends.read_receipt.audit_event_id,
                   },
                 ]}

@@ -5,12 +5,14 @@ import {
   ChevronLeft,
   ChevronRight,
   ExternalLink,
+  Eye,
   FileCheck2,
   FolderKanban,
   GlobeLock,
   HardDrive,
   Info,
   Lock,
+  OctagonX,
   Pause,
   RefreshCw,
   Search,
@@ -26,6 +28,7 @@ import {
   canStartPersistentWorkspace,
   canSyncPersistentWorkspaceSkills,
   classifySkillsSyncStatus,
+  formatWorkspaceResourcesSummary,
   formatWorkspaceStorageCapacity,
   isPersistentWorkspaceExpired,
   personalSessionCapabilities,
@@ -41,6 +44,7 @@ import { Badge, type BadgeTone } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { ConfirmDialog } from "../ui/Dialog.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
+import { InspectionDrawer } from "../ui/InspectionDrawer.tsx";
 import { RelativeTime } from "../ui/RelativeTime.tsx";
 import { TableSkeleton } from "../ui/Skeleton.tsx";
 import { useToast } from "../ui/Toast.tsx";
@@ -54,13 +58,18 @@ export const WORKSPACES_PAGE_SIZE = 20;
 export const PERSONAL_OTHER_WORKSPACES_PAGE_SIZE = 6;
 
 type WorkspaceWithStorageMib = PersistentWorkspaceRecordV1 & { storage_mib?: number };
-type WorkspaceBusyAction = "pause" | "sync";
+type WorkspaceBusyAction = "pause" | "sync" | "kill";
 
 function busyActionNotice(action: WorkspaceBusyAction, locale: "fr" | "en"): string {
   if (action === "sync") {
     return locale === "fr"
       ? "Synchronisation AIFM en cours…"
       : "AIFM skills sync in progress…";
+  }
+  if (action === "kill") {
+    return locale === "fr"
+      ? "Arrêt d’urgence en cours…"
+      : "Emergency stop in progress…";
   }
   return locale === "fr"
     ? "Mise en veille en cours…"
@@ -347,6 +356,10 @@ export function WorkspacesView({
   const [busyActionById, setBusyActionById] = useState<Record<string, WorkspaceBusyAction>>({});
   const [syncReceiptById, setSyncReceiptById] = useState<Record<string, SyncReceiptEntry>>({});
   const [pauseTarget, setPauseTarget] = useState<WorkspaceWithStorageMib | null>(null);
+  const [inspectTarget, setInspectTarget] = useState<WorkspaceWithStorageMib | null>(null);
+  const [killTarget, setKillTarget] = useState<WorkspaceWithStorageMib | null>(null);
+  const [killReason, setKillReason] = useState("");
+  const [killRemoveVolume, setKillRemoveVolume] = useState(false);
   const [creatingPersonal, setCreatingPersonal] = useState(false);
   const creatingPersonalRef = useRef(false);
   const [otherLoadMoreActivated, setOtherLoadMoreActivated] = useState(false);
@@ -597,30 +610,211 @@ export function WorkspacesView({
     updateUrlParam("q", null);
   }, [updateUrlParam]);
 
-  const pauseConfirmDialog = (
-    <ConfirmDialog
-      open={pauseTarget !== null}
-      onClose={() => setPauseTarget(null)}
-      onConfirm={() => {
-        if (pauseTarget) void handlePause(pauseTarget);
-      }}
-      loading={pauseTarget !== null && busyActionById[pauseTarget.workspace_id] === "pause"}
-      dataTestId="ws-pause-dialog"
-      title={
-        locale === "fr"
-          ? `Mettre en veille — ${stripBidiControls(pauseTarget?.label ?? "")}`
-          : `Put workspace to sleep — ${stripBidiControls(pauseTarget?.label ?? "")}`
-      }
-      body={
-        pauseTarget
+  const handleKillConfirm = async () => {
+    if (!killTarget || busyActionById[killTarget.workspace_id]) return;
+    if (typeof api.killPersistentWorkspace !== "function") {
+      toast.error(t("unavailable"));
+      setKillTarget(null);
+      return;
+    }
+    const target = killTarget;
+    const requestedReason = killReason.trim();
+    const requestedRemoveVolume = killRemoveVolume;
+    setBusyAction(target.workspace_id, "kill");
+    try {
+      const resp = await api.killPersistentWorkspace(
+        target.workspace_id,
+        requestedReason || "dashboard_kill_switch",
+        requestedRemoveVolume,
+      );
+      const volumeNote =
+        requestedRemoveVolume && !resp.volume_removed
           ? locale === "fr"
-            ? `Interrompt la charge active de l’espace « ${stripBidiControls(pauseTarget.label)} » (${stripBidiControls(pauseTarget.owner_display_name)}) tout en conservant vos fichiers dans /workspace/work. Vous pourrez le réveiller à tout moment.`
-            : `Stops the active workload for workspace "${stripBidiControls(pauseTarget.label)}" (${stripBidiControls(pauseTarget.owner_display_name)}) while preserving your files in /workspace/work. You can wake it anytime.`
-          : ""
+            ? " Volume conservé par la politique de stockage."
+            : " Volume retained by storage policy."
+          : "";
+      toast.success(
+        (locale === "fr"
+          ? `Arrêt d’urgence activé sur « ${stripBidiControls(target.label)} ».`
+          : `Emergency stop activated on "${stripBidiControls(target.label)}".`) + volumeNote,
+      );
+      setKillTarget(null);
+      setKillReason("");
+      setKillRemoveVolume(false);
+      await loadWorkspaces();
+    } catch (err) {
+      if (!(err instanceof HumanSuperseded)) {
+        toast.error(err instanceof Error ? err.message : t("unavailable"));
+        void loadWorkspaces();
       }
-      confirmLabel={locale === "fr" ? "Confirmer la mise en veille" : "Confirm sleep"}
-      confirmVariant="primary"
-    />
+    } finally {
+      setBusyAction(target.workspace_id, null);
+    }
+  };
+
+  const pauseConfirmDialog = (
+    <>
+      <ConfirmDialog
+        open={pauseTarget !== null}
+        onClose={() => setPauseTarget(null)}
+        onConfirm={() => {
+          if (pauseTarget) void handlePause(pauseTarget);
+        }}
+        loading={pauseTarget !== null && busyActionById[pauseTarget.workspace_id] === "pause"}
+        dataTestId="ws-pause-dialog"
+        title={
+          locale === "fr"
+            ? `Mettre en veille — ${stripBidiControls(pauseTarget?.label ?? "")}`
+            : `Put workspace to sleep — ${stripBidiControls(pauseTarget?.label ?? "")}`
+        }
+        body={
+          pauseTarget
+            ? locale === "fr"
+              ? `Interrompt la charge active de l’espace « ${stripBidiControls(pauseTarget.label)} » (${stripBidiControls(pauseTarget.owner_display_name)}) tout en conservant vos fichiers dans /workspace/work. Vous pourrez le réveiller à tout moment.`
+              : `Stops the active workload for workspace "${stripBidiControls(pauseTarget.label)}" (${stripBidiControls(pauseTarget.owner_display_name)}) while preserving your files in /workspace/work. You can wake it anytime.`
+            : ""
+        }
+        confirmLabel={locale === "fr" ? "Confirmer la mise en veille" : "Confirm sleep"}
+        confirmVariant="primary"
+      />
+      <ConfirmDialog
+        open={killTarget !== null}
+        onClose={() => {
+          if (killTarget && busyActionById[killTarget.workspace_id] === "kill") return;
+          setKillTarget(null);
+        }}
+        onConfirm={() => void handleKillConfirm()}
+        loading={killTarget !== null && busyActionById[killTarget.workspace_id] === "kill"}
+        dataTestId="ws-kill-dialog"
+        title={
+          locale === "fr"
+            ? `Arrêt d’urgence — ${stripBidiControls(killTarget?.label ?? "")}`
+            : `Emergency stop — ${stripBidiControls(killTarget?.label ?? "")}`
+        }
+        body={
+          locale === "fr"
+            ? "Révoque immédiatement toutes les sessions Web actives et détruit le conteneur d’exécution de cet espace."
+            : "Immediately revokes all active Web sessions and destroys the execution container for this workspace."
+        }
+        confirmLabel={t("emergencyStopAction")}
+        confirmVariant="danger"
+      >
+        <div className="space-y-3">
+          <div className="space-y-1.5">
+            <label htmlFor="ws-kill-reason" className="block text-xs font-semibold text-[var(--ovpt-text-primary)]">
+              {t("decisionReasonLabel")}
+            </label>
+            <input
+              id="ws-kill-reason"
+              type="text"
+              maxLength={256}
+              disabled={killTarget !== null && busyActionById[killTarget.workspace_id] === "kill"}
+              value={killReason}
+              onChange={(e) => setKillReason(e.target.value)}
+              data-testid="ws-kill-reason-input"
+              placeholder={
+                locale === "fr" ? "Motif de l’arrêt d’urgence…" : "Emergency stop reason…"
+              }
+              className="h-9 w-full rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-3 text-sm text-[var(--ovpt-text-primary)] disabled:opacity-60"
+            />
+          </div>
+          <label className="flex items-center gap-2 text-xs text-[var(--ovpt-text-secondary)] cursor-pointer">
+            <input
+              type="checkbox"
+              disabled={killTarget !== null && busyActionById[killTarget.workspace_id] === "kill"}
+              checked={killRemoveVolume}
+              onChange={(e) => setKillRemoveVolume(e.target.checked)}
+              data-testid="ws-kill-remove-volume"
+            />
+            {locale === "fr"
+              ? "Supprimer définitivement le volume de fichiers de cet espace"
+              : "Permanently delete the persistent storage volume for this workspace"}
+          </label>
+        </div>
+      </ConfirmDialog>
+      <InspectionDrawer
+        open={inspectTarget !== null}
+        onClose={() => setInspectTarget(null)}
+        title={
+          inspectTarget
+            ? stripBidiControls(inspectTarget.label) || inspectTarget.workspace_id
+            : locale === "fr"
+              ? "Détail de l’espace"
+              : "Workspace details"
+        }
+        subtitle={
+          inspectTarget ? formatWorkspaceResourcesSummary(inspectTarget.resources, locale) : undefined
+        }
+        dataTestId="workspace-inspection-drawer"
+        summary={
+          inspectTarget
+            ? (() => {
+                const st = stateBadge(
+                  inspectTarget.state,
+                  locale,
+                  inspectTarget.state !== "KILLED" && isPersistentWorkspaceExpired(inspectTarget),
+                );
+                return {
+                  who: stripBidiControls(inspectTarget.owner_display_name),
+                  what: `${stripBidiControls(inspectTarget.label) || inspectTarget.workspace_id} · ${inspectTarget.runtime_kind === "kubernetes" ? "Kubernetes" : "Docker"}`,
+                  decisionLabel: st.label,
+                  decisionTone: st.tone,
+                  reason:
+                    locale === "fr"
+                      ? `Génération #${inspectTarget.generation} · ${formatWorkspaceResourcesSummary(inspectTarget.resources, locale)} · sans secret`
+                      : `Generation #${inspectTarget.generation} · ${formatWorkspaceResourcesSummary(inspectTarget.resources, locale)} · zero-secret`,
+                  timestampIso: new Date(inspectTarget.updated_at * 1000).toISOString(),
+                  primaryRefId: inspectTarget.workspace_id,
+                };
+              })()
+            : { who: "", what: "", decisionLabel: "", decisionTone: "neutral", reason: "" }
+        }
+        techEntries={
+          inspectTarget
+            ? [
+                {
+                  label: locale === "fr" ? "Identifiant d’espace" : "Workspace ID",
+                  value: inspectTarget.workspace_id,
+                },
+                ...(inspectTarget.data_workspace_id
+                  ? [
+                      {
+                        label: locale === "fr" ? "Identifiant d’espace de données" : "Data Workspace ID",
+                        value: inspectTarget.data_workspace_slug
+                          ? `${inspectTarget.data_workspace_slug} (${inspectTarget.data_workspace_id})`
+                          : inspectTarget.data_workspace_id,
+                      },
+                    ]
+                  : []),
+                {
+                  label: locale === "fr" ? "Chemin proxy UI" : "UI Proxy Path",
+                  value: inspectTarget.ui_base_path,
+                },
+                {
+                  label: locale === "fr" ? "Nom du volume" : "Volume Name",
+                  value: inspectTarget.volume_name,
+                },
+                {
+                  label: locale === "fr" ? "Nom de charge de travail" : "Workload Name",
+                  value: inspectTarget.workload_name,
+                },
+                ...(inspectTarget.latest_checkpoint_sha256
+                  ? [
+                      {
+                        label:
+                          locale === "fr"
+                            ? "Empreinte dernière sauvegarde (SHA-256)"
+                            : "Latest Checkpoint SHA-256",
+                        value: inspectTarget.latest_checkpoint_sha256,
+                      },
+                    ]
+                  : []),
+              ]
+            : []
+        }
+        rawJson={inspectTarget ?? undefined}
+      />
+    </>
   );
 
   const notFoundBanner = selectedWorkspaceMissing ? (
@@ -774,14 +968,18 @@ export function WorkspacesView({
                 <span>{locale === "fr" ? "Retour à mes espaces" : "Back to my spaces"}</span>
               </Button>
             ) : null}
-            <h1 className="text-2xl font-semibold tracking-tight text-[var(--ovpt-text-primary)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]">
+            <h1
+              className="text-2xl font-semibold tracking-tight text-[var(--ovpt-text-primary)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]"
+              data-view-heading
+              tabIndex={-1}
+            >
               {showPersonalSessionsTab
                 ? locale === "fr"
                   ? "Mes sessions IA"
                   : "My AI Sessions"
                 : locale === "fr"
-                  ? "Mon espace Unleash"
-                  : "My Unleash Space"}
+                  ? "Mon atelier sécurisé"
+                  : "My Secure Workspace"}
             </h1>
             <p className="text-sm text-[var(--ovpt-text-secondary)]" data-testid="user-workspaces-intro">
               {personalIntroText}
@@ -810,7 +1008,7 @@ export function WorkspacesView({
                   )}
                 >
                   <FolderKanban className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{locale === "fr" ? "Mon espace Unleash" : "My Unleash Space"}</span>
+                  <span>{locale === "fr" ? "Atelier sécurisé" : "Secure Workspace"}</span>
                 </button>
                 <button
                   type="button"
@@ -852,6 +1050,7 @@ export function WorkspacesView({
                 principal={principal}
                 refreshSignal={refreshSignal}
                 autoOpenWizard={personalSessions.canLaunch ? autoOpenWizard : false}
+                embedded
                 onClearAutoOpenWizard={onClearAutoOpenWizard}
                 onSwitchContexts={onSwitchContexts}
                 onNavigate={onNavigate}
@@ -860,6 +1059,21 @@ export function WorkspacesView({
           </div>
         ) : (
           <>
+            {!selectedWorkspaceId ? (
+              <div
+                data-testid="personal-welcome-banner"
+                className="rounded-2xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-5 py-4 flex items-start gap-3.5"
+              >
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--ovpt-volt)] text-[var(--ovpt-volt-ink)] border border-[var(--ovpt-volt-deep)] mt-0.5">
+                  <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                </span>
+                <p className="text-sm leading-relaxed text-[var(--ovpt-text-secondary)]">
+                  {locale === "fr"
+                    ? "AI-Guard encadre votre atelier Unleash afin que vous puissiez travailler avec l’IA en toute sérénité. Vos documents restent protégés dans votre espace dédié et seuls les accès ainsi que les modèles validés par votre organisation sont autorisés."
+                    : "AI-Guard mediates your Unleash workspace so you can work with AI safely. Your documents remain protected in your dedicated space and only connections and models approved by your organization are allowed."}
+                </p>
+              </div>
+            ) : null}
             {initialErrorBanner}
             {staleBanner}
             {notFoundBanner}
@@ -1149,31 +1363,31 @@ export function WorkspacesView({
                           <h2 className="text-lg font-semibold text-[var(--ovpt-text-primary)]">
                             {effectiveAifmMode2Enabled === undefined
                               ? locale === "fr"
-                                ? "Aucun espace Unleash retourné"
-                                : "No Unleash workspace returned"
+                                ? "Votre atelier sécurisé est prêt à démarrer"
+                                : "Your secure workspace is ready to start"
                               : locale === "fr"
-                                ? "Créez votre espace Unleash personnel"
-                                : "Create your personal Unleash space"}
+                                ? "Préparez votre atelier personnel sécurisé"
+                                : "Prepare your secure personal workspace"}
                           </h2>
                           <p className="text-xs font-medium text-[var(--ovpt-text-secondary)]">
                             {effectiveAifmMode2Enabled === undefined
                               ? locale === "fr"
-                                ? "Disponibilité du service Mode 2 non confirmée"
-                                : "Mode 2 service availability unconfirmed"
+                                ? "Initialisation à la demande · protégé par AI-Guard"
+                                : "On-demand initialization · protected by AI-Guard"
                               : locale === "fr"
-                                ? "Stockage persistant 512 Mio · modèles gouvernés par votre organisation"
-                                : "512 MiB persistent storage · organization-governed models"}
+                                ? "Prêt en un clic · fichiers conservés et modèles approuvés"
+                                : "Ready in one click · preserved files and approved models"}
                           </p>
                         </div>
                       </div>
                       <p className="text-sm text-[var(--ovpt-text-secondary)] leading-relaxed max-w-2xl">
                         {effectiveAifmMode2Enabled === undefined
                           ? locale === "fr"
-                            ? "Aucun espace n’est encore rattaché à votre compte. Lancez le provisionnement sécurisé ci-dessous ou actualisez si un espace est déjà en préparation."
-                            : "No workspace is attached to your account yet. Start secure provisioning below or refresh if one is already being prepared."
+                            ? "Aucun atelier n’est encore rattaché à votre compte. Ouvrez votre atelier sécurisé ci-dessous ou actualisez si une préparation est déjà en cours."
+                            : "No workspace is attached to your account yet. Open your secure workspace below or refresh if one is already being prepared."
                           : locale === "fr"
-                            ? "Votre espace personnel Unleash n’est pas encore créé. Initialisez-le maintenant : AI-Guard provisionne votre volume isolé puis ouvre Unleash automatiquement."
-                            : "Your personal Unleash workspace has not been created yet. Initialize it now: AI-Guard provisions your isolated volume and opens Unleash automatically."}
+                            ? "Ouvrez votre atelier personnel en un clic : AI-Guard prépare automatiquement votre espace isolé puis lance Unleash pour vous."
+                            : "Open your personal workspace in one click: AI-Guard automatically prepares your isolated space and launches Unleash for you."}
                       </p>
                     </div>
 
@@ -1188,7 +1402,11 @@ export function WorkspacesView({
                         className="min-h-11 px-6"
                       >
                         <ExternalLink className="h-4 w-4" aria-hidden="true" />
-                        <span>{t("createSpaceOpenUnleash")}</span>
+                        <span>
+                          {locale === "fr"
+                            ? "Ouvrir mon atelier sécurisé"
+                            : "Open my secure workspace"}
+                        </span>
                       </Button>
                       <Button
                         variant="secondary"
@@ -1207,54 +1425,46 @@ export function WorkspacesView({
                   <div className="lg:col-span-5 bg-[var(--ovpt-surface-elevated)] p-6 sm:p-8 space-y-4">
                     <h3 className="text-sm font-semibold text-[var(--ovpt-text-primary)]">
                       {locale === "fr"
-                        ? "Capacités de votre espace confiné"
-                        : "Confined workspace capabilities"}
+                        ? "Ce que cet atelier vous garantit"
+                        : "What this workspace guarantees"}
                     </h3>
                     <ul className="space-y-3 text-xs text-[var(--ovpt-text-secondary)]">
                       <li className="flex items-start gap-2.5">
                         <HardDrive className="h-4 w-4 shrink-0 mt-0.5 text-[var(--ovpt-text-primary)]" aria-hidden="true" />
                         <span>
-                          <strong className="text-[var(--ovpt-text-primary)]">/workspace/work</strong>
-                          {" — "}
-                          {locale === "fr"
-                            ? "volume persistant dédié conservé entre les mises en veille."
-                            : "dedicated persistent volume preserved across sleep cycles."}
-                        </span>
-                      </li>
-                      <li className="flex items-start gap-2.5">
-                        <Lock className="h-4 w-4 shrink-0 mt-0.5 text-[var(--ovpt-text-primary)]" aria-hidden="true" />
-                        <span>
                           <strong className="text-[var(--ovpt-text-primary)]">
-                            {locale === "fr" ? "Zéro secret LLM dans le worker" : "Zero LLM secrets in worker"}
+                            {locale === "fr" ? "Fichiers conservés" : "Files preserved"}
                           </strong>
                           {" — "}
                           {locale === "fr"
-                            ? "inférence relayée uniquement via le contrôle authentifié."
-                            : "inference mediated exclusively through the authenticated control relay."}
+                            ? "vos documents et brouillons sont sauvegardés automatiquement entre chaque visite."
+                            : "your documents and drafts are automatically saved between visits."}
                         </span>
                       </li>
                       <li className="flex items-start gap-2.5">
                         <GlobeLock className="h-4 w-4 shrink-0 mt-0.5 text-[var(--ovpt-text-primary)]" aria-hidden="true" />
                         <span>
                           <strong className="text-[var(--ovpt-text-primary)]">
-                            {locale === "fr" ? "Sorties réseau refusées par défaut" : "Default-deny outbound network"}
+                            {locale === "fr" ? "Accès contrôlés" : "Controlled access"}
                           </strong>
                           {" — "}
                           {locale === "fr"
-                            ? "aucun trafic direct non autorisé vers Internet ou d’autres tenants."
-                            : "no unauthorized direct traffic to the Internet or sibling tenants."}
+                            ? "vos échanges restent confinés dans votre espace dédié, sans connexion externe non autorisée."
+                            : "your work stays confined to your dedicated space, with no unauthorized external connections."}
                         </span>
                       </li>
                       <li className="flex items-start gap-2.5">
-                        <FileCheck2 className="h-4 w-4 shrink-0 mt-0.5 text-[var(--ovpt-text-primary)]" aria-hidden="true" />
+                        <Lock className="h-4 w-4 shrink-0 mt-0.5 text-[var(--ovpt-text-primary)]" aria-hidden="true" />
                         <span>
                           <strong className="text-[var(--ovpt-text-primary)]">
-                            {locale === "fr" ? "Journal d’audit durable" : "Durable audit trail"}
+                            {locale === "fr"
+                              ? "Modèles validés par votre organisation"
+                              : "Organization-approved models"}
                           </strong>
                           {" — "}
                           {locale === "fr"
-                            ? "création, réveil et ouverture tracés avant chaque effet."
-                            : "provisioning, wake, and launch recorded durably before effect."}
+                            ? "vous utilisez exclusivement les modèles IA approuvés, sans clé à configurer sur votre poste."
+                            : "you exclusively use approved AI models, with no API keys to configure on your device."}
                         </span>
                       </li>
                     </ul>
@@ -1409,7 +1619,11 @@ export function WorkspacesView({
               </span>
             </Button>
           ) : null}
-          <h1 className="text-2xl font-semibold tracking-tight text-[var(--ovpt-text-primary)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]">
+          <h1
+            className="text-2xl font-semibold tracking-tight text-[var(--ovpt-text-primary)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]"
+            data-view-heading
+            tabIndex={-1}
+          >
             {locale === "fr" ? "Espaces Unleash & sessions" : "Unleash Workspaces & Sessions"}
           </h1>
           <p className="text-sm text-[var(--ovpt-text-secondary)]">
@@ -1469,6 +1683,7 @@ export function WorkspacesView({
             principal={principal}
             refreshSignal={refreshSignal}
             autoOpenWizard={autoOpenWizard}
+            embedded
             onClearAutoOpenWizard={onClearAutoOpenWizard}
             onSwitchContexts={onSwitchContexts}
             onNavigate={onNavigate}
@@ -1552,6 +1767,16 @@ export function WorkspacesView({
                           </span>
                         </Button>
                       ) : null}
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        aria-label={`${t("inspect")} — ${safeDetailName}`}
+                        onClick={() => setInspectTarget(selectedWorkspace)}
+                        data-testid="workspace-detail-inspect-btn"
+                      >
+                        <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{t("inspect")}</span>
+                      </Button>
                       {selectedWorkspace.state === "RUNNING" && !detailOpen.expired && canPause ? (
                         <Button
                           variant="secondary"
@@ -1568,6 +1793,24 @@ export function WorkspacesView({
                         >
                           <Pause className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>{locale === "fr" ? "Mettre en veille" : "Pause"}</span>
+                        </Button>
+                      ) : null}
+                      {selectedWorkspace.state !== "KILLED" && canPause ? (
+                        <Button
+                          variant="danger"
+                          size="sm"
+                          loading={detailBusyAction === "kill"}
+                          disabled={detailBusy}
+                          aria-label={`${t("emergencyStopAction")} — ${safeDetailName}`}
+                          onClick={() => {
+                            setKillReason("");
+                            setKillRemoveVolume(false);
+                            setKillTarget(selectedWorkspace);
+                          }}
+                          data-testid="workspace-detail-kill-btn"
+                        >
+                          <OctagonX className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{t("emergencyStopAction")}</span>
                         </Button>
                       ) : null}
                     </div>
@@ -1641,11 +1884,13 @@ export function WorkspacesView({
             <div className="flex flex-wrap items-center gap-3 flex-1 min-w-[220px]">
               <div className="relative flex-1 min-w-[220px] max-w-md">
                 <Search
-                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[var(--ovpt-text-secondary)]"
+                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[var(--ink-muted)]"
                   aria-hidden="true"
                 />
                 <input
+                  id="workspaces-search-input"
                   type="search"
+                  data-testid="workspaces-search-input"
                   value={search}
                   onChange={(e) => {
                     const next = e.target.value;
@@ -1659,7 +1904,7 @@ export function WorkspacesView({
                       : "Filter by name or owner…"
                   }
                   aria-label={locale === "fr" ? "Filtrer les espaces" : "Filter workspaces"}
-                  className="ovpt-input h-9 min-h-9 pl-9 text-sm rounded-xl"
+                  className="h-9 min-h-9 w-full rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] pl-9 pr-3 text-sm text-[var(--ovpt-text-primary)] placeholder:text-[var(--ovpt-text-muted)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]"
                 />
               </div>
               {search.trim() && hasLoaded ? (
@@ -1869,6 +2114,16 @@ export function WorkspacesView({
                                 <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
                                 <span>{openInfo.label}</span>
                               </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                aria-label={`${t("inspect")} — ${safeLabel}`}
+                                onClick={() => setInspectTarget(ws)}
+                                data-testid={`workspace-row-inspect-${ws.workspace_id}`}
+                              >
+                                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>{t("inspect")}</span>
+                              </Button>
                               {canSyncSkills && ws.state !== "KILLED" && !openInfo.expired ? (
                                 <Button
                                   variant="secondary"
@@ -1899,6 +2154,24 @@ export function WorkspacesView({
                                 >
                                   <Pause className="h-3.5 w-3.5" aria-hidden="true" />
                                   <span>{locale === "fr" ? "Veille" : "Sleep"}</span>
+                                </Button>
+                              ) : null}
+                              {ws.state !== "KILLED" && canPause ? (
+                                <Button
+                                  variant="danger"
+                                  size="sm"
+                                  loading={rowBusyAction === "kill"}
+                                  disabled={busy}
+                                  aria-label={`${t("emergencyStopAction")} — ${safeLabel}`}
+                                  onClick={() => {
+                                    setKillReason("");
+                                    setKillRemoveVolume(false);
+                                    setKillTarget(ws);
+                                  }}
+                                  data-testid={`workspace-row-kill-${ws.workspace_id}`}
+                                >
+                                  <OctagonX className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span>{t("emergencyStopAction")}</span>
                                 </Button>
                               ) : null}
                             </div>

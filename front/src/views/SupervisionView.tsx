@@ -135,6 +135,7 @@ function writeSupervisionUrlState(
   defaultTab: string,
   detail: DetailItem | null,
   push = false,
+  preservePendingDetail = false,
 ): void {
   if (typeof window === "undefined" || window.location.protocol === "about:") return;
   try {
@@ -150,7 +151,7 @@ function writeSupervisionUrlState(
             : `${detail.item.resource.kind}:${detail.item.resource.resource_id}`;
       params.set("dk", detail.kind);
       params.set("di", id);
-    } else {
+    } else if (!preservePendingDetail) {
       params.delete("dk");
       params.delete("di");
     }
@@ -200,7 +201,7 @@ export function SupervisionView({
   const canJournal = can(context, "events_read_metadata");
 
   const previousHeartbeat = locale === "fr"
-    ? "Heartbeat d’une ancienne incarnation"
+    ? "Dernier signal d’une ancienne incarnation"
     : "Heartbeat from a previous incarnation";
   const defaultTab = canWorkers ? "workers" : canBrokers ? "brokers" : "resources";
   const initialUrl = useMemo(readSupervisionUrlState, []);
@@ -238,6 +239,7 @@ export function SupervisionView({
   const [retryingError, setRetryingError] = useState(false);
   const [detail, setDetail] = useState<DetailItem | null>(null);
   const [pendingUrlDetail, setPendingUrlDetail] = useState<DetailUrlRef | null>(initialUrl.detail);
+  const [urlDetailMissing, setUrlDetailMissing] = useState(false);
   const [pendingTarget, setPendingTarget] = useState(initialTarget);
   const [targetMissing, setTargetMissing] = useState(false);
   const [cadence, setCadence] = useState<number>(0);
@@ -251,6 +253,7 @@ export function SupervisionView({
   const fleetCadenceAbortRef = useRef<AbortController | null>(null);
   const windowRef = useRef(pages);
   const manualRefreshPendingRef = useRef(false);
+  const prevRefreshSignalRef = useRef(refreshSignal);
   const [manualRefreshEpoch, setManualRefreshEpoch] = useState(0);
   type PageSource = "workers" | "brokers" | "resources";
   type MoreStatus = ReadFailure | true | null;
@@ -280,13 +283,23 @@ export function SupervisionView({
 
   const navigateTab = useCallback((nextTab: string) => {
     setTab(nextTab);
-    writeSupervisionUrlState(nextTab, defaultTab, detail, true);
-  }, [defaultTab, detail]);
+    writeSupervisionUrlState(nextTab, defaultTab, detail, true, pendingUrlDetail !== null);
+  }, [defaultTab, detail, pendingUrlDetail]);
 
   const openDetail = useCallback((next: DetailItem | null) => {
     setDetail(next);
-    writeSupervisionUrlState(tab, defaultTab, next, true);
-  }, [tab, defaultTab]);
+    if (next !== null) {
+      setPendingUrlDetail(null);
+      setUrlDetailMissing(false);
+    }
+    writeSupervisionUrlState(tab, defaultTab, next, true, next === null && pendingUrlDetail !== null);
+  }, [tab, defaultTab, pendingUrlDetail]);
+
+  const clearPendingUrlDetail = useCallback(() => {
+    setPendingUrlDetail(null);
+    setUrlDetailMissing(false);
+    writeSupervisionUrlState(tab, defaultTab, detail, false, false);
+  }, [tab, defaultTab, detail]);
 
   useEffect(() => {
     if (initialUrl.hasQ && initialUrl.q !== initialSearch) {
@@ -529,6 +542,10 @@ export function SupervisionView({
   const error = errorEntries[0]?.failure ?? null;
 
   useEffect(() => {
+    if (refreshSignal !== prevRefreshSignalRef.current) {
+      prevRefreshSignalRef.current = refreshSignal;
+      manualRefreshPendingRef.current = true;
+    }
     void load();
     return () => {
       abortRef.current?.abort();
@@ -597,29 +614,56 @@ export function SupervisionView({
 
   useEffect(() => {
     if (!pendingUrlDetail || loading) return;
-    if (pendingUrlDetail.kind === "worker" && canWorkers && workers) {
+    if (pendingUrlDetail.kind === "worker") {
+      if (!canWorkers) {
+        setUrlDetailMissing(true);
+        return;
+      }
+      if (!workers) return;
       const index = workers.findIndex((row) => row.worker_id === pendingUrlDetail.id);
       if (index >= 0) {
         setTab("workers");
         setDetail({ kind: "worker", item: workers[index]!, index });
+        setPendingUrlDetail(null);
+        setUrlDetailMissing(false);
+      } else {
+        setTab("workers");
+        setUrlDetailMissing(true);
       }
-      setPendingUrlDetail(null);
-    } else if (pendingUrlDetail.kind === "broker" && canBrokers && brokers) {
+    } else if (pendingUrlDetail.kind === "broker") {
+      if (!canBrokers) {
+        setUrlDetailMissing(true);
+        return;
+      }
+      if (!brokers) return;
       const index = brokers.findIndex((row) => row.broker_id === pendingUrlDetail.id);
       if (index >= 0) {
         setTab("brokers");
         setDetail({ kind: "broker", item: brokers[index]!, index });
+        setPendingUrlDetail(null);
+        setUrlDetailMissing(false);
+      } else {
+        setTab("brokers");
+        setUrlDetailMissing(true);
       }
-      setPendingUrlDetail(null);
-    } else if (pendingUrlDetail.kind === "resource" && canResources && resources) {
+    } else if (pendingUrlDetail.kind === "resource") {
+      if (!canResources) {
+        setUrlDetailMissing(true);
+        return;
+      }
+      if (!resources) return;
       const index = resources.findIndex(
         (row) => `${row.resource.kind}:${row.resource.resource_id}` === pendingUrlDetail.id,
       );
       if (index >= 0) {
         setTab("resources");
         setDetail({ kind: "resource", item: resources[index]!, index });
+        setPendingUrlDetail(null);
+        setUrlDetailMissing(false);
+      } else {
+        setTab("resources");
+        setUrlDetailMissing(true);
       }
-      setPendingUrlDetail(null);
     }
   }, [brokers, canBrokers, canResources, canWorkers, loading, pendingUrlDetail, resources, workers]);
 
@@ -953,7 +997,7 @@ export function SupervisionView({
     <div ref={viewRef} tabIndex={-1} className="space-y-6" data-testid="supervision-view">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--ink)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]">
+          <h1 data-view-heading tabIndex={-1} className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--ink)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]">
             {t("supervisionTitle")}
           </h1>
           <p className="mt-1 text-sm text-[var(--ink-secondary)]">{t("supervisionSub")}</p>
@@ -1060,6 +1104,37 @@ export function SupervisionView({
                 ? "Actualisation automatique suspendue tant que l’onglet est masqué."
                 : "Automatic refresh paused while the tab is hidden."}
         </p>
+      ) : null}
+
+      {urlDetailMissing && pendingUrlDetail ? (
+        <div
+          role="status"
+          data-testid="supervision-url-detail-missing"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-4 py-3 text-xs font-medium text-[var(--amber-ink)]"
+        >
+          <span>
+            {locale === "fr"
+              ? "Élément hors page courante ou introuvable."
+              : "Item outside current page or not found."}
+            {(pendingUrlDetail.kind === "worker"
+              ? pages.workers?.has_more || pages.workers?.next_cursor
+              : pendingUrlDetail.kind === "broker"
+                ? pages.brokers?.has_more || pages.brokers?.next_cursor
+                : pages.resources?.has_more || pages.resources?.next_cursor)
+              ? locale === "fr"
+                ? " Chargez la suite pour le retrouver ou effacez la référence."
+                : " Load more pages to locate it or clear the URL reference."
+              : ""}
+          </span>
+          <Button
+            variant="secondary"
+            size="sm"
+            data-testid="supervision-url-detail-clear"
+            onClick={clearPendingUrlDetail}
+          >
+            {locale === "fr" ? "Effacer la référence" : "Clear reference"}
+          </Button>
+        </div>
       ) : null}
 
       {targetMissing ? (
@@ -1366,7 +1441,7 @@ export function SupervisionView({
                               ))}
                             </div>
                           </td>
-                          <td data-label="Heartbeat">
+                          <td data-label={locale === "fr" ? "Dernier signal" : "Heartbeat"}>
                             {heartbeatOfPreviousIncarnation(item) ? <span>{previousHeartbeat} · </span> : null}
                             <RelativeTime iso={item.last_heartbeat?.received_at} className="text-xs text-[var(--ovpt-text-secondary)]" />
                           </td>
@@ -1480,6 +1555,9 @@ export function SupervisionView({
         summary={
           detail?.kind === "worker"
             ? {
+                whoLabel: locale === "fr" ? "Environnement" : "Runtime",
+                whatLabel: locale === "fr" ? "Limites configurées" : "Configured limits",
+                reasonLabel: locale === "fr" ? "Paramètre réseau" : "Network setting",
                 who:
                   locale === "fr"
                     ? `Environnement d’exécution : ${humanRuntimeLabel(detail.item.runtime_kind)} (initiateur non fourni par ce registre)`
@@ -1498,6 +1576,9 @@ export function SupervisionView({
               }
             : detail?.kind === "broker"
               ? {
+                  whoLabel: locale === "fr" ? "Courtier" : "Broker",
+                  whatLabel: locale === "fr" ? "Autorités" : "Authorities",
+                  reasonLabel: locale === "fr" ? "Expiration" : "Expiration",
                   who:
                     locale === "fr"
                       ? `Courtier : ${humanBrokerLabel(detail.item, detail.index, locale)}`
@@ -1514,6 +1595,9 @@ export function SupervisionView({
                 }
               : detail?.kind === "resource"
                 ? {
+                    whoLabel: t("ownerColumn"),
+                    whatLabel: locale === "fr" ? "Type de ressource" : "Resource type",
+                    reasonLabel: locale === "fr" ? "Droits" : "Permissions",
                     who: `${t("ownerColumn")} : ${humanPrincipalName(detail.item.owner, {
                       displayName: detail.item.owner_display_name,
                       isSelf: principalKey(detail.item.owner) === principalKey(principal),
@@ -1600,6 +1684,81 @@ export function SupervisionView({
         }
         rawJson={detail?.item ?? undefined}
       >
+        {detail ? (
+          <dl
+            data-testid="supervision-drawer-entity-fields"
+            className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 rounded-2xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] p-4 text-xs"
+          >
+            {detail.kind === "broker" ? (
+              <>
+                <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3">
+                  <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
+                    {locale === "fr" ? "Courtier" : "Broker"}
+                  </dt>
+                  <dd className="mt-1 font-semibold text-[var(--ovpt-text-primary)] break-words">
+                    {humanBrokerLabel(detail.item, detail.index, locale)}
+                  </dd>
+                </div>
+                <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3">
+                  <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
+                    {locale === "fr" ? "Expiration" : "Expiration"}
+                  </dt>
+                  <dd className="mt-1 font-semibold text-[var(--ovpt-text-primary)] break-words">
+                    {detail.item.not_after}
+                  </dd>
+                </div>
+              </>
+            ) : detail.kind === "resource" ? (
+              <>
+                <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3">
+                  <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
+                    {t("ownerColumn")}
+                  </dt>
+                  <dd className="mt-1 font-semibold text-[var(--ovpt-text-primary)] break-words">
+                    {humanPrincipalName(detail.item.owner, {
+                      displayName: detail.item.owner_display_name,
+                      isSelf: principalKey(detail.item.owner) === principalKey(principal),
+                      locale,
+                    })}
+                  </dd>
+                </div>
+                <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3">
+                  <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
+                    {locale === "fr" ? "Droits" : "Permissions"}
+                  </dt>
+                  <dd className="mt-1 font-semibold text-[var(--ovpt-text-primary)] break-words">
+                    {[
+                      detail.item.permissions.metadata ? t("permMetadata") : "",
+                      detail.item.permissions.content ? t("permContent") : "",
+                      detail.item.permissions.export ? t("permExport") : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" · ") || (locale === "fr" ? "Aucun" : "None")}
+                  </dd>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3">
+                  <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
+                    {locale === "fr" ? "Environnement d’exécution" : "Runtime"}
+                  </dt>
+                  <dd className="mt-1 font-semibold text-[var(--ovpt-text-primary)] break-words">
+                    {humanRuntimeLabel(detail.item.runtime_kind)}
+                  </dd>
+                </div>
+                <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3">
+                  <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
+                    {t("networkLabel")}
+                  </dt>
+                  <dd className="mt-1 font-semibold text-[var(--ovpt-text-primary)] break-words">
+                    {humanWorkerNetwork(detail.item.network, locale)}
+                  </dd>
+                </div>
+              </>
+            )}
+          </dl>
+        ) : null}
         {detail?.kind === "worker" && canJournal && onNavigate ? (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] px-4 py-3 text-xs">
             <span className="text-[var(--ovpt-text-secondary)]">

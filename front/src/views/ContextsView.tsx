@@ -139,8 +139,12 @@ export function ContextsView({
           className="space-y-4 rounded-2xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] p-6"
         >
           <div className="space-y-1">
-            <h1 className="text-xl font-semibold text-[var(--ovpt-text-primary)]">
-              {locale === "fr" ? "Relecture de vos espaces autorisés…" : "Refreshing your authorized workspaces…"}
+            <h1
+              data-view-heading=""
+              tabIndex={-1}
+              className="text-xl font-semibold text-[var(--ovpt-text-primary)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]"
+            >
+              {locale === "fr" ? "Actualisation de vos espaces autorisés…" : "Refreshing your authorized workspaces…"}
             </h1>
             <p className="text-sm text-[var(--ovpt-text-secondary)]">
               {locale === "fr"
@@ -163,8 +167,12 @@ export function ContextsView({
           <div className="flex items-start gap-3">
             <AlertTriangle className="h-5 w-5 shrink-0 mt-0.5" aria-hidden="true" />
             <div className="space-y-1">
-              <h1 className="text-lg font-semibold">
-                {locale === "fr" ? "Impossible de relire vos espaces autorisés" : "Unable to refresh your authorized workspaces"}
+              <h1
+                data-view-heading=""
+                tabIndex={-1}
+                className="text-lg font-semibold focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]"
+              >
+                {locale === "fr" ? "Impossible d’actualiser vos espaces autorisés" : "Unable to refresh your authorized workspaces"}
               </h1>
               <p className="text-sm">{error}</p>
             </div>
@@ -196,6 +204,8 @@ export function ContextsView({
               </div>
               <div className="space-y-2">
                 <h1
+                  data-view-heading=""
+                  tabIndex={-1}
                   title={t("noContextsTitle")}
                   className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--ovpt-text-primary)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]"
                 >
@@ -300,7 +310,7 @@ export function ContextsView({
                 <FileCheck2 className="h-4 w-4 shrink-0 mt-0.5 text-[var(--ovpt-text-primary)]" aria-hidden="true" />
                 <span>
                   {locale === "fr"
-                    ? "Si vous attendez un rôle d’administration spécifique, relisez vos accès après validation par votre opérateur."
+                    ? "Si vous attendez un rôle d’administration spécifique, actualisez vos accès après validation par votre opérateur."
                     : "If you are waiting for an administration role, refresh access once granted by your operator."}
                 </span>
               </li>
@@ -315,7 +325,11 @@ export function ContextsView({
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--ink)]">
+          <h1
+            data-view-heading=""
+            tabIndex={-1}
+            className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--ink)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]"
+          >
             {t("chooseWorkspace")}
           </h1>
           <p className="mt-1 text-sm text-[var(--ink-secondary)]">
@@ -356,6 +370,28 @@ export function ContextsView({
           const tenantLabel = humanTenantName(ctx, locale);
           const canResume = Boolean(!expired && interruptedResume && interruptedResume.isEquivalent(ctx));
           const modeLabel = isAdmin ? t("adminMode") : t("personalMode");
+          const cardTitle = isAdmin
+            ? `Administration · ${tenantLabel}`
+            : locale === "fr"
+              ? `Espace personnel · ${tenantLabel}`
+              : `Personal workspace · ${tenantLabel}`;
+          const primaryCtaLabel = isAdmin
+            ? locale === "fr"
+              ? "Ouvrir la console d’administration"
+              : "Open administration console"
+            : locale === "fr"
+              ? "Ouvrir mon espace Unleash"
+              : "Open my Unleash workspace";
+          const ttlDetailValue = expired
+            ? t("expired")
+            : `${t("expiresIn")} ${formatDurationSeconds(remSec, locale)}`;
+          const capabilitiesCountLabel = formatCount(ctx.capabilities.length, locale, {
+            fr: ["capacité accordée", "capacités accordées"],
+            en: ["granted capability", "granted capabilities"],
+          });
+          const capabilitiesDetails = ctx.capabilities
+            .map((cap) => humanCapabilityLabel(cap, locale))
+            .join(", ");
 
           return (
             <Card key={ctx.id} data-testid={`context-card-${ctx.mode}`} className="p-5 flex flex-col justify-between gap-5">
@@ -371,12 +407,19 @@ export function ContextsView({
                     </span>
                     <div className="min-w-0 flex-1">
                       <h2 className="text-base font-semibold leading-snug text-[var(--ovpt-text-primary)] break-words">
-                        {tenantLabel}
+                        {cardTitle}
                       </h2>
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                    <Badge tone={isAdmin ? "indigo" : "accent"}>{modeLabel}</Badge>
+                    <Badge tone={isAdmin ? "accent" : "neutral"}>
+                      {isAdmin && identity.contexts.length > 1
+                        ? locale === "fr"
+                          ? `${modeLabel} · Recommandé`
+                          : `${modeLabel} · Recommended`
+                        : modeLabel}
+                    </Badge>
+                    {expired ? <Badge tone="rose">{t("expired")}</Badge> : null}
                     {isActive ? <Badge tone="emerald">{t("activeWorkspace")}</Badge> : null}
                   </div>
                 </div>
@@ -385,71 +428,35 @@ export function ContextsView({
                   <span>{t("organization")}</span>
                   {!isOpaqueMachineId(ctx.organization_scope) ? (
                     <>
-                      <span aria-hidden="true">·</span>
+                      <span aria-hidden="true" className="hidden sm:inline">·</span>
                       <span className="break-all font-medium">{ctx.organization_scope}</span>
                     </>
                   ) : null}
                 </p>
 
-                <div className="space-y-1.5">
-                  <p className="text-xs text-[var(--ovpt-text-secondary)] leading-relaxed">
-                    {summarizeContextOperations(ctx, locale)}
-                  </p>
-                  {ctx.capabilities.length > 0 ? (
-                    <details className="text-xs text-[var(--ovpt-text-secondary)]">
-                      <summary className="cursor-pointer font-medium text-[var(--ovpt-text-primary)] hover:underline">
-                        {formatCount(ctx.capabilities.length, locale, {
-                          fr: ["capacité accordée", "capacités accordées"],
-                          en: ["granted capability", "granted capabilities"],
-                        })}
-                      </summary>
-                      <ul className="mt-1.5 flex flex-wrap gap-1.5">
-                        {ctx.capabilities.map((cap) => (
-                          <li
-                            key={cap}
-                            className="rounded-md border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-2 py-0.5 text-[11px] text-[var(--ovpt-text-secondary)]"
-                          >
-                            {humanCapabilityLabel(cap, locale)}
-                          </li>
-                        ))}
-                      </ul>
-                    </details>
-                  ) : null}
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-muted)]">
-                  <span>
-                    {expired ? (
-                      <span className="text-[var(--rose-ink)] font-medium">{t("expired")}</span>
-                    ) : (
-                      <>
-                        {t("expiresIn")}{" "}
-                        <strong className="text-[var(--ink-secondary)] tabular-nums">
-                          {formatDurationSeconds(remSec, locale)}
-                        </strong>
-                      </>
-                    )}
-                  </span>
-                </div>
+                <p className="text-xs text-[var(--ovpt-text-secondary)] leading-relaxed">
+                  {summarizeContextOperations(ctx, locale)}
+                </p>
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--ovpt-border)]">
-                {isAdmin ? (
-                  <TechDetailsButton
-                    label={t("techDetailsShort")}
-                    ariaLabel={`${t("techDetailsShort")} — ${modeLabel} · ${tenantLabel}`}
-                    entries={[
-                      { label: locale === "fr" ? "Nom de l’espace" : "Workspace name", value: tenantLabel },
-                      { label: locale === "fr" ? "Identifiant locataire" : "Tenant ID", value: ctx.tenant_id },
-                      { label: locale === "fr" ? "Périmètre d'organisation" : "Organization Scope", value: ctx.organization_scope },
-                      { label: locale === "fr" ? "Identifiant de contexte" : "Context ID", value: ctx.id },
-                      { label: locale === "fr" ? "Version d'autorisation" : "Authorization Version", value: ctx.authorization_version },
-                      { label: locale === "fr" ? "Révision d'appartenance" : "Membership Revision", value: ctx.membership_revision },
-                    ]}
-                  />
-                ) : (
-                  <span />
-                )}
+                <TechDetailsButton
+                  label={t("techDetailsShort")}
+                  ariaLabel={`${t("techDetailsShort")} — ${cardTitle}`}
+                  entries={[
+                    { label: locale === "fr" ? "Validité de l’accès" : "Access validity", value: ttlDetailValue },
+                    { label: locale === "fr" ? "Capacités" : "Capabilities", value: capabilitiesCountLabel },
+                    ...(capabilitiesDetails
+                      ? [{ label: locale === "fr" ? "Détail des capacités" : "Capability list", value: capabilitiesDetails }]
+                      : []),
+                    { label: locale === "fr" ? "Nom de l’espace" : "Workspace name", value: tenantLabel },
+                    { label: locale === "fr" ? "Identifiant locataire" : "Tenant ID", value: ctx.tenant_id },
+                    { label: locale === "fr" ? "Périmètre d’organisation" : "Organization Scope", value: ctx.organization_scope },
+                    { label: locale === "fr" ? "Identifiant de contexte" : "Context ID", value: ctx.id },
+                    { label: locale === "fr" ? "Version d’autorisation" : "Authorization Version", value: ctx.authorization_version },
+                    { label: locale === "fr" ? "Révision d’appartenance" : "Membership Revision", value: ctx.membership_revision },
+                  ]}
+                />
                 <div className="flex flex-wrap items-center gap-2">
                   {canResume && interruptedResume ? (
                     <Button
@@ -482,10 +489,10 @@ export function ContextsView({
                     variant="primary"
                     disabled={expired}
                     data-testid={`context-enter-${ctx.mode}`}
-                    aria-label={`${t("enterWorkspace")} — ${modeLabel} · ${tenantLabel}`}
+                    aria-label={`${primaryCtaLabel} — ${tenantLabel}`}
                     onClick={() => onSelect(ctx)}
                   >
-                    <span>{t("enterWorkspace")}</span>
+                    <span>{primaryCtaLabel}</span>
                     <ArrowRight className="h-4 w-4" aria-hidden="true" />
                   </Button>
                 </div>

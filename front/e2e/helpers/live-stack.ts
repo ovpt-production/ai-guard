@@ -180,10 +180,17 @@ export async function attachPageWatchdog(page: Page): Promise<PageWatchdog> {
           const text = node.nodeValue?.trim();
           if (text) chunks.push(text);
         }
+        const sessionEntries: Array<{ key: string; value: string }> = [];
+        for (let i = 0; i < window.sessionStorage.length; i += 1) {
+          const key = window.sessionStorage.key(i);
+          if (key !== null) {
+            sessionEntries.push({ key, value: window.sessionStorage.getItem(key) ?? "" });
+          }
+        }
         return {
           csp: win.__agCspViolations ?? [],
           localLen: window.localStorage.length,
-          sessionLen: window.sessionStorage.length,
+          sessionEntries,
           bodyText: chunks.join(" "),
         };
       });
@@ -194,7 +201,15 @@ export async function attachPageWatchdog(page: Page): Promise<PageWatchdog> {
       expect(pageErrors, "Zero uncaught page errors").toEqual([]);
       expect(cspViolations, "Zero CSP violations").toEqual([]);
       expect(runtime.localLen, "Zero secrets/tokens in localStorage").toBe(0);
-      expect(runtime.sessionLen, "Zero secrets/tokens in sessionStorage").toBe(0);
+      // R2-VIS-B-005 (UX-30) & AUI-1699: allow ONLY explicit non-secret UI state keys in sessionStorage;
+      // forbid any token/JWT/secret/credential or unknown key.
+      const nonAllowedSessionEntries = runtime.sessionEntries.filter(
+        ({ key, value }) =>
+          !(key.startsWith("aiguard:ctx:") || key.startsWith("aiguard.overview.")) ||
+          /token|secret|password|bearer|verifier|authorization/i.test(key) ||
+          /(?:^|\b)eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|Bearer\s+/i.test(value),
+      );
+      expect(nonAllowedSessionEntries, "Zero secrets/tokens or unauthorized keys in sessionStorage").toEqual([]);
 
       for (const rx of BANNED_FACADE_PATTERNS) {
         expect(runtime.bodyText, `Zero banned internal jargon (${rx}) on visible facade`).not.toMatch(rx);

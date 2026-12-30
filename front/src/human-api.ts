@@ -1946,7 +1946,7 @@ export class HumanApiClient {
     const snapshot = this.#snapshot(true); let cursor: string | null = selection.cursor ?? null; let attempt = 0;
     const cancel = AbortSignal.any([this.#lifetime.signal, this.#scope.signal, signal]);
     while (!cancel.aborted && this.#current(snapshot)) {
-      onStatus(attempt ? "retrying" : "connecting");
+      if (attempt === 0) onStatus("connecting");
       try {
         const response = await this.#request(humanUrl("stream", { ...selection, cursor }), snapshot, cancel, true);
         if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream")) throw new HumanContractError();
@@ -1977,6 +1977,7 @@ export class HumanApiClient {
       }
       if (cancel.aborted || !this.#current(snapshot)) return;
       onStatus("retrying"); attempt++;
+      if (cancel.aborted || !this.#current(snapshot)) return;
       await new Promise<void>((resolve) => {
         const finish = () => { clearTimeout(timer); cancel.removeEventListener("abort", finish); resolve(); };
         const timer = setTimeout(finish, Math.min(30000, 1000 * 2 ** Math.min(attempt - 1, 5)));

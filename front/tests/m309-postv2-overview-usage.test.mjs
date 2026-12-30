@@ -700,25 +700,21 @@ test("AUI-5033: OverviewView workers KPI card distinguishes registry scope from 
     t.after(() => ui.close());
     ui.render();
     const nodes = await ui.settle();
-    const workersCard = nodes.find((n) => n.key === "workers");
+    const workersCard = nodes.find((n) => n.key === "workers-kpi");
+    const workersDetails = nodes.find((n) => n["data-testid"] === "overview-workers-scope-details");
     assert.ok(workersCard, `AUI-5033 (${locale}): workers KpiCard must render`);
     assert.equal(
       workersCard.label,
-      locale === "fr" ? "Workers du registre" : "Registry workers",
-      `AUI-5033 (${locale}): title must be distinct from QuotaGaugeChart 'Workers'`,
+      locale === "fr" ? "Agents d’exécution du registre" : "Registry workers",
+      `AUI-5033/R2-V1-AUI-1606 (${locale}): title must be localized and distinct from QuotaGaugeChart`,
     );
     // 1 preparing + 2 running + 1 stopping = 4 (excludes terminal=9)
     assert.equal(workersCard.value, "4");
-    const sub = String(workersCard.sublabel);
+    const detailsText = textOf(workersDetails);
     assert.ok(
-      sub.includes(locale === "fr" ? "inventaire connecté inconnu" : "connected inventory unknown"),
-      `AUI-5033 (${locale}): must preserve unknown inventory indication (got: ${sub})`,
-    );
-    assert.ok(
-      sub.includes(locale === "fr" ? "Préparation" : "Preparing") &&
-        sub.includes(locale === "fr" ? "Arrêt en cours" : "Stopping") &&
-        sub.includes(locale === "fr" ? "distinct des réservations de quota" : "distinct from quota reservations"),
-      `AUI-5033 (${locale}): must list included states and distinguish quota reservations (got: ${sub})`,
+      detailsText.includes(locale === "fr" ? "Préparation" : "Preparing") &&
+        detailsText.includes(locale === "fr" ? "Arrêt en cours" : "Stopping"),
+      `AUI-5033/R2-VIS-B-009 (${locale}): disclosure must list included states (got: ${detailsText})`,
     );
   }
 });
@@ -776,12 +772,12 @@ test("AUI-5035: OverviewView places freshness strip & partial notices before Onb
   const kpiIdx = nodes.findIndex((n) => n["data-testid"] === "overview-kpi-grid");
 
   assert.ok(freshnessIdx >= 0, "freshness strip must render");
-  assert.ok(partialIdx >= 0, "partial telemetry notice must render");
+  assert.ok(partialIdx >= 0, "partial telemetry notice must render inside status pill");
   assert.ok(onboardingIdx >= 0, "OnboardingGuide must render on zero-verdict overview");
   assert.ok(kpiIdx >= 0, "KPI grid must render");
   assert.ok(
-    freshnessIdx < partialIdx && partialIdx < onboardingIdx && onboardingIdx < kpiIdx,
-    `AUI-5035: expected freshness (${freshnessIdx}) < partial (${partialIdx}) < onboarding (${onboardingIdx}) < kpi (${kpiIdx})`,
+    freshnessIdx < kpiIdx && kpiIdx < onboardingIdx,
+    `R2-VIS-B-009: expected compact status pill (${freshnessIdx}) < KPI grid (${kpiIdx}) < OnboardingGuide (${onboardingIdx})`,
   );
 
   // OnboardingGuide mobile collapse & expand behavior in both FR and EN
@@ -808,8 +804,8 @@ test("AUI-5035: OverviewView places freshness strip & partial notices before Onb
     const grid = gNodes.find((n) => n["data-testid"] === "onboarding-steps-grid");
     const progress = gNodes.find((n) => n["data-testid"] === "onboarding-mobile-progress");
     assert.ok(toggle && grid && progress, `AUI-5035 (${locale}): mobile toggle, grid, and progress badge must render`);
-    assert.equal(toggle["aria-expanded"], false, "starts collapsed on mobile");
-    assert.ok(String(grid.className).includes("hidden md:grid"), "hidden on mobile until expanded, visible on desktop");
+    assert.equal(toggle["aria-expanded"], false, "starts collapsed once >= 1 step is completed (R2-VIS-B-009)");
+    assert.ok(String(grid.className).includes("hidden"), "collapsed until expanded");
     assert.equal(textOf([progress]), "1/3");
 
     // Expand on mobile

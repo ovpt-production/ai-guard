@@ -33,7 +33,7 @@ export function view(path, name, props, toast = {}) {
     }), deps);
   }
   const hooks = {
-    useState, useRef: current => useState({ current })[0], memo: f => f,
+    useState, useRef: current => useState({ current })[0], memo: f => Object.assign((...args) => f(...args), { __r2Memo: true }),
     useCallback: (f, deps) => useMemo(() => f, deps), useMemo, useEffect,
   };
   const labels = { locale: "en", t: key => key };
@@ -50,6 +50,9 @@ export function view(path, name, props, toast = {}) {
     if (Array.isArray(node)) return node.forEach(child => collect(child, all));
     if (!node?.props) return;
     all.push(node.props);
+    if (typeof node.type === "function" && node.type.__r2Memo) {
+      collect(node.type(node.props), all);
+    }
     collect(node.props.action, all);
     collect(node.props.children, all);
   }

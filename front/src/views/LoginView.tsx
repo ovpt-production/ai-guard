@@ -12,12 +12,12 @@ import {
 } from "lucide-react";
 import { HumanApiError } from "../human-api.ts";
 import { HumanContractError } from "../human-model.ts";
-import { OidcSession, OidcSessionError, oidcErrorMessage, type OidcStatus } from "../oidc-session.ts";
+import { OidcSession, OidcSessionError, oidcErrorMessage, type OidcLogout, type OidcStatus } from "../oidc-session.ts";
 import { AuthGate, type AuthGateState } from "../components/ovpt-v2/AuthGate.tsx";
 import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
 import { useI18n } from "../i18n/index.tsx";
-import type { Locale } from "../human-display.ts";
+import { humanProviderLogoutStatus, type Locale } from "../human-display.ts";
 import {
   clearManualLogout,
   hasOidcAutoAttempted,
@@ -29,8 +29,152 @@ import {
   writeStoredLocale,
 } from "../router.ts";
 
+export type LoginNoticeCode =
+  | { kind: "oidc_code"; code: string }
+  | { kind: "api_error"; code: string; status: number }
+  | { kind: "contract" }
+  | { kind: "session_expired" }
+  | { kind: "session_closed" }
+  | { kind: "signed_out_local" }
+  | { kind: "signed_out_oidc"; result: OidcLogout }
+  | { kind: "signed_out_oidc_unconfirmed" }
+  | { kind: "control_unreachable" };
+
+const KNOWN_OIDC_CODES = [
+  "oidc_not_configured",
+  "authentication_required",
+  "credential_invalid",
+  "credential_expired",
+  "permission_denied",
+  "origin_denied",
+  "session_conflict",
+  "capacity_exhausted",
+  "authentication_subject_capacity_exhausted",
+  "audit_unavailable",
+  "identity_unavailable",
+  "provider_unavailable",
+  "login_cancelled",
+  "invalid_request",
+  "session_closed",
+] as const;
+
+export function oidcMessageToNoticeCode(message: string | undefined | null): LoginNoticeCode {
+  const trimmed = (message ?? "").trim();
+  if (!trimmed) return { kind: "session_closed" };
+  for (const code of KNOWN_OIDC_CODES) {
+    if (trimmed === code || trimmed === oidcErrorMessage(code, "fr") || trimmed === oidcErrorMessage(code, "en")) {
+      return { kind: "oidc_code", code };
+    }
+  }
+  return { kind: "oidc_code", code: "identity_unavailable" };
+}
+
+export function resolveLoginNoticeCode(
+  notice: LoginNoticeCode,
+  locale: Locale,
+): { text: string; tone: "error" | "info" } {
+  switch (notice.kind) {
+    case "oidc_code":
+      return {
+        text: oidcErrorMessage(notice.code, locale),
+        tone: notice.code === "session_closed" ? "info" : "error",
+      };
+    case "api_error":
+      return {
+        text:
+          notice.code === "credential_expired"
+            ? locale === "fr"
+              ? "Votre session a expiré. Reconnectez-vous."
+              : "Your session has expired. Sign in again."
+            : notice.status === 401
+              ? locale === "fr"
+                ? "Jeton d’accès refusé ou expiré. Reconnectez-vous."
+                : "Access token rejected or expired. Sign in again."
+              : translateLocalApiLoginError(notice.code, notice.status, locale),
+        tone: "error",
+      };
+    case "contract":
+      return {
+        text:
+          locale === "fr"
+            ? "La réponse du contrôle d’identité est incompatible. Vérifiez les versions du service."
+            : "The identity control plane returned an incompatible response. Check service versions.",
+        tone: "error",
+      };
+    case "session_expired":
+      return {
+        text:
+          locale === "fr"
+            ? "Votre session a expiré. Reconnectez-vous."
+            : "Your session has expired. Sign in again.",
+        tone: "error",
+      };
+    case "session_closed":
+      return {
+        text: oidcErrorMessage("session_closed", locale),
+        tone: "info",
+      };
+    case "signed_out_local":
+      return {
+        text: locale === "fr" ? "Session locale fermée." : "Local session closed.",
+        tone: "info",
+      };
+    case "signed_out_oidc": {
+      const { result } = notice;
+      const clean =
+        result.local_session === "closed" &&
+        result.provider_logout === "accepted" &&
+        result.audit === "recorded";
+      const providerDetail = humanProviderLogoutStatus(result.provider_logout, locale);
+      if (locale === "fr") {
+        if (clean) {
+          return {
+            text: "Session locale fermée, déconnexion fournisseur acceptée et audit enregistré.",
+            tone: "info",
+          };
+        }
+        const localPart =
+          result.local_session === "closed"
+            ? "Session locale fermée"
+            : "Clôture locale côté service inconnue (jetons effacés du navigateur)";
+        const auditPart = result.audit === "recorded" ? "audit enregistré" : "audit indisponible";
+        return { text: `${localPart} · ${providerDetail} · ${auditPart}.`, tone: "error" };
+      }
+      if (clean) {
+        return {
+          text: "Local session closed, provider sign-out accepted, and audit recorded.",
+          tone: "info",
+        };
+      }
+      const localPart =
+        result.local_session === "closed"
+          ? "Local session closed"
+          : "Server-side local session closure unknown (browser tokens cleared)";
+      const auditPart = result.audit === "recorded" ? "audit recorded" : "audit unavailable";
+      return { text: `${localPart} · ${providerDetail} · ${auditPart}.`, tone: "error" };
+    }
+    case "signed_out_oidc_unconfirmed":
+      return {
+        text:
+          locale === "fr"
+            ? "Jetons retirés du navigateur. Clôture locale côté service, fermeture fournisseur et audit non confirmés."
+            : "Browser tokens cleared. Server-side local closure, provider sign-out, and audit status could not be confirmed.",
+        tone: "error",
+      };
+    case "control_unreachable":
+      return {
+        text:
+          locale === "fr"
+            ? "Connexion au contrôle impossible. Vérifiez le service puis réessayez."
+            : "Unable to reach the control plane. Check the service and try again.",
+        tone: "error",
+      };
+  }
+}
+
 export type LoginErrorState =
   | { kind: "none" }
+  | { kind: "notice_code"; notice: LoginNoticeCode }
   | { kind: "oidc"; code: string }
   | { kind: "api"; code: string; status: number }
   | { kind: "contract" }
@@ -80,6 +224,7 @@ function translateLocalApiLoginError(code: string, status: number, locale: Local
 }
 
 export function LoginView({
+  noticeCode = null,
   notice,
   noticeTone = "error",
   completingSso = false,
@@ -88,6 +233,7 @@ export function LoginView({
   onToggleTheme,
   onLocalLogin,
 }: {
+  noticeCode?: LoginNoticeCode | null;
   notice?: string;
   noticeTone?: "error" | "info";
   completingSso?: boolean;
@@ -113,7 +259,11 @@ export function LoginView({
   const [tokenVisible, setTokenVisible] = useState(false);
   const [localBusy, setLocalBusy] = useState(false);
   const [loginError, setLoginError] = useState<LoginErrorState>(() =>
-    notice ? { kind: "raw", text: notice, tone: noticeTone } : { kind: "none" },
+    noticeCode
+      ? { kind: "notice_code", notice: noticeCode }
+      : notice
+        ? { kind: "raw", text: notice, tone: noticeTone }
+        : { kind: "none" },
   );
   const mountedRef = useRef(true);
 
@@ -125,8 +275,14 @@ export function LoginView({
   }, []);
 
   useEffect(() => {
-    setLoginError(notice ? { kind: "raw", text: notice, tone: noticeTone } : { kind: "none" });
-  }, [notice, noticeTone]);
+    if (noticeCode) {
+      setLoginError({ kind: "notice_code", notice: noticeCode });
+    } else if (notice) {
+      setLoginError({ kind: "raw", text: notice, tone: noticeTone });
+    } else {
+      setLoginError({ kind: "none" });
+    }
+  }, [notice, noticeCode, noticeTone]);
 
   const allowEmergencyLocalToggle =
     typeof window !== "undefined" &&
@@ -185,7 +341,7 @@ export function LoginView({
         setSsoState({ kind: "enabled", status, session: candidate });
         // UX-02: Silent OIDC auto-redirect when SSO is enabled and neither an explicit logout,
         // nor an error notice, nor a prior auto-redirect attempt in this tab occurred.
-        const shouldAutoRedirect = !isManualLogout() && !notice && !hasOidcAutoAttempted();
+        const shouldAutoRedirect = !isManualLogout() && !notice && !noticeCode && !hasOidcAutoAttempted();
         if (shouldAutoRedirect) {
           markOidcAutoAttempted();
           await startSsoRedirect(candidate);
@@ -251,13 +407,24 @@ export function LoginView({
     }
   };
 
+  const resolvedNotice =
+    loginError.kind === "notice_code" ? resolveLoginNoticeCode(loginError.notice, locale) : null;
+
   const errorTone: "error" | "info" =
-    loginError.kind === "raw" ? loginError.tone : loginError.kind === "none" ? "info" : "error";
+    loginError.kind === "notice_code"
+      ? resolvedNotice!.tone
+      : loginError.kind === "raw"
+        ? loginError.tone
+        : loginError.kind === "none"
+          ? "info"
+          : "error";
 
   const errorMsg = (() => {
     switch (loginError.kind) {
       case "none":
         return "";
+      case "notice_code":
+        return resolvedNotice!.text;
       case "oidc":
         return oidcErrorMessage(loginError.code, locale);
       case "api":
@@ -273,6 +440,15 @@ export function LoginView({
     }
   })();
 
+  const isExpiredError =
+    /expir/i.test(errorMsg) ||
+    (loginError.kind === "api" && loginError.code === "credential_expired") ||
+    (loginError.kind === "oidc" && loginError.code === "credential_expired") ||
+    (loginError.kind === "notice_code" &&
+      (loginError.notice.kind === "session_expired" ||
+        (loginError.notice.kind === "oidc_code" && loginError.notice.code === "credential_expired") ||
+        (loginError.notice.kind === "api_error" && loginError.notice.code === "credential_expired")));
+
   const ssoEnabled = ssoState.kind === "enabled";
   const effectiveLocalBusy = localBusy || localAuthLoading;
   const showLocalSection =
@@ -286,10 +462,20 @@ export function LoginView({
     completingSso || isDiscoveringAuth || ssoBusy
       ? "loading"
       : errorMsg && errorTone === "error"
-        ? /expir/i.test(errorMsg) || (loginError.kind === "api" && loginError.code === "credential_expired") || (loginError.kind === "oidc" && loginError.code === "credential_expired")
+        ? isExpiredError
           ? "session-expired"
           : "error"
         : "unauthenticated";
+
+  // R2-V1-AUI-1668: Tag AuthGate's primary <h1> with data-view-heading and tabIndex=-1 for view focus transfer.
+  useEffect(() => {
+    if (typeof document === "undefined" || typeof document.getElementById !== "function") return;
+    const heading = document.getElementById("ovpt-auth-gate-title");
+    if (heading) {
+      heading.setAttribute("data-view-heading", "");
+      if (!heading.hasAttribute("tabindex")) heading.setAttribute("tabindex", "-1");
+    }
+  }, [gateState, locale]);
 
   const ssoCtaLabel =
     locale === "fr" ? "Se connecter avec OVPT SSO" : "Sign in with OVPT SSO";

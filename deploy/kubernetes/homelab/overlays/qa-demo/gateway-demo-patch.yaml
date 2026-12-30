@@ -60,7 +60,11 @@ spec:
             - "--oidc-config"
             - "/data/installation/oidc.json"
             - "--oidc-trust-relay-client-key"
+            - "--ui-proxy-origin"
+            - "https://ws-ai-guard.cloud.demo.ovpt.ai"
           env:
+            - name: AI_GUARD_UI_PROXY_ORIGIN
+              value: "https://ws-ai-guard.cloud.demo.ovpt.ai"
             - name: DEMO_PUBLIC_URL
               valueFrom:
                 configMapKeyRef:

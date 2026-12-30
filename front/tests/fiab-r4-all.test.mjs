@@ -412,8 +412,9 @@ test("FIAB-1008: UsageView allocation technical details include exact source bou
     const ui = _track(shallowView("views/UsageView", "UsageView", { api, context: usageCtx, refreshSignal: 0 }, locale));
     ui.render();
     await ui.settle(); const nodes = await ui.settle();
+    const workerIdLabel = locale === "fr" ? "Identifiant d’exécution (worker)" : "Worker ID";
     const rowDetails = nodes.find(
-      (n) => Array.isArray(n.entries) && n.entries.some((e) => e.label === "Worker ID" && e.value === uuid),
+      (n) => Array.isArray(n.entries) && n.entries.some((e) => e.label === workerIdLabel && e.value === uuid),
     );
     assert.ok(rowDetails, "allocation row TechDetailsButton must render");
     const values = new Map(rowDetails.entries.map((e) => [e.label, e.value]));

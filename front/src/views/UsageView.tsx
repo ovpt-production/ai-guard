@@ -105,10 +105,14 @@ function readInitialUsageUrl(): { limit: UsagePageSize | null; sort: UsageSortSt
   return { limit, sort };
 }
 
-function readUsageHistoryPosition(contextKey: string): UsageNavigationState | null {
+function readUsageHistoryPosition(
+  contextKey: string,
+  stateOverride?: unknown,
+): UsageNavigationState | null {
   if (typeof window === "undefined" || window.location?.protocol === "about:") return null;
   try {
-    const raw = (window.history?.state as { usagePosition?: StoredUsageHistoryPosition } | null)?.usagePosition;
+    const candidate = stateOverride !== undefined ? stateOverride : window.history?.state;
+    const raw = (candidate as { usagePosition?: StoredUsageHistoryPosition } | null)?.usagePosition;
     if (
       !raw ||
       raw.contextKey !== contextKey ||
@@ -189,6 +193,7 @@ export function UsageView({
 
   const resolveInitialNav = (): UsageNavigationState => {
     const fromHistory = readUsageHistoryPosition(contextKey);
+    if (fromHistory) return fromHistory;
     const fromUrl = readInitialUsageUrl();
     if (navigation) {
       const isDefaultUnmodified =
@@ -196,14 +201,12 @@ export function UsageView({
         navigation.cursors[0] === null &&
         navigation.limit === INITIAL_USAGE_NAVIGATION.limit;
       if (isDefaultUnmodified || onNavigationChange) {
-        if (fromHistory) return fromHistory;
         if (fromUrl.limit && fromUrl.limit !== navigation.limit) {
           return { limit: fromUrl.limit, cursors: [null] };
         }
       }
       return navigation;
     }
-    if (fromHistory) return fromHistory;
     return fromUrl.limit ? { limit: fromUrl.limit, cursors: [null] } : INITIAL_USAGE_NAVIGATION;
   };
 
@@ -410,15 +413,26 @@ export function UsageView({
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.addEventListener !== "function") return;
-    const onPopState = () => {
+    const onPopState = (event: PopStateEvent) => {
       const fromUrl = readInitialUsageUrl();
-      setSort(fromUrl.sort);
-      const restored = readUsageHistoryPosition(contextKey);
+      const restored =
+        readUsageHistoryPosition(contextKey, event?.state) ??
+        readUsageHistoryPosition(contextKey);
       const target = restored ?? {
         limit: fromUrl.limit ?? INITIAL_USAGE_NAVIGATION.limit,
         cursors: [null] as (string | null)[],
       };
-      if (navPositionKey(target) !== navPositionKey(navRef.current)) {
+      const changed = navPositionKey(target) !== navPositionKey(navRef.current);
+      if (changed || (navigationPropRef.current !== undefined && navPositionKey(target) !== navPositionKey(navigationPropRef.current))) {
+        navRef.current = target;
+        setLocalNav(target);
+        if (navigationPropRef.current !== undefined) {
+          setUsingInitialUrlOverride(true);
+        }
+        onNavigationChangeRef.current?.({ limit: target.limit, cursors: target.cursors });
+      }
+      setSort(fromUrl.sort);
+      if (changed) {
         void load(target, "navigate", true, false);
       }
     };
@@ -565,7 +579,13 @@ export function UsageView({
     >
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--ink)]">{t("usageTitle")}</h1>
+          <h1
+            data-view-heading
+            tabIndex={-1}
+            className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--ink)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]"
+          >
+            {t("usageTitle")}
+          </h1>
           <p className="mt-1 text-sm text-[var(--ink-secondary)]">{t("usageSub")}</p>
         </div>
         <div className="flex items-center gap-2">
@@ -802,7 +822,7 @@ export function UsageView({
                         return (
                           <tr key={alloc.attempt_id}>
                             <td
-                              data-label="Worker"
+                              data-label={locale === "fr" ? "Exécution" : "Execution"}
                               className="font-medium text-[var(--ovpt-text-primary)]"
                             >
                               {locale === "fr" ? `Exécution #${rowNumber}` : `Run #${rowNumber}`}
@@ -854,8 +874,14 @@ export function UsageView({
                                   { label: locale === "fr" ? "Mémoire (octet·ns)" : "Memory (byte·ns)", value: alloc.memory_byte_nanoseconds },
                                   { label: locale === "fr" ? "Méthode" : "Method", value: String(alloc.method_version) },
                                   { label: t("provenance"), value: t("observed") },
-                                  { label: "Worker ID", value: alloc.worker_id },
-                                  { label: "Attempt ID", value: alloc.attempt_id },
+                                  {
+                                    label: locale === "fr" ? "Identifiant d’exécution (worker)" : "Worker ID",
+                                    value: alloc.worker_id,
+                                  },
+                                  {
+                                    label: locale === "fr" ? "Identifiant de tentative" : "Attempt ID",
+                                    value: alloc.attempt_id,
+                                  },
                                   { label: locale === "fr" ? "Identifiant de conteneur" : "Container ID", value: alloc.source.container_id },
                                   { label: locale === "fr" ? "Empreinte de spécification (SHA-256)" : "Spec Hash (SHA-256)", value: alloc.source.spec_hash },
                                   { label: locale === "fr" ? "Identifiant d'autorité" : "Authority ID", value: alloc.source.authority_id },

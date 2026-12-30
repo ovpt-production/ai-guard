@@ -990,6 +990,59 @@ pub fn derive_aifm_internal_urls(relay_url: &str) -> (String, String) {
     )
 }
 
+fn is_home_arpa_url(raw: &str) -> bool {
+    reqwest::Url::parse(raw.trim())
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+        .is_some_and(|host| host == "home.arpa" || host.ends_with(".home.arpa"))
+}
+
+/// Derive the AI-Guard dashboard `/workspaces` return URL from a canonical
+/// `https://ws-ai-guard.<domain>` or `https://ws-ai-guard-<suffix>` UI proxy origin.
+pub(crate) fn derive_dashboard_return_url_from_ui_proxy_origin(
+    ui_proxy_origin: &str,
+) -> Option<String> {
+    let parsed = reqwest::Url::parse(ui_proxy_origin.trim()).ok()?;
+    if parsed.scheme() != "https" {
+        return None;
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let dashboard_host = if let Some(rest) = host.strip_prefix("ws-ai-guard.") {
+        format!("ai-guard.{rest}")
+    } else {
+        let rest = host.strip_prefix("ws-ai-guard-")?;
+        format!("ai-guard-{rest}")
+    };
+    let authority = match parsed.port() {
+        Some(port) => format!("{dashboard_host}:{port}"),
+        None => dashboard_host,
+    };
+    Some(format!("https://{authority}/workspaces"))
+}
+
+/// Resolve `UNLEASH_RETURN_URL` for a confined workspace worker (`R2-VIS-B-014`):
+/// - Never leak an internal `.home.arpa` return URL into a pod served on a non-`.home.arpa`
+///   (public/demo) `ui_proxy_origin`.
+/// - Deterministically derive `https://ai-guard.{cloud,airgap}.demo.ovpt.ai/workspaces` (or LAN
+///   equivalent) when `stored_return_url` is absent or superseded by a non-`.home.arpa` origin.
+/// - Preserve explicit non-`.home.arpa` return URLs and LAN `.home.arpa` return URLs when
+///   `ui_proxy_origin` itself stays on `.home.arpa`.
+pub(crate) fn resolve_worker_return_url(
+    stored_return_url: Option<&str>,
+    ui_proxy_origin: Option<&str>,
+) -> Option<String> {
+    let derived = ui_proxy_origin.and_then(derive_dashboard_return_url_from_ui_proxy_origin);
+    let proxy_is_non_home_arpa = ui_proxy_origin
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some_and(|origin| !is_home_arpa_url(origin));
+    match stored_return_url.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(stored) if proxy_is_non_home_arpa && is_home_arpa_url(stored) => derived,
+        Some(stored) => Some(stored.to_owned()),
+        None => derived,
+    }
+}
+
 /// Build the strictly Zero-Secret environment map injected into a persistent Unleash worker
 /// (validated via `verify_worker_zero_llm_secrets` before emission).
 pub fn build_zero_secret_worker_env(
@@ -1035,8 +1088,11 @@ pub fn build_zero_secret_worker_env(
         "UNLEASH_MODEL_PROFILE".into(),
         record.c14_relay_config.model_profile_id.clone(),
     );
-    if let Some(ret) = &record.c14_relay_config.return_url {
-        env.insert("UNLEASH_RETURN_URL".into(), ret.clone());
+    if let Some(ret) = resolve_worker_return_url(
+        record.c14_relay_config.return_url.as_deref(),
+        ui_proxy_origin,
+    ) {
+        env.insert("UNLEASH_RETURN_URL".into(), ret);
     }
     env.insert(
         "AIGUARD_WORKSPACE_ID".into(),
@@ -2060,6 +2116,16 @@ pub trait PersistentWorkspaceBackend: Send + Sync {
     ) -> Result<K8sOrphanResourcesReport, PersistentWorkspaceBackendError> {
         self.scan_and_reconcile_orphans(known_active_workspace_ids)
     }
+
+    /// R2-VIS-B-014: Inspect a running workload and report `Ok(true)` when its live
+    /// `UNLEASH_WEB_PUBLIC_ORIGIN` or `UNLEASH_RETURN_URL` environment diverges from the active
+    /// gateway configuration (requiring clean Pod recreation while preserving the PVC).
+    fn workload_env_diverges(
+        &self,
+        _record: &PersistentWorkspaceRecordV1,
+    ) -> Result<bool, PersistentWorkspaceBackendError> {
+        Ok(false)
+    }
 }
 
 /// Real Docker CLI backend for hardened persistent Unleash UI containers.
@@ -2595,6 +2661,91 @@ impl KubernetesPersistentWorkspaceBackend {
         self.ready_timeout = ready_timeout.max(Duration::from_millis(50));
         self.ready_poll_interval = poll_interval.max(Duration::from_millis(5));
         self
+    }
+
+    /// R2-VIS-B-014: Compare a live workspace Pod's `UNLEASH_WEB_PUBLIC_ORIGIN` and
+    /// `UNLEASH_RETURN_URL` env entries against the gateway's current expected values.
+    pub fn pod_env_diverges(
+        &self,
+        pod_doc: &Value,
+        record: &PersistentWorkspaceRecordV1,
+    ) -> Result<bool, PersistentWorkspaceBackendError> {
+        let expected_env = build_zero_secret_worker_env(record, self.ui_proxy_origin.as_deref())
+            .map_err(|e| PersistentWorkspaceBackendError::new(e, false))?;
+        let containers = pod_doc["spec"]["containers"].as_array().ok_or_else(|| {
+            PersistentWorkspaceBackendError::new(
+                "existing workspace pod missing spec.containers",
+                true,
+            )
+        })?;
+        let container = containers
+            .iter()
+            .find(|c| c["name"].as_str() == Some("unleash-worker-ui"))
+            .or_else(|| containers.first())
+            .ok_or_else(|| {
+                PersistentWorkspaceBackendError::new(
+                    "existing workspace pod has no containers",
+                    true,
+                )
+            })?;
+        let mut actual_origin: Option<&str> = None;
+        let mut actual_return_url: Option<&str> = None;
+        if let Some(env_list) = container["env"].as_array() {
+            for entry in env_list {
+                match entry["name"].as_str() {
+                    Some("UNLEASH_WEB_PUBLIC_ORIGIN") => {
+                        actual_origin = entry["value"].as_str();
+                    }
+                    Some("UNLEASH_RETURN_URL") => {
+                        actual_return_url = entry["value"].as_str();
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let expected_origin = expected_env
+            .get("UNLEASH_WEB_PUBLIC_ORIGIN")
+            .map(String::as_str);
+        let expected_return_url = expected_env.get("UNLEASH_RETURN_URL").map(String::as_str);
+        Ok(actual_origin != expected_origin || actual_return_url != expected_return_url)
+    }
+
+    async fn workload_env_diverges_async(
+        &self,
+        record: &PersistentWorkspaceRecordV1,
+    ) -> Result<bool, PersistentWorkspaceBackendError> {
+        let pod_item = format!(
+            "/api/v1/namespaces/{}/pods/{}",
+            self.namespace, record.workload_name
+        );
+        let (status, pod_doc) = self
+            .transport
+            .get_json(&pod_item, MissionRequestPurpose::Observation)
+            .await
+            .map_err(|e| map_k8s_backend_err("get workspace pod for env reconcile", e))?;
+        match status {
+            200 => self.pod_env_diverges(&pod_doc, record),
+            404 => Ok(true),
+            other => Err(PersistentWorkspaceBackendError::new(
+                format!("k8s get workspace pod returned HTTP {other}"),
+                true,
+            )),
+        }
+    }
+
+    /// R2-VIS-B-014: Reconcile an existing persistent workspace Pod if its live
+    /// `UNLEASH_WEB_PUBLIC_ORIGIN` or `UNLEASH_RETURN_URL` diverges from the active gateway
+    /// origin. Recreates ONLY the Pod (keeping the persistent `/workspace` PVC intact) and
+    /// returns `Ok(Some(new_endpoint))` when recreated, or `Ok(None)` when already aligned.
+    pub fn reconcile_workspace_pod_if_env_diverges(
+        &self,
+        record: &PersistentWorkspaceRecordV1,
+        proxy_hmac_key: &[u8],
+    ) -> Result<Option<String>, PersistentWorkspaceBackendError> {
+        if !self.run_async(self.workload_env_diverges_async(record))? {
+            return Ok(None);
+        }
+        self.start_workspace(record, proxy_hmac_key).map(Some)
     }
 
     fn run_async<F>(&self, fut: F) -> F::Output
@@ -3331,6 +3482,13 @@ impl PersistentWorkspaceBackend for KubernetesPersistentWorkspaceBackend {
             }
             Ok(erased)
         })
+    }
+
+    fn workload_env_diverges(
+        &self,
+        record: &PersistentWorkspaceRecordV1,
+    ) -> Result<bool, PersistentWorkspaceBackendError> {
+        self.run_async(self.workload_env_diverges_async(record))
     }
 
     fn scan_and_reconcile_orphans(
@@ -4574,8 +4732,11 @@ mod p1_01_orphan_reconciler_tests {
         calls: Vec<(String, String)>,
         netpols: Vec<Value>,
         secrets: HashMap<String, Value>,
+        pods: HashMap<String, Value>,
+        pvcs: HashMap<String, Value>,
         posted_secrets: Vec<Value>,
         posted_netpols: Vec<Value>,
+        posted_pods: Vec<Value>,
         deleted_paths: Vec<String>,
         fail_pod_create: bool,
     }
@@ -4780,6 +4941,20 @@ mod p1_01_orphan_reconciler_tests {
                                         .cloned()
                                         .collect();
                                     (200, json!({ "items": items }))
+                                } else if method == "GET" && path.starts_with(&format!("/api/v1/namespaces/{TEST_NS}/pods/")) {
+                                    let name = path.rsplit('/').next().unwrap_or("");
+                                    if let Some(doc) = st.pods.get(name) {
+                                        (200, doc.clone())
+                                    } else {
+                                        (404, json!({ "status": "Failure" }))
+                                    }
+                                } else if method == "GET" && path.starts_with(&format!("/api/v1/namespaces/{TEST_NS}/persistentvolumeclaims/")) {
+                                    let name = path.rsplit('/').next().unwrap_or("");
+                                    if let Some(doc) = st.pvcs.get(name) {
+                                        (200, doc.clone())
+                                    } else {
+                                        (404, json!({ "status": "Failure" }))
+                                    }
                                 } else if method == "GET" && path.starts_with(&format!("/api/v1/namespaces/{TEST_NS}/secrets/")) {
                                     let name = path.rsplit('/').next().unwrap_or("");
                                     if let Some(doc) = st.secrets.get(name) {
@@ -4789,10 +4964,22 @@ mod p1_01_orphan_reconciler_tests {
                                     }
                                 } else if method == "POST" && path == format!("/api/v1/namespaces/{TEST_NS}/secrets") {
                                     let doc: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
+                                    if let Some(name) = doc["metadata"]["name"].as_str() {
+                                        st.secrets.insert(name.to_owned(), doc.clone());
+                                    }
                                     st.posted_secrets.push(doc.clone());
                                     (201, doc)
                                 } else if method == "POST" && path == format!("/api/v1/namespaces/{TEST_NS}/persistentvolumeclaims") {
-                                    (201, json!({}))
+                                    let doc: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
+                                    let name = doc["metadata"]["name"].as_str().unwrap_or("").to_owned();
+                                    if !name.is_empty() && st.pvcs.contains_key(&name) {
+                                        (409, json!({ "status": "Failure", "reason": "AlreadyExists" }))
+                                    } else {
+                                        if !name.is_empty() {
+                                            st.pvcs.insert(name, doc.clone());
+                                        }
+                                        (201, doc)
+                                    }
                                 } else if method == "POST" && path == format!("/apis/networking.k8s.io/v1/namespaces/{TEST_NS}/networkpolicies") {
                                     let doc: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
                                     st.posted_netpols.push(doc.clone());
@@ -4801,10 +4988,23 @@ mod p1_01_orphan_reconciler_tests {
                                     if st.fail_pod_create {
                                         (422, json!({ "status": "Failure", "message": "simulated admission failure" }))
                                     } else {
-                                        (201, json!({}))
+                                        let mut doc: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
+                                        st.posted_pods.push(doc.clone());
+                                        doc["status"] = json!({
+                                            "phase": "Running",
+                                            "podIP": "10.42.9.88",
+                                            "conditions": [{ "type": "Ready", "status": "True" }]
+                                        });
+                                        if let Some(name) = doc["metadata"]["name"].as_str() {
+                                            st.pods.insert(name.to_owned(), doc.clone());
+                                        }
+                                        (201, doc)
                                     }
                                 } else if method == "DELETE" {
                                     st.deleted_paths.push(path.to_owned());
+                                    if let Some(name) = path.strip_prefix(&format!("/api/v1/namespaces/{TEST_NS}/pods/")) {
+                                        st.pods.remove(name);
+                                    }
                                     (200, json!({ "status": "Success" }))
                                 } else {
                                     (404, json!({ "status": "Failure" }))
@@ -5060,6 +5260,122 @@ mod p1_01_orphan_reconciler_tests {
             "rollback must preserve persistent PVC data; deleted={:?}",
             st.deleted_paths
         );
+    }
+
+    #[test]
+    fn r2_vis_b_014_reconcile_recreates_pod_when_ui_proxy_origin_env_diverges_and_preserves_pvc() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws_id = Uuid::new_v4();
+        let workload_name = workspace_workload_name(ws_id);
+        let mut rec = sample_record(ws_id, &workload_name);
+        // Simulate a workspace record that previously persisted a LAN `.home.arpa` return_url.
+        rec.c14_relay_config.return_url =
+            Some("https://ai-guard.qa.k8s.home.arpa/workspaces".into());
+
+        let existing_pvc = build_kubernetes_workspace_pvc_with_access_mode(
+            TEST_NS,
+            &rec,
+            "ws-sc",
+            PVC_ACCESS_MODE_RWOP,
+        );
+        let stale_pod = build_kubernetes_workspace_pod(
+            TEST_NS,
+            &rec,
+            "ai-guard-unleash-workspace-worker",
+            "gvisor",
+            None,
+            &format!("{workload_name}-hmac"),
+            Some("https://ws-ai-guard.qa.k8s.home.arpa"),
+        )
+        .expect("stale LAN pod manifest");
+
+        let state = Arc::new(Mutex::new(MockApiState {
+            pods: HashMap::from([(workload_name.clone(), stale_pod)]),
+            pvcs: HashMap::from([(rec.volume_name.clone(), existing_pvc)]),
+            ..Default::default()
+        }));
+
+        let (backend, _srv) = spawn_mock_k8s(dir.path(), Arc::clone(&state));
+        let backend = backend
+            .with_ui_proxy_origin(Some("https://ws-ai-guard.cloud.demo.ovpt.ai".into()))
+            .with_ready_timeouts(Duration::from_secs(5), Duration::from_millis(10));
+
+        // 1. Divergence is detected on the stale LAN pod.
+        assert!(
+            backend
+                .workload_env_diverges(&rec)
+                .expect("env divergence check"),
+            "R2-VIS-B-014: stale .home.arpa UNLEASH_WEB_PUBLIC_ORIGIN must be detected as diverged"
+        );
+
+        // 2. Reconciling cleanly recreates the Pod with public demo env while preserving the PVC.
+        let recreated = backend
+            .reconcile_workspace_pod_if_env_diverges(&rec, &[0x42u8; 32])
+            .expect("reconcile diverged pod");
+        assert_eq!(recreated.as_deref(), Some("http://10.42.9.88:3000"));
+
+        {
+            let st = state.lock().unwrap();
+            let expected_pod_del = format!("/api/v1/namespaces/{TEST_NS}/pods/{workload_name}");
+            assert!(
+                st.deleted_paths.contains(&expected_pod_del),
+                "R2-VIS-B-014: stale pod must be deleted before recreation; deleted={:?}",
+                st.deleted_paths
+            );
+            assert!(
+                !st.deleted_paths
+                    .iter()
+                    .any(|p| p.contains("persistentvolumeclaims")),
+                "R2-VIS-B-014: PVC /workspace MUST NEVER be deleted during pod reconciliation; deleted={:?}",
+                st.deleted_paths
+            );
+            assert!(
+                st.pvcs.contains_key(&rec.volume_name),
+                "R2-VIS-B-014: existing PVC must remain intact"
+            );
+            assert_eq!(st.posted_pods.len(), 1);
+            let env_list = st.posted_pods[0]["spec"]["containers"][0]["env"]
+                .as_array()
+                .expect("container env");
+            let find_env = |key: &str| {
+                env_list
+                    .iter()
+                    .find(|e| e["name"].as_str() == Some(key))
+                    .and_then(|e| e["value"].as_str())
+                    .map(str::to_owned)
+            };
+            assert_eq!(
+                find_env("UNLEASH_WEB_PUBLIC_ORIGIN").as_deref(),
+                Some("https://ws-ai-guard.cloud.demo.ovpt.ai"),
+                "R2-VIS-B-014: recreated pod must carry public demo UNLEASH_WEB_PUBLIC_ORIGIN"
+            );
+            assert_eq!(
+                find_env("UNLEASH_RETURN_URL").as_deref(),
+                Some("https://ai-guard.cloud.demo.ovpt.ai/workspaces"),
+                "R2-VIS-B-014: recreated pod must carry public demo UNLEASH_RETURN_URL without .home.arpa"
+            );
+            assert!(
+                env_list.iter().all(|e| {
+                    e["value"]
+                        .as_str()
+                        .is_none_or(|v| !v.contains(".home.arpa"))
+                }),
+                "R2-VIS-B-014: zero .home.arpa value may appear in demo pod env"
+            );
+        }
+
+        // 3. Second reconcile pass sees matching env -> no-op (zero extra pod deletion/creation).
+        assert!(
+            !backend
+                .workload_env_diverges(&rec)
+                .expect("aligned pod check"),
+            "R2-VIS-B-014: recreated pod with matching env must not diverge"
+        );
+        let noop = backend
+            .reconcile_workspace_pod_if_env_diverges(&rec, &[0x42u8; 32])
+            .expect("aligned reconcile no-op");
+        assert_eq!(noop, None);
+        assert_eq!(state.lock().unwrap().posted_pods.len(), 1);
     }
 }
 
