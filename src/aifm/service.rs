@@ -1810,10 +1810,11 @@ impl AifmService {
             return Err(WorkspaceGuardAuthError::Unauthorized);
         }
         let Ok((expected_token, signing_hmac_key_text)) =
-            super::persistent_workspaces::derive_workspace_guard_credentials(
+            super::persistent_workspaces::derive_workspace_guard_credentials_for_generation(
                 &proxy_hmac_key,
                 record.tenant_id,
                 record.workspace_id,
+                record.generation.max(1),
             )
         else {
             return Err(WorkspaceGuardAuthError::Unauthorized);
@@ -2148,11 +2149,12 @@ impl AifmService {
             return Err(AifmServiceError::new(AifmErrorCodeV1::Conflict));
         }
         let start = WorkspaceTransition::reserve(&self.workspace_transitions, workspace_id)?;
-        let Some((record, proxy_hmac_key)) = self.store.get_persistent_workspace_with_hmac_key(
-            self.installation_id,
-            effective_tenant,
-            workspace_id,
-        )?
+        let Some((record, _previous_proxy_hmac_key)) =
+            self.store.get_persistent_workspace_with_hmac_key(
+                self.installation_id,
+                effective_tenant,
+                workspace_id,
+            )?
         else {
             return Err(AifmServiceError::new(AifmErrorCodeV1::NotFound));
         };
@@ -2181,11 +2183,18 @@ impl AifmService {
                 self.max_total_workspace_storage_gib(),
                 now,
             )?;
+        // M315 [6]: Rotate proxy_hmac_key and bump generation BEFORE launching the workload so
+        // the Pod receives AIGUARD_WORKSPACE_GENERATION=(N+1), the fresh key, and generation-bound
+        // GuardPort credentials — immediately revoking any key compromised in generation N.
+        let rotated_proxy_hmac_key = generate_proxy_hmac_key()
+            .map_err(|_| AifmServiceError::new(AifmErrorCodeV1::ServiceUnavailable))?;
+        let mut launch_record = record.clone();
+        launch_record.generation = record.generation.saturating_add(1);
         // Never leave a launched workload unregistered. A kill that ran meanwhile may have
         // removed the volume this start recreated.
         let destroy_launched = || {
             if let Err(rollback_err) =
-                backend.kill_workspace(&record, start.volume_removal_requested())
+                backend.kill_workspace(&launch_record, start.volume_removal_requested())
             {
                 crate::observability::gateway_warn_with(
                     &format!(
@@ -2193,22 +2202,25 @@ impl AifmService {
                         workspace_id, rollback_err
                     ),
                     Some(&effective_tenant.to_string()),
-                    record.data_workspace_id,
+                    launch_record.data_workspace_id,
                 );
             }
         };
         let endpoint = backend
-            .start_workspace(&record, &proxy_hmac_key)
+            .start_workspace(&launch_record, &rotated_proxy_hmac_key)
             .inspect_err(|_| destroy_launched())
             .map_err(|_| AifmServiceError::new(AifmErrorCodeV1::ServiceUnavailable))?;
-        match self.store.mark_persistent_workspace_running(
-            self.installation_id,
-            effective_tenant,
-            workspace_id,
-            &endpoint,
-            &identity.credential_id,
-            || self.clock.now_unix(),
-        ) {
+        match self
+            .store
+            .mark_persistent_workspace_running_with_rotated_key(
+                self.installation_id,
+                effective_tenant,
+                workspace_id,
+                &endpoint,
+                Some((launch_record.generation, &rotated_proxy_hmac_key)),
+                &identity.credential_id,
+                || self.clock.now_unix(),
+            ) {
             Ok(updated) => Ok(updated),
             Err(err) => {
                 destroy_launched();
@@ -3210,7 +3222,7 @@ impl AifmService {
             return Err(AifmServiceError::new(AifmErrorCodeV1::Forbidden));
         }
         let start = WorkspaceTransition::reserve(&self.workspace_transitions, workspace_id)?;
-        let Some((mut record, mut proxy_hmac_key)) =
+        let Some((mut record, _previous_proxy_hmac_key)) =
             self.store.get_persistent_workspace_with_hmac_key(
                 self.installation_id,
                 tenant_id,
@@ -3283,7 +3295,7 @@ impl AifmService {
             let _ = self
                 .workspace_ui_revocations
                 .send((workspace_id, paused.generation));
-            let Some((reloaded_record, reloaded_hmac)) =
+            let Some((reloaded_record, _reloaded_hmac)) =
                 self.store.get_persistent_workspace_with_hmac_key(
                     self.installation_id,
                     tenant_id,
@@ -3293,7 +3305,6 @@ impl AifmService {
                 return Err(AifmServiceError::new(AifmErrorCodeV1::NotFound));
             };
             record = reloaded_record;
-            proxy_hmac_key = reloaded_hmac;
         }
         if !record.can_start_at(now) {
             return Err(AifmServiceError::new(AifmErrorCodeV1::Conflict));
@@ -3308,9 +3319,13 @@ impl AifmService {
                 self.max_total_workspace_storage_gib(),
                 now,
             )?;
+        let rotated_proxy_hmac_key = generate_proxy_hmac_key()
+            .map_err(|_| AifmServiceError::new(AifmErrorCodeV1::ServiceUnavailable))?;
+        let mut launch_record = record.clone();
+        launch_record.generation = record.generation.saturating_add(1);
         let destroy_launched = || {
             if let Err(rollback_err) =
-                backend.kill_workspace(&record, start.volume_removal_requested())
+                backend.kill_workspace(&launch_record, start.volume_removal_requested())
             {
                 crate::observability::gateway_warn_with(
                     &format!(
@@ -3318,22 +3333,25 @@ impl AifmService {
                         workspace_id, rollback_err
                     ),
                     Some(&tenant_str),
-                    record.data_workspace_id,
+                    launch_record.data_workspace_id,
                 );
             }
         };
         let endpoint = backend
-            .start_workspace(&record, &proxy_hmac_key)
+            .start_workspace(&launch_record, &rotated_proxy_hmac_key)
             .inspect_err(|_| destroy_launched())
             .map_err(|_| AifmServiceError::new(AifmErrorCodeV1::ServiceUnavailable))?;
-        match self.store.mark_persistent_workspace_running(
-            self.installation_id,
-            tenant_id,
-            workspace_id,
-            &endpoint,
-            actor_id,
-            || self.clock.now_unix(),
-        ) {
+        match self
+            .store
+            .mark_persistent_workspace_running_with_rotated_key(
+                self.installation_id,
+                tenant_id,
+                workspace_id,
+                &endpoint,
+                Some((launch_record.generation, &rotated_proxy_hmac_key)),
+                actor_id,
+                || self.clock.now_unix(),
+            ) {
             Ok(updated) => Ok(updated),
             Err(err) => {
                 destroy_launched();
@@ -3700,7 +3718,7 @@ impl AifmService {
                 let _ = self
                     .workspace_ui_revocations
                     .send((item.workspace_id, paused.generation));
-                let Ok(Some((reloaded, proxy_hmac_key))) =
+                let Ok(Some((reloaded, _previous_hmac_key))) =
                     self.store.get_persistent_workspace_with_hmac_key(
                         self.installation_id,
                         tenant_id,
@@ -3723,21 +3741,29 @@ impl AifmService {
                 {
                     continue;
                 }
-                let endpoint = match backend.start_workspace(&reloaded, &proxy_hmac_key) {
+                let Ok(rotated_proxy_hmac_key) = generate_proxy_hmac_key() else {
+                    continue;
+                };
+                let mut launch_record = reloaded;
+                launch_record.generation = launch_record.generation.saturating_add(1);
+                let endpoint = match backend
+                    .start_workspace(&launch_record, &rotated_proxy_hmac_key)
+                {
                     Ok(ep) => ep,
                     Err(_) => {
                         let _ = backend
-                            .kill_workspace(&reloaded, transition.volume_removal_requested());
+                            .kill_workspace(&launch_record, transition.volume_removal_requested());
                         continue;
                     }
                 };
                 if self
                     .store
-                    .mark_persistent_workspace_running(
+                    .mark_persistent_workspace_running_with_rotated_key(
                         self.installation_id,
                         tenant_id,
                         item.workspace_id,
                         &endpoint,
+                        Some((launch_record.generation, &rotated_proxy_hmac_key)),
                         "gateway:origin_reconciler",
                         || self.clock.now_unix(),
                     )
@@ -3745,8 +3771,8 @@ impl AifmService {
                 {
                     recreated += 1;
                 } else {
-                    let _ =
-                        backend.kill_workspace(&reloaded, transition.volume_removal_requested());
+                    let _ = backend
+                        .kill_workspace(&launch_record, transition.volume_removal_requested());
                 }
             }
         }

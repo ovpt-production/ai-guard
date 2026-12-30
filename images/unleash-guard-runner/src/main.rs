@@ -8,7 +8,13 @@
 
 #![forbid(unsafe_code)]
 
+use std::ffi::OsStr;
 use std::fs;
+use std::io::Write as _;
+#[cfg(unix)]
+use std::os::fd::OwnedFd;
+#[cfg(unix)]
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -102,8 +108,8 @@ enum Command {
 }
 
 fn read_trimmed_secret(path: &Path) -> Result<SecretString, String> {
-    let raw = fs::read_to_string(path)
-        .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    let raw =
+        fs::read_to_string(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
     let trimmed = raw.trim().to_owned();
     if trimmed.is_empty() {
         return Err(format!("empty secret file {}", path.display()));
@@ -143,7 +149,10 @@ fn build_adapter(conn: &GuardConnectionArgs) -> Result<HttpGuardAdapter, String>
     HttpGuardAdapter::new(cfg).map_err(|e| format!("HttpGuardAdapter::new failed: {e}"))
 }
 
-async fn negotiate(adapter: &HttpGuardAdapter, approval_v1: bool) -> Result<serde_json::Value, String> {
+async fn negotiate(
+    adapter: &HttpGuardAdapter,
+    approval_v1: bool,
+) -> Result<serde_json::Value, String> {
     let caps = adapter
         .negotiate_capabilities(NegotiateCapabilitiesRequest {
             supported_protocol_versions: vec![GUARD_PORT_PROTOCOL_VERSION.to_owned()],
@@ -229,12 +238,9 @@ async fn run(cli: Cli) -> Result<serde_json::Value, String> {
                 .is_some_and(|d| d.eq_ignore_ascii_case("allow"));
 
             let mut workspace_written = false;
-            if is_allow
-                && let (Some(target), Some(content)) = (write_workspace_file, write_content)
+            if is_allow && let (Some(target), Some(content)) = (write_workspace_file, write_content)
             {
-                let safe_target =
-                    resolve_safe_workspace_target(Path::new("/workspace"), &target)?;
-                fs::write(&safe_target, content.as_bytes()).map_err(|e| e.to_string())?;
+                write_safe_workspace_file(Path::new("/workspace"), &target, content.as_bytes())?;
                 workspace_written = true;
             }
             Ok(json!({
@@ -271,10 +277,14 @@ async fn run(cli: Cli) -> Result<serde_json::Value, String> {
     }
 }
 
-/// Validate and prepare a target file path strictly inside `workspace_root`, rejecting
-/// relative paths, lexical traversal (`..`), sibling-prefix escapes (`/workspace2/...`),
-/// and symlink escapes anywhere along the directory or file path.
-fn resolve_safe_workspace_target(workspace_root: &Path, target: &Path) -> Result<PathBuf, String> {
+/// Validate `target` lexically against `workspace_root` and split it into
+/// `(parent_dir_components, file_name)`, rejecting relative paths, parent traversal (`..`),
+/// Windows prefixes, sibling prefixes (`/workspace2/...`), empty filenames, and embedded
+/// path separators or NUL bytes.
+fn parse_workspace_relative_components<'a>(
+    workspace_root: &Path,
+    target: &'a Path,
+) -> Result<(Vec<&'a OsStr>, &'a OsStr), String> {
     if !target.is_absolute() {
         return Err("write_workspace_file must be an absolute path under /workspace".into());
     }
@@ -295,58 +305,178 @@ fn resolve_safe_workspace_target(workspace_root: &Path, target: &Path) -> Result
     let mut normal_parts = Vec::new();
     for comp in rel.components() {
         match comp {
-            Component::Normal(part) => normal_parts.push(part),
+            Component::Normal(part) => {
+                validate_single_component(part)?;
+                normal_parts.push(part);
+            }
             Component::CurDir => {}
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
                 return Err("write_workspace_file contains forbidden path component".into());
             }
         }
     }
-    if normal_parts.is_empty() {
-        return Err("write_workspace_file must name a file inside /workspace".into());
-    }
-
-    let canonical_root = fs::canonicalize(workspace_root)
-        .map_err(|e| format!("canonicalize workspace root failed: {e}"))?;
     let (file_name, dir_parts) = normal_parts
         .split_last()
-        .ok_or_else(|| "write_workspace_file missing filename".to_owned())?;
+        .ok_or_else(|| "write_workspace_file must name a file inside /workspace".to_owned())?;
+    Ok((dir_parts.to_vec(), *file_name))
+}
 
-    let mut current = canonical_root.clone();
-    for dir_part in dir_parts {
-        current.push(dir_part);
-        match fs::symlink_metadata(&current) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() {
-                    return Err("write_workspace_file refuses symlinked parent directory".into());
-                }
-                if !meta.file_type().is_dir() {
-                    return Err("write_workspace_file parent component is not a directory".into());
-                }
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                fs::create_dir(&current)
-                    .map_err(|e| format!("create workspace subdir failed: {e}"))?;
-            }
-            Err(err) => {
-                return Err(format!("inspect workspace subdir failed: {err}"));
-            }
+fn validate_single_component(part: &OsStr) -> Result<(), String> {
+    if part.is_empty() {
+        return Err("write_workspace_file contains empty path component".into());
+    }
+    #[cfg(unix)]
+    {
+        let raw = part.as_bytes();
+        if raw.contains(&b'/') || raw.contains(&0) || raw == b"." || raw == b".." {
+            return Err("write_workspace_file contains forbidden path component".into());
         }
     }
+    Ok(())
+}
 
-    let canonical_parent = fs::canonicalize(&current)
-        .map_err(|e| format!("canonicalize target parent failed: {e}"))?;
-    if !canonical_parent.starts_with(&canonical_root) {
-        return Err("write_workspace_file parent escaped /workspace".into());
+/// Open and anchor each parent directory component beneath `workspace_root` using
+/// `openat(O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)` (and `mkdirat` for missing
+/// intermediate directories), preventing CWE-367 symlink TOCTOU redirection.
+#[cfg(unix)]
+fn open_anchored_parent_dir(
+    workspace_root: &Path,
+    dir_parts: &[&OsStr],
+) -> Result<OwnedFd, String> {
+    use rustix::fs::{Mode, OFlags, mkdirat, open, openat};
+    use rustix::io::Errno;
+
+    let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut current_fd = open(workspace_root, dir_flags, Mode::empty())
+        .map_err(|e| format!("open anchored workspace root failed: {e}"))?;
+
+    let mkdir_mode =
+        Mode::RUSR | Mode::WUSR | Mode::XUSR | Mode::RGRP | Mode::XGRP | Mode::ROTH | Mode::XOTH;
+
+    for dir_part in dir_parts {
+        let mut opened = None;
+        for attempt in 0..2 {
+            match openat(&current_fd, *dir_part, dir_flags, Mode::empty()) {
+                Ok(child_fd) => {
+                    opened = Some(child_fd);
+                    break;
+                }
+                Err(Errno::NOENT) if attempt == 0 => {
+                    match mkdirat(&current_fd, *dir_part, mkdir_mode) {
+                        Ok(()) | Err(Errno::EXIST) => continue,
+                        Err(e) => {
+                            return Err(format!("create workspace subdir failed: {e}"));
+                        }
+                    }
+                }
+                Err(Errno::LOOP) => {
+                    return Err("write_workspace_file refuses symlinked parent directory".into());
+                }
+                Err(Errno::NOTDIR) => {
+                    return Err("write_workspace_file parent component is not a directory".into());
+                }
+                Err(e) => {
+                    return Err(format!("open workspace subdir failed: {e}"));
+                }
+            }
+        }
+        current_fd = opened.ok_or_else(|| {
+            "open workspace subdir failed after concurrent directory race".to_owned()
+        })?;
     }
 
-    let final_path = canonical_parent.join(file_name);
-    if let Ok(meta) = fs::symlink_metadata(&final_path)
-        && (meta.file_type().is_symlink() || meta.file_type().is_dir())
-    {
-        return Err("write_workspace_file refuses symlink or directory target".into());
+    Ok(current_fd)
+}
+
+/// Fail-closed check ensuring `file_name` inside `parent_fd` is absent or a regular file
+/// (never a symlink, directory, FIFO, socket, or device).
+#[cfg(unix)]
+fn ensure_leaf_not_symlink_or_special(
+    parent_fd: &OwnedFd,
+    file_name: &OsStr,
+) -> Result<(), String> {
+    use rustix::fs::{AtFlags, FileType, statat};
+    use rustix::io::Errno;
+
+    match statat(parent_fd, file_name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(st) => match FileType::from_raw_mode(st.st_mode) {
+            FileType::RegularFile => Ok(()),
+            FileType::Symlink => Err("write_workspace_file refuses symlink target".into()),
+            FileType::Directory => Err("write_workspace_file refuses directory target".into()),
+            _ => Err("write_workspace_file refuses non-regular file target".into()),
+        },
+        Err(Errno::NOENT) => Ok(()),
+        Err(e) => Err(format!("inspect workspace target failed: {e}")),
     }
-    Ok(final_path)
+}
+
+/// Atomically write `content` to `file_name` inside an already-anchored `parent_fd` via a
+/// unique temporary file (`O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC`) + `sync_all` + `renameat`.
+/// POSIX `renameat` never follows a destination symlink, and `ensure_leaf_not_symlink_or_special`
+/// rejects existing symlink/directory/special leaves fail-closed without touching their targets.
+#[cfg(unix)]
+fn write_atomic_in_anchored_dir(
+    parent_fd: &OwnedFd,
+    file_name: &OsStr,
+    content: &[u8],
+) -> Result<(), String> {
+    use rustix::fs::{AtFlags, Mode, OFlags, fsync, openat, renameat, unlinkat};
+
+    ensure_leaf_not_symlink_or_special(parent_fd, file_name)?;
+
+    let tmp_name = format!(".aig-ugr-tmp-{}.tmp", Uuid::new_v4().simple());
+    let tmp_flags =
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let tmp_fd = openat(parent_fd, &tmp_name, tmp_flags, Mode::RUSR | Mode::WUSR)
+        .map_err(|e| format!("create temporary workspace file failed: {e}"))?;
+
+    let write_res = {
+        let mut tmp_file = fs::File::from(tmp_fd);
+        tmp_file
+            .write_all(content)
+            .and_then(|()| tmp_file.sync_all())
+    };
+    if let Err(e) = write_res {
+        let _ = unlinkat(parent_fd, &tmp_name, AtFlags::empty());
+        return Err(format!("write temporary workspace file failed: {e}"));
+    }
+
+    if let Err(e) = ensure_leaf_not_symlink_or_special(parent_fd, file_name) {
+        let _ = unlinkat(parent_fd, &tmp_name, AtFlags::empty());
+        return Err(e);
+    }
+
+    if let Err(e) = renameat(parent_fd, &tmp_name, parent_fd, file_name) {
+        let _ = unlinkat(parent_fd, &tmp_name, AtFlags::empty());
+        return Err(format!("atomic rename workspace file failed: {e}"));
+    }
+
+    let _ = fsync(parent_fd);
+    Ok(())
+}
+
+/// Atomically write `content` to `target` strictly inside `workspace_root` using
+/// descriptor-anchored (`openat` `O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`) traversal and
+/// temp-file (`O_CREAT | O_EXCL | O_NOFOLLOW`) + `renameat` publication, eliminating CWE-367
+/// symlink TOCTOU and non-atomic truncation windows while preserving `#![forbid(unsafe_code)]`.
+#[cfg(unix)]
+fn write_safe_workspace_file(
+    workspace_root: &Path,
+    target: &Path,
+    content: &[u8],
+) -> Result<(), String> {
+    let (dir_parts, file_name) = parse_workspace_relative_components(workspace_root, target)?;
+    let parent_fd = open_anchored_parent_dir(workspace_root, &dir_parts)?;
+    write_atomic_in_anchored_dir(&parent_fd, file_name, content)
+}
+
+#[cfg(not(unix))]
+fn write_safe_workspace_file(
+    _workspace_root: &Path,
+    _target: &Path,
+    _content: &[u8],
+) -> Result<(), String> {
+    Err("write_workspace_file requires a Unix platform with openat/O_NOFOLLOW support".into())
 }
 
 #[cfg(test)]
@@ -354,46 +484,126 @@ mod tests {
     use super::*;
 
     #[test]
-    fn workspace_target_allows_clean_nested_file_and_rejects_traversal_and_symlinks() {
+    fn workspace_write_is_atomic_descriptor_anchored_and_rejects_traversal_and_symlinks() {
         let base = std::env::temp_dir().join(format!("ugr-path-test-{}", Uuid::new_v4()));
         let ws = base.join("workspace");
         let outside = base.join("outside");
         fs::create_dir_all(&ws).unwrap();
         fs::create_dir_all(&outside).unwrap();
 
-        // Valid nested file under workspace succeeds.
+        // 1. Valid nested file under workspace succeeds atomically and leaves no temp files.
         let ok_target = ws.join("sub/dir/state.txt");
-        let resolved = resolve_safe_workspace_target(&ws, &ok_target).unwrap();
-        assert!(resolved.starts_with(fs::canonicalize(&ws).unwrap()));
+        write_safe_workspace_file(&ws, &ok_target, b"generation-1").unwrap();
+        assert_eq!(fs::read(&ok_target).unwrap(), b"generation-1");
 
-        // Lexical parent traversal (`..`) rejected fail-closed.
+        // Atomic overwrite replaces regular file cleanly.
+        write_safe_workspace_file(&ws, &ok_target, b"generation-2").unwrap();
+        assert_eq!(fs::read(&ok_target).unwrap(), b"generation-2");
+        let parent_entries: Vec<String> = fs::read_dir(ws.join("sub/dir"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(parent_entries, vec!["state.txt".to_owned()]);
+
+        // 2. Lexical parent traversal (`..`) rejected fail-closed.
         let trav = ws.join("..").join("outside").join("pwn.txt");
-        assert!(resolve_safe_workspace_target(&ws, &trav).is_err());
+        assert!(write_safe_workspace_file(&ws, &trav, b"evil").is_err());
+        assert!(!outside.join("pwn.txt").exists());
 
-        let deep_trav = ws.join("sub").join("..").join("..").join("outside").join("pwn.txt");
-        assert!(resolve_safe_workspace_target(&ws, &deep_trav).is_err());
+        let deep_trav = ws
+            .join("sub")
+            .join("..")
+            .join("..")
+            .join("outside")
+            .join("pwn.txt");
+        assert!(write_safe_workspace_file(&ws, &deep_trav, b"evil").is_err());
+        assert!(!outside.join("pwn.txt").exists());
 
-        // Relative path rejected fail-closed.
-        assert!(resolve_safe_workspace_target(&ws, Path::new("relative.txt")).is_err());
+        // 3. Relative path rejected fail-closed.
+        assert!(write_safe_workspace_file(&ws, Path::new("relative.txt"), b"evil").is_err());
 
-        // Sibling prefix (`/workspace2/...`) rejected fail-closed.
-        let sibling = base.join("workspace2").join("pwn.txt");
-        assert!(resolve_safe_workspace_target(&ws, &sibling).is_err());
+        // 4. Sibling prefix (`/workspace2/...`) rejected fail-closed.
+        let sibling_dir = base.join("workspace2");
+        fs::create_dir_all(&sibling_dir).unwrap();
+        let sibling = sibling_dir.join("pwn.txt");
+        assert!(write_safe_workspace_file(&ws, &sibling, b"evil").is_err());
+        assert!(!sibling.exists());
 
-        // Exact workspace root rejected fail-closed.
-        assert!(resolve_safe_workspace_target(&ws, &ws).is_err());
+        // 5. Exact workspace root and existing directory target rejected fail-closed.
+        assert!(write_safe_workspace_file(&ws, &ws, b"evil").is_err());
+        assert!(write_safe_workspace_file(&ws, &ws.join("sub/dir"), b"evil").is_err());
 
-        // Symlinked directory escaping workspace rejected fail-closed.
+        // 6. Symlink leaf, symlink parent, swapped parent, and anchored mid-flight swap.
         #[cfg(unix)]
         {
+            // (a) Symlinked directory escaping workspace rejected without creating outside file.
             std::os::unix::fs::symlink(&outside, ws.join("escape_link")).unwrap();
             let via_link = ws.join("escape_link").join("pwn.txt");
-            assert!(resolve_safe_workspace_target(&ws, &via_link).is_err());
+            assert!(write_safe_workspace_file(&ws, &via_link, b"evil").is_err());
+            assert!(!outside.join("pwn.txt").exists());
 
+            // (b) Leaf symlink pointing to outside file rejected WITHOUT modifying target!
             let out_file = outside.join("target.txt");
-            fs::write(&out_file, b"secret").unwrap();
-            std::os::unix::fs::symlink(&out_file, ws.join("file_link.txt")).unwrap();
-            assert!(resolve_safe_workspace_target(&ws, &ws.join("file_link.txt")).is_err());
+            fs::write(&out_file, b"secret-untouched").unwrap();
+            let leaf_link = ws.join("file_link.txt");
+            std::os::unix::fs::symlink(&out_file, &leaf_link).unwrap();
+            assert!(write_safe_workspace_file(&ws, &leaf_link, b"overwrite-attempt").is_err());
+            assert_eq!(
+                fs::read(&out_file).unwrap(),
+                b"secret-untouched",
+                "leaf symlink target must NEVER be modified"
+            );
+            assert!(
+                fs::symlink_metadata(&leaf_link)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink(),
+                "leaf symlink must not be silently replaced"
+            );
+
+            // (c) Previously valid parent directory replaced with a symlink to outside -> rejected!
+            let swap_parent = ws.join("swap_parent");
+            let swap_target = swap_parent.join("report.txt");
+            write_safe_workspace_file(&ws, &swap_target, b"initial").unwrap();
+            fs::remove_dir_all(&swap_parent).unwrap();
+            std::os::unix::fs::symlink(&outside, &swap_parent).unwrap();
+            assert!(
+                write_safe_workspace_file(&ws, &swap_target, b"redirected").is_err(),
+                "parent replaced with symlink must fail closed with ELOOP"
+            );
+            assert!(
+                !outside.join("report.txt").exists(),
+                "swapped parent symlink target dir must NEVER be written"
+            );
+
+            // (d) Mid-flight parent swap AFTER dirfd anchor is acquired: writes stay pinned to
+            // the original real directory inode and NEVER redirect into the attacker's symlink.
+            let race_parent = ws.join("race_parent");
+            fs::create_dir_all(&race_parent).unwrap();
+            let anchored_fd = open_anchored_parent_dir(&ws, &[OsStr::new("race_parent")]).unwrap();
+            let displaced = base.join("displaced_real_parent");
+            fs::rename(&race_parent, &displaced).unwrap();
+            std::os::unix::fs::symlink(&outside, &race_parent).unwrap();
+
+            write_atomic_in_anchored_dir(&anchored_fd, OsStr::new("anchored.txt"), b"safe-data")
+                .unwrap();
+            assert!(
+                !outside.join("anchored.txt").exists(),
+                "mid-flight parent symlink swap must NEVER redirect anchored dirfd write"
+            );
+            assert_eq!(
+                fs::read(displaced.join("anchored.txt")).unwrap(),
+                b"safe-data"
+            );
+
+            // (e) Symlinked workspace root itself rejected fail-closed.
+            let ws_symlink = base.join("ws_link");
+            std::os::unix::fs::symlink(&outside, &ws_symlink).unwrap();
+            assert!(
+                write_safe_workspace_file(&ws_symlink, &ws_symlink.join("pwn.txt"), b"evil")
+                    .is_err()
+            );
+            assert!(!outside.join("pwn.txt").exists());
         }
 
         let _ = fs::remove_dir_all(&base);

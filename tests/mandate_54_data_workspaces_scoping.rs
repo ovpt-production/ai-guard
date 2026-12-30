@@ -21,8 +21,8 @@ use agentsandbox::{
         PersistentWorkspaceBackendError, PersistentWorkspaceRecordV1,
         PersistentWorkspaceRuntimeKindV1, UI_PROXY_COOKIE_NAME, build_docker_run_args,
         build_kubernetes_workspace_network_policy, build_kubernetes_workspace_pod,
-        build_kubernetes_workspace_pvc, build_zero_secret_worker_env,
-        verify_proxy_identity_signature_scoped,
+        build_kubernetes_workspace_pvc, build_zero_secret_worker_env, sha256_hex_lowercase,
+        verify_proxy_request_signature_v3,
     },
     api::{GatewayState, OidcClaimsMappingV1, gateway_router},
     audit::{EventQuery, Store},
@@ -222,9 +222,17 @@ impl Drop for LiveUnleashServer {
 fn verify_scoped_headers(
     headers: &HashMap<String, String>,
     hmac_key: &[u8],
+    expected_generation: u64,
+    method: &str,
+    path: &str,
+    body: &[u8],
+    seen_nonces: &Mutex<std::collections::HashSet<String>>,
 ) -> Result<(String, Option<Uuid>, Option<String>), &'static str> {
     if headers.contains_key("cookie") || headers.contains_key("authorization") {
         return Err("browser_secret_header_leaked");
+    }
+    if headers.get("x-aiguard-auth-version").map(String::as_str) != Some("3") {
+        return Err("unsupported_auth_version");
     }
     let tenant_id = Uuid::parse_str(
         headers
@@ -249,27 +257,54 @@ fn verify_scoped_headers(
         .ok_or("missing_gen")?
         .parse()
         .map_err(|_| "bad_gen")?;
+    if generation != expected_generation {
+        return Err("stale_generation");
+    }
     let ts: i64 = headers
         .get("x-aiguard-auth-ts")
         .ok_or("missing_ts")?
         .parse()
         .map_err(|_| "bad_ts")?;
+    let nonce = headers.get("x-aiguard-nonce").ok_or("missing_nonce")?;
+    let body_sha256 = headers
+        .get("x-aiguard-body-sha256")
+        .ok_or("missing_body_sha256")?;
+    let actual_body_sha = sha256_hex_lowercase(body);
+    if body_sha256 != &actual_body_sha {
+        return Err("body_sha256_mismatch");
+    }
     let sig = headers.get("x-aiguard-auth-sig").ok_or("missing_sig")?;
     let dws_id = match headers.get("x-aiguard-data-workspace-id") {
         Some(raw) => Some(Uuid::parse_str(raw).map_err(|_| "bad_dws_uuid")?),
         None => None,
     };
     let dws_slug = headers.get("x-aiguard-data-workspace-slug").cloned();
-    if !verify_proxy_identity_signature_scoped(
-        hmac_key, tenant_id, owner, display, ws_id, dws_id, generation, ts, sig,
+    if !verify_proxy_request_signature_v3(
+        hmac_key,
+        tenant_id,
+        owner,
+        display,
+        ws_id,
+        dws_id,
+        generation,
+        ts,
+        nonce,
+        method,
+        path,
+        body_sha256,
+        sig,
     ) {
         return Err("invalid_scoped_hmac");
+    }
+    if !seen_nonces.lock().unwrap().insert(nonce.clone()) {
+        return Err("replayed_nonce");
     }
     Ok((owner.clone(), dws_id, dws_slug))
 }
 
 fn spawn_live_unleash_server(
     hmac_key: Vec<u8>,
+    expected_generation: u64,
 ) -> Result<LiveUnleashServer, PersistentWorkspaceBackendError> {
     let std_listener = std::net::TcpListener::bind("127.0.0.1:0")
         .map_err(|e| PersistentWorkspaceBackendError::new(format!("bind: {e}"), true))?;
@@ -281,12 +316,14 @@ fn spawn_live_unleash_server(
         .map_err(|e| PersistentWorkspaceBackendError::new(format!("local_addr: {e}"), true))?;
     let listener = TcpListener::from_std(std_listener)
         .map_err(|e| PersistentWorkspaceBackendError::new(format!("tokio listener: {e}"), true))?;
+    let seen_nonces = Arc::new(Mutex::new(std::collections::HashSet::new()));
     let handle = tokio::spawn(async move {
         loop {
             let Ok((mut stream, _)) = listener.accept().await else {
                 break;
             };
             let key = hmac_key.clone();
+            let nonces = Arc::clone(&seen_nonces);
             tokio::spawn(async move {
                 let mut buf = Vec::with_capacity(4096);
                 let mut byte = [0u8; 1];
@@ -306,13 +343,31 @@ fn spawn_live_unleash_server(
                 if !matches!(req.parse(&buf), Ok(httparse::Status::Complete(_))) {
                     return;
                 }
+                let method = req.method.unwrap_or("GET").to_owned();
+                let path = req.path.unwrap_or("/").to_owned();
                 let mut headers = HashMap::new();
                 for h in req.headers {
                     if let Ok(v) = std::str::from_utf8(h.value) {
                         headers.insert(h.name.to_ascii_lowercase(), v.trim().to_owned());
                     }
                 }
-                let (owner, dws_id, dws_slug) = match verify_scoped_headers(&headers, &key) {
+                let content_len: usize = headers
+                    .get("content-length")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+                let mut body = vec![0u8; content_len];
+                if content_len > 0 && stream.read_exact(&mut body).await.is_err() {
+                    return;
+                }
+                let (owner, dws_id, dws_slug) = match verify_scoped_headers(
+                    &headers,
+                    &key,
+                    expected_generation,
+                    &method,
+                    &path,
+                    &body,
+                    &nonces,
+                ) {
                     Ok(ok) => ok,
                     Err(reason) => {
                         let msg = format!(r#"{{"error":"{reason}"}}"#);
@@ -403,7 +458,7 @@ impl PersistentWorkspaceBackend for LivePwBackend {
         hmac_key: &[u8],
     ) -> Result<String, PersistentWorkspaceBackendError> {
         let mut servers = self.servers.lock().unwrap();
-        let srv = spawn_live_unleash_server(hmac_key.to_vec())?;
+        let srv = spawn_live_unleash_server(hmac_key.to_vec(), record.generation)?;
         let ep = srv.endpoint.clone();
         servers.insert(record.workspace_id, srv);
         Ok(ep)

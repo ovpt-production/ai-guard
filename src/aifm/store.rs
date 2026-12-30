@@ -6175,6 +6175,38 @@ impl AifmStore {
         actor_id: &str,
         now: impl FnOnce() -> i64,
     ) -> Result<PersistentWorkspaceRecordV1, AifmStoreError> {
+        self.mark_persistent_workspace_running_with_rotated_key(
+            installation_id,
+            tenant_id,
+            workspace_id,
+            internal_ui_endpoint,
+            None,
+            actor_id,
+            now,
+        )
+    }
+
+    /// Atomically transition a persistent workspace to `RUNNING`, incrementing `generation` and
+    /// optionally persisting a freshly rotated `proxy_hmac_key` (matching the exact key and
+    /// generation injected into the newly launched worker Pod/container, `M315` `[6]`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn mark_persistent_workspace_running_with_rotated_key(
+        &self,
+        installation_id: Uuid,
+        tenant_id: Uuid,
+        workspace_id: Uuid,
+        internal_ui_endpoint: &str,
+        rotated_generation_and_key: Option<(u64, &[u8])>,
+        actor_id: &str,
+        now: impl FnOnce() -> i64,
+    ) -> Result<PersistentWorkspaceRecordV1, AifmStoreError> {
+        if let Some((expected_gen, new_key)) = rotated_generation_and_key
+            && (expected_gen == 0 || new_key.len() < 32)
+        {
+            return Err(AifmStoreError::Unavailable(
+                "rotated workspace proxy HMAC key must be >= 32 bytes with generation >= 1".into(),
+            ));
+        }
         let mut conn = self
             .db
             .lock()
@@ -6194,11 +6226,40 @@ impl AifmStore {
                 "workspace cannot be started from its current state or is expired".into(),
             ));
         }
-        record.generation = record.generation.saturating_add(1);
+        let next_generation = record.generation.saturating_add(1);
+        if let Some((expected_gen, _)) = rotated_generation_and_key
+            && next_generation != expected_gen
+        {
+            return Err(AifmStoreError::Conflict(
+                "workspace generation diverged concurrently before launch commit".into(),
+            ));
+        }
+        record.generation = next_generation;
         record.state = PersistentWorkspaceStateV1::Running;
         record.internal_ui_endpoint = Some(internal_ui_endpoint.to_owned());
         record.updated_at = now_unix;
         record.last_active_at = now_unix;
+        let ws_str = workspace_id.to_string();
+        let gen_i64 = i64::try_from(record.generation).unwrap_or(i64::MAX);
+        // Defense-in-depth: revoke any UI sessions or tickets from older generations.
+        tx.execute(
+            "UPDATE persistent_workspace_ui_sessions
+             SET revoked_at = ?1
+             WHERE workspace_id = ?2 AND generation < ?3 AND revoked_at IS NULL",
+            params![now_unix, &ws_str, gen_i64],
+        )
+        .map_err(|_| {
+            AifmStoreError::Unavailable("revoke stale ui sessions on start failed".into())
+        })?;
+        tx.execute(
+            "UPDATE persistent_workspace_ui_tickets
+             SET consumed_at = ?1
+             WHERE workspace_id = ?2 AND generation < ?3 AND consumed_at IS NULL",
+            params![now_unix, &ws_str, gen_i64],
+        )
+        .map_err(|_| {
+            AifmStoreError::Unavailable("revoke stale ui tickets on start failed".into())
+        })?;
         let seq = append_audit_event_tx(
             &tx,
             &self.redactor,
@@ -6211,26 +6272,49 @@ impl AifmStore {
                 "data_workspace_id": record.data_workspace_id,
                 "generation": record.generation,
                 "state": record.state.as_str(),
+                "proxy_hmac_key_rotated": rotated_generation_and_key.is_some(),
             }),
             now_unix,
         )
         .map_err(|_| AifmStoreError::Unavailable("append workspace start audit failed".into()))?;
-        tx.execute(
-            "UPDATE persistent_workspaces
-             SET state = ?1, generation = ?2, internal_ui_endpoint = ?3,
-                 updated_at = ?4, last_active_at = ?4
-             WHERE workspace_id = ?5 AND installation_id = ?6 AND tenant_id = ?7",
-            params![
-                record.state.as_str(),
-                i64::try_from(record.generation).unwrap_or(i64::MAX),
-                internal_ui_endpoint,
-                now_unix,
-                workspace_id.to_string(),
-                installation_id.to_string(),
-                tenant_id.to_string(),
-            ],
-        )
-        .map_err(|_| AifmStoreError::Unavailable("update workspace running failed".into()))?;
+        if let Some((_, new_key)) = rotated_generation_and_key {
+            tx.execute(
+                "UPDATE persistent_workspaces
+                 SET state = ?1, generation = ?2, internal_ui_endpoint = ?3,
+                     updated_at = ?4, last_active_at = ?4, proxy_hmac_key_hex = ?5
+                 WHERE workspace_id = ?6 AND installation_id = ?7 AND tenant_id = ?8",
+                params![
+                    record.state.as_str(),
+                    gen_i64,
+                    internal_ui_endpoint,
+                    now_unix,
+                    hex::encode(new_key),
+                    ws_str,
+                    installation_id.to_string(),
+                    tenant_id.to_string(),
+                ],
+            )
+            .map_err(|_| {
+                AifmStoreError::Unavailable("update workspace running + rotated key failed".into())
+            })?;
+        } else {
+            tx.execute(
+                "UPDATE persistent_workspaces
+                 SET state = ?1, generation = ?2, internal_ui_endpoint = ?3,
+                     updated_at = ?4, last_active_at = ?4
+                 WHERE workspace_id = ?5 AND installation_id = ?6 AND tenant_id = ?7",
+                params![
+                    record.state.as_str(),
+                    gen_i64,
+                    internal_ui_endpoint,
+                    now_unix,
+                    ws_str,
+                    installation_id.to_string(),
+                    tenant_id.to_string(),
+                ],
+            )
+            .map_err(|_| AifmStoreError::Unavailable("update workspace running failed".into()))?;
+        }
         tx.commit()
             .map_err(|_| AifmStoreError::Unavailable("commit workspace start failed".into()))?;
         self.last_audit_seq.store(seq, Ordering::Release);
