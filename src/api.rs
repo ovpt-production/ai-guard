@@ -1364,9 +1364,36 @@ fn ensure_isolated_ui_proxy_origin(
     Ok(())
 }
 
+fn normalize_host_header_for_scheme(raw: &str, scheme: &str) -> Option<(String, u16)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let parsed = reqwest::Url::parse(&format!("{scheme}://{trimmed}")).ok()?;
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.path() != "/"
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return None;
+    }
+    let host = parsed
+        .host_str()?
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if host.is_empty() {
+        return None;
+    }
+    let port = parsed
+        .port_or_known_default()
+        .unwrap_or(if scheme == "http" { 80 } else { 443 });
+    Some((host, port))
+}
+
 /// OPUS-033 C6: whether `req_host` targets the configured workspace UI origin,
 /// matching either a fixed `host[:port]` or any subdomain under a
-/// `https://{workspace}.<suffix>` template.
+/// `https://{workspace}.<suffix>` template, normalizing default ports and trailing dots.
 fn host_matches_workspace_origin(ws_origin: &str, req_host: &str) -> bool {
     if let Some(suffix) = ws_origin.strip_prefix("https://{workspace}.") {
         let sample = format!("https://w-{}.{suffix}", uuid::Uuid::nil().simple());
@@ -1380,23 +1407,31 @@ fn host_matches_workspace_origin(ws_origin: &str, req_host: &str) -> bool {
         let Some(domain_suffix) = sample_host.strip_prefix(&prefix) else {
             return false;
         };
-        let expected_suffix = match parsed.port() {
-            Some(p) => format!("{domain_suffix}:{p}"),
-            None => domain_suffix.to_owned(),
+        let expected_suffix = domain_suffix.trim_end_matches('.').to_ascii_lowercase();
+        let expected_port = parsed.port_or_known_default().unwrap_or(443);
+        let Some((actual_host, actual_port)) = normalize_host_header_for_scheme(req_host, "https")
+        else {
+            return false;
         };
-        let actual = req_host.to_ascii_lowercase();
-        let expected_suffix = expected_suffix.to_ascii_lowercase();
-        return actual.len() > expected_suffix.len() && actual.ends_with(&expected_suffix);
+        return actual_port == expected_port
+            && actual_host.len() > expected_suffix.len()
+            && actual_host.ends_with(&expected_suffix);
     }
-    reqwest::Url::parse(ws_origin)
-        .ok()
-        .and_then(|u| {
-            u.host_str().map(|h| match u.port() {
-                Some(p) => format!("{h}:{p}"),
-                None => h.to_owned(),
-            })
-        })
-        .is_some_and(|expected| req_host.eq_ignore_ascii_case(&expected))
+    let Some(parsed) = reqwest::Url::parse(ws_origin).ok() else {
+        return false;
+    };
+    let Some(expected_host) = parsed
+        .host_str()
+        .map(|h| h.trim_end_matches('.').to_ascii_lowercase())
+    else {
+        return false;
+    };
+    let expected_port = parsed
+        .port_or_known_default()
+        .unwrap_or(if parsed.scheme() == "http" { 80 } else { 443 });
+    normalize_host_header_for_scheme(req_host, parsed.scheme()).is_some_and(
+        |(actual_host, actual_port)| actual_host == expected_host && actual_port == expected_port,
+    )
 }
 /// Strict same-origin check for `/ui-proxy/workspaces/*` HTTP/SSE/WebSocket requests
 /// (`NEW-GUARD-01` & `PISTE-GUARD-04`). Unlike `oidc::same_origin`, allows browser
@@ -1571,31 +1606,31 @@ async fn gateway_security_headers(
     // isolate `/ui-proxy/workspaces/*` from the admin/OIDC origin (and reject admin/OIDC
     // routes accessed via a workspace Host, including `{workspace}` templates).
     if let Some(ws_origin) = dedicated_ui_origin {
-        let ws_host = reqwest::Url::parse(ws_origin).ok().and_then(|u| {
-            u.host_str().map(|h| match u.port() {
-                Some(p) => format!("{h}:{p}"),
-                None => h.to_owned(),
-            })
-        });
-        let req_host = request
-            .headers()
-            .get(header::HOST)
-            .and_then(|h| h.to_str().ok())
-            .map(str::trim);
+        let mut host_headers = request.headers().get_all(header::HOST).iter();
+        let first_host = host_headers.next();
+        if host_headers.next().is_some() {
+            return apply_security_headers(
+                error(StatusCode::FORBIDDEN, "Origine non autorisée.").into_response(),
+            );
+        }
+        let req_host = first_host.and_then(|h| h.to_str().ok()).map(str::trim);
         if is_ui_proxy {
-            if let Some(origin_hdr) = request.headers().get(header::ORIGIN) {
-                let exact = origin_hdr
-                    .to_str()
-                    .ok()
-                    .and_then(|s| reqwest::Url::parse(s).ok())
-                    .is_some_and(|u| u.origin().ascii_serialization() == ws_origin);
+            let mut origins = request.headers().get_all(header::ORIGIN).iter();
+            if let Some(origin_hdr) = origins.next() {
+                let exact = origins.next().is_none()
+                    && origin_hdr
+                        .to_str()
+                        .ok()
+                        .and_then(|s| reqwest::Url::parse(s).ok())
+                        .is_some_and(|u| u.origin().ascii_serialization() == ws_origin);
                 if !exact {
                     return apply_security_headers(
                         error(StatusCode::FORBIDDEN, "Origine non autorisée.").into_response(),
                     );
                 }
-            } else if let (Some(expected), Some(actual)) = (ws_host.as_deref(), req_host)
-                && !actual.eq_ignore_ascii_case(expected)
+            }
+            if let Some(actual) = req_host
+                && !host_matches_workspace_origin(ws_origin, actual)
             {
                 return apply_security_headers(
                     error(StatusCode::FORBIDDEN, "Origine non autorisée.").into_response(),
@@ -1604,7 +1639,8 @@ async fn gateway_security_headers(
         } else if let Some(actual) = req_host
             && host_matches_workspace_origin(ws_origin, actual)
             && (request.uri().path().starts_with("/auth/")
-                || request.uri().path().starts_with("/api/v1/human/"))
+                || request.uri().path().starts_with("/api/v1/human/")
+                || request.uri().path().starts_with("/api/v1/egress/policies/"))
         {
             return apply_security_headers(
                 error(StatusCode::FORBIDDEN, "Origine non autorisée.").into_response(),
@@ -1769,29 +1805,32 @@ async fn security_headers_inner(
     if request.uri().to_string().len() > 4096 {
         return reject(StatusCode::URI_TOO_LONG, "URI trop longue.");
     }
-    if let Some(origin) = request.headers().get(header::ORIGIN) {
-        let safe = origin
-            .to_str()
-            .ok()
-            .and_then(|s| reqwest::Url::parse(s).ok())
-            .is_some_and(|u| {
-                ["http", "https"].contains(&u.scheme())
-                    && u.host_str().is_some_and(|h| {
-                        h == "localhost"
-                            || h.parse::<std::net::IpAddr>().is_ok_and(|a| a.is_loopback())
-                    })
-            });
-        if !safe && !trusted_origin && !oidc_navigation {
+    let mut origins = request.headers().get_all(header::ORIGIN).iter();
+    if let Some(origin) = origins.next() {
+        let duplicate_origin = origins.next().is_some();
+        let safe = !duplicate_origin
+            && origin
+                .to_str()
+                .ok()
+                .and_then(|s| reqwest::Url::parse(s).ok())
+                .is_some_and(|u| {
+                    ["http", "https"].contains(&u.scheme())
+                        && u.host_str().is_some_and(|h| {
+                            h == "localhost"
+                                || h.parse::<std::net::IpAddr>().is_ok_and(|a| a.is_loopback())
+                        })
+                });
+        if duplicate_origin || (!safe && !trusted_origin && !oidc_navigation) {
             return reject(StatusCode::FORBIDDEN, "Origine non autorisée.");
         }
     }
-    if !oidc_navigation
-        && request
-            .headers()
-            .get("sec-fetch-site")
-            .is_some_and(|h| h == "cross-site")
-    {
-        return reject(StatusCode::FORBIDDEN, "Requête cross-site refusée.");
+    if !oidc_navigation {
+        let mut sfs = request.headers().get_all("sec-fetch-site").iter();
+        if let Some(first) = sfs.next()
+            && (first == "cross-site" || sfs.next().is_some())
+        {
+            return reject(StatusCode::FORBIDDEN, "Requête cross-site refusée.");
+        }
     }
     let is_ui_proxy = ui_proxy::is_ui_proxy_path(request.uri().path());
     let response = next.run(request).await;

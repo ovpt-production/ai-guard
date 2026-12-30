@@ -18,8 +18,9 @@ use agentsandbox::{
     policy::Policy,
     redaction::Redactor,
     runtime::kubernetes::{
-        BackendFuture, DeleteJobOutcome, JobLaunchSpec, MissionResourceProfileV1,
-        MissionRuntimeBackend, ObservedJob, ObservedJobPod, RuntimeClassObservation,
+        BackendFuture, DeleteJobOutcome, JobLaunchSpec, KubernetesError, KubernetesJobError,
+        MissionResourceProfileV1, MissionRuntimeBackend, ObservedJob, ObservedJobPod,
+        RuntimeClassObservation,
     },
 };
 use axum::http::StatusCode;
@@ -32,7 +33,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicI64, Ordering},
+        atomic::{AtomicBool, AtomicI64, Ordering},
     },
 };
 use tempfile::TempDir;
@@ -70,6 +71,7 @@ impl AifmClock for FixedClock {
 struct MockMissionBackend {
     jobs: Mutex<HashMap<String, (ObservedJob, JobLaunchSpec)>>,
     deleted: Mutex<Vec<String>>,
+    fail_delete: AtomicBool,
 }
 
 impl MissionRuntimeBackend for MockMissionBackend {
@@ -145,6 +147,13 @@ impl MissionRuntimeBackend for MockMissionBackend {
         job_name: &'a str,
         _job_uid: &'a str,
     ) -> BackendFuture<'a, DeleteJobOutcome> {
+        if self.fail_delete.load(Ordering::Acquire) {
+            return Box::pin(async {
+                Err(KubernetesJobError::Transport(KubernetesError::ApiRejected(
+                    503,
+                )))
+            });
+        }
         self.jobs.lock().unwrap().remove(job_name);
         self.deleted.lock().unwrap().push(job_name.to_owned());
         Box::pin(async { Ok(DeleteJobOutcome::Deleted) })
@@ -1351,4 +1360,134 @@ async fn mission_operations_and_mediated_connect_isolation() {
     let job_a = obs_a["job_name"].as_str().unwrap().to_owned();
     assert!(!rep.deleted_job_names.contains(&job_a));
     assert!(h.mission_backend.jobs.lock().unwrap().contains_key(&job_a));
+}
+
+#[tokio::test]
+async fn m314_w2_suspend_for_approval_error_path_preserves_tenant_scope_on_kill_switch() {
+    let h = Harness::start().await;
+    let op_a = Uuid::new_v4();
+    let op_b = Uuid::new_v4();
+
+    // Launch op_a (primary tenant_a) and suspend it cleanly so mutated == true (approval_checkpoint persisted).
+    assert_eq!(
+        h.client
+            .post(h.url("/mission-operations"))
+            .bearer_auth(OP_A_TOKEN)
+            .json(&h.mission_body(op_a, Uuid::new_v4(), Uuid::new_v4(), h.tenant_a))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::ACCEPTED
+    );
+    let suspend_a_req = Uuid::new_v4();
+    let suspend_a_status = h
+        .client
+        .post(h.url(&format!("/mission-operations/{op_a}/suspend-for-approval")))
+        .bearer_auth(OP_A_TOKEN)
+        .json(&json!({
+            "schema_version": MISSION_SUSPEND_FOR_APPROVAL_REQUEST_V1,
+            "request_id": suspend_a_req,
+            "expected_generation": 1,
+            "approval_request_id": "apr-m314-a-1",
+            "approval_digest": WORKFLOW_SHA,
+            "checkpoint_sha256": WORKFLOW_SHA,
+            "checkpoint_generation": 1
+        }))
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert!(matches!(
+        suspend_a_status,
+        StatusCode::OK | StatusCode::ACCEPTED
+    ));
+
+    let before_a_records = h.kill_switch.active_records(Some(&h.tenant_a.to_string()));
+
+    // 1. Cross-tenant isolation: secondary tenant B calling suspend-for-approval on primary tenant A's
+    // already-mutated op_a MUST return 404 AND MUST NOT emit any new KillSwitchRecord on tenant_a!
+    let cross_req_id = Uuid::new_v4();
+    let cross_resp = h
+        .client
+        .post(h.url(&format!("/mission-operations/{op_a}/suspend-for-approval")))
+        .bearer_auth(OP_B_TOKEN)
+        .json(&json!({
+            "schema_version": MISSION_SUSPEND_FOR_APPROVAL_REQUEST_V1,
+            "request_id": cross_req_id,
+            "expected_generation": 1,
+            "approval_request_id": "apr-cross-probe",
+            "approval_digest": WORKFLOW_SHA,
+            "checkpoint_sha256": WORKFLOW_SHA,
+            "checkpoint_generation": 1
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cross_resp.status(), StatusCode::NOT_FOUND);
+    let after_a_records = h.kill_switch.active_records(Some(&h.tenant_a.to_string()));
+    assert_eq!(
+        after_a_records.len(),
+        before_a_records.len(),
+        "M314-W2: secondary tenant B must NEVER activate a kill-switch record on primary tenant A!"
+    );
+    assert!(
+        !after_a_records
+            .iter()
+            .any(|r| r.revocation_id == format!("aifm-suspend-{cross_req_id}")),
+        "M314-W2: cross-tenant revocation_id leaked onto tenant_a kill-switch!"
+    );
+
+    // 2. Fail-closed secondary-tenant egress revocation: launch op_b on tenant_b, then force a
+    // transient K8s 503 on delete_job_with_uid AFTER durable approval_checkpoint commit.
+    // The Err branch MUST activate a WorkerEgress KillSwitchRecord scoped to tenant_b (NOT tenant_a).
+    assert_eq!(
+        h.client
+            .post(h.url("/mission-operations"))
+            .bearer_auth(OP_B_TOKEN)
+            .json(&h.mission_body(op_b, Uuid::new_v4(), Uuid::new_v4(), h.tenant_b))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::ACCEPTED
+    );
+    h.mission_backend.fail_delete.store(true, Ordering::Release);
+    let fail_b_req_id = Uuid::new_v4();
+    let fail_b_resp = h
+        .client
+        .post(h.url(&format!("/mission-operations/{op_b}/suspend-for-approval")))
+        .bearer_auth(OP_B_TOKEN)
+        .json(&json!({
+            "schema_version": MISSION_SUSPEND_FOR_APPROVAL_REQUEST_V1,
+            "request_id": fail_b_req_id,
+            "expected_generation": 1,
+            "approval_request_id": "apr-m314-b-k8s-fail",
+            "approval_digest": WORKFLOW_SHA,
+            "checkpoint_sha256": WORKFLOW_SHA,
+            "checkpoint_generation": 1
+        }))
+        .send()
+        .await
+        .unwrap();
+    h.mission_backend
+        .fail_delete
+        .store(false, Ordering::Release);
+    assert!(
+        fail_b_resp.status().is_server_error(),
+        "expected 5xx on transient K8s delete failure, got {}",
+        fail_b_resp.status()
+    );
+    let b_records = h.kill_switch.active_records(Some(&h.tenant_b.to_string()));
+    assert!(
+        b_records.iter().any(|r| {
+            r.revocation_id == format!("aifm-suspend-{fail_b_req_id}")
+                && matches!(
+                    &r.scope,
+                    KillSwitchScope::WorkerEgress { tenant_id, session_id, .. }
+                    if tenant_id == &h.tenant_b.to_string() && session_id == &op_b.to_string()
+                )
+        }),
+        "M314-W2: transient K8s delete failure for secondary tenant_b MUST activate WorkerEgress kill-switch on tenant_b (found: {b_records:?})"
+    );
 }

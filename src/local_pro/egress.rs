@@ -389,15 +389,43 @@ fn is_cloud_metadata_or_link_local_ip(ip: IpAddr) -> bool {
                 return is_cloud_metadata_or_link_local_ip(IpAddr::V4(mapped));
             }
             let segs = v6.segments();
+            let embedded_tail = std::net::Ipv4Addr::new(
+                (segs[6] >> 8) as u8,
+                (segs[6] & 0xff) as u8,
+                (segs[7] >> 8) as u8,
+                (segs[7] & 0xff) as u8,
+            );
             // Deprecated IPv4-compatible `::/96` (non-loopback)
             if segs[0..6] == [0, 0, 0, 0, 0, 0] && (segs[6] != 0 || segs[7] > 1) {
-                let embedded = std::net::Ipv4Addr::new(
-                    (segs[6] >> 8) as u8,
-                    (segs[6] & 0xff) as u8,
-                    (segs[7] >> 8) as u8,
-                    (segs[7] & 0xff) as u8,
+                return is_cloud_metadata_or_link_local_ip(IpAddr::V4(embedded_tail));
+            }
+            // IPv4-translated `::ffff:0:0:0/96`
+            if segs[0..6] == [0, 0, 0, 0, 0xffff, 0] {
+                return is_cloud_metadata_or_link_local_ip(IpAddr::V4(embedded_tail));
+            }
+            // NAT64 well-known `64:ff9b::/96`
+            if segs[0..6] == [0x0064, 0xff9b, 0, 0, 0, 0] {
+                return is_cloud_metadata_or_link_local_ip(IpAddr::V4(embedded_tail));
+            }
+            // NAT64 local-use `64:ff9b:1::/48` (RFC 8215 — block unconditionally against any RFC 6052 offset)
+            if segs[0..3] == [0x0064, 0xff9b, 0x0001] {
+                return true;
+            }
+            // 6to4 `2002::/16` (embedded IPv4 in segments 1..=2)
+            if segs[0] == 0x2002 {
+                let embedded_6to4 = std::net::Ipv4Addr::new(
+                    (segs[1] >> 8) as u8,
+                    (segs[1] & 0xff) as u8,
+                    (segs[2] >> 8) as u8,
+                    (segs[2] & 0xff) as u8,
                 );
-                return is_cloud_metadata_or_link_local_ip(IpAddr::V4(embedded));
+                if is_cloud_metadata_or_link_local_ip(IpAddr::V4(embedded_6to4)) {
+                    return true;
+                }
+            }
+            // Teredo `2001:0000::/32` transition tunnel
+            if segs[0] == 0x2001 && segs[1] == 0x0000 {
+                return true;
             }
             // AWS IMDSv2 IPv6 (`fd00:ec2::254`), link-local `fe80::/10`, unspecified `::`
             v6.is_unspecified()

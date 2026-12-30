@@ -229,9 +229,10 @@ pub fn sanitize_log_text(raw: &str) -> String {
     if trimmed.contains("BEGIN ") && trimmed.contains("PRIVATE KEY") {
         return "[REDACTED_PEM]".to_owned();
     }
+    let redacted = crate::redaction::Redactor::new(Vec::new()).text(trimmed);
     let mut words = Vec::new();
     let mut prev_bearer = false;
-    for token in trimmed.split_whitespace() {
+    for token in redacted.split_whitespace() {
         if prev_bearer {
             words.push("[REDACTED]");
             prev_bearer = false;
