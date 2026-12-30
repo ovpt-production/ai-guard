@@ -2505,7 +2505,7 @@ mod tests {
                 );
                 assert!(
                     env.values().all(|v| !v.contains(".home.arpa")),
-                    "zero .home.arpa leak allowed in demo worker env: {env:?}"
+                    "zero .home.arpa leak allowed in demo worker env"
                 );
             }
         }

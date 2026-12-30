@@ -5360,7 +5360,7 @@ mod p1_01_orphan_reconciler_tests {
                         .as_str()
                         .is_none_or(|v| !v.contains(".home.arpa"))
                 }),
-                "R2-VIS-B-014: zero .home.arpa value may appear in demo pod env: {env_list:?}"
+                "R2-VIS-B-014: zero .home.arpa value may appear in demo pod env"
             );
         }
 
