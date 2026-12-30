@@ -2570,7 +2570,7 @@ function WorkspaceApp() {
             </DropdownMenu.Root>
 
             <Button
-              variant="ghost"
+              variant="secondary"
               size="sm"
               onClick={() => void handleSignOut()}
               aria-label={t("signOut")}
