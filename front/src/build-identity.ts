@@ -275,37 +275,79 @@ export async function readProductVersion(
 }
 
 /**
- * Resolve the effective frontend release for an immutable SPA bundle served by the
- * same-origin dashboard container (OVPT-VERSION-1).
- *
- * When the dashboard injects a runtime CalVer tag (`OVPT_RELEASE_TAG=vYY.MM.DD.FIX`)
- * without rebuilding the immutable image, the browser bundle adopts that release tag
- * ONLY when build provenance does not conflict (matching revision/build ID or CalVer
- * fix refinement of the compiled package version). Stale cached bundles with a
- * different build ID or revision remain strictly flagged as divergent.
+ * FB-03: Read runtime `OVPT_RELEASE_TAG` injected into served `index.html` as
+ * `<meta name="ovpt-release-tag" content="vYY.MM.DD.FIX">` by the dashboard server.
  */
-export function resolveEffectiveFrontend(frontend: FrontendIdentity, state: ServiceIdentities): FrontendIdentity {
-  if (frontend.release) return frontend;
-  if (state.dashboard.kind !== "available" || !state.dashboard.identity.release) return frontend;
-  const dash = state.dashboard.identity;
-  if (frontend.build.id && dash.build.id && frontend.build.id !== dash.build.id) return frontend;
-  if (
-    frontend.build.revision &&
-    dash.build.revision &&
-    frontend.build.revision.toLowerCase() !== dash.build.revision.toLowerCase()
-  ) {
+export function readRuntimeReleaseTagFromDocument(): string | null {
+  if (typeof document === "undefined" || typeof document.querySelector !== "function") {
+    return null;
+  }
+  const meta = document.querySelector('meta[name="ovpt-release-tag"]');
+  const content = meta?.getAttribute("content")?.trim();
+  if (!content) return null;
+  if (releaseTag(content)) return content;
+  if (version(content)) return `v${content}`;
+  return null;
+}
+
+/**
+ * Resolve the effective frontend release for an immutable SPA bundle served by the
+ * same-origin dashboard container (OVPT-VERSION-1 / FB-03).
+ *
+ * Comparison prioritizes Git revision SHA & build ID provenance first:
+ * - When the dashboard injects a runtime CalVer tag (`OVPT_RELEASE_TAG=vYY.MM.DD.FIX`)
+ *   into `index.html` (`<meta name="ovpt-release-tag">`) and `/api/v1/status` without
+ *   rebuilding the immutable image, a browser bundle built from the EXACT same commit SHA
+ *   or build ID adopts the runtime release tag (even if Vite baked an earlier tag at build
+ *   time, e.g. `v26.12.29` -> `v26.12.30.0`).
+ * - Stale cached bundles with a conflicting revision SHA or build ID NEVER adopt the runtime
+ *   tag and remain strictly flagged as divergent.
+ */
+export function resolveEffectiveFrontend(
+  frontend: FrontendIdentity,
+  state: ServiceIdentities,
+  runtimeMetaRelease?: string | null,
+): FrontendIdentity {
+  const rawMeta = runtimeMetaRelease === undefined ? readRuntimeReleaseTagFromDocument() : runtimeMetaRelease;
+  const normalizedMeta =
+    typeof rawMeta === "string" && rawMeta.trim().length > 0
+      ? releaseTag(rawMeta.trim())
+        ? rawMeta.trim()
+        : version(rawMeta.trim())
+          ? `v${rawMeta.trim()}`
+          : null
+      : null;
+
+  const dash = state.dashboard.kind === "available" ? state.dashboard.identity : null;
+  const idConflict = Boolean(dash && frontend.build.id && dash.build.id && frontend.build.id !== dash.build.id);
+  const revConflict = Boolean(
+    dash &&
+      frontend.build.revision &&
+      dash.build.revision &&
+      frontend.build.revision.toLowerCase() !== dash.build.revision.toLowerCase(),
+  );
+  if (idConflict || revConflict) {
     return frontend;
   }
-  const sameCommit = Boolean(
-    frontend.build.revision &&
-    dash.build.revision &&
-    frontend.build.revision.toLowerCase() === dash.build.revision.toLowerCase(),
-  );
-  const sameBuildId = Boolean(frontend.build.id && dash.build.id && frontend.build.id === dash.build.id);
-  const calverRefinement = dash.version === frontend.version || dash.version.startsWith(`${frontend.version}.`);
-  if (sameCommit || sameBuildId || calverRefinement) {
-    return { ...frontend, version: dash.version, release: dash.release };
+
+  if (dash && dash.release) {
+    const sameCommit = Boolean(
+      frontend.build.revision &&
+        dash.build.revision &&
+        frontend.build.revision.toLowerCase() === dash.build.revision.toLowerCase(),
+    );
+    const sameBuildId = Boolean(frontend.build.id && dash.build.id && frontend.build.id === dash.build.id);
+    const calverRefinement =
+      !frontend.release && (dash.version === frontend.version || dash.version.startsWith(`${frontend.version}.`));
+    if (sameCommit || sameBuildId || calverRefinement) {
+      return { ...frontend, version: dash.version, release: dash.release };
+    }
   }
+
+  if (normalizedMeta) {
+    return { ...frontend, version: normalizedMeta.slice(1), release: normalizedMeta };
+  }
+
   return frontend;
 }
 

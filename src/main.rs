@@ -2383,6 +2383,7 @@ mod tests {
                 ..agentsandbox::aifm::AifmServerEgressPolicyV1::default()
             },
             ui_proxy_origin: Some("https://ws-ai-guard.qa.k8s.home.arpa".to_owned()),
+            aifm_public_url: None,
             persistent_workspaces: None,
             require_data_workspace: false,
             max_active_missions_per_data_workspace: None,

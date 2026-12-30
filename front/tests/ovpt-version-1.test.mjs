@@ -254,3 +254,54 @@ test("OVPT-VERSION-1: BuildIdentityPill and HealthStatusPill display Interface =
   await copyBtn.props.onClick();
   assert.deepEqual(copiedTexts, ["OVPT · AI-Guard v26.12.29.0 (sha-abcdef012345)"]);
 });
+
+test("FB-03: Vite-baked frontend release adopts runtime OVPT_RELEASE_TAG on identical Git SHA (zero false Divergent) and respects meta tag", () => {
+  const revQa = "24c84f250ca6abcdef0123456789abcdef012345";
+  const bakedBundle = frontendIdentity("26.12.29", "sha-24c84f250ca6", revQa, undefined, "v26.12.29");
+  assert.equal(bakedBundle.release, "v26.12.29");
+
+  const makeSvc = (component, version, release, id = "sha-24c84f250ca6", rev = revQa) => ({
+    kind: "available",
+    identity: parseBuildStatus(
+      {
+        schema_version: 1,
+        product: "ai-guard",
+        version,
+        release,
+        component,
+        build: { id, revision: rev },
+      },
+      component,
+    ),
+  });
+
+  // 1. Live QA scenario: baked v26.12.29 bundle served by runtime OVPT_RELEASE_TAG=v26.12.30.0 (same SHA).
+  const qaState = {
+    dashboard: makeSvc("dashboard", "26.12.30.0", "v26.12.30.0"),
+    gateway: makeSvc("gateway", "26.12.30.0", "v26.12.30.0"),
+  };
+  const effective = resolveEffectiveFrontend(bakedBundle, qaState, null);
+  assert.equal(effective.version, "26.12.30.0");
+  assert.equal(effective.release, "v26.12.30.0");
+  assert.equal(identitySummary(bakedBundle, qaState, "fr").mismatch, false);
+  assert.equal(identitySummary(bakedBundle, qaState, "fr").message, "Identités concordantes");
+  const rows = identityRows(bakedBundle, qaState, "fr");
+  assert.deepEqual(rows.map((r) => r.release), ["v26.12.30.0", "v26.12.30.0", "v26.12.30.0"]);
+  for (const row of rows) {
+    assert.equal(identityRowDiverges(effective, rows, row), false);
+  }
+
+  // 2. Runtime <meta name="ovpt-release-tag"> adopted even while /api/v1/status is still loading.
+  const loadingState = { dashboard: { kind: "loading" }, gateway: { kind: "loading" } };
+  const fromMeta = resolveEffectiveFrontend(bakedBundle, loadingState, "v26.12.30.0");
+  assert.equal(fromMeta.version, "26.12.30.0");
+  assert.equal(fromMeta.release, "v26.12.30.0");
+
+  // 3. Conflicting Git SHA MUST STILL flag Divergent even if <meta> matches.
+  const driftState = {
+    dashboard: makeSvc("dashboard", "26.12.30.0", "v26.12.30.0", "sha-999999999999", REV_B),
+    gateway: makeSvc("gateway", "26.12.30.0", "v26.12.30.0", "sha-999999999999", REV_B),
+  };
+  assert.equal(resolveEffectiveFrontend(bakedBundle, driftState, "v26.12.30.0").version, "26.12.29");
+  assert.equal(identitySummary(bakedBundle, driftState, "fr").mismatch, true);
+});

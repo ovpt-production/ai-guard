@@ -382,6 +382,7 @@ fn default_error_code(status: StatusCode) -> Option<&'static str> {
 fn infer_actor_type(path: &str, headers: &HeaderMap) -> &'static str {
     if path == "/healthz"
         || path == "/api/version"
+        || path == "/version.json"
         || path == "/api/v1/status"
         || path == "/api/v1/gateway/status"
     {

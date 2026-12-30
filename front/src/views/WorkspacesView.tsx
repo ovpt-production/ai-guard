@@ -40,6 +40,7 @@ import {
 } from "../persistent-workspaces-model.ts";
 import { workspaceStopAvailable } from "../delegation-model.ts";
 import { formatCount, stripBidiControls } from "../human-display.ts";
+import { formatControlErrorForLocale } from "../human-messages.ts";
 import { useI18n } from "../i18n/index.tsx";
 import { Card } from "../ui/Card.tsx";
 import { Badge, type BadgeTone } from "../ui/Badge.tsx";
@@ -631,13 +632,14 @@ export function WorkspacesView({
       onOpenWorkspaceLaunch(ws.workspace_id);
     } catch (err) {
       if (!(err instanceof HumanSuperseded)) {
-        toast.error(err instanceof Error ? err.message : t("unavailable"));
+        toast.error(formatControlErrorForLocale(err, locale, t("unavailable")));
+        void loadWorkspaces();
       }
     } finally {
       creatingPersonalRef.current = false;
       setCreatingPersonal(false);
     }
-  }, [api, onOpenWorkspaceLaunch, t, toast]);
+  }, [api, loadWorkspaces, locale, onOpenWorkspaceLaunch, t, toast]);
 
   const clearSearchFilter = useCallback(() => {
     setSearch("");

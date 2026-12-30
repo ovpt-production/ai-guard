@@ -655,3 +655,149 @@ async fn cldb_114_workspace_guard_identity_scopes_routes_signatures_quotas_and_p
         "CLDB-114: expired workspace token MUST return 401 Unauthorized"
     );
 }
+
+#[tokio::test]
+async fn fb01_workspace_guard_token_resolves_slug_tenant_via_human_tenant_aliases() {
+    let tmp = tempfile::Builder::new()
+        .prefix("fb01-alias-")
+        .tempdir_in(std::env::temp_dir())
+        .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    let aliased_uuid = Uuid::new_v4();
+    let unaliased_uuid = Uuid::new_v4();
+    let installation_id = Uuid::new_v4();
+    let ws_ok = Uuid::new_v4();
+    let ws_unaliased = Uuid::new_v4();
+    let now = chrono::Utc::now().timestamp();
+    let clock = Arc::new(AtomicClock(AtomicI64::new(now)));
+
+    let key_ok = [0x33u8; 32];
+    let key_unaliased = [0x44u8; 32];
+    let (tok_ok, hmac_ok) = expected_workspace_creds(&key_ok, aliased_uuid, ws_ok, 1);
+    let (tok_unaliased, _) =
+        expected_workspace_creds(&key_unaliased, unaliased_uuid, ws_unaliased, 1);
+
+    let service = AifmService::in_memory_for_test(
+        aliased_uuid,
+        installation_id,
+        HashMap::new(),
+        Arc::new(DummyMissionBackend),
+        Arc::clone(&clock) as Arc<dyn AifmClock>,
+    )
+    .unwrap();
+    service
+        .attach_human_tenant_aliases(std::collections::BTreeMap::from([(
+            "entreprise-a".to_owned(),
+            aliased_uuid,
+        )]))
+        .unwrap();
+
+    let rec_ok = make_ws_record(installation_id, aliased_uuid, ws_ok, "alice@tenant", "ok", now);
+    let rec_unaliased = make_ws_record(
+        installation_id,
+        unaliased_uuid,
+        ws_unaliased,
+        "eve@tenant",
+        "noalias",
+        now,
+    );
+    service
+        .store()
+        .create_persistent_workspace(&rec_ok, &key_ok, "alice@tenant", None, now)
+        .unwrap();
+    service
+        .store()
+        .create_persistent_workspace(&rec_unaliased, &key_unaliased, "eve@tenant", None, now)
+        .unwrap();
+
+    // Gateway store registers the human tenant slug ("entreprise-a"), matching QA production topology,
+    // while workspace tokens carry the canonical AIFM tenant UUID.
+    let store = Arc::new(
+        Store::open_for_tenant(
+            &tmp.path().join("entreprise-a.sqlite"),
+            "entreprise-a",
+            Redactor::new(vec![]),
+            10_000,
+        )
+        .unwrap(),
+    );
+    let mut guard_cfg = GuardV1Config::default();
+    guard_cfg.tenants.insert(
+        "entreprise-a".into(),
+        GuardV1TenantConfig {
+            hmac_key: Some("tenant-hmac-secret-0123456789abcdef".into()),
+            hmac_key_id: Some("kid-slug-1".into()),
+            hmac_previous_keys: Vec::new(),
+            allow_unsigned_responses: false,
+            require_local_human_approval: false,
+            runner_token: Some("runner-token-0123456789abcdef0123456789".into()),
+            viewer_token: None,
+            mtls_allowed_identities: Vec::new(),
+            peer_credentials: Vec::new(),
+            rules: GuardV1PolicyRules::default(),
+        },
+    );
+    let state = GatewayState::new(
+        Arc::clone(&store),
+        "runner-token-0123456789abcdef0123456789".into(),
+        "viewer-token-0123456789abcdef0123456789".into(),
+        Policy::default(),
+        None,
+        Redactor::new(vec![]),
+    )
+    .with_aifm(Arc::clone(&service), Redactor::new(vec![]))
+    .unwrap()
+    .with_guard_v1(guard_cfg)
+    .unwrap();
+    let app = gateway_router(state);
+
+    // 1. Aliased UUID resolves cleanly to "entreprise-a" and returns 200 signed with workspace HMAC.
+    let ok_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/health")
+                .header("authorization", format!("Bearer {tok_ok}"))
+                .header("x-unleash-guard-contract", CONTRACT_V1_1)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        ok_resp.status(),
+        StatusCode::OK,
+        "FB-01: workspace token with aliased tenant UUID must succeed on slug-keyed gateway"
+    );
+    let ok_bytes = to_bytes(ok_resp.into_body(), 1024 * 1024).await.unwrap();
+    let health: GuardHealthResponseV1_1 = serde_json::from_slice(&ok_bytes).unwrap();
+    let sig = health.signature_sha256.clone().expect("HMAC signature");
+    let mut expected = health.clone();
+    expected.sign_hmac(hmac_ok.as_bytes()).unwrap();
+    assert_eq!(Some(sig.as_str()), expected.signature_sha256.as_deref());
+
+    // 2. Unaliased UUID MUST still fail closed with 401 Unauthorized.
+    let fail_resp = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/health")
+                .header("authorization", format!("Bearer {tok_unaliased}"))
+                .header("x-unleash-guard-contract", CONTRACT_V1_1)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        fail_resp.status(),
+        StatusCode::UNAUTHORIZED,
+        "FB-01: unaliased tenant UUID must remain rejected fail-closed"
+    );
+}

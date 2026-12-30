@@ -1462,6 +1462,7 @@ fn ui_proxy_same_origin(headers: &HeaderMap, expected: &str) -> bool {
 
 fn browser_api_path(path: &str) -> bool {
     path == "/api/version"
+        || path == "/version.json"
         || path == "/api/v1/status"
         || path == "/api/v1/gateway/status"
         || path.starts_with("/api/v1/human/")
@@ -3088,6 +3089,7 @@ fn dashboard_router_with_bounds(
             get(|| async { Json(json!({"status":"ok","service":"dashboard"})) }),
         )
         .route("/api/version", get(product_version))
+        .route("/version.json", get(product_version))
         .route("/api/v1/status", get(dashboard_build_status))
         .route(
             "/api/v1/gateway/status",
@@ -3249,10 +3251,7 @@ fn dashboard_router_with_bounds(
         .route("/auth/oidc/native-intent", post(dashboard_oidc_proxy))
         .route("/auth/oidc/admit", post(dashboard_oidc_proxy))
         .route("/auth/oidc/rotate", post(dashboard_oidc_proxy))
-        .route_service(
-            "/auth/oidc/complete",
-            tower_http::services::ServeFile::new(front.join("index.html")),
-        )
+        .route("/auth/oidc/complete", get(dashboard_spa_index_route))
         .fallback(dashboard_spa_fallback)
         .layer(middleware::from_fn_with_state(
             s.clone(),
@@ -3369,6 +3368,62 @@ fn sanitize_spa_relative_path(raw: &str) -> Option<PathBuf> {
     Some(rel)
 }
 
+fn escape_html_attr(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// FB-03 / OVPT-VERSION-1: Inject runtime `OVPT_RELEASE_TAG` and Git revision as HTML `<meta>`
+/// tags into served `index.html` so immutable SPA bundles immediately read the pod's hot runtime
+/// release tag before any secondary API round-trip.
+pub(crate) fn inject_runtime_version_meta_into_html(
+    html_bytes: &[u8],
+    version: &crate::build_identity::ProductVersionV1,
+) -> Vec<u8> {
+    let Ok(html) = std::str::from_utf8(html_bytes) else {
+        return html_bytes.to_vec();
+    };
+    let meta = format!(
+        "<meta name=\"ovpt-release-tag\" content=\"{}\"><meta name=\"ovpt-git-sha\" content=\"{}\">",
+        escape_html_attr(&version.release),
+        escape_html_attr(&version.revision),
+    );
+    let lower = html.to_ascii_lowercase();
+    if let Some(pos) = lower.find("</head>") {
+        let mut out = String::with_capacity(html.len() + meta.len());
+        out.push_str(&html[..pos]);
+        out.push_str(&meta);
+        out.push_str(&html[pos..]);
+        out.into_bytes()
+    } else {
+        let mut out = String::with_capacity(html.len() + meta.len());
+        out.push_str(&meta);
+        out.push_str(html);
+        out.into_bytes()
+    }
+}
+
+async fn dashboard_spa_index_route(State(state): State<DashboardState>, request: Request) -> Response {
+    let is_head = *request.method() == axum::http::Method::HEAD;
+    let Ok(canonical_root) = tokio::fs::canonicalize(&state.front_dir).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let index = canonical_root.join("index.html");
+    serve_front_file(&canonical_root, &index, is_head, true)
+        .await
+        .unwrap_or_else(|| StatusCode::NOT_FOUND.into_response())
+}
+
 async fn serve_front_file(
     canonical_root: &std::path::Path,
     candidate: &std::path::Path,
@@ -3384,16 +3439,32 @@ async fn serve_front_file(
         return None;
     }
     let content_type = static_content_type(&canonical);
-    let body = if is_head {
-        Body::empty()
+    let (content_len, body) = if is_spa_index {
+        let raw_bytes = tokio::fs::read(&canonical).await.ok()?;
+        let transformed = inject_runtime_version_meta_into_html(
+            &raw_bytes,
+            &crate::build_identity::ProductVersionV1::current(),
+        );
+        let len = transformed.len() as u64;
+        let body = if is_head {
+            Body::empty()
+        } else {
+            Body::from(transformed)
+        };
+        (len, body)
     } else {
-        let bytes = tokio::fs::read(&canonical).await.ok()?;
-        Body::from(bytes)
+        let body = if is_head {
+            Body::empty()
+        } else {
+            let bytes = tokio::fs::read(&canonical).await.ok()?;
+            Body::from(bytes)
+        };
+        (meta.len(), body)
     };
     let mut resp = Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, content_type)
-        .header(header::CONTENT_LENGTH, meta.len())
+        .header(header::CONTENT_LENGTH, content_len)
         .body(body)
         .ok()?;
     if is_spa_index {

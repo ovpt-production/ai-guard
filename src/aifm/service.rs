@@ -482,6 +482,10 @@ pub struct AifmConfigV1 {
     /// strictly separating `/ui-proxy/workspaces/*` from the admin/OIDC origin (PISTE-GUARD-04).
     #[serde(default)]
     pub ui_proxy_origin: Option<String>,
+    /// Optional explicit public AIFM origin (e.g. `https://aifm.cloud.demo.ovpt.ai`) injected as
+    /// `UNLEASH_AIFM_PUBLIC_URL` into persistent workspace Pods (`FB-02`).
+    #[serde(default)]
+    pub aifm_public_url: Option<String>,
     /// Optional CDX-GUARD-002 persistent workspace runtime backend attached by `agentsandbox gateway`.
     #[serde(default)]
     pub persistent_workspaces: Option<PersistentWorkspaceBackendConfigV1>,
@@ -535,12 +539,28 @@ impl AifmConfigV1 {
         {
             config.ui_proxy_origin = Some(override_origin.to_owned());
         }
+        if let Ok(env_aifm_public) = std::env::var("UNLEASH_AIFM_PUBLIC_URL") {
+            let trimmed = env_aifm_public.trim();
+            if !trimmed.is_empty() {
+                config.aifm_public_url = Some(trimmed.to_owned());
+            }
+        }
         config.validate()?;
         config.ui_proxy_origin = config
             .ui_proxy_origin
             .as_deref()
             .map(validate_ui_proxy_origin)
             .transpose()?;
+        if let Some(raw_aifm_pub) = config.aifm_public_url.as_deref() {
+            let sanitized =
+                crate::aifm::persistent_workspaces::sanitize_aifm_public_url(raw_aifm_pub)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "aifm_public_url / UNLEASH_AIFM_PUBLIC_URL must be a valid https:// AIFM origin"
+                        )
+                    })?;
+            config.aifm_public_url = Some(sanitized);
+        }
         Ok(config)
     }
 
@@ -1304,7 +1324,8 @@ impl AifmService {
                             keys,
                             guard_creds_volume,
                         )
-                        .with_ui_proxy_origin(config.ui_proxy_origin.clone()),
+                        .with_ui_proxy_origin(config.ui_proxy_origin.clone())
+                        .with_aifm_public_url(config.aifm_public_url.clone()),
                     )
                 }
                 PersistentWorkspaceBackendConfigV1::Kubernetes {
@@ -1328,6 +1349,10 @@ impl AifmService {
                     )
                     .with_pvc_access_mode(pvc_access_mode)
                     .with_ui_proxy_origin(config.ui_proxy_origin.clone())
+                    .with_aifm_public_url(config.aifm_public_url.clone())
+                    .with_guard_ca_cert_pem(
+                        crate::aifm::persistent_workspaces::load_optional_workspace_guard_ca_pem(),
+                    )
                     .with_capacity_enforcing_provisioners(capacity_enforcing_provisioners)
                     .with_peer_namespaces(peer_gateway_namespace, peer_aifm_namespace)
                     .with_workspace_uid_gid(workspace_run_as_user, workspace_run_as_group),
@@ -1977,6 +2002,13 @@ impl AifmService {
         // is attached to this gateway installation.
         let _ = self.require_persistent_workspace_backend()?;
         let Some(image_ref) = self.allowed_images.get(&req.image_digest).cloned() else {
+            self.record_auth_refusal(
+                "auth.refused.forbidden",
+                &identity.credential_id,
+                "POST",
+                "persistent-workspaces",
+                "image_not_allowed",
+            );
             return Err(AifmServiceError::new(AifmErrorCodeV1::Forbidden));
         };
         let workspace_id = req.workspace_id.unwrap_or_else(Uuid::new_v4);
@@ -4131,9 +4163,23 @@ impl AifmService {
     ) -> std::result::Result<Uuid, AifmServiceError> {
         let target = requested.unwrap_or(identity.tenant_id);
         if !self.is_allowed_tenant(target) {
+            self.record_auth_refusal(
+                "auth.refused.forbidden",
+                &identity.credential_id,
+                "TENANT",
+                &target.to_string(),
+                "tenant_not_in_allowed_tenant_ids",
+            );
             return Err(AifmServiceError::new(AifmErrorCodeV1::Forbidden));
         }
         if identity.tenant_id != self.tenant_id && target != identity.tenant_id {
+            self.record_auth_refusal(
+                "auth.refused.forbidden",
+                &identity.credential_id,
+                "TENANT",
+                &target.to_string(),
+                "credential_tenant_scope_mismatch",
+            );
             return Err(AifmServiceError::new(AifmErrorCodeV1::Forbidden));
         }
         Ok(target)

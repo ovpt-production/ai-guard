@@ -379,3 +379,72 @@ async fn ovpt_version_1_endpoint_is_public_no_store_zero_secret_on_gateway_and_d
     }
     assert!(server.requests.try_recv().is_err());
 }
+
+#[tokio::test]
+async fn fb03_version_json_and_runtime_meta_injected_into_served_spa_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let front_dir = dir.path().join("front");
+    std::fs::create_dir(&front_dir).unwrap();
+    std::fs::write(
+        front_dir.join("index.html"),
+        "<!doctype html><html><head><title>AI-Guard</title></head><body><div id=\"root\"></div></body></html>",
+    )
+    .unwrap();
+
+    let server = upstream(StatusCode::INTERNAL_SERVER_ERROR, vec![]).await;
+    let dash_router = dashboard_shared_router(&server.url, front_dir).unwrap();
+
+    // 1. GET /version.json returns the same runtime ProductVersionV1 payload with no-store.
+    let vjson = dash_router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/version.json")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(vjson.status(), StatusCode::OK);
+    assert_eq!(
+        vjson
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    let pv = body_json(vjson).await;
+    let expected_release = pv["release"].as_str().unwrap().to_owned();
+    let expected_rev = pv["revision"].as_str().unwrap().to_owned();
+    assert_eq!(pv["product"], "ai-guard");
+
+    // 2. GET / injects runtime <meta name="ovpt-release-tag"> & <meta name="ovpt-git-sha"> into index.html.
+    let idx = dash_router
+        .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(idx.status(), StatusCode::OK);
+    assert_eq!(
+        idx.headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-cache")
+    );
+    let html_bytes = axum::body::to_bytes(idx.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let html = std::str::from_utf8(&html_bytes).unwrap();
+    assert!(
+        html.contains(&format!(
+            "<meta name=\"ovpt-release-tag\" content=\"{expected_release}\">"
+        )),
+        "FB-03: index.html must carry runtime ovpt-release-tag meta: {html}"
+    );
+    assert!(
+        html.contains(&format!(
+            "<meta name=\"ovpt-git-sha\" content=\"{expected_rev}\">"
+        )),
+        "FB-03: index.html must carry runtime ovpt-git-sha meta: {html}"
+    );
+    assert!(server.requests.try_recv().is_err());
+}
