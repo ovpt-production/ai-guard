@@ -1470,10 +1470,12 @@ async fn m321_dashboard_proxy_forwards_x_aiguard_step_up_header_end_to_end() {
 async fn m321_suite_real_http_fanout_provision_and_emergency_revoke_with_bridge_token() {
     let _env_lock = SUITE_ENV_LOCK.lock().await;
 
+    type RecordedPeerCall = (Option<String>, Option<String>, Value);
+
     #[derive(Clone, Default)]
     struct RecordedPeerCalls {
-        provision_calls: Arc<StdMutex<Vec<(Option<String>, Option<String>, Value)>>>,
-        revoke_calls: Arc<StdMutex<Vec<(Option<String>, Option<String>, Value)>>>,
+        provision_calls: Arc<StdMutex<Vec<RecordedPeerCall>>>,
+        revoke_calls: Arc<StdMutex<Vec<RecordedPeerCall>>>,
     }
 
     let recorded = RecordedPeerCalls::default();
