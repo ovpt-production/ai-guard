@@ -4183,28 +4183,44 @@ async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> A
             "none",
         ));
     }
-    let token = (if human_path {
-        oidc::human_bearer(request.headers())
+    let suite_bridge_route = matches!(
+        path,
+        HUMAN_M321_SUITE_SKILLS_SYNC_PATH
+            | HUMAN_M321_SUITE_EMERGENCY_REVOKE_PATH
+            | HUMAN_M321_SUITE_PENDING_SUMMARY_PATH
+    );
+    let suite_bridge_passthrough = suite_bridge_route
+        && request
+            .headers()
+            .contains_key(human::m321_suite::M321_SUITE_BRIDGE_TOKEN_HEADER);
+    let token: Option<String> = if suite_bridge_passthrough {
+        oidc::human_bearer(request.headers()).map(str::to_owned)
     } else {
-        bearer(request.headers())
-    })
-    .ok_or_else(|| {
-        if human_path {
-            human::failure(
-                StatusCode::UNAUTHORIZED,
-                "authentication_required",
-                "A human bearer proof is required.",
-                "authenticate",
-            )
-        } else {
-            error(StatusCode::UNAUTHORIZED, "Jeton de lecture requis.")
-        }
-    })?
-    .to_owned();
+        Some(
+            (if human_path {
+                oidc::human_bearer(request.headers())
+            } else {
+                bearer(request.headers())
+            })
+            .ok_or_else(|| {
+                if human_path {
+                    human::failure(
+                        StatusCode::UNAUTHORIZED,
+                        "authentication_required",
+                        "A human bearer proof is required.",
+                        "authenticate",
+                    )
+                } else {
+                    error(StatusCode::UNAUTHORIZED, "Jeton de lecture requis.")
+                }
+            })?
+            .to_owned(),
+        )
+    };
     if !human_path
         && s.viewer_token
             .as_ref()
-            .is_some_and(|expected| !token_matches(&token, expected))
+            .is_some_and(|expected| !token.as_deref().is_some_and(|t| token_matches(t, expected)))
     {
         return Err(error(StatusCode::UNAUTHORIZED, "Jeton invalide."));
     }
@@ -4232,15 +4248,19 @@ async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> A
     {
         return Err(error(StatusCode::NOT_FOUND, "Route de lecture inconnue."));
     }
-    if s.owned_sources {
+    if s.owned_sources || suite_bridge_passthrough {
         // No viewer fallback or legacy verification request precedes the
         // gateway's own modern authentication and context checks.
     } else if human_path {
-        if canonical_path != "/api/human/identity" {
-            verify_dashboard_human(&s, &token, &corr).await?;
+        if canonical_path != "/api/human/identity"
+            && let Some(tok) = token.as_deref()
+        {
+            verify_dashboard_human(&s, tok, &corr).await?;
         }
+    } else if let Some(tok) = token.as_deref() {
+        verify_dashboard_viewer(&s, tok, &corr).await?;
     } else {
-        verify_dashboard_viewer(&s, &token, &corr).await?;
+        return Err(error(StatusCode::UNAUTHORIZED, "Jeton de lecture requis."));
     }
     let mut url = s.upstream.clone();
     match change {
@@ -4309,20 +4329,19 @@ async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> A
     } else {
         unary_timeout
     };
-    let mut call = corr
-        .apply_to_reqwest(
-            s.client
-                .request(request.method().clone(), url)
-                .bearer_auth(&token),
-        )
-        .timeout(if stream_route {
-            s.proxy.stream_max_lifetime
-        } else {
-            unary_timeout
-        });
+    let mut base_req = s.client.request(request.method().clone(), url);
+    if let Some(tok) = token.as_deref() {
+        base_req = base_req.bearer_auth(tok);
+    }
+    let mut call = corr.apply_to_reqwest(base_req).timeout(if stream_route {
+        s.proxy.stream_max_lifetime
+    } else {
+        unary_timeout
+    });
     if human_path {
-        let requires_context =
-            human_change && !matches!(change, Some(DashboardHumanChange::PersonalContextBootstrap));
+        let requires_context = human_change
+            && !matches!(change, Some(DashboardHumanChange::PersonalContextBootstrap))
+            && !suite_bridge_passthrough;
         let mut contexts = request.headers().get_all("x-aiguard-context").iter();
         if let Some(context) = contexts.next() {
             if contexts.next().is_some()
@@ -4372,13 +4391,20 @@ async fn dashboard_proxy(State(s): State<DashboardState>, request: Request) -> A
         if let Some(bridge_hdr) = request
             .headers()
             .get(human::m321_suite::M321_SUITE_BRIDGE_TOKEN_HEADER)
-            .and_then(|v| v.to_str().ok())
-            .filter(|v| !v.is_empty() && v.len() <= 512 && v.is_ascii())
         {
-            call = call.header(
-                human::m321_suite::M321_SUITE_BRIDGE_TOKEN_HEADER,
-                bridge_hdr,
-            );
+            if let Ok(s) = bridge_hdr.to_str()
+                && s.len() <= 512
+                && s.is_ascii()
+            {
+                call = call.header(human::m321_suite::M321_SUITE_BRIDGE_TOKEN_HEADER, s);
+            } else {
+                return Err(human::failure(
+                    StatusCode::UNAUTHORIZED,
+                    "invalid_bridge_token",
+                    "Invalid suite bridge authentication token.",
+                    "reauthenticate",
+                ));
+            }
         }
         if let Some(actor_hdr) = request
             .headers()

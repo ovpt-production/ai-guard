@@ -1504,6 +1504,31 @@ async fn m321_suite_real_http_fanout_provision_and_emergency_revoke_with_bridge_
             }),
         )
         .route(
+            "/v1/suite/workspaces/provision",
+            post({
+                let rec_hector = recorded.provision_calls.clone();
+                move |headers: HeaderMap, AxumJson(body): AxumJson<Value>| {
+                    let rec = rec_hector.clone();
+                    async move {
+                        let bt = headers
+                            .get("x-ovpt-suite-bridge-token")
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_owned);
+                        let actor = headers
+                            .get("x-ovpt-actor-sub")
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_owned);
+                        rec.lock().unwrap().push((bt, actor, body));
+                        AxumJson(json!({
+                            "status": "created",
+                            "resource_id": "hector-ws-real-01",
+                            "deep_link": "/missions?ws=real-fanout"
+                        }))
+                    }
+                }
+            }),
+        )
+        .route(
             "/api/v1/console/suite/emergency-revoke",
             post(move |headers: HeaderMap, AxumJson(body): AxumJson<Value>| {
                 let rec = rec_rev.clone();
@@ -1538,7 +1563,7 @@ async fn m321_suite_real_http_fanout_provision_and_emergency_revoke_with_bridge_
         ("OVPT_SUITE_BRIDGE_TOKEN", Some(bridge_secret)),
         ("OVPT_SUITE_AIFM_URL", Some(&peer_base)),
         ("OVPT_SUITE_DAM_URL", None),
-        ("OVPT_SUITE_HECTOR_URL", None),
+        ("OVPT_SUITE_HECTOR_URL", Some(&peer_base)),
         ("OVPT_SUITE_SCRIBE_URL", None),
         ("OVPT_SUITE_UNLEASH_URL", None),
     ]);
@@ -1546,7 +1571,7 @@ async fn m321_suite_real_http_fanout_provision_and_emergency_revoke_with_bridge_
     let f = M321Fixture::new();
     let admin_ctx = f.context_for(&f.admin_token, "administration").await;
 
-    // 1. Provision workspace -> real HTTP POST to AIFM peer, skipped for unconfigured DAM
+    // 1. Provision workspace -> real HTTP POST to AIFM & Hector (/v1/suite/workspaces/provision), skipped for DAM
     let (st_p, prov_resp) = f
         .call(
             Method::POST,
@@ -1559,7 +1584,7 @@ async fn m321_suite_real_http_fanout_provision_and_emergency_revoke_with_bridge_
                 "display_name": "Real Fanout Workspace",
                 "idp_group": "ovpt-ws-real-fanout",
                 "security_profile": "strict",
-                "apps": ["ai-guard", "aifm", "dam"],
+                "apps": ["ai-guard", "aifm", "hector", "dam"],
                 "idempotency_key": Uuid::new_v4().to_string()
             })),
         )
@@ -1574,19 +1599,25 @@ async fn m321_suite_real_http_fanout_provision_and_emergency_revoke_with_bridge_
         r["app"] == "aifm" && r["status"] == "created" && r["resource_id"] == "aifm-ws-real-01"
     }));
     assert!(prov_results.iter().any(|r| {
+        r["app"] == "hector" && r["status"] == "created" && r["resource_id"] == "hector-ws-real-01"
+    }));
+    assert!(prov_results.iter().any(|r| {
         r["app"] == "dam" && r["status"] == "skipped" && r["detail"] == "peer_not_configured"
     }));
     {
         let calls = recorded.provision_calls.lock().unwrap();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].0.as_deref(), Some(bridge_secret));
-        assert!(
-            calls[0]
-                .1
-                .as_deref()
-                .is_some_and(|s| s.starts_with("local:"))
-        );
-        assert_eq!(calls[0].2["slug"], "real-fanout");
+        assert_eq!(calls.len(), 2);
+        for call in calls.iter() {
+            assert_eq!(call.0.as_deref(), Some(bridge_secret));
+            assert!(call.1.as_deref().is_some_and(|s| s.starts_with("local:")));
+            assert_eq!(call.2["slug"], "real-fanout");
+            assert_eq!(call.2["display_name"], "Real Fanout Workspace");
+            assert!(
+                call.2.get("name").is_none(),
+                "R-02: provision payload must NOT include legacy 'name' key: {:?}",
+                call.2
+            );
+        }
     }
 
     // 2. Step-up + emergency-revoke -> real HTTP POST to AIFM canonical route + canonical payload
@@ -1647,6 +1678,11 @@ async fn m321_suite_real_http_fanout_provision_and_emergency_revoke_with_bridge_
                 .is_some_and(|s| s.starts_with("local:"))
         );
         assert_eq!(calls[0].2["subject"], "compromised@ovpt.ai");
+        assert!(
+            calls[0].2.get("target_subject").is_none(),
+            "R-03: emergency-revoke fan-out must NOT emit duplicate target_subject key: {:?}",
+            calls[0].2
+        );
         assert_eq!(calls[0].2["confirm_subject"], "compromised@ovpt.ai");
         assert_eq!(calls[0].2["reason"], "Confirmed compromise incident");
         assert!(
@@ -1766,4 +1802,125 @@ async fn m321_suite_skills_sync_bridge_token_and_admin_session_audit() {
         })
         .unwrap();
     assert_eq!(audited.len(), 2);
+}
+
+// ============================================================================
+// 12. R-01: Dashboard Proxy Relays X-OVPT-Suite-Bridge-Token (skills/sync & emergency-revoke)
+// ============================================================================
+
+#[tokio::test]
+async fn m321_dashboard_proxy_relays_suite_bridge_token_for_skills_sync_and_emergency_revoke() {
+    let _env_lock = SUITE_ENV_LOCK.lock().await;
+    let bridge_secret = "m321-proxy-bridge-secret-42";
+    let _env_guard = EnvGuard::set(&[("OVPT_SUITE_BRIDGE_TOKEN", Some(bridge_secret))]);
+    let f = M321Fixture::new();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let upstream_router = f.router.clone();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, upstream_router).await;
+    });
+
+    let front_dir = tempfile::tempdir().unwrap();
+    let proxy = dashboard_router_with_human_mode(
+        &format!("http://{addr}"),
+        None,
+        front_dir.path().to_path_buf(),
+        None,
+        true,
+    )
+    .unwrap();
+
+    // 1. skills/sync via dashboard_proxy with WRONG bridge token (no Bearer, no context) -> 401
+    let bad_sync = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/human/suite/skills/sync")
+        .header("content-type", "application/json")
+        .header("x-ovpt-suite-bridge-token", "wrong-bridge-secret")
+        .header("x-ovpt-actor-sub", "aifm-admin@ovpt.ai")
+        .body(Body::from(
+            serde_json::to_vec(&json!({
+                "skill_slug": "proxy-skill",
+                "version": "1.2.3",
+                "source_app": "aifm"
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
+    let resp_bad = proxy.clone().oneshot(bad_sync).await.unwrap();
+    assert_eq!(resp_bad.status(), StatusCode::UNAUTHORIZED);
+
+    // 2. skills/sync via dashboard_proxy with VALID bridge token (no Bearer, no context) -> 200 OK
+    let ok_sync = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/human/suite/skills/sync")
+        .header("content-type", "application/json")
+        .header("x-ovpt-suite-bridge-token", bridge_secret)
+        .header("x-ovpt-actor-sub", "aifm-admin@ovpt.ai")
+        .body(Body::from(
+            serde_json::to_vec(&json!({
+                "skill_slug": "proxy-skill",
+                "version": "1.2.3",
+                "source_app": "aifm",
+                "manifest": { "targets": ["unleash"] }
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
+    let resp_sync = proxy.clone().oneshot(ok_sync).await.unwrap();
+    assert_eq!(resp_sync.status(), StatusCode::OK);
+    let sync_body: Value =
+        serde_json::from_slice(&to_bytes(resp_sync.into_body(), 1024 * 1024).await.unwrap())
+            .unwrap();
+    assert_eq!(sync_body["status"], "synced");
+    assert_eq!(sync_body["actor_sub"], "aifm-admin@ovpt.ai");
+
+    // 3. emergency-revoke via dashboard_proxy with VALID bridge token + `subject` field (no Bearer, no context) -> 200 OK
+    let ok_revoke = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/human/suite/emergency-revoke")
+        .header("content-type", "application/json")
+        .header("x-ovpt-suite-bridge-token", bridge_secret)
+        .header("x-ovpt-actor-sub", "aifm-secops@ovpt.ai")
+        .body(Body::from(
+            serde_json::to_vec(&json!({
+                "subject": "leaked-user@ovpt.ai",
+                "confirm_subject": "leaked-user@ovpt.ai",
+                "reason": "S2S emergency revocation from AIFM",
+                "revocation_receipt_id": "rev_from_aifm_001",
+                "correlation_id": "corr-aifm-001"
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
+    let resp_rev = proxy.clone().oneshot(ok_revoke).await.unwrap();
+    assert_eq!(resp_rev.status(), StatusCode::OK);
+    let rev_body: Value =
+        serde_json::from_slice(&to_bytes(resp_rev.into_body(), 1024 * 1024).await.unwrap())
+            .unwrap();
+    assert_eq!(rev_body["revocation_receipt_id"], "rev_from_aifm_001");
+    assert_eq!(rev_body["target_subject"], "leaked-user@ovpt.ai");
+    assert_eq!(rev_body["actor_sub"], "aifm-secops@ovpt.ai");
+    assert_eq!(rev_body["correlation_id"], "corr-aifm-001");
+    assert!(
+        rev_body["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["app"] == "ai-guard" && r["status"] == "revoked")
+    );
+
+    // 4. pending-summary via dashboard_proxy with VALID bridge token (no Bearer) -> 200 OK
+    let ok_pending = Request::builder()
+        .method(Method::GET)
+        .uri("/api/v1/human/suite/pending-summary")
+        .header("x-ovpt-suite-bridge-token", bridge_secret)
+        .header("x-ovpt-actor-sub", "aifm-secops@ovpt.ai")
+        .body(Body::empty())
+        .unwrap();
+    let resp_pend = proxy.clone().oneshot(ok_pending).await.unwrap();
+    assert_eq!(resp_pend.status(), StatusCode::OK);
+
+    server.abort();
 }

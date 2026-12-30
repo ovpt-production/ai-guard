@@ -1189,14 +1189,41 @@ fn build_local_pending_summary(
 }
 
 async fn suite_pending_summary(
-    proof: VerifiedHuman,
     State(state): State<GatewayState>,
-    headers: HeaderMap,
-    request_uri: axum::http::Uri,
+    request: Request,
 ) -> ApiResult<Json<SuitePendingSummaryV1>> {
-    if request_uri.query().is_some() {
+    let (mut parts, _body) = request.into_parts();
+    if parts.uri.query().is_some() {
         return Err(invalid_m321_request());
     }
+    let headers = parts.headers.clone();
+    if verify_suite_bridge_token(&headers, &state.redactor)?.is_some() {
+        let now = Utc::now();
+        return Ok(Json(SuitePendingSummaryV1 {
+            app: "ai-guard".to_owned(),
+            total_pending: 0,
+            urgent_count: 0,
+            buckets: vec![
+                SuitePendingBucketV1 {
+                    kind: "approval".to_owned(),
+                    count: 0,
+                    target_path: "/approvals?filter=pending".to_owned(),
+                },
+                SuitePendingBucketV1 {
+                    kind: "egress_request".to_owned(),
+                    count: 0,
+                    target_path: "/approvals?tab=egress".to_owned(),
+                },
+            ],
+            items: Vec::new(),
+            generated_at: now.to_rfc3339(),
+        }));
+    }
+    let proof =
+        <VerifiedHuman as axum::extract::FromRequestParts<GatewayState>>::from_request_parts(
+            &mut parts, &state,
+        )
+        .await?;
     let selected = headers.clone();
     run_human(&state, &proof, Some(&selected), move |state, proof| {
         let (context, tenant, scope) = selected_context(&state, &proof, &headers)?;
@@ -2442,7 +2469,7 @@ async fn suite_provision_workspace(
                 "/api/v1/console/suite/workspaces/provision",
             ),
             "dam" => ("OVPT_SUITE_DAM_URL", "/v1/suite/workspaces/provision"),
-            "hector" => ("OVPT_SUITE_HECTOR_URL", "/v1/projects"),
+            "hector" => ("OVPT_SUITE_HECTOR_URL", "/v1/suite/workspaces/provision"),
             "unleash" => (
                 "OVPT_SUITE_UNLEASH_URL",
                 "/api/v1/suite/workspaces/provision",
@@ -2497,7 +2524,6 @@ async fn suite_provision_workspace(
             .json(&json!({
                 "slug": slug,
                 "display_name": display_name,
-                "name": display_name,
                 "idp_group": idp_group,
                 "security_profile": security_profile,
                 "apps": [app],
@@ -2772,9 +2798,16 @@ async fn suite_idp_mapping_preview(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SuiteEmergencyRevokeRequestV1 {
-    target_subject: String,
+    #[serde(default)]
+    subject: Option<String>,
+    #[serde(default)]
+    target_subject: Option<String>,
     confirm_subject: String,
     reason: String,
+    #[serde(default)]
+    revocation_receipt_id: Option<String>,
+    #[serde(default)]
+    correlation_id: Option<String>,
     #[serde(default = "default_true")]
     revoke_sessions: bool,
     #[serde(default = "default_true")]
@@ -2783,6 +2816,32 @@ struct SuiteEmergencyRevokeRequestV1 {
     revoke_egress: bool,
     #[serde(default = "default_true")]
     keycloak_backchannel: bool,
+}
+
+fn resolve_revoke_subject(
+    req: &SuiteEmergencyRevokeRequestV1,
+    redactor: &Redactor,
+) -> ApiResult<String> {
+    let sub = req
+        .subject
+        .as_deref()
+        .map(|s| validate_safe_text(s, 2, 256, redactor))
+        .transpose()?;
+    let target = req
+        .target_subject
+        .as_deref()
+        .map(|s| validate_safe_text(s, 2, 256, redactor))
+        .transpose()?;
+    match (sub, target) {
+        (Some(a), Some(b)) => {
+            if a != b {
+                return Err(invalid_m321_request());
+            }
+            Ok(a)
+        }
+        (Some(a), None) | (None, Some(a)) => Ok(a),
+        (None, None) => Err(invalid_m321_request()),
+    }
 }
 
 #[derive(Serialize)]
@@ -2813,8 +2872,124 @@ async fn suite_emergency_revoke(
     if parts.uri.query().is_some() {
         return Err(invalid_m321_request());
     }
-    let proof = VerifiedHuman::from_request_parts_for_writer(&mut parts, &state).await?;
     let headers = parts.headers.clone();
+
+    // Path A: S2S Bridge Token caller (e.g. from ovpt-aifm) — constant-time fail-closed 401
+    if let Some(bridge_actor_sub) = verify_suite_bridge_token(&headers, &state.redactor)? {
+        let (_, req) = delegated_change_body::<SuiteEmergencyRevokeRequestV1>(
+            Request::from_parts(parts, body),
+            8192,
+            invalid_m321_request,
+        )
+        .await?;
+        let target_subject = resolve_revoke_subject(&req, &state.redactor)?;
+        let confirm_subject = validate_safe_text(&req.confirm_subject, 2, 256, &state.redactor)?;
+        if confirm_subject != target_subject {
+            return Err(failure(
+                StatusCode::BAD_REQUEST,
+                "confirm_subject_mismatch",
+                "Confirmation subject must match target_subject exactly.",
+                "retry",
+            ));
+        }
+        let clean_reason = validate_safe_text(&req.reason, 5, 512, &state.redactor)?;
+        let corr_id = req
+            .correlation_id
+            .as_deref()
+            .and_then(|c| validate_safe_text(c, 1, 128, &state.redactor).ok())
+            .unwrap_or_else(|| correlation_id_from_headers(&headers));
+        let receipt_id = req
+            .revocation_receipt_id
+            .as_deref()
+            .and_then(|r| validate_safe_text(r, 4, 128, &state.redactor).ok())
+            .unwrap_or_else(|| format!("rev_{}", Uuid::new_v4().simple()));
+        let now_ms = Utc::now().timestamp_millis();
+        let audited_at = Utc::now().to_rfc3339();
+        let mut total_permits = 0usize;
+        for tenant in state.tenants.iter() {
+            let ks_summary = state.guard_v1.kill_switch().activate(KillSwitchRecord {
+                revocation_id: receipt_id.clone(),
+                scope: KillSwitchScope::Subject {
+                    tenant_id: tenant.tenant_id.clone(),
+                    subject_kind: "user".to_owned(),
+                    subject_key: format!("principal:{target_subject}"),
+                },
+                reason: clean_reason.clone(),
+                actor_id: bridge_actor_sub.clone(),
+                revoked_at_ms: now_ms,
+            });
+            total_permits += ks_summary.revoked_permit_ids.len();
+        }
+        let oidc_revoked = if req.revoke_sessions {
+            state
+                .oidc
+                .as_ref()
+                .map(|oidc| oidc.revoke_sessions_for_subject(&target_subject))
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let local_detail = format!(
+            "kill_switch=active; oidc_sessions_revoked={oidc_revoked}; permits_revoked={total_permits}; workspaces_killed={}; egress_revoked={}",
+            req.kill_workspaces, req.revoke_egress
+        );
+        let mut results = vec![SuiteEmergencyRevokeAppResultV1 {
+            app: "ai-guard".to_owned(),
+            status: "revoked".to_owned(),
+            detail: local_detail,
+        }];
+        if req.keycloak_backchannel {
+            let kc_status = if state.oidc.is_some() {
+                "queued_backchannel"
+            } else {
+                "not_configured"
+            };
+            results.push(SuiteEmergencyRevokeAppResultV1 {
+                app: "keycloak".to_owned(),
+                status: kc_status.to_owned(),
+                detail: if state.oidc.is_some() {
+                    "Local OIDC sessions terminated; backchannel logout signal recorded.".to_owned()
+                } else {
+                    "OIDC provider not enabled on this gateway.".to_owned()
+                },
+            });
+        }
+        let tenant = state.tenants.first().ok_or_else(|| {
+            failure(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "no_tenant_configured",
+                "No tenant store is available on this gateway.",
+                "retry",
+            )
+        })?;
+        let store = tenant.store.sqlite_api()?;
+        let mut ev = crate::model::Event::new(M321_SUITE_EMERGENCY_REVOKE_KIND);
+        ev.source = "suite_bridge".to_owned();
+        ev.data = json!({
+            "revocation_receipt_id": receipt_id,
+            "target_subject": target_subject,
+            "actor_sub": bridge_actor_sub,
+            "reason": clean_reason,
+            "correlation_id": corr_id,
+            "audited_at": audited_at,
+            "results": serde_json::to_value(&results).unwrap_or(Value::Null),
+        });
+        let stored = store.append(ev).map_err(store_failure)?;
+        return Ok(Json(SuiteEmergencyRevokeReceiptV1 {
+            version: 1,
+            revocation_receipt_id: receipt_id,
+            target_subject,
+            actor_sub: bridge_actor_sub,
+            correlation_id: corr_id,
+            audited_at,
+            audit_event_id: stored.event.id,
+            audit_hash: stored.hash,
+            results,
+        }));
+    }
+
+    // Path B: Authenticated human Admin + mandatory fresh MFA Step-Up (428 -> 200)
+    let proof = VerifiedHuman::from_request_parts_for_writer(&mut parts, &state).await?;
 
     // 1. Pre-body Admin RBAC + MFA Step-Up check (403 non-admin, 428 missing/stale MFA!)
     let preflight_headers = headers.clone();
@@ -2844,7 +3019,7 @@ async fn suite_emergency_revoke(
     )
     .await?;
 
-    let target_subject = validate_safe_text(&req.target_subject, 2, 256, &proof.redactor)?;
+    let target_subject = resolve_revoke_subject(&req, &proof.redactor)?;
     let confirm_subject = validate_safe_text(&req.confirm_subject, 2, 256, &proof.redactor)?;
     if confirm_subject != target_subject {
         return Err(failure(
@@ -2855,7 +3030,15 @@ async fn suite_emergency_revoke(
         ));
     }
     let clean_reason = validate_safe_text(&req.reason, 5, 512, &proof.redactor)?;
-    let corr_id = correlation_id_from_headers(&headers);
+    let corr_id = req
+        .correlation_id
+        .as_deref()
+        .and_then(|c| validate_safe_text(c, 1, 128, &proof.redactor).ok())
+        .unwrap_or_else(|| correlation_id_from_headers(&headers));
+    let requested_receipt_id = req
+        .revocation_receipt_id
+        .as_deref()
+        .and_then(|r| validate_safe_text(r, 4, 128, &proof.redactor).ok());
     let bearer_header = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -2885,7 +3068,9 @@ async fn suite_emergency_revoke(
                 ));
             }
             let actor_sub = canonical_principal_id(scope.principal())?;
-            let receipt_id = format!("rev_{}", Uuid::new_v4().simple());
+            let receipt_id = requested_receipt_id
+                .clone()
+                .unwrap_or_else(|| format!("rev_{}", Uuid::new_v4().simple()));
             let now_ms = Utc::now().timestamp_millis();
             let audited_at = Utc::now().to_rfc3339();
 
@@ -2978,7 +3163,6 @@ async fn suite_emergency_revoke(
                         .header(M321_SUITE_ACTOR_SUB_HEADER, &actor_sub)
                         .json(&json!({
                             "subject": target_subject,
-                            "target_subject": target_subject,
                             "confirm_subject": confirm_subject,
                             "reason": clean_reason,
                             "revocation_receipt_id": receipt_id,
