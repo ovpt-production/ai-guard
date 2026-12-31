@@ -1268,9 +1268,7 @@ pub(crate) fn sanitize_aifm_public_url(raw: &str) -> Option<String> {
 /// the workspace `ui_proxy_origin` (`ws-ai-guard.*` / `ws-ai-guard-*` / `ai-guard.*`).
 /// Preserves the exact deployment lane (Cloud Demo, Airgap Demo, QA/DEV LAN) with zero
 /// hardcoded domain and zero Cloud leak in Airgap (`FB-02`).
-pub(crate) fn derive_aifm_public_url_from_ui_proxy_origin(
-    ui_proxy_origin: &str,
-) -> Option<String> {
+pub(crate) fn derive_aifm_public_url_from_ui_proxy_origin(ui_proxy_origin: &str) -> Option<String> {
     let normalized = ui_proxy_origin
         .trim()
         .strip_prefix(UI_PROXY_WORKSPACE_ORIGIN_TEMPLATE)
@@ -1309,9 +1307,8 @@ pub(crate) fn resolve_worker_aifm_public_url(
     let derived = ui_proxy_origin.and_then(derive_aifm_public_url_from_ui_proxy_origin);
     let proxy_trimmed = ui_proxy_origin.map(str::trim).filter(|s| !s.is_empty());
     let proxy_is_non_home_arpa = proxy_trimmed.is_some_and(|origin| !is_home_arpa_url(origin));
-    let proxy_is_airgap = proxy_trimmed.is_some_and(|origin| {
-        origin.to_ascii_lowercase().contains("airgap")
-    });
+    let proxy_is_airgap =
+        proxy_trimmed.is_some_and(|origin| origin.to_ascii_lowercase().contains("airgap"));
     if let Some(clean) = configured_aifm_public_url.and_then(sanitize_aifm_public_url) {
         if proxy_is_non_home_arpa && is_home_arpa_url(&clean) {
             return derived;
@@ -1548,8 +1545,11 @@ pub fn build_docker_run_args_with_workspace_creds_and_aifm(
     if !is_sandboxed_docker_runtime(runtime) {
         return Err("runtime must be runsc or kata* (daemon default runc refused)".into());
     }
-    let env =
-        build_zero_secret_worker_env_with_aifm_public_url(record, ui_proxy_origin, aifm_public_url)?;
+    let env = build_zero_secret_worker_env_with_aifm_public_url(
+        record,
+        ui_proxy_origin,
+        aifm_public_url,
+    )?;
     let cpus = format!("{:.3}", f64::from(record.resources.cpu_millicores) / 1000.0);
     let mut args = vec![
         "run".to_owned(),
@@ -2022,8 +2022,11 @@ pub fn build_kubernetes_workspace_pod_with_options(
             "runtime_class_name '{runtime_class_name}' is not a qualified kernel-isolation class (gvisor/kata*)"
         ));
     }
-    let env_map =
-        build_zero_secret_worker_env_with_aifm_public_url(record, ui_proxy_origin, aifm_public_url)?;
+    let env_map = build_zero_secret_worker_env_with_aifm_public_url(
+        record,
+        ui_proxy_origin,
+        aifm_public_url,
+    )?;
     let env_list: Vec<Value> = env_map
         .into_iter()
         .map(|(name, value)| json!({ "name": name, "value": value }))
@@ -3149,22 +3152,20 @@ impl KubernetesPersistentWorkspaceBackend {
             .map(String::as_str);
         let guard_ca_missing = self.guard_ca_cert_pem.is_some()
             && self.mtls_secret_name.is_some()
-            && !pod_doc["spec"]["volumes"]
-                .as_array()
-                .is_some_and(|vols| {
-                    vols.iter().any(|v| {
-                        v["name"].as_str() == Some("worker-mtls")
-                            && v["projected"]["sources"].as_array().is_some_and(|sources| {
-                                sources.iter().any(|src| {
-                                    src["secret"]["items"].as_array().is_some_and(|items| {
-                                        items
-                                            .iter()
-                                            .any(|it| it["key"].as_str() == Some("guard-ca.crt"))
-                                    })
+            && !pod_doc["spec"]["volumes"].as_array().is_some_and(|vols| {
+                vols.iter().any(|v| {
+                    v["name"].as_str() == Some("worker-mtls")
+                        && v["projected"]["sources"].as_array().is_some_and(|sources| {
+                            sources.iter().any(|src| {
+                                src["secret"]["items"].as_array().is_some_and(|items| {
+                                    items
+                                        .iter()
+                                        .any(|it| it["key"].as_str() == Some("guard-ca.crt"))
                                 })
                             })
-                    })
-                });
+                        })
+                })
+            });
         Ok(actual_origin != expected_origin
             || actual_return_url != expected_return_url
             || actual_aifm_public_url != expected_aifm_public_url

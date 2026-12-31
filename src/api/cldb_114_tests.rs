@@ -697,7 +697,14 @@ async fn fb01_workspace_guard_token_resolves_slug_tenant_via_human_tenant_aliase
         )]))
         .unwrap();
 
-    let rec_ok = make_ws_record(installation_id, aliased_uuid, ws_ok, "alice@tenant", "ok", now);
+    let rec_ok = make_ws_record(
+        installation_id,
+        aliased_uuid,
+        ws_ok,
+        "alice@tenant",
+        "ok",
+        now,
+    );
     let rec_unaliased = make_ws_record(
         installation_id,
         unaliased_uuid,

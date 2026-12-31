@@ -3413,7 +3413,10 @@ pub(crate) fn inject_runtime_version_meta_into_html(
     }
 }
 
-async fn dashboard_spa_index_route(State(state): State<DashboardState>, request: Request) -> Response {
+async fn dashboard_spa_index_route(
+    State(state): State<DashboardState>,
+    request: Request,
+) -> Response {
     let is_head = *request.method() == axum::http::Method::HEAD;
     let Ok(canonical_root) = tokio::fs::canonicalize(&state.front_dir).await else {
         return StatusCode::NOT_FOUND.into_response();

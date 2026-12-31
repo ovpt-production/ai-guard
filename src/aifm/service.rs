@@ -552,13 +552,14 @@ impl AifmConfigV1 {
             .map(validate_ui_proxy_origin)
             .transpose()?;
         if let Some(raw_aifm_pub) = config.aifm_public_url.as_deref() {
-            let sanitized =
-                crate::aifm::persistent_workspaces::sanitize_aifm_public_url(raw_aifm_pub)
-                    .ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "aifm_public_url / UNLEASH_AIFM_PUBLIC_URL must be a valid https:// AIFM origin"
-                        )
-                    })?;
+            let sanitized = crate::aifm::persistent_workspaces::sanitize_aifm_public_url(
+                raw_aifm_pub,
+            )
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "aifm_public_url / UNLEASH_AIFM_PUBLIC_URL must be a valid https:// AIFM origin"
+                )
+            })?;
             config.aifm_public_url = Some(sanitized);
         }
         Ok(config)
