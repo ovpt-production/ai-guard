@@ -42,10 +42,9 @@ test.describe("M55 Extended Live Suite — E2E Simulator, Store15 Integrity, Exp
       await page.getByTestId("nav-journal").click();
       await expect(page.getByTestId("journal-view")).toBeVisible({ timeout: 15_000 });
       const csvBtn = page.getByTestId("journal-export-csv");
-      if (await csvBtn.isVisible().catch(() => false)) {
-        const [dl] = await Promise.all([page.waitForEvent("download"), csvBtn.click()]);
-        expect(dl.suggestedFilename()).toMatch(/\.csv$/i);
-      }
+      await expect(csvBtn).toBeVisible();
+      const [dl] = await Promise.all([page.waitForEvent("download"), csvBtn.click()]);
+      expect(dl.suggestedFilename()).toMatch(/\.csv$/i);
 
       // 4. Negative API security probes on a separate unauthenticated APIRequestContext (never trips browser watchdog!)
       const unauthStatus = await page.request

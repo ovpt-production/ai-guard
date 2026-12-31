@@ -112,7 +112,7 @@ test.describe("Non-Admin RBAC Isolation (user-1) & Clumsy-User Resilience", () =
       // 6. Expired / invalid credential handling: real 401 from /api/v1/human/identity shows clean alert,
       // clears token input immediately, keeps localStorage+sessionStorage === 0, and emits 0 uncaught errors.
       const localToggle = page.getByTestId("login-local-toggle");
-      if (await localToggle.isVisible().catch(() => false)) {
+      if ((await localToggle.count()) > 0 && (await localToggle.isVisible())) {
         await localToggle.click();
       }
       const tokenInput = page.getByTestId("login-token-input");
@@ -124,7 +124,7 @@ test.describe("Non-Admin RBAC Isolation (user-1) & Clumsy-User Resilience", () =
         page.getByTestId("login-token-submit").click(),
       ]);
       expect(unauthRes.status()).toBe(401);
-      await expect(page.locator('[role="alert"]')).toBeVisible({ timeout: 10_000 });
+      await expect(page.getByTestId("ovpt-auth-gate-notice")).toBeVisible({ timeout: 10_000 });
       await expect(tokenInput).toHaveValue("");
 
       await watchdog.assertClean();

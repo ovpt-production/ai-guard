@@ -1319,3 +1319,48 @@ test("M328: zero ambiguous static duplicate data-testid", () => {
   assert.deepEqual(ambiguous, [], `Ambiguous duplicate static data-testid(s):\n  ${ambiguous.join("\n  ")}`);
 });
 
+
+test("M328: zero GEMINI.md anti-patterns in active Playwright E2E and CI hermetic specs", () => {
+  const dirs = [
+    join(FRONT_ROOT, "tests", "ci-e2e-mocked"),
+    join(FRONT_ROOT, "e2e"),
+    join(FRONT_ROOT, "e2e", "helpers"),
+  ];
+  const violations = [];
+  for (const dir of dirs) {
+    if (!existsSync(dir)) continue;
+    for (const entry of readdirSync(dir)) {
+      if (!entry.endsWith(".ts")) continue;
+      const full = join(dir, entry);
+      if (!statSync(full).isFile()) continue;
+      const rel = relative(FRONT_ROOT, full).replaceAll("\\", "/");
+      const code = readFileSync(full, "utf8");
+      const sf = ts.createSourceFile(full, code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+      function visit(node) {
+        if (ts.isCallExpression(node)) {
+          const expr = node.expression;
+          const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+          if (ts.isPropertyAccessExpression(expr) && expr.name.text === "catch" && ts.isCallExpression(expr.expression)) {
+            const inner = expr.expression.expression;
+            if (ts.isPropertyAccessExpression(inner) && ["isVisible", "click"].includes(inner.name.text)) {
+              violations.push(`${rel}:${line} ${inner.name.text}().catch`);
+            }
+          }
+          const fnName = ts.isPropertyAccessExpression(expr) ? expr.name.text : ts.isIdentifier(expr) ? expr.text : null;
+          if (fnName && /^_?safe_?click$/i.test(fnName)) {
+            violations.push(`${rel}:${line} ${fnName}`);
+          }
+        }
+        if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.LessThanToken) {
+          if (/status/i.test(node.left.getText(sf)) && node.right.getText(sf).trim() === "500") {
+            const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+            violations.push(`${rel}:${line} status < 500`);
+          }
+        }
+        ts.forEachChild(node, visit);
+      }
+      visit(sf);
+    }
+  }
+  assert.deepEqual(violations, [], `Found GEMINI.md anti-pattern(s):\n  ${violations.join("\n  ")}`);
+});

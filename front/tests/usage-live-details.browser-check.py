@@ -178,7 +178,8 @@ def scenario(page, lang):
     issues=[]
     def check(value,why):
         if not value:issues.append(why)
-    close="Fermer" if lang=="fr" else "Close"
+    row_close=lambda x: f"usage-btn-tech-details-short-item-{x}-dialog-close"
+    receipt_close="usage-btn-allocation-read-receipt-dialog-close"
     wait="Chargement" if lang=="fr" else "Loading"
     stale="Données périmées" if lang=="fr" else "Stale data"
     date1="2026-02-18T08:01:00.000Z"
@@ -187,11 +188,11 @@ def scenario(page, lang):
         before,during,after,closed=[log[phase+str(i)] for phase in ("initial","pending","after","escape")]
         assert before["modal"] and before["details"][8]==x and before["at"]==date1
         assert during["calls"]==after["calls"]==[[None,50],[None,50]]
-        check(during["modal"] and during["details"][8]==x and during["focus"]==close,"pending "+str(i))
+        check(during["modal"] and during["details"][8]==x and during["focus"]==row_close(x),"pending "+str(i))
         check(wait in (during.get("caption") or "") and wait in (during.get("status") or "") and during.get("at")==date1,"pending status "+str(i))
         check(after.get("at")==({5:date1,6:None}.get(i,date2)),"time "+str(i))
         if i in (0,1,2,5):
-            check(after["modal"] and after["details"][8]==x and after["focus"]==close,"modal "+str(i))
+            check(after["modal"] and after["details"][8]==x and after["focus"]==row_close(x),"modal "+str(i))
             check(not closed["detail"] and closed.get("row")==("9 s" if x=="a" else "3 s"),"Escape "+str(i))
             if i==5:check(stale in (after.get("caption") or "") and stale in (after.get("status") or ""),"stale")
             else:check(not after.get("caption") and wait not in (after.get("status") or ""),"settled "+str(i))
@@ -220,7 +221,7 @@ def scenario(page, lang):
     finish(0,"empty")
     snap("confirmed")
     assert log["confirmed"]["hasReceipt"] and not log["confirmed"]["visible"]
-    receipt_button=page.locator('[data-testid=usage-allocations-status]+button')
+    receipt_button=page.get_by_test_id("usage-btn-allocation-read-receipt")
     for mode in ["empty","keep","timeout","fail"]:
         empty_show("empty")
         receipt_button.focus()
@@ -230,11 +231,11 @@ def scenario(page, lang):
         snap(prefix+"-initial")
         first=log[prefix+"-initial"]
         assert first["modal"] and first["details"]==["lecture1","ligne1"] and first["at"]==date1
-        assert first["visible"]==[] and first["focus"]==close
+        assert first["visible"]==[] and first["focus"]==receipt_close
         tick()
         snap(prefix+"-waiting")
         waiting=log[prefix+"-waiting"]
-        check(waiting["modal"] and waiting["details"]==first["details"] and waiting["focus"]==close,prefix+" wait")
+        check(waiting["modal"] and waiting["details"]==first["details"] and waiting["focus"]==receipt_close,prefix+" wait")
         check(waiting["at"]==date1 and wait in (waiting.get("caption") or "") and wait in (waiting.get("status") or ""),prefix+" loading")
         finish(1,mode)
         snap(prefix+"-settled")
@@ -242,7 +243,7 @@ def scenario(page, lang):
         assert waiting["calls"]==settled["calls"]==[[None,50],[None,50]]
         if mode in ["empty","keep"]:
             assert len(settled["visible"])==(0 if mode=="empty" else 2) and settled["at"]==date2
-            check(settled["modal"] and settled["focus"]==close and settled["details"]==["lecture2","ligne2"],prefix+" updated")
+            check(settled["modal"] and settled["focus"]==receipt_close and settled["details"]==["lecture2","ligne2"],prefix+" updated")
             check(not settled.get("caption") and wait not in (settled.get("status") or ""),prefix+" complete")
             if settled["detail"]:
                 key("Escape")

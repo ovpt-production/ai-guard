@@ -79,7 +79,7 @@ test("@ci-hermetic M309 P1/P2 browser proofs: AUI-1662/1663 path routing, AUI-15
 
   // Changing isolation mode via RadixSelect invalidates the previous verdict immediately (AUI-1521)
   await page.getByTestId("simulator-isolation-select").click();
-  await page.getByRole("menuitemradio", { name: "Standard" }).click();
+  await page.getByTestId("simulator-isolation-select-option-standard").click();
   await expect(page.getByTestId("simulator-result")).toHaveCount(0);
 
   // Re-run on standard mode -> verdict visible, then switch context -> personal (AUI-1520 + AUI-1688)

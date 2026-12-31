@@ -66,7 +66,7 @@ test.describe("M90 Live E2E — Continuité OVPT (CONT-013..035) Journal, Alloca
 
       const openUsage = async () => {
         const direct = page.getByTestId("nav-usage");
-        if (await direct.isVisible().catch(() => false)) {
+        if ((await direct.count()) > 0 && (await direct.isVisible())) {
           await direct.click();
         } else {
           await page.getByTestId("nav-admin-menu").click();
@@ -106,7 +106,7 @@ test.describe("M90 Live E2E — Continuité OVPT (CONT-013..035) Journal, Alloca
 
       // Check FR workspace caption uses "Espace :" (CONT-027) when bar is visible
       const wsBar = page.getByTestId("journal-workspace-filter-bar");
-      if (await wsBar.isVisible().catch(() => false)) {
+      if ((await wsBar.count()) > 0 && (await wsBar.isVisible())) {
         await expect(wsBar).toContainText("Espace :");
       }
 
@@ -127,7 +127,7 @@ test.describe("M90 Live E2E — Continuité OVPT (CONT-013..035) Journal, Alloca
       await expect(page.getByTestId("journal-export-menu")).toBeDisabled();
 
       const loadOlderBtn = page.getByTestId("journal-load-older");
-      const hadMorePages = await loadOlderBtn.isVisible().catch(() => false);
+      const hadMorePages = (await loadOlderBtn.count()) > 0 && (await loadOlderBtn.isVisible());
       if (hadMorePages) {
         expect(await loadOlderBtn.getAttribute("disabled")).toBeNull();
         // CONT-013: Load older stays reachable & works even while the local filter matches 0 rows
@@ -163,7 +163,7 @@ test.describe("M90 Live E2E — Continuité OVPT (CONT-013..035) Journal, Alloca
       if (initialLoaded > 0) {
         await page.getByTestId("header-lang-toggle").click();
         await expect(shownCount).toContainText(/Rows shown \/ loaded/i);
-        if (await wsBar.isVisible().catch(() => false)) {
+        if ((await wsBar.count()) > 0 && (await wsBar.isVisible())) {
           await expect(wsBar).toContainText("Workspace:");
         }
         await searchInput.fill("  a  ");
@@ -196,7 +196,7 @@ test.describe("M90 Live E2E — Continuité OVPT (CONT-013..035) Journal, Alloca
       await page.getByTestId("nav-refresh-btn").click();
       await expect(journalRegion.locator('[role="alert"]').first()).toBeVisible({ timeout: 10_000 });
       await expect(journalRegion).not.toContainText(/Aucun événement sur cette sélection|Aucun événement enregistré|No events/i);
-      const journalRetry = journalRegion.locator('[role="alert"]').first().getByRole("button", { name: /Réessayer|Retry/i });
+      const journalRetry = page.getByTestId("journal-btn-retry");
       await expect(journalRetry).toBeVisible();
       expect(await journalRetry.getAttribute("disabled")).toBeNull();
       await snap(page, "02-journal-offline-alert.png");
@@ -247,7 +247,7 @@ test.describe("M90 Live E2E — Continuité OVPT (CONT-013..035) Journal, Alloca
       await page.getByTestId("nav-overview").click();
       await expect(page.getByTestId("overview-kpi-grid")).toBeVisible({ timeout: 15_000 });
       await page.goBack();
-      await expect(page.locator("main")).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByTestId("app-main")).toBeVisible({ timeout: 15_000 });
       await openJournal();
 
       await page.getByTestId("header-theme-toggle").click();

@@ -202,7 +202,7 @@ def scenario(page, lang):
             issues.append(key)
     if not log["before-tab"]["related"]:
         issues.append("list-relation")
-    if log["left-by-choice"]["focus"]!="BUTTON":
+    if log["left-by-choice"]["focus"]!="command-palette-modal-close":
         issues.append("unwanted-focus")
     return log,issues
 

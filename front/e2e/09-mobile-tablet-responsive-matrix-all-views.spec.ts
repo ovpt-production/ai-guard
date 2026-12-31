@@ -40,7 +40,7 @@ test.describe("M53 Extended Live Suite — Full Mobile (390px) & Tablet (768px) 
           const currentTheme = await page.locator("html").getAttribute("data-theme");
           if (currentTheme !== theme) {
             const headerToggle = page.getByTestId("header-theme-toggle");
-            if (await headerToggle.isVisible().catch(() => false)) {
+            if ((await headerToggle.count()) > 0 && (await headerToggle.isVisible())) {
               await headerToggle.click();
             } else {
               await page.getByTestId("mobile-menu-open").click();
@@ -55,7 +55,7 @@ test.describe("M53 Extended Live Suite — Full Mobile (390px) & Tablet (768px) 
 
           for (const t of targets) {
             const directNav = page.getByTestId(`nav-${t.id}`);
-            if (await directNav.isVisible().catch(() => false)) {
+            if ((await directNav.count()) > 0 && (await directNav.isVisible())) {
               await directNav.click();
             } else {
               await page.getByTestId("mobile-menu-open").click();

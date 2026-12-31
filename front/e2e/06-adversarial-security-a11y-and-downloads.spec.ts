@@ -85,7 +85,7 @@ test.describe("M52 Extended Live Suite — Security, Accessibility (WCAG) & Veri
       // 3. Keyboard-only Cmd+K Command Palette open + search + Escape close
       await page.keyboard.press("Meta+k");
       const palette = page.getByTestId("command-palette-modal");
-      if (!(await palette.isVisible({ timeout: 1_500 }).catch(() => false))) {
+      if (!(await palette.isVisible())) {
         await page.keyboard.press("Control+k");
       }
       await expect(palette).toBeVisible({ timeout: 5_000 });
@@ -132,10 +132,9 @@ test.describe("M52 Extended Live Suite — Security, Accessibility (WCAG) & Veri
       await page.getByTestId("nav-admin-configuration").click();
       await expect(page.getByTestId("config-view")).toBeVisible({ timeout: 15_000 });
       const verifyBtn = page.getByTestId("config-verify-integrity-btn");
-      if (await verifyBtn.isVisible({ timeout: 3_000 }).catch(() => false)) {
-        await verifyBtn.click();
-        await expect(page.getByTestId("config-integrity-result")).toBeVisible({ timeout: 15_000 });
-      }
+      await expect(verifyBtn).toBeVisible();
+      await verifyBtn.click();
+      await expect(page.getByTestId("config-integrity-result")).toBeVisible({ timeout: 15_000 });
 
       // 5. Forged Cross-Origin anti-CSRF probe on /auth/oidc/start (server MUST refuse with 403!)
       const csrfRes = await context.request.post(`${LIVE_BASE_URL}/auth/oidc/start`, {

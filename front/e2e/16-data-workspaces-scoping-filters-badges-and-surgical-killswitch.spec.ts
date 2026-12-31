@@ -237,7 +237,7 @@ test.describe("Mandat 54 Live E2E — Data Workspaces Scoping, 4-View Filters/Ba
       await expect(page.getByTestId("persistent-unleash-workspaces-card")).toBeVisible({ timeout: 15_000 });
 
       // Assert ZERO raw wsB / wsD UUID leakage on main UI facade
-      const mainFacadeText = (await page.locator("main").textContent()) ?? "";
+      const mainFacadeText = (await page.getByTestId("app-main").textContent()) ?? "";
       expect(mainFacadeText).not.toContain(wsB);
       expect(mainFacadeText).not.toContain(wsD);
 

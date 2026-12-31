@@ -28,7 +28,7 @@ test.describe("Admin Adaptive UX 2026 (live stack, zero mocks)", () => {
       await page.getByTestId("login-theme-toggle").click();
       await page.getByTestId("login-theme-toggle").click();
       const localToggle = page.getByTestId("login-local-toggle");
-      if (await localToggle.isVisible().catch(() => false)) {
+      if ((await localToggle.count()) > 0 && (await localToggle.isVisible())) {
         await localToggle.click();
         await expect(page.getByTestId("login-token-input")).toBeVisible();
         await localToggle.click();
@@ -75,7 +75,7 @@ test.describe("Admin Adaptive UX 2026 (live stack, zero mocks)", () => {
 
       // 1c. Dismiss First-Run Onboarding Guide if displayed on a fresh/empty workspace
       const onboardingDismiss = page.getByTestId("onboarding-dismiss");
-      if (await onboardingDismiss.isVisible({ timeout: 1_500 }).catch(() => false)) {
+      if ((await onboardingDismiss.count()) > 0 && (await onboardingDismiss.isVisible())) {
         await onboardingDismiss.click();
         await expect(page.getByTestId("onboarding-guide")).toBeHidden();
       }
@@ -95,7 +95,7 @@ test.describe("Admin Adaptive UX 2026 (live stack, zero mocks)", () => {
       await page.getByTestId("overview-period-30d").click();
       await expect(page.getByTestId("overview-period-30d")).toHaveAttribute("aria-pressed", "true");
       // BARB-007: 30d uses complete journal summary while activity/latency cards remain honestly capped at 7d/7j
-      await expect(page.locator("main")).toContainText(/·\s*7j/i, { timeout: 10_000 });
+      await expect(page.getByTestId("app-main")).toContainText(/·\s*7j/i, { timeout: 10_000 });
       await page.getByTestId("overview-period-24h").click();
       await expect(page.getByTestId("overview-period-24h")).toHaveAttribute("aria-pressed", "true");
       await page.getByTestId("nav-refresh-btn").click();
@@ -109,17 +109,14 @@ test.describe("Admin Adaptive UX 2026 (live stack, zero mocks)", () => {
       await expect(actionKindCombo).toBeVisible();
       await actionKindCombo.click();
       const localReadOpt = page.getByTestId("simulator-action-kind-option-local_read");
-      if (await localReadOpt.isVisible().catch(() => false)) {
-        await localReadOpt.click();
-        await actionKindCombo.click();
-        await page.getByTestId("simulator-action-kind-option-network_connect").click();
-      } else {
-        await page.keyboard.press("Escape");
-      }
+      await expect(localReadOpt).toBeVisible();
+      await localReadOpt.click();
+      await actionKindCombo.click();
+      await page.getByTestId("simulator-action-kind-option-network_connect").click();
 
       // Test SSRF target via Combobox custom entry -> real backend POST /api/v1/human/policy/simulate
       const targetCombo = page.getByTestId("simulator-target-combobox");
-      if (await targetCombo.isVisible().catch(() => false)) {
+      if ((await targetCombo.count()) > 0 && (await targetCombo.isVisible())) {
         await targetCombo.click();
         await page.getByTestId("simulator-target-combobox-search").fill("169.254.169.254:80");
         await page.getByTestId("simulator-target-combobox-custom").click();
@@ -158,12 +155,11 @@ test.describe("Admin Adaptive UX 2026 (live stack, zero mocks)", () => {
         await page.getByTestId("supervision-search-input").fill("");
         for (const tabId of ["supervision-tab-brokers", "supervision-tab-resources", "supervision-tab-workers"]) {
           const tabBtn = page.getByTestId(tabId);
-          if (await tabBtn.isVisible().catch(() => false)) {
-            await tabBtn.click();
-          }
+          await expect(tabBtn).toBeVisible();
+          await tabBtn.click();
         }
         const gotoSessions = page.getByTestId("supervision-goto-sessions");
-        if (await gotoSessions.isVisible().catch(() => false)) {
+        if ((await gotoSessions.count()) > 0 && (await gotoSessions.isVisible())) {
           await gotoSessions.click();
           await expect(page.getByTestId("sessions-view")).toBeVisible();
         }
@@ -171,7 +167,7 @@ test.describe("Admin Adaptive UX 2026 (live stack, zero mocks)", () => {
       if (useAdminDropdown) {
         await page.getByTestId("nav-admin-menu").click();
         const supItem = page.getByTestId("nav-admin-supervision");
-        if (await supItem.isVisible().catch(() => false)) {
+        if ((await supItem.count()) > 0 && (await supItem.isVisible())) {
           await supItem.click();
           await exerciseSupervision();
         } else {
@@ -179,7 +175,7 @@ test.describe("Admin Adaptive UX 2026 (live stack, zero mocks)", () => {
         }
       } else {
         const supTab = page.getByTestId("nav-supervision");
-        if (await supTab.isVisible().catch(() => false)) {
+        if ((await supTab.count()) > 0 && (await supTab.isVisible())) {
           await supTab.click();
           await exerciseSupervision();
         }
@@ -201,7 +197,7 @@ test.describe("Admin Adaptive UX 2026 (live stack, zero mocks)", () => {
       await page.getByTestId("users-filter-all").click();
       await expect(page.getByTestId("users-filter-all")).toHaveAttribute("aria-pressed", "true");
       const editMemberBtn = page.getByTestId("users-edit-btn").first();
-      if (await editMemberBtn.isVisible().catch(() => false)) {
+      if ((await editMemberBtn.count()) > 0 && (await editMemberBtn.isVisible())) {
         await editMemberBtn.click();
         await page.keyboard.press("Escape");
       }
