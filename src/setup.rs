@@ -78,17 +78,6 @@ struct ResumeArgs {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct SetupManifestV1 {
-    pub version: u32,
-    pub gateway: OidcGatewayConfigV1,
-    pub authentication_policy: AuthenticationAuditPolicyV1,
-    #[serde(default)]
-    pub ca_bundle_pem: Option<String>,
-    pub tenants: Vec<SetupTenantV1>,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct SetupManifestV2 {
     pub version: u32,
     pub gateway: OidcGatewayConfigV1,
@@ -99,108 +88,36 @@ pub struct SetupManifestV2 {
     pub tenants: Vec<SetupTenantV1>,
 }
 
-/// Internal normalization preserves the exact historical V1 wire fields.
-/// V2 is a distinct closed wire type, never an optional plan on public V1.
-#[derive(Clone)]
-pub(super) struct SetupManifest {
-    version: u32,
-    common: SetupManifestV1,
-    capacity_plan: Option<AuthenticationCapacityPlanV1>,
-}
-impl std::ops::Deref for SetupManifest {
-    type Target = SetupManifestV1;
-    fn deref(&self) -> &Self::Target {
-        &self.common
-    }
-}
-impl From<SetupManifestV1> for SetupManifest {
-    fn from(common: SetupManifestV1) -> Self {
-        Self {
-            version: common.version,
-            common,
-            capacity_plan: None,
-        }
-    }
-}
-impl From<SetupManifestV2> for SetupManifest {
-    fn from(v2: SetupManifestV2) -> Self {
-        Self {
-            version: v2.version,
-            common: SetupManifestV1 {
-                version: 1,
-                gateway: v2.gateway,
-                authentication_policy: v2.authentication_policy,
-                ca_bundle_pem: v2.ca_bundle_pem,
-                tenants: v2.tenants,
-            },
-            capacity_plan: Some(v2.capacity_plan),
-        }
-    }
-}
-impl Serialize for SetupManifest {
-    fn serialize<S: serde::Serializer>(
-        &self,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        match &self.capacity_plan {
-            None => self.common.serialize(serializer),
-            Some(plan) => SetupManifestV2 {
-                version: self.version,
-                gateway: self.gateway.clone(),
-                authentication_policy: self.authentication_policy.clone(),
-                capacity_plan: plan.clone(),
-                ca_bundle_pem: self.ca_bundle_pem.clone(),
-                tenants: self.tenants.clone(),
-            }
-            .serialize(serializer),
-        }
-    }
-}
-impl<'de> Deserialize<'de> for SetupManifest {
-    fn deserialize<D: serde::Deserializer<'de>>(
-        deserializer: D,
-    ) -> std::result::Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Wire {
-            V2(SetupManifestV2),
-            V1(SetupManifestV1),
-        }
-        Ok(match Wire::deserialize(deserializer)? {
-            Wire::V1(v1) => v1.into(),
-            Wire::V2(v2) => v2.into(),
-        })
-    }
-}
-impl SetupManifest {
+pub(super) type SetupManifest = SetupManifestV2;
+
+impl SetupManifestV2 {
     fn validate(&self) -> Result<()> {
         ensure!(
-            self.version == 2 && self.capacity_plan.is_some(),
+            self.version == 2,
             "legacy version 1 setup manifests are removed in V1; use version 2 with an explicit capacity_plan"
         );
-        self.common.validate_common()?;
-        if let Some(plan) = &self.capacity_plan {
-            let configured: BTreeSet<_> = self
-                .tenants
-                .iter()
-                .map(|tenant| tenant.tenant_id.as_str())
-                .collect();
-            let planned: BTreeSet<_> = plan
-                .tenants
-                .iter()
-                .map(|tenant| tenant.tenant_id.as_str())
-                .collect();
-            ensure!(
-                configured == planned,
-                "authentication plan must name exactly the setup tenants"
-            );
-            AuthenticationAudit::validate_new_v4(
-                Uuid::from_u128(1),
-                &self.authentication_policy,
-                plan,
-                &Redactor::new(vec![]),
-            )?;
-        }
+        self.validate_common()?;
+        let configured: BTreeSet<_> = self
+            .tenants
+            .iter()
+            .map(|tenant| tenant.tenant_id.as_str())
+            .collect();
+        let planned: BTreeSet<_> = self
+            .capacity_plan
+            .tenants
+            .iter()
+            .map(|tenant| tenant.tenant_id.as_str())
+            .collect();
+        ensure!(
+            configured == planned,
+            "authentication plan must name exactly the setup tenants"
+        );
+        AuthenticationAudit::validate_new_v4(
+            Uuid::from_u128(1),
+            &self.authentication_policy,
+            &self.capacity_plan,
+            &Redactor::new(vec![]),
+        )?;
         ensure!(
             serde_json::to_vec(self)?.len() as u64 <= MAX_INPUT,
             "setup manifest exceeds its bound"
@@ -225,9 +142,9 @@ pub struct SetupIdentityV1 {
     pub capabilities: Vec<HumanCapabilityV1>,
 }
 
-impl SetupManifestV1 {
+impl SetupManifestV2 {
     fn validate_common(&self) -> Result<()> {
-        ensure!(self.version == 1, "unsupported setup manifest version");
+        ensure!(self.version == 2, "unsupported setup manifest version");
         ensure!(
             !self.tenants.is_empty(),
             "unsupported or empty setup manifest"
@@ -315,7 +232,7 @@ impl SetupManifestV1 {
     }
 }
 
-fn demo_defaults(manifest: &SetupManifestV1) -> Result<()> {
+fn demo_defaults(manifest: &SetupManifestV2) -> Result<()> {
     const PUBLIC: [(&str, &str); 5] = [
         ("AI_GUARD_DEMO_IDP_HOST", "keycloak.ai-guard.test"),
         ("AI_GUARD_DEMO_IDP_PORT", "18080"),
@@ -341,8 +258,24 @@ fn read_input(path: &std::path::Path) -> Result<SetupManifest> {
     } else {
         read_trusted_projected_file(&absolute_path(path)?, MAX_INPUT)?
     };
-    let manifest: SetupManifest = serde_json::from_slice(&bytes)
-        .map_err(|_| anyhow::anyhow!("invalid closed version 2 setup manifest"))?;
+    let manifest: SetupManifest = match serde_json::from_slice(&bytes) {
+        Ok(manifest) => manifest,
+        Err(_) => {
+            #[derive(Deserialize)]
+            struct VersionHeader {
+                version: u32,
+            }
+            if matches!(
+                serde_json::from_slice::<VersionHeader>(&bytes),
+                Ok(VersionHeader { version: 1 })
+            ) {
+                anyhow::bail!(
+                    "legacy version 1 setup manifests are removed in V1; use version 2 with an explicit capacity_plan"
+                );
+            }
+            anyhow::bail!("invalid closed version 2 setup manifest");
+        }
+    };
     manifest.validate()?;
     Ok(manifest)
 }

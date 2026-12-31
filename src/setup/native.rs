@@ -63,10 +63,7 @@ pub(super) fn preflight(preparation: &Preparation, material: &SecretMaterial) ->
     AuthenticationAudit::validate_fresh_owned_source(
         preparation.installation_id,
         &manifest.authentication_policy,
-        manifest
-            .capacity_plan
-            .as_ref()
-            .context("native authentication plan missing")?,
+        &manifest.capacity_plan,
         &redactor(material),
     )?;
     bytes(preparation).context("native setup intention exceeds its bound")?;
@@ -307,7 +304,7 @@ impl Inputs {
         let oidc_public = ResolvedHumanOidcPublicV1::from_retained(
             &manifest.gateway,
             &manifest.authentication_policy,
-            manifest.capacity_plan.as_ref(),
+            Some(&manifest.capacity_plan),
             native.mapping_revision,
             trust.as_ref(),
         )?;

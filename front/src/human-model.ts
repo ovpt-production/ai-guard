@@ -485,5 +485,3 @@ export function humanWorkersUrl(cursor: string | null = null, limit?: number): s
   if (cursor !== null) { requireContract(opaque(cursor)); query.set("cursor", cursor); }
   return `/api/v1/human/workers?${query}`;
 }
-
-export const HUMAN_REGISTRY_PAGE_BYTES = 256 * 1024;

@@ -80,7 +80,6 @@ export interface MembershipDraft { capabilities: Capability[]; active: boolean }
 export const membershipDraft = (membership: Membership): MembershipDraft => ({ capabilities: canonical(membership.capabilities), active: membership.active });
 /** Capabilities in the closed order of the control, each once. */
 export function canonical(capabilities: readonly Capability[]): Capability[] { return CAPABILITIES.filter((capability) => has(capabilities, capability)); }
-export const draftHolds = (draft: MembershipDraft, capability: Capability) => has(draft.capabilities, capability);
 export function toggleCapability(draft: MembershipDraft, capability: Capability, on: boolean): MembershipDraft {
   return { ...draft, capabilities: canonical(on ? [...draft.capabilities, capability] : draft.capabilities.filter((item) => item !== capability)) };
 }
@@ -163,15 +162,6 @@ export function shareDiff(grant: HumanGrant, draft: ShareDraft[]): ShareDiff {
   return diff;
 }
 export type ShareProblem = "no_change" | "self" | "owner" | "duplicate" | "empty" | "not_addable" | "too_many";
-export const SHARE_PROBLEM_TEXT: Readonly<Record<ShareProblem, string>> = {
-  no_change: "Aucun changement par rapport à la révision lue.",
-  self: "Vous ne pouvez pas vous partager une ressource.",
-  owner: "Le propriétaire ne reçoit pas de partage et ne change pas ici.",
-  duplicate: "Un membre ne figure qu’une fois dans la liste.",
-  empty: "Un partage sans permission n’existe pas : retirez ce membre de la liste.",
-  not_addable: "Une permission que ce contexte ne détient pas ne peut pas être ajoutée.",
-  too_many: `Au plus ${GRANT_SHARES_MAX} partages par ressource.`,
-};
 export function shareProblems(context: HumanContext, grant: HumanGrant, draft: ShareDraft[], self: Principal): ShareProblem[] {
   const problems = new Set<ShareProblem>();
   const keys = draft.map((share) => principalKey(share.principal));
@@ -410,12 +400,3 @@ export class DelegatedChangeRecovery {
     }
   }
 }
-
-export const CHANGE_PHASE_TEXT: Readonly<Record<Exclude<ChangePhase, "ready" | "applied">, string>> = {
-  sending: "Envoi du changement au contrôle…",
-  unknown: "Résultat inconnu : réessayer reprend la même opération.",
-  conflict: "Le contenu a changé depuis votre lecture : il est relu. Vérifiez la nouvelle révision puis recommencez.",
-  refused: "Changement refusé par le contrôle : l’éditeur est retiré et vos accès sont relus.",
-  invalid: "Changement refusé : la demande ne respecte pas le contrat. Rien n’a été modifié.",
-  not_found: "Ce sujet n’est plus dans votre organisation : rien n’a été modifié.",
-};

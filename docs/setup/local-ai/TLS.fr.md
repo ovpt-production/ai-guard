@@ -14,7 +14,7 @@ Suivre d'abord le [guide poste de travail](../local/README.fr.md) : initialiser 
 cargo build --release --locked
 AIGUARD_BIN="$PWD/target/release/agentsandbox"
 "$AIGUARD_BIN" build --runtime docker --source .
-docker compose --env-file .env.exemple.local-qwen -p ai-guard-local-ai -f deploy/local-ai/compose.yaml build model
+docker compose --env-file examples/env/local-ai-qwen.env.example -p ai-guard-local-ai -f deploy/local-ai/compose.yaml build model
 docker image inspect --format '{{.Id}}' agentsandbox-control:local
 docker image inspect --format '{{.Id}}' ai-guard-local-ai:qwen2.5-0.5b-q4km
 ```
@@ -30,7 +30,7 @@ Créer des chemins **neufs** ; le sous-shell s'arrête sur erreur et refuse l'é
   mkdir -m 700 "$AIGUARD_CONFIG/local-judge-tls-volumes"
   ./target/release/ai-guard-demo-pki --out "$AIGUARD_CONFIG/local-judge-tls-volumes/issued" --dns llm.ai-guard.test
   set -C
-  cat .env.exemple.local-qwen-tls-volumes > "$AIGUARD_CONFIG/local-qwen-tls-volumes.env"
+  cat examples/env/local-ai-qwen.env.example > "$AIGUARD_CONFIG/local-qwen-tls-volumes.env"
 )
 ```
 
@@ -72,7 +72,7 @@ Aucune clé, credential, source TLS ou empreinte de clé privée dans ces sélec
 
 ## Lancer et diagnostiquer
 
-Arrêter d'abord uniquement un éventuel projet modèle HTTP ou bind actif avec sa configuration originale ; ne pas lancer un second modèle. Rapprocher les opérations actives avant modification de la pile contrôle. Conserver le **nom original du projet contrôle** et son volume d'audit initialisés via `agentsandbox up --initialize-new` (nom de pile par défaut `agentsandbox`, identique à `deploy/docker/compose.yaml` et `.env.exemple.local-qwen-tls-volumes`). Passer env de base **en premier**, puis `volumes.env` publié, qui fournit les cinq sélecteurs. Ne sourcer aucun fichier. Retirer les réglages `AI_GUARD_*`/`JEV_*` hérités conflictuels : le shell peut primer sur l'interpolation Compose. Choisir exactement une surcharge juge.
+Arrêter d'abord uniquement un éventuel projet modèle HTTP ou bind actif avec sa configuration originale ; ne pas lancer un second modèle. Rapprocher les opérations actives avant modification de la pile contrôle. Conserver le **nom original du projet contrôle** et son volume d'audit initialisés via `agentsandbox up --initialize-new` (nom de pile par défaut `agentsandbox`, identique à `deploy/docker/compose.yaml` et `examples/env/local-ai-qwen.env.example`). Passer env de base **en premier**, puis `volumes.env` publié, qui fournit les cinq sélecteurs. Ne sourcer aucun fichier. Retirer les réglages `AI_GUARD_*`/`JEV_*` hérités conflictuels : le shell peut primer sur l'interpolation Compose. Choisir exactement une surcharge juge.
 
 ```sh
 docker compose --env-file "$AIGUARD_CONFIG/local-qwen-tls-volumes.env" --env-file "$AIGUARD_CONFIG/local-judge-tls-volumes/selection/volumes.env" -p ai-guard-local-ai-tls-volumes -f deploy/local-ai/compose.tls-volumes.yaml config --quiet
@@ -110,7 +110,7 @@ Le retrait est une action opérateur après examen rétention/sauvegarde : ident
 
 ## Alternative : binds hôte sur filesystems supportés
 
-Le [profil modèle bind](../../../deploy/local-ai/compose.tls.yaml), la [surcharge gateway](../../../deploy/docker/compose.jev-local-tls.example.yaml) et l'[exemple env](../../../.env.exemple.local-qwen-tls) existants restent une alternative explicite **uniquement lorsque le filesystem réel du conteneur est accepté par le lecteur TLS strict**. Les droits POSIX hôte seuls ne qualifient pas une projection Docker Desktop. Ne jamais réessayer un bind refusé en affaiblissant les contrôles.
+Le [profil modèle bind](../../../deploy/local-ai/compose.tls.yaml), la [surcharge gateway](../../../deploy/docker/compose.jev-local-tls.example.yaml) et l'[exemple env](../../../examples/env/local-ai-qwen.env.example) existants restent une alternative explicite **uniquement lorsque le filesystem réel du conteneur est accepté par le lecteur TLS strict**. Les droits POSIX hôte seuls ne qualifient pas une projection Docker Desktop. Ne jamais réessayer un bind refusé en affaiblissant les contrôles.
 
 Préparer un répertoire neuf distinct avec la même procédure PKI de test :
 
@@ -125,7 +125,7 @@ Préparer un répertoire neuf distinct avec la même procédure PKI de test :
   install -m 444 "$AIGUARD_CONFIG/local-judge-tls/issued/server-chain.pem" "$AIGUARD_CONFIG/local-judge-tls/mounted-tls/server-chain.pem"
   install -m 444 "$AIGUARD_CONFIG/local-judge-tls/issued/server.key" "$AIGUARD_CONFIG/local-judge-tls/mounted-tls/server.key"
   set -C
-  cat .env.exemple.local-qwen-tls > "$AIGUARD_CONFIG/local-qwen-tls.env"
+  cat examples/env/local-ai-qwen.env.example > "$AIGUARD_CONFIG/local-qwen-tls.env"
 )
 ```
 

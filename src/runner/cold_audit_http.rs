@@ -203,17 +203,6 @@ impl AuditClient {
         exact_stored_event_receipt(value, &expected, &budget)
     }
 
-    /// Validation before the local outbox append as well as before HTTP. A
-    /// changed redaction is refused; it cannot silently change a bound digest.
-    // Closed retirement resume HTTP target; production wiring pending.
-    #[allow(dead_code)]
-    pub(crate) fn validate_retirement_resume_event(
-        &self,
-        event: &Event,
-    ) -> Result<(), ColdAuditHttpError> {
-        self.retirement_resume_body(event).map(|_| ())
-    }
-
     // Closed retirement resume HTTP target; production wiring pending.
     #[allow(dead_code)]
     fn retirement_resume_body(

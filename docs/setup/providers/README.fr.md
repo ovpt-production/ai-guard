@@ -34,7 +34,7 @@ Créer une nouvelle entrée privée hors du projet. Le parent suivant est créé
 (
   umask 077
   set -C
-  cat .env.exemple.providers > "$AIGUARD_CONFIG/secrets/providers.env"
+  cat examples/env/providers.env.example > "$AIGUARD_CONFIG/secrets/providers.env"
 )
 ```
 
@@ -170,10 +170,10 @@ Pour TypeSafe ou local-openai HTTPS avec AC privée, configurer `gateway --jev-c
 
 Les nouvelles décisions conservent backend résolu, source de sélection et empreinte de configuration non secrète. Les replays historiques gardent leur décision et provenance initiales. Scores, modèles et tokens restent des données déclarées par le fournisseur. Les [types officiels de réponse TypeSafe](https://github.com/typesafe-ai/typesafe-sdk-js/blob/main/src/types.ts) acceptent null pour les compteurs entrée/sortie ; une inconnue ne devient jamais zéro.
 
-Pour le catalogue Rust intégré, initialiser d'abord une première fois le volume du projet `agentsandbox` et `mounted-secrets/native-binding` avec `agentsandbox up --initialize-new` (voir le [guide local](../local/README.fr.md)), puis appliquer l'[exemple rules](../../../.env.exemple.local-rules) et la surcharge explicite sur ce même projet `agentsandbox` :
+Pour le catalogue Rust intégré, initialiser d'abord une première fois le volume du projet `agentsandbox` et `mounted-secrets/native-binding` avec `agentsandbox up --initialize-new` (voir le [guide local](../local/README.fr.md)), puis appliquer l'[exemple rules](../../../examples/env/local-sqlite.env.example) et la surcharge explicite sur ce même projet `agentsandbox` :
 
 ```sh
-docker compose --env-file .env.exemple.local-rules -p agentsandbox -f deploy/docker/compose.yaml -f deploy/docker/compose.jev-rules.example.yaml up -d
+docker compose --env-file examples/env/local-sqlite.env.example -p agentsandbox -f deploy/docker/compose.yaml -f deploy/docker/compose.jev-rules.example.yaml up -d
 ```
 
 Garder son répertoire de configuration identique à celui passé à `init` et `up`. Avec Podman, utiliser `podman compose` et `deploy/podman/compose.yaml`, en conservant la même surcharge rules et `-p agentsandbox`. Aucun modèle, montage de credential ou réseau sortant n'est ajouté. Les commandes exactes intégrées sont `/usr/bin/id`, `/usr/bin/true` et `/bin/pwd`, sans argument. Le bootstrap géré Codex/Claude n'est reconnu qu'après validation complète résolution/argv/mode/modèle et politique obligatoire. Cela valide la structure d'invocation, pas le prompt ni les actions transitives.

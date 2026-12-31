@@ -925,15 +925,15 @@ podman-local-sqlite-jev: podman-local-sqlite
 docker-local-qwen: build-images-docker
 	@set -eu; \
 	printf '[build] Validation et construction de l’image IA locale Qwen2.5-0.5B (~491 Mo au 1er build)...\n'; \
-	docker compose --env-file .env.exemple.local-qwen -p "$(STACK_LOCAL_AI)" -f deploy/local-ai/compose.yaml config --quiet; \
+	docker compose --env-file examples/env/local-ai-qwen.env.example -p "$(STACK_LOCAL_AI)" -f deploy/local-ai/compose.yaml config --quiet; \
 	if [ "$(FORCE_REBUILD)" = "1" ] || ! docker image inspect ai-guard-local-ai:qwen2.5-0.5b-q4km >/dev/null 2>&1; then \
-	  docker compose --env-file .env.exemple.local-qwen -p "$(STACK_LOCAL_AI)" -f deploy/local-ai/compose.yaml build model; \
+	  docker compose --env-file examples/env/local-ai-qwen.env.example -p "$(STACK_LOCAL_AI)" -f deploy/local-ai/compose.yaml build model; \
 	else \
 	  printf '[build] Image ai-guard-local-ai:qwen2.5-0.5b-q4km déjà présente (passez FORCE_REBUILD=1 pour reconstruire).\n'; \
 	fi; \
 	printf '[up] Démarrage Qwen2.5-0.5B + relais loopback 127.0.0.1:%s...\n' "$(LOCAL_AI_PORT)"; \
 	AI_GUARD_CONTROL_IMAGE="$(CONTROL_IMAGE)" AI_GUARD_LOCAL_AI_PORT="$(LOCAL_AI_PORT)" \
-	docker compose --env-file .env.exemple.local-qwen -p "$(STACK_LOCAL_AI)" -f deploy/local-ai/compose.yaml up --no-build -d; \
+	docker compose --env-file examples/env/local-ai-qwen.env.example -p "$(STACK_LOCAL_AI)" -f deploy/local-ai/compose.yaml up --no-build -d; \
 	printf '[up] Attente du healthcheck du modèle (jusqu’à 90s au démarrage à froid)...\n'; \
 	i=0; until "$(AIGUARD_BIN)" healthcheck --url "http://127.0.0.1:$(LOCAL_AI_PORT)/health" >/dev/null 2>&1; do \
 	  i=$$((i + 1)); [ "$$i" -lt 45 ] || { printf '[ERREUR] Modèle local non prêt — vérifiez docker compose -p %s -f deploy/local-ai/compose.yaml ps\n' "$(STACK_LOCAL_AI)" >&2; exit 1; }; \
@@ -958,15 +958,15 @@ docker-local-qwen: build-images-docker
 podman-local-qwen: build-images-podman
 	@set -eu; \
 	printf '[build] Validation et construction de l’image IA locale Qwen2.5-0.5B sous Podman...\n'; \
-	"$(PODMAN_BIN)" compose --env-file .env.exemple.local-qwen -p "$(STACK_PODMAN_LOCAL_AI)" -f deploy/local-ai/compose.yaml config --quiet; \
+	"$(PODMAN_BIN)" compose --env-file examples/env/local-ai-qwen.env.example -p "$(STACK_PODMAN_LOCAL_AI)" -f deploy/local-ai/compose.yaml config --quiet; \
 	if [ "$(FORCE_REBUILD)" = "1" ] || ! "$(PODMAN_BIN)" image inspect ai-guard-local-ai:qwen2.5-0.5b-q4km >/dev/null 2>&1; then \
-	  "$(PODMAN_BIN)" compose --env-file .env.exemple.local-qwen -p "$(STACK_PODMAN_LOCAL_AI)" -f deploy/local-ai/compose.yaml build model; \
+	  "$(PODMAN_BIN)" compose --env-file examples/env/local-ai-qwen.env.example -p "$(STACK_PODMAN_LOCAL_AI)" -f deploy/local-ai/compose.yaml build model; \
 	else \
 	  printf '[build] Image ai-guard-local-ai:qwen2.5-0.5b-q4km déjà présente sous Podman (FORCE_REBUILD=1 pour reconstruire).\n'; \
 	fi; \
 	printf '[up] Démarrage Qwen2.5-0.5B sous Podman + relais loopback 127.0.0.1:%s...\n' "$(LOCAL_AI_PORT)"; \
 	AI_GUARD_CONTROL_IMAGE="$(CONTROL_IMAGE)" AI_GUARD_LOCAL_AI_PORT="$(LOCAL_AI_PORT)" \
-	"$(PODMAN_BIN)" compose --env-file .env.exemple.local-qwen -p "$(STACK_PODMAN_LOCAL_AI)" -f deploy/local-ai/compose.yaml up --no-build -d; \
+	"$(PODMAN_BIN)" compose --env-file examples/env/local-ai-qwen.env.example -p "$(STACK_PODMAN_LOCAL_AI)" -f deploy/local-ai/compose.yaml up --no-build -d; \
 	printf '[up] Attente du healthcheck du modèle (jusqu’à 90s au démarrage à froid)...\n'; \
 	i=0; until "$(AIGUARD_BIN)" healthcheck --url "http://127.0.0.1:$(LOCAL_AI_PORT)/health" >/dev/null 2>&1; do \
 	  i=$$((i + 1)); [ "$$i" -lt 45 ] || { printf '[ERREUR] Modèle local Podman non prêt — vérifiez %s compose -p %s -f deploy/local-ai/compose.yaml ps\n' "$(PODMAN_BIN)" "$(STACK_PODMAN_LOCAL_AI)" >&2; exit 1; }; \
@@ -1004,7 +1004,7 @@ docker-local-sso: check-docker
 	  docker build -f deploy/keycloak-demo/Dockerfile -t "$(SSO_IDP_IMAGE)" deploy/keycloak-demo; \
 	fi; \
 	envf="$(CFG_DOCKER_SSO)/sso.env"; \
-	if [ ! -f "$$envf" ]; then cp .env.exemple.local-keycloak-sso "$$envf"; chmod 0600 "$$envf"; fi; \
+	if [ ! -f "$$envf" ]; then cp examples/env/keycloak-sso.env.example "$$envf"; chmod 0600 "$$envf"; fi; \
 	printf '[up] Démarrage de Keycloak DEMO (projet %s)...\n' "$(STACK_DOCKER_IDP)"; \
 	docker compose --env-file "$$envf" -p "$(STACK_DOCKER_IDP)" -f deploy/keycloak-demo/compose.yaml --profile keycloak-demo-http \
 	  up -d --no-build --pull never keycloak-demo keycloak-demo-ingress; \
@@ -1062,7 +1062,7 @@ podman-local-sso: check-podman
 	  "$(PODMAN_BIN)" build -f deploy/keycloak-demo/Dockerfile -t "$(SSO_IDP_IMAGE)" deploy/keycloak-demo; \
 	fi; \
 	envf="$(CFG_PODMAN_SSO)/sso.env"; \
-	if [ ! -f "$$envf" ]; then cp .env.exemple.local-keycloak-sso "$$envf"; chmod 0600 "$$envf"; fi; \
+	if [ ! -f "$$envf" ]; then cp examples/env/keycloak-sso.env.example "$$envf"; chmod 0600 "$$envf"; fi; \
 	"$(PODMAN_BIN)" compose --env-file "$$envf" -p "$(STACK_PODMAN_IDP)" -f deploy/keycloak-demo/compose.yaml --profile keycloak-demo-http \
 	  up -d --no-build --pull never keycloak-demo keycloak-demo-ingress; \
 	id_net=$$("$(PODMAN_BIN)" network ls --filter "label=com.docker.compose.project=$(STACK_PODMAN_IDP)" --format '{{.Name}}' | grep 'identity_demo' | head -n 1); \
@@ -1616,13 +1616,13 @@ down-podman-local-sqlite:
 
 down-docker-local-qwen:
 	@set -eu; \
-	docker compose --env-file .env.exemple.local-qwen -p "$(STACK_LOCAL_AI)" -f deploy/local-ai/compose.yaml stop 2>/dev/null; \
+	docker compose --env-file examples/env/local-ai-qwen.env.example -p "$(STACK_LOCAL_AI)" -f deploy/local-ai/compose.yaml stop 2>/dev/null; \
 	printf '[down] IA locale Docker %s arrêtée.\n' "$(STACK_LOCAL_AI)"
 
 down-podman-local-qwen:
 	@set -eu; \
 	if [ -n "$(PODMAN_BIN)" ] && [ -x "$(PODMAN_BIN)" ]; then \
-	  "$(PODMAN_BIN)" compose --env-file .env.exemple.local-qwen -p "$(STACK_PODMAN_LOCAL_AI)" -f deploy/local-ai/compose.yaml stop 2>/dev/null; \
+	  "$(PODMAN_BIN)" compose --env-file examples/env/local-ai-qwen.env.example -p "$(STACK_PODMAN_LOCAL_AI)" -f deploy/local-ai/compose.yaml stop 2>/dev/null; \
 	else \
 	  printf '[NOT_RUN] Podman indisponible pour down-podman-local-qwen.\n' >&2; exit 1; \
 	fi; \

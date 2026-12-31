@@ -38,15 +38,6 @@ export function messageDestinationRefusal(error: HumanApiError | null): MessageD
   return code === "session_closed" || code === "binding_changed" || code === "binding_expired" ? code : null;
 }
 export const MESSAGE_OUTCOME_UNKNOWN = "Le résultat du premier envoi reste inconnu : réessayer reprend la même opération, jamais un second envoi.";
-export const MESSAGE_PHASE_TEXT: Readonly<Record<Exclude<MessagePhase, "editing" | "sent">, string>> = {
-  sending: "Envoi de la consigne au contrôle…",
-  refused: "Refusé par le contrôle : vos droits sur cette session sont à vérifier. Rien n’a été enregistré.",
-  conflict: "Conflit : la consigne diffère de celle déjà retenue sous cette opération, ou le canal a changé. Relisez la session avant de recommencer.",
-  invalid: "Demande invalide : elle ne respecte pas le contrat. Rien n’a été enregistré.",
-  not_found: "Session introuvable dans ce périmètre. Vérifiez la destination publiée par le contrôle.",
-  capacity: "File bornée pleine : trop de consignes non résolues pour cette session ou ce compte. Rien n’a été enregistré ; réessayez plus tard.",
-  unknown: MESSAGE_OUTCOME_UNKNOWN,
-};
 
 interface Pending { key: string; id: string }
 /**

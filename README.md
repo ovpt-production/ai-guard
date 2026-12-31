@@ -51,26 +51,23 @@ The decision total uses telemetry for the selected period or a complete activity
 - Each latency point represents a measurement, including zero. A gap means there was no measurement in that interval.
 </details>
 
-| Local Overview | Egress Wizard & Anti-SSRF Simulation | Action Simulator |
-|---|---|---|
-| ![Local Overview](docs/evidence/v2-ux-2026-12-09/01-local-compose-overview-desktop.png) | ![Egress Wizard & Simulation](docs/evidence/v2-ux-2026-12-09/02-egress-wizard-simulate-ai-desktop.png) | ![Action Simulator](docs/evidence/v2-ux-2026-12-09/03-action-simulator-modal-desktop.png) |
-
 ---
 
 ## Which mode should I choose?
 
 Run `make help` anytime for a single-screen overview. On macOS Docker Desktop, `ALLOW_ROOTFUL=1` and a local `CARGO_TARGET_DIR` (on SMB volumes) are auto-detected.
 
-| Your goal | Command | What it starts |
-|---|---|---|
-| **Try solo in < 5 min** | `make quickstart` (or `make up-native`) | Mode 1 local SQLite + Dashboard `http://127.0.0.1:4000` + smoke test |
-| **Recommended containerized stack** | `make up` | Docker SQLite Store15 + Gateway + Dashboard (`make help-advanced` for Podman) |
-| **Team with OIDC SSO** | `make up-sso` | Auto-detects `ovtp-ops` Keycloak, otherwise launches local Keycloak DEMO (PKCE `S256`) |
-| **Run confined AI agents (Codex / Claude)** | `make up-broker` | Owned broker + `network=none` workers + P1/G05 mediated egress |
-| **Drive Unleash (GuardPort v1.1 mTLS)** | `make up-guardport` | Mode 3 GuardPort v1.1 + TLS 1.3 / mTLS + HMAC RFC 8785 JCS |
-| **Integrate AIFM-023** | `make up-aifm` | Mode 2 `/api/v1/installations/*` + Dashboard |
-| **Enterprise MySQL 8.4 storage** | `make up-mysql` (`MYSQL_MODE=tls\|mtls`) | Starts the hardened MySQL 8.4 TLSv1.3 / mTLS fixture (owned preparation & gateway opening: [MySQL guide](tests/e2e/mysql/README.md)) |
-| **Deploy & qualify on Kubernetes** | `make up-k8s` | Local Kubernetes recipe (`docker-desktop`) + `kubernetes doctor --check-permissions` |
+| Your goal | Command | Environment profile (`examples/env/`) | What it starts |
+|---|---|---|---|
+| **Try solo in < 5 min** | `make quickstart` (or `make up-native`) | [`.env.example`](.env.example) · [`local-sqlite.env.example`](examples/env/local-sqlite.env.example) | Mode 1 local SQLite + Dashboard `http://127.0.0.1:4000` + smoke test |
+| **Recommended containerized stack** | `make up` | [`local-sqlite.env.example`](examples/env/local-sqlite.env.example) | Docker SQLite Store15 + Gateway + Dashboard (`make help-advanced` for Podman) |
+| **Team with OIDC SSO** | `make up-sso` | [`keycloak-sso.env.example`](examples/env/keycloak-sso.env.example) | Auto-detects `ovtp-ops` Keycloak, otherwise launches local Keycloak DEMO (PKCE `S256`) |
+| **Run confined AI agents (Codex / Claude)** | `make up-broker` | [`providers.env.example`](examples/env/providers.env.example) | Owned broker + `network=none` workers + P1/G05 mediated egress |
+| **Local AI judge (Qwen2.5-0.5B)** | `make help-advanced` (`docker-local-ai-up`) | [`local-ai-qwen.env.example`](examples/env/local-ai-qwen.env.example) | Local Qwen2.5-0.5B container + optional TLS/volumes override |
+| **Drive Unleash (GuardPort v1.1 mTLS)** | `make up-guardport` | [`.env.example`](.env.example) | Mode 3 GuardPort v1.1 + TLS 1.3 / mTLS + HMAC RFC 8785 JCS |
+| **Integrate AIFM-023** | `make up-aifm` | [`.env.example`](.env.example) | Mode 2 `/api/v1/installations/*` + Dashboard |
+| **Enterprise MySQL 8.4 storage** | `make up-mysql` (`MYSQL_MODE=tls\|mtls`) | [`local-mysql.env.example`](examples/env/local-mysql.env.example) · [`enterprise-tls.env.example`](examples/env/enterprise-tls.env.example) | Hardened MySQL 8.4 TLSv1.3 / mTLS fixture (owned preparation & gateway opening: [MySQL guide](tests/e2e/mysql/README.md)) |
+| **Deploy & qualify on Kubernetes** | `make up-k8s` | [`enterprise-tls.env.example`](examples/env/enterprise-tls.env.example) | Local Kubernetes recipe (`docker-desktop`) + `kubernetes doctor --check-permissions` |
 
 In Mode 2, open the [workspace UI](docs/engineering/PERSISTENT_WORKSPACES_V1.md) at the returned `ui_base_path` after ticket exchange. The gateway adds a trailing slash for HTML navigation so relative assets stay inside the workspace.
 
@@ -98,7 +95,7 @@ flowchart LR
 
 - **[5-minute Quickstart](docs/quickstart.en.md)** ([FR](docs/quickstart.md)) — From `git clone` to first verified audit + Top 10 frequent issues.
 - **[Choosing your deployment (FR)](docs/guides/choosing-your-deployment.md)** — Native vs Docker vs Podman vs MySQL vs Kubernetes comparison.
-- **[`.env.exemple.*` profiles explained (FR)](docs/guides/env-profiles-explained.md)** — Which template to pick for each scenario.
+- **[`examples/env/*.env.example` profiles explained (FR)](docs/guides/env-profiles-explained.md)** — Which template to pick for each scenario.
 - **[Troubleshooting FAQ (FR)](docs/guides/troubleshooting.md)** — Busy ports, macOS `ALLOW_ROOTFUL`, LibreSSL vs OpenSSL 3, SMB, browser CA, `verify-audit`.
 - **[Plain-language glossary (FR)](docs/guides/glossary.md)** — Gateway, Broker, GuardPort, Egress P1/G05, Store15/16, Modes 1/2/3, Persistent session, Kill-switch.
 

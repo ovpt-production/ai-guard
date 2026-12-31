@@ -676,58 +676,6 @@ impl AuthenticationAudit {
         self.inner
             .append_entry_with_candidates(Some(&access), entry, candidates)
     }
-    // Owned authentication append variant; production wiring pending.
-    #[allow(dead_code)]
-    pub(crate) fn begin_verified_initial_owned(
-        &self,
-        epoch: &crate::human_authority::HumanSourcesWriteEpoch,
-        source: &crate::human_authority::OwnedSourceToken,
-        record: AuthenticationRecordV1,
-        principal: PrincipalRefV1,
-        access_fingerprint: AuthenticationTokenFingerprintV1,
-    ) -> anyhow::Result<AuthenticationMutationV1> {
-        // Absence of a verified membership snapshot is explicitly unscoped.
-        // It may record verification/rejection but cannot admit a session.
-        let candidates =
-            AuthenticationTenantCandidatesV1::from_verified_memberships(principal.clone(), vec![])?;
-        self.append_owned(
-            epoch,
-            source,
-            format::Entry::VerifiedInitial {
-                record,
-                principal,
-                access_fingerprint,
-                membership_recovery: false,
-            },
-            Some(candidates),
-        )
-    }
-    // Owned authentication append variant; production wiring pending.
-    #[allow(dead_code)]
-    pub(crate) fn begin_verified_initial_after_membership_owned(
-        &self,
-        epoch: &crate::human_authority::HumanSourcesWriteEpoch,
-        source: &crate::human_authority::OwnedSourceToken,
-        record: AuthenticationRecordV1,
-        principal: PrincipalRefV1,
-        access_fingerprint: AuthenticationTokenFingerprintV1,
-    ) -> anyhow::Result<AuthenticationMutationV1> {
-        // Absence of a verified membership snapshot is explicitly unscoped.
-        // It may record verification/rejection but cannot admit a session.
-        let candidates =
-            AuthenticationTenantCandidatesV1::from_verified_memberships(principal.clone(), vec![])?;
-        self.append_owned(
-            epoch,
-            source,
-            format::Entry::VerifiedInitial {
-                record,
-                principal,
-                access_fingerprint,
-                membership_recovery: true,
-            },
-            Some(candidates),
-        )
-    }
     pub(crate) fn begin_verified_initial_with_candidates_owned(
         &self,
         epoch: &crate::human_authority::HumanSourcesWriteEpoch,
@@ -970,35 +918,6 @@ impl AuthenticationAudit {
                 AuthenticationAuditFailureV1::Format
             );
             Ok(5)
-        })
-    }
-    // Owned authentication ledger read; production wiring pending.
-    #[allow(dead_code)]
-    pub(crate) fn validate_capacity_tenants_owned(
-        &self,
-        access: &AuthenticationSourceAccess<'_>,
-        tenants: &std::collections::BTreeSet<String>,
-    ) -> anyhow::Result<()> {
-        self.inner.read_projection_access(Some(access), |r| {
-            let plan = r
-                .budget
-                .plan
-                .as_ref()
-                .ok_or(AuthenticationAuditFailureV1::Format)?;
-            let planned: std::collections::BTreeSet<_> =
-                plan.tenants.iter().map(|t| t.tenant_id.clone()).collect();
-            anyhow::ensure!(planned == *tenants, AuthenticationAuditFailureV1::Format);
-            Ok(())
-        })
-    }
-    // Owned authentication ledger read; production wiring pending.
-    #[allow(dead_code)]
-    pub(crate) fn durable_wall_floor_owned(
-        &self,
-        access: &AuthenticationSourceAccess<'_>,
-    ) -> anyhow::Result<chrono::DateTime<chrono::Utc>> {
-        self.inner.read_projection_access(Some(access), |r| {
-            Ok(chrono::DateTime::parse_from_rfc3339(&r.wall_floor)?.with_timezone(&chrono::Utc))
         })
     }
     // Owned authentication read variant; production wiring pending.

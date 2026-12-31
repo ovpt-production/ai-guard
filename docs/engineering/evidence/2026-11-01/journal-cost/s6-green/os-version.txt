@@ -1,2 +1,0 @@
-Darwin 27.2.0 arm64
-uname_rc=0

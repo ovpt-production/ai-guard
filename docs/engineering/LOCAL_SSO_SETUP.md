@@ -66,7 +66,7 @@ Preparation is an explicit one-shot profile/command; ordinary `up` reuses the co
 ## Ownership and verification
 
 - Rust owner: new `src/setup.rs` and adjacent focused modules, `src/main.rs` CLI registration, minimal visibility changes to existing helpers if required, `tests/setup_prepare.rs`. No deployment/frontend edits.
-- Configuration owner: `deploy/docker/compose.sso.yaml`, `deploy/podman/compose.sso.yaml`, demo realm IDs, `docs/setup/sso/examples/local-demo.json`, `.env.exemple.local-keycloak-sso`. No Rust or other documentation edits.
+- Configuration owner: `deploy/docker/compose.sso.yaml`, `deploy/podman/compose.sso.yaml`, demo realm IDs, `docs/setup/sso/examples/local-demo.json`, `examples/env/keycloak-sso.env.example`. No Rust or other documentation edits.
 - Orchestrator: contract coherence, final integration, EN/FR guides and verification evidence. Initial profile JSON is the exact shared DTO above; coordinate proposed changes before editing either side.
 - Luna: all builds/tests/Compose rendering and actual private interoperability recipes. One execution lease; no test/build during the active G09 attempt.
 - Independent reviewer: private filesystem/publication/recovery, audit/identity authority, tenant isolation and network mounts.

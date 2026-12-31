@@ -199,13 +199,13 @@ Retirer le lien ou fermer l'éditeur qui tient le verrou, réduire l'entrée, ou
 
 ## Créer la configuration de la pile
 
-Le CLI utilise le répertoire de configuration passé à `init` et les options de `up`. L’exemple ci-dessous fournit des valeurs d’interpolation pour les commandes Compose directes de diagnostic. Au besoin, en créer une nouvelle copie privée. [Exemple local](../../../.env.exemple.local)
+Le CLI utilise le répertoire de configuration passé à `init` et les options de `up`. L’exemple ci-dessous fournit des valeurs d’interpolation pour les commandes Compose directes de diagnostic. Au besoin, en créer une nouvelle copie privée. [Exemple local](../../../examples/env/local-sqlite.env.example)
 
 ```sh
 (
   umask 077
   set -C
-  cat .env.exemple.local > "$AIGUARD_CONFIG/local.env"
+  cat examples/env/local-sqlite.env.example > "$AIGUARD_CONFIG/local.env"
 )
 ```
 

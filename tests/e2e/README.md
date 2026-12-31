@@ -530,7 +530,7 @@ La fixture utilise une vraie migration Store15 et le gateway Rust sur loopback. 
 ## Vérifier les profils locaux de Qwen et Keycloak
 
 ```sh
-docker compose --env-file .env.exemple.local-qwen -f deploy/local-ai/compose.yaml config --quiet
+docker compose --env-file examples/env/local-ai-qwen.env.example -f deploy/local-ai/compose.yaml config --quiet
 docker compose --env-file /dev/null -f deploy/keycloak-demo/compose.yaml config --services
 docker compose --env-file /dev/null -f deploy/keycloak-demo/compose.yaml \
   --profile keycloak-demo-http config --services
@@ -555,7 +555,7 @@ export AI_GUARD_LOCAL_AI_CONTEXT=512 AI_GUARD_LOCAL_AI_CPUS=2.0
 export AI_GUARD_LOCAL_AI_MEMORY_BYTES=1000000000 AI_GUARD_LOCAL_AI_DEFAULT_TOKENS=64
 qwen_docker() { "$QA_DOCKER_BIN" --host "unix://$QA_DOCKER_SOCKET" "$@"; }
 qwen_compose() {
-  qwen_docker compose --env-file .env.exemple.local-qwen -p "$QA_QWEN_PROJECT" \
+  qwen_docker compose --env-file examples/env/local-ai-qwen.env.example -p "$QA_QWEN_PROJECT" \
     -f deploy/local-ai/compose.yaml "$@"
 }
 ```

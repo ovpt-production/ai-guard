@@ -302,26 +302,6 @@ impl Store {
         ))?;
         self.observe_session_with_evidence(identity, &authorization.evidence, id, false, true)
     }
-    // Closed Kubernetes session recovery target; production wiring pending.
-    #[allow(dead_code)]
-    pub(crate) fn observe_recoverable_kubernetes_session(
-        &self,
-        identity: &BrokerIdentityV1,
-        authorization: &KubernetesSessionRecoverBeforeEffectV2,
-        id: &str,
-        policy: &KubernetesSessionRecoveryPolicyV2,
-    ) -> anyhow::Result<KubernetesSessionReservationCurrentV2> {
-        let Basis::RecoverBeforeEffect {
-            action: RecoveryAction::ObserveReserved,
-            policy_hash,
-            ..
-        } = &authorization.evidence.basis
-        else {
-            return Err(Failure::PermissionDenied.into());
-        };
-        permission(*policy_hash == policy.policy_hash()?)?;
-        self.observe_session_with_evidence(identity, &authorization.evidence, id, true, true)
-    }
     fn observe_session_with_evidence(
         &self,
         identity: &BrokerIdentityV1,

@@ -165,7 +165,7 @@ Check that neither project name belongs to existing resources. The filters and i
 "$AIGUARD_ENGINE" network ls --filter "label=com.docker.compose.project=$AIGUARD_IDP_PROJECT"
 ```
 
-If a name is already in use, choose another; do not remove the resources. Create a **new** operator file at `AIGUARD_SSO_ENV`, copying [`.env.exemple.local-keycloak-sso`](../../../.env.exemple.local-keycloak-sso) without overwriting an existing file. Its parent must already be private. This file contains public deployment settings; keep it outside an executed workspace. Use the same `--env-file` and explicit `-p` options throughout. Shell values override Compose interpolation, so remove or resolve conflicting overrides before proceeding; do not `source` the file.
+If a name is already in use, choose another; do not remove the resources. Create a **new** operator file at `AIGUARD_SSO_ENV`, copying [`examples/env/keycloak-sso.env.example`](../../../examples/env/keycloak-sso.env.example) without overwriting an existing file. Its parent must already be private. This file contains public deployment settings; keep it outside an executed workspace. Use the same `--env-file` and explicit `-p` options throughout. Shell values override Compose interpolation, so remove or resolve conflicting overrides before proceeding; do not `source` the file.
 
 ### 2. Build your control and identity images
 
@@ -366,7 +366,7 @@ Start from one public example and copy it into a new private operator file outsi
 | [gateway.https.json](examples/gateway.https.json) | Private configuration version2/V4, illustrative parts for `tenant-a` and `tenant-b`, matching [the tenant registry example](../../../config/tenants.example.json). HTTPS addresses are nonfunctional. Replace provider values, installation UUID and exact tenant plan with approved values. |
 | [gateway.keycloak-demo.json](examples/gateway.keycloak-demo.json) | Private configuration version2/V4, isolated DEMO provider values and one part for `ai-guard-demo`. Distinct from the setup manifest, whose schema is independent of this runtime JSON. Requires accounts/memberships and an approved provider route. Replace the sample installation UUID. |
 
-These files contain public example values, not credentials or existing identities. Generate a fresh canonical lowercase non-nil installation UUID for a new audit. Keep it unchanged when reopening that audit. The JSON parser does **not** expand environment variables: `${NAME}` is not a configuration mechanism. The `.env.exemple.*` Keycloak variables configure its Compose services; they do not enable gateway SSO.
+These files contain public example values, not credentials or existing identities. Generate a fresh canonical lowercase non-nil installation UUID for a new audit. Keep it unchanged when reopening that audit. The JSON parser does **not** expand environment variables: `${NAME}` is not a configuration mechanism. The `examples/env/*.env.example` Keycloak variables configure its Compose services; they do not enable gateway SSO.
 
 The closed private configuration accepts version2 with an explicit capacity plan, or version1 without a plan for a mono-tenant V3 deployment. Version1 is refused by a multi-tenant gateway. The nested gateway/provider and tenant registry retain their own version1 formats; these do not select the authentication-ledger format. Unknown fields are rejected.
 

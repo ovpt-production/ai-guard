@@ -196,13 +196,13 @@ Remove the link or close the editor that holds the lock, reduce the input, or wa
 
 ## Create the stack configuration
 
-The CLI uses the configuration directory from `init` and the arguments to `up`. The example below is optional and supplies interpolation values for direct Compose diagnostics. Create a new private copy if you need it. [Local example](../../../.env.exemple.local)
+The CLI uses the configuration directory from `init` and the arguments to `up`. The example below is optional and supplies interpolation values for direct Compose diagnostics. Create a new private copy if you need it. [Local example](../../../examples/env/local-sqlite.env.example)
 
 ```sh
 (
   umask 077
   set -C
-  cat .env.exemple.local > "$AIGUARD_CONFIG/local.env"
+  cat examples/env/local-sqlite.env.example > "$AIGUARD_CONFIG/local.env"
 )
 ```
 
