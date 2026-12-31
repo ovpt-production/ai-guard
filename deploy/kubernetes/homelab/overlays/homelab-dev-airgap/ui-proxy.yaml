@@ -37,5 +37,15 @@ spec:
         - name: gateway
           port: 8787
           scheme: http
+    - kind: Rule
+      match: Host(`ws-ai-guard-airgap.dev.k8s.home.arpa`)
+      priority: 1
+      middlewares:
+        - name: ai-guard-hsts
+        - name: ai-guard-ws-root-deny
+      services:
+        - name: gateway
+          port: 8787
+          scheme: http
   tls:
     secretName: ai-guard-ui-proxy-tls
