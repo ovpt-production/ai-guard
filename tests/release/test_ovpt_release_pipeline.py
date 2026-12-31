@@ -1292,6 +1292,56 @@ class TestOvptReleasePipeline(unittest.TestCase):
             self.assertEqual(len(verify_lines), 5, f"{mode} must attempt verify exactly 5 times")
             self.assertEqual(slines, ["5", "5", "10", "10"], f"{mode} must not sleep after final 5th failure")
 
+    def test_m325_oci_calver_anti_race_ci_wait_and_post_cosign_latest(self) -> None:
+        import datetime as dt
+        import importlib.util
+
+        resolver_path = REPO_ROOT / ".github" / "scripts" / "resolve_oci_tags.py"
+        self.assertTrue(resolver_path.is_file(), "Missing .github/scripts/resolve_oci_tags.py")
+        self.assertEqual(
+            _sha256(resolver_path),
+            "cc148924b130522c29f03e038a83156b6a3a1fe2ea194335c1476a85d6ef067e",
+        )
+        spec = importlib.util.spec_from_file_location("aiguard_resolve_oci_tags", resolver_path)
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod
+        spec.loader.exec_module(mod)
+        today = dt.date(2026, 12, 30)
+        tags = ["v26.12.30.0"]
+        self.assertEqual(
+            mod.resolve_oci_tags(event_name="push", ref_type="branch", ref_name="dev", git_tags=tags, today_utc=today, workflow_role="publish").primary_tag,
+            "v26.12.30.1-dev",
+        )
+        self.assertEqual(
+            mod.resolve_oci_tags(event_name="push", ref_type="branch", ref_name="main", git_tags=tags, today_utc=today, workflow_role="publish").primary_tag,
+            "v26.12.30.1-qa",
+        )
+        self.assertFalse(
+            mod.resolve_oci_tags(event_name="push", ref_type="tag", ref_name="v26.12.30.1", git_tags=tags, today_utc=today, workflow_role="publish").should_push,
+        )
+        prod = mod.resolve_oci_tags(
+            event_name="push", ref_type="tag", ref_name="v26.12.30.1", git_tags=tags, today_utc=today, commit_sha="a" * 40, workflow_role="release",
+        )
+        self.assertTrue(prod.update_latest)
+        self.assertEqual(prod.tags, ["v26.12.30.1", "latest"])
+
+        pub_wf = OCI_WF_PATH.read_text(encoding="utf-8")
+        self.assertIn("fetch-tags: true", pub_wf)
+        self.assertIn("cd449c3e71d67086abc4f2a4c79dd528fbec1427", pub_wf)
+        self.assertNotIn("startsWith(github.ref, 'refs/tags/v')", pub_wf)
+
+        rel_wf = RELEASE_WF_PATH.read_text(encoding="utf-8")
+        self.assertIn("wait_for_green_ci", rel_wf)
+        self.assertIn("CI_WAIT_TIMEOUT_SECONDS", rel_wf)
+        self.assertIn("cd449c3e71d67086abc4f2a4c79dd528fbec1427", rel_wf)
+        self.assertIn("SOURCE_CANDIDATES_CSV", rel_wf)
+        sign_pos = rel_wf.index("Sign and verify promoted OCI digests via pinned Cosign")
+        latest_pos = rel_wf.index("Promote :latest on GHCR & Docker Hub (stable PROD post-Cosign verify PASS only)")
+        self.assertGreater(latest_pos, sign_pos)
+        self.assertIn("steps.oci_tags.outputs.update_latest == 'true'", rel_wf[latest_pos:latest_pos + 300])
+        self.assertIn("needs.verify.outputs.prerelease == 'false'", rel_wf[latest_pos:latest_pos + 300])
+
 
 if __name__ == "__main__":
     unittest.main()
