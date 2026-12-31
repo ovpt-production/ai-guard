@@ -676,7 +676,7 @@ test("AUI-5083: CommandPaletteModal shows visible command count and scroll conti
 
 test("AUI-5157: RelativeTime shared clock batches bulk mounts/unmounts in O(N) instead of O(N²), stops timer cleanly on last unmount, and fires near-expiry tick", async () => {
   const relMod = loadTsxModule("src/ui/RelativeTime.tsx", {
-    "../i18n/index.tsx": { useI18n: () => ({ locale: "fr" }) },
+    "../i18n/index.tsx": { useI18n: () => localization("fr") },
   });
   const { subscribeRelativeClock, getRelativeClockStats, resetRelativeClockEvalCount } = relMod;
 

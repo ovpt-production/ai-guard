@@ -1,4 +1,5 @@
 import { HumanContractError, object, uuid } from "./human-model.ts";
+import { translateMessage } from "./i18n/locales/index.ts";
 
 export type EphemeralSandboxDisplayStatusV1 =
   | "PROVISIONING"
@@ -301,26 +302,20 @@ export function parseEphemeralSandboxList(value: unknown): EphemeralSandboxListR
 export function humanEphemeralWorkflowTitle(workflow: string, locale: "fr" | "en"): string {
   const slug = workflow.trim().toLowerCase();
   if (slug.includes("sirh") || slug.includes("cdr")) {
-    return locale === "fr"
-      ? "Workflow RH SIRH — Traitement pièces CDR"
-      : "HR SIRH Workflow — CDR Files Processing";
+    return translateMessage(locale, "ephemeral.sandboxes.model.hr_sirh_workflow_cdr_files_p_059b53");
   }
   if (slug.includes("15-steps") || slug.includes("15-etapes")) {
-    return locale === "fr"
-      ? "Workflow automatisé 15 étapes"
-      : "15-Step Automated Workflow";
+    return translateMessage(locale, "ephemeral.sandboxes.model.15_step_automated_workflow_e80f91");
   }
   if (slug === "aifm-ephemeral-unleash") {
-    return locale === "fr"
-      ? "Mission éphémère isolée Unleash"
-      : "Isolated Unleash Ephemeral Mission";
+    return translateMessage(locale, "ephemeral.sandboxes.model.isolated_unleash_ephemeral_m_8cc0c3");
   }
   const cleaned = workflow
     .replace(/^[a-z0-9]+[-_]/i, (prefix) => (prefix.toLowerCase() === "aifm-" ? "" : prefix))
     .replace(/[-_]+/g, " ")
     .trim();
   if (!cleaned) {
-    return locale === "fr" ? "Environnement isolé éphémère" : "Isolated ephemeral sandbox";
+    return translateMessage(locale, "ephemeral.sandboxes.model.isolated_ephemeral_sandbox_f1e0a7");
   }
   return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
 }

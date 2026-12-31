@@ -1,3 +1,4 @@
+import { translateMessage } from "./i18n/locales/index.ts";
 // Pure display helpers for business/data workspaces (`ovpt.workspaces.v1`).
 // Never exposes raw UUIDs alone on the UI facade and keeps local open-source mode clutter-free.
 
@@ -54,7 +55,7 @@ export function formatDataWorkspaceLabel(
   const cleanSlug = typeof slug === "string" ? slug.trim() : "";
   if (cleanSlug.length > 0) {
     if (cleanSlug.toLowerCase() === "public") {
-      return locale === "fr" ? "Espace Public" : "Public Workspace";
+      return translateMessage(locale, "data.workspace.display.public_workspace_9cb6fe");
     }
     const stripped = cleanSlug.replace(/^(?:ws|workspace)[-_]+/i, "");
     const effective = stripped.length > 0 ? stripped : cleanSlug;
@@ -71,7 +72,7 @@ export function formatDataWorkspaceLabel(
   }
   const cleanId = typeof id === "string" ? id.trim() : "";
   if (cleanId.length > 0) {
-    return locale === "fr" ? "Espace métier confiné" : "Scoped Workspace";
+    return translateMessage(locale, "data.workspace.display.scoped_workspace_bc2f0a");
   }
   return null;
 }
@@ -94,7 +95,7 @@ export function collectDataWorkspaceOptions(
         : undefined;
     const existing = byId.get(id);
     if (!existing) {
-      const label = formatDataWorkspaceLabel(slug, id, locale) ?? (locale === "fr" ? "Espace métier" : "Workspace");
+      const label = formatDataWorkspaceLabel(slug, id, locale) ?? (translateMessage(locale, "data.workspace.display.workspace_63064b"));
       byId.set(id, { id, ...(slug ? { slug } : {}), label, count: 1 });
     } else {
       existing.count += 1;

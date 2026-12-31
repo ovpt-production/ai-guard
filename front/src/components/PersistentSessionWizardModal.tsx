@@ -9,7 +9,7 @@ import {
   type PersistentSessionRecordV1,
 } from "../persistent-sessions-model.ts";
 import { humanPersistentSessionState } from "../human-display.ts";
-import { translateControlError } from "../human-messages.ts";
+import { translateControlError, formatControlErrorForLocale } from "../human-messages.ts";
 import { useI18n } from "../i18n/index.tsx";
 import { NativeDialog } from "../ui/Dialog.tsx";
 import { Combobox, type ComboboxOption } from "../ui/Combobox.tsx";
@@ -18,25 +18,20 @@ import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { useToast } from "../ui/Toast.tsx";
 import { cn } from "../ui/cn.ts";
+import { getLocaleDefinition, pickLocalizedValue, translateMessage } from "../i18n/locales/index.ts";
 
 const DEFAULT_FALLBACK_IMAGE = "agentsandbox-unleash-worker:latest";
 
 function imageProblemText(problem: PersistentImageRefProblem, locale: "fr" | "en"): string {
   switch (problem) {
     case "empty":
-      return locale === "fr" ? "Indiquez une image de worker." : "Enter a worker image.";
+      return translateMessage(locale, "PersistentSessionWizardModal.enter_a_worker_image_2b858e");
     case "too_long":
-      return locale === "fr"
-        ? "La référence d’image dépasse 256 caractères."
-        : "Image reference exceeds 256 characters.";
+      return translateMessage(locale, "PersistentSessionWizardModal.image_reference_exceeds_256_a8a763");
     case "leading_dash":
-      return locale === "fr"
-        ? "La référence d’image ne peut pas commencer par « - »."
-        : "Image reference cannot start with '-'.";
+      return translateMessage(locale, "PersistentSessionWizardModal.image_reference_cannot_start_c6fe31");
     case "whitespace_or_control":
-      return locale === "fr"
-        ? "La référence d’image ne peut contenir ni espace interne ni caractère de contrôle."
-        : "Image reference cannot contain spaces or control characters.";
+      return translateMessage(locale, "PersistentSessionWizardModal.image_reference_cannot_conta_6477fe");
   }
 }
 
@@ -65,24 +60,20 @@ export function PersistentSessionWizardModal({
         hint: w.image,
         badge:
           w.source === "configured"
-            ? locale === "fr"
-              ? "Configurée"
-              : "Configured"
-            : locale === "fr"
-              ? "Défaut"
-              : "Default",
+            ? t("PersistentSessionWizardModal.configured_94cbde")
+            : t("PersistentSessionWizardModal.default_8753df"),
       }));
     }
     return [
       {
         value: DEFAULT_FALLBACK_IMAGE,
-        label: locale === "fr" ? "Espace isolé Unleash" : "Unleash Isolated Worker",
+        label: t("PersistentSessionWizardModal.unleash_isolated_worker_40391b"),
         hint: DEFAULT_FALLBACK_IMAGE,
-        badge: locale === "fr" ? "Défaut" : "Default",
+        badge: t("PersistentSessionWizardModal.default_8753df"),
       },
       {
         value: "agentsandbox-worker:local",
-        label: locale === "fr" ? "Instance standard locale" : "Standard Local Worker",
+        label: t("PersistentSessionWizardModal.standard_local_worker_357be8"),
         hint: "agentsandbox-worker:local",
       },
     ];
@@ -92,9 +83,9 @@ export function PersistentSessionWizardModal({
     const fromServer = capabilities?.catalog.ai_providers ?? [];
     return fromServer.map((p) => ({
       value: p.id,
-      label: locale === "fr" ? p.label_fr : p.label_en,
+      label: pickLocalizedValue(locale, { fr: p.label_fr, en: p.label_en }),
       hint: p.models.length > 0 ? p.models.join(", ") : undefined,
-      badge: p.auth_mode === "subscription" ? (locale === "fr" ? "Abonnement" : "Subscription") : p.auth_mode === "api_key" ? "API" : "Local",
+      badge: p.auth_mode === "subscription" ? (t("PersistentSessionWizardModal.subscription_37d190")) : p.auth_mode === "api_key" ? "API" : "Local",
     }));
   }, [capabilities, locale]);
 
@@ -173,18 +164,12 @@ export function PersistentSessionWizardModal({
       setCreated(record);
       setStep(3);
       toast.success(
-        locale === "fr"
-          ? "Session isolée lancée et enregistrée dans l’audit."
-          : "Isolated session launched and recorded in audit.",
+        t("PersistentSessionWizardModal.isolated_session_launched_an_f938a3"),
       );
       onLaunched(record);
     } catch (err) {
       const msg =
-        locale === "fr"
-          ? translateControlError(err)
-          : err instanceof Error
-            ? err.message
-            : t("unavailable");
+        formatControlErrorForLocale(err, locale, t("unavailable"));
       // UX-17/UX-18: Surface localized modal errors inline via role="alert" inside <dialog>.
       setError(msg);
     } finally {
@@ -200,9 +185,7 @@ export function PersistentSessionWizardModal({
       busy={launching}
       title={t("newPersistentSession")}
       subtitle={
-        locale === "fr"
-          ? "Conteneur confiné sans secret, réseau coupé par défaut et arrêt d’urgence instantané."
-          : "Zero-secret confined container, default-deny network, and instant emergency stop."
+        t("PersistentSessionWizardModal.zero_secret_confined_contain_683122")
       }
       className="max-w-xl"
       dataTestId="persistent-session-wizard"
@@ -236,7 +219,7 @@ export function PersistentSessionWizardModal({
               data-testid="ps-wizard-launch-btn"
             >
               <Play className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{locale === "fr" ? "Lancer la session isolée" : "Launch isolated session"}</span>
+              <span>{t("PersistentSessionWizardModal.launch_isolated_session_980d88")}</span>
             </Button>
           ) : null}
         </>
@@ -250,23 +233,17 @@ export function PersistentSessionWizardModal({
           className="sr-only"
         >
           {step === 1
-            ? locale === "fr"
-              ? "Étape 1 sur 3 : Image et profil"
-              : "Step 1 of 3: Image and profile"
+            ? t("PersistentSessionWizardModal.step_1_of_3_image_and_profil_dab8ee")
             : step === 2
-              ? locale === "fr"
-                ? "Étape 2 sur 3 : Confinement et plafonds"
-                : "Step 2 of 3: Hardening and quotas"
-              : locale === "fr"
-                ? "Étape 3 sur 3 : Session isolée prête"
-                : "Step 3 of 3: Isolated session ready"}
+              ? t("PersistentSessionWizardModal.step_2_of_3_hardening_and_qu_8e2a9a")
+              : t("PersistentSessionWizardModal.step_3_of_3_isolated_session_6ec468")}
         </p>
         {/* Stepper */}
         <ol className="grid grid-cols-1 gap-2 sm:grid-cols-3">
           {[
-            { num: 1, label: locale === "fr" ? "1. Image & profil" : "1. Image & profile" },
-            { num: 2, label: locale === "fr" ? "2. Confinement" : "2. Hardening" },
-            { num: 3, label: locale === "fr" ? "3. Active" : "3. Running" },
+            { num: 1, label: t("PersistentSessionWizardModal.1_image_profile_f21e91") },
+            { num: 2, label: t("PersistentSessionWizardModal.2_hardening_546782") },
+            { num: 3, label: t("PersistentSessionWizardModal.3_running_b2cd94") },
           ].map((st) => (
             <li
               key={st.num}
@@ -293,19 +270,19 @@ export function PersistentSessionWizardModal({
               data-testid="ps-wizard-step-heading"
               className="text-sm font-semibold text-[var(--ovpt-text-primary)] focus:outline-none"
             >
-              {locale === "fr" ? "1. Image et durée de session" : "1. Image and session duration"}
+              {t("PersistentSessionWizardModal.1_image_and_session_duration_a27dd3")}
             </h2>
             <div className="space-y-1.5">
               <span className="block text-xs font-semibold text-[var(--ovpt-text-primary)]">
-                {locale === "fr" ? "Image du worker" : "Worker image"}
+                {t("PersistentSessionWizardModal.worker_image_0164d8")}
               </span>
               <Combobox
                 value={imageRef}
                 onChange={setImageRef}
                 options={imageOptions}
                 allowCustom
-                placeholder={locale === "fr" ? "Choisir une image…" : "Select an image…"}
-                ariaLabel={locale === "fr" ? "Image du worker" : "Worker image"}
+                placeholder={t("PersistentSessionWizardModal.select_an_image_32371b")}
+                ariaLabel={t("PersistentSessionWizardModal.worker_image_0164d8")}
                 dataTestId="ps-wizard-image-combobox"
               />
               {imageRef.length > 0 && imageProblem !== null ? (
@@ -322,14 +299,10 @@ export function PersistentSessionWizardModal({
             {providerOptions.length > 0 ? (
               <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3.5 py-2.5 text-xs text-[var(--ovpt-text-secondary)]">
                 <p className="font-semibold text-[var(--ovpt-text-primary)]">
-                  {locale === "fr"
-                    ? "Confinement zéro-secret actif"
-                    : "Zero-secret confinement active"}
+                  {t("PersistentSessionWizardModal.zero_secret_confinement_acti_1ff844")}
                 </p>
                 <p className="mt-0.5 text-[var(--ovpt-text-secondary)]">
-                  {locale === "fr"
-                    ? "Aucun secret fournisseur n’est injecté dans le conteneur isolé ; les appels IA passent exclusivement par le relais contrôlé."
-                    : "No provider credentials are injected into the isolated container; AI requests flow strictly through the controlled relay."}
+                  {t("PersistentSessionWizardModal.no_provider_credentials_are_970e66")}
                 </p>
               </div>
             ) : null}
@@ -337,31 +310,31 @@ export function PersistentSessionWizardModal({
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <span className="block text-xs font-semibold text-[var(--ovpt-text-primary)]">
-                  {locale === "fr" ? "Durée maximale" : "Maximum duration"}
+                  {t("PersistentSessionWizardModal.maximum_duration_0ebeac")}
                 </span>
                 <RadixSelect
                   value={ttlSecs}
                   onValueChange={setTtlSecs}
-                  placeholder={locale === "fr" ? "1 heure" : "1 hour"}
-                  ariaLabel={locale === "fr" ? "Durée maximale" : "Maximum duration"}
+                  placeholder={t("PersistentSessionWizardModal.1_hour_febe73")}
+                  ariaLabel={t("PersistentSessionWizardModal.maximum_duration_0ebeac")}
                   dataTestId="ps-wizard-ttl-select"
                   className="w-full"
                   options={[
                     { value: "1800", label: "30 minutes" },
-                    { value: "3600", label: locale === "fr" ? "1 heure" : "1 hour" },
-                    { value: "14400", label: locale === "fr" ? "4 heures" : "4 hours" },
+                    { value: "3600", label: t("PersistentSessionWizardModal.1_hour_febe73") },
+                    { value: "14400", label: t("PersistentSessionWizardModal.4_hours_5167a0") },
                   ]}
                 />
               </div>
               <div className="space-y-1.5">
                 <span className="block text-xs font-semibold text-[var(--ovpt-text-primary)]">
-                  {locale === "fr" ? "Délai d’inactivité" : "Idle timeout"}
+                  {t("PersistentSessionWizardModal.idle_timeout_c4fe3a")}
                 </span>
                 <RadixSelect
                   value={idleSecs}
                   onValueChange={setIdleSecs}
                   placeholder="15 min"
-                  ariaLabel={locale === "fr" ? "Délai d’inactivité" : "Idle timeout"}
+                  ariaLabel={t("PersistentSessionWizardModal.idle_timeout_c4fe3a")}
                   dataTestId="ps-wizard-idle-select"
                   className="w-full"
                   options={[
@@ -383,7 +356,7 @@ export function PersistentSessionWizardModal({
               data-testid="ps-wizard-step-heading"
               className="text-sm font-semibold text-[var(--ovpt-text-primary)] focus:outline-none"
             >
-              {locale === "fr" ? "2. Confinement et plafonds de ressources" : "2. Hardening and resource ceilings"}
+              {t("PersistentSessionWizardModal.2_hardening_and_resource_cei_03218d")}
             </h2>
             {/* Non-negotiable Confinement Summary */}
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 text-xs">
@@ -391,10 +364,10 @@ export function PersistentSessionWizardModal({
                 <ShieldCheck className="h-4 w-4 text-[var(--emerald-solid)] shrink-0 mt-0.5" aria-hidden="true" />
                 <div>
                   <p className="font-semibold text-[var(--ovpt-text-primary)]">
-                    {locale === "fr" ? "Zéro secret exposé" : "Zero secrets exposed"}
+                    {t("PersistentSessionWizardModal.zero_secrets_exposed_0683ed")}
                   </p>
                   <p className="text-[var(--ovpt-text-secondary)]">
-                    {locale === "fr" ? "Aucun jeton humain ni secret du contrôle monté." : "No human token or control secret mounted."}
+                    {t("PersistentSessionWizardModal.no_human_token_or_control_se_b4013b")}
                   </p>
                 </div>
               </div>
@@ -402,12 +375,10 @@ export function PersistentSessionWizardModal({
                 <Lock className="h-4 w-4 text-[var(--emerald-solid)] shrink-0 mt-0.5" aria-hidden="true" />
                 <div>
                   <p className="font-semibold text-[var(--ovpt-text-primary)]">
-                    {locale === "fr" ? "Système en lecture seule" : "Read-only system"}
+                    {t("PersistentSessionWizardModal.read_only_system_7946cc")}
                   </p>
                   <p className="text-[var(--ovpt-text-secondary)]">
-                    {locale === "fr"
-                      ? "Exécution non privilégiée · toutes capacités système retirées."
-                      : "Unprivileged execution · all system capabilities dropped."}
+                    {t("PersistentSessionWizardModal.unprivileged_execution_all_s_6434fe")}
                   </p>
                 </div>
               </div>
@@ -415,12 +386,10 @@ export function PersistentSessionWizardModal({
                 <GlobeLock className="h-4 w-4 text-[var(--indigo-solid)] shrink-0 mt-0.5" aria-hidden="true" />
                 <div>
                   <p className="font-semibold text-[var(--ovpt-text-primary)]">
-                    {locale === "fr" ? "Réseau coupé par défaut" : "Network isolated by default"}
+                    {t("PersistentSessionWizardModal.network_isolated_by_default_a9b6c2")}
                   </p>
                   <p className="text-[var(--ovpt-text-secondary)]">
-                    {locale === "fr"
-                      ? "Aucun accès Internet direct. Les sorties autorisées restent gouvernées par Accès réseau."
-                      : "No direct Internet access. Outbound access remains governed by Network Access."}
+                    {t("PersistentSessionWizardModal.no_direct_internet_access_ou_ba70f4")}
                   </p>
                 </div>
               </div>
@@ -430,7 +399,7 @@ export function PersistentSessionWizardModal({
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
               <div className="space-y-1">
                 <span className="flex items-center gap-1 text-[11px] font-semibold text-[var(--ovpt-text-secondary)]">
-                  <Cpu className="h-3 w-3" aria-hidden="true" /> {locale === "fr" ? "Processeur" : "CPU"}
+                  <Cpu className="h-3 w-3" aria-hidden="true" /> {t("PersistentSessionWizardModal.cpu_1cb860")}
                 </span>
                 <RadixSelect
                   value={cpuMillis}
@@ -440,7 +409,7 @@ export function PersistentSessionWizardModal({
                   dataTestId="ps-wizard-cpu-select"
                   className="w-full"
                   options={[
-                    { value: "500", label: locale === "fr" ? "0,5 vCPU" : "0.5 vCPU" },
+                    { value: "500", label: t("PersistentSessionWizardModal.0_5_vcpu_384300") },
                     { value: "1000", label: "1 vCPU" },
                     { value: "2000", label: "2 vCPU" },
                   ]}
@@ -448,31 +417,31 @@ export function PersistentSessionWizardModal({
               </div>
               <div className="space-y-1">
                 <span className="block text-[11px] font-semibold text-[var(--ovpt-text-secondary)]">
-                  {locale === "fr" ? "Mémoire" : "Memory"}
+                  {t("memory")}
                 </span>
                 <RadixSelect
                   value={memoryMb}
                   onValueChange={setMemoryMb}
-                  placeholder={locale === "fr" ? "512 Mio" : "512 MiB"}
+                  placeholder={t("PersistentSessionWizardModal.512_mib_931230")}
                   ariaLabel="RAM"
                   dataTestId="ps-wizard-ram-select"
                   className="w-full"
                   options={[
-                    { value: "256", label: locale === "fr" ? "256 Mio" : "256 MiB" },
-                    { value: "512", label: locale === "fr" ? "512 Mio" : "512 MiB" },
-                    { value: "1024", label: locale === "fr" ? "1 Gio" : "1 GiB" },
+                    { value: "256", label: t("PersistentSessionWizardModal.256_mib_1881fd") },
+                    { value: "512", label: t("PersistentSessionWizardModal.512_mib_931230") },
+                    { value: "1024", label: t("PersistentSessionWizardModal.1_gib_c4b0dd") },
                   ]}
                 />
               </div>
               <div className="space-y-1">
                 <span className="block text-[11px] font-semibold text-[var(--ovpt-text-secondary)]">
-                  {locale === "fr" ? "Limite de processus" : "Process limit"}
+                  {t("PersistentSessionWizardModal.process_limit_a68efe")}
                 </span>
                 <RadixSelect
                   value={pidsLimit}
                   onValueChange={setPidsLimit}
                   placeholder="128"
-                  ariaLabel={locale === "fr" ? "Limite de processus simultanés" : "Simultaneous process limit"}
+                  ariaLabel={t("PersistentSessionWizardModal.simultaneous_process_limit_a11475")}
                   dataTestId="ps-wizard-pids-select"
                   className="w-full"
                   options={[
@@ -489,14 +458,10 @@ export function PersistentSessionWizardModal({
               className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3.5 py-2.5 text-xs text-[var(--ovpt-text-secondary)] space-y-1"
             >
               <p className="font-semibold text-[var(--ovpt-text-primary)]">
-                {locale === "fr"
-                  ? "Effet des plafonds (valeurs recommandées par défaut : 1 vCPU, 512 Mio, 128 processus)"
-                  : "Effect of resource ceilings (recommended defaults: 1 vCPU, 512 MiB, 128 processes)"}
+                {t("PersistentSessionWizardModal.effect_of_resource_ceilings_4c1292")}
               </p>
               <p>
-                {locale === "fr"
-                  ? "Processeur : borne le temps de calcul partagé. Mémoire : arrête le conteneur en cas de dépassement (OOM). Limite de processus : plafonne le nombre de tâches simultanées pour éviter toute saturation (fork-bomb)."
-                  : "CPU: caps shared compute capacity. Memory: stops the container if exceeded (OOM). Process limit: caps simultaneous processes inside the container to prevent process storms."}
+                {t("PersistentSessionWizardModal.cpu_caps_shared_compute_capa_180896")}
               </p>
             </div>
 
@@ -525,7 +490,7 @@ export function PersistentSessionWizardModal({
                 className="inline-flex items-center gap-2 text-sm font-semibold m-0 focus:outline-none"
               >
                 <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                <span>{locale === "fr" ? "Session isolée prête" : "Isolated session ready"}</span>
+                <span>{t("PersistentSessionWizardModal.isolated_session_ready_8f3886")}</span>
               </h2>
               <Badge tone="emerald" dot>
                 {humanPersistentSessionState(created.state, locale)}
@@ -533,10 +498,10 @@ export function PersistentSessionWizardModal({
             </div>
             <p className="text-[var(--ovpt-text-secondary)]">
               {created.image_ref} ·{" "}
-              {(created.hardening.cpus_millicores / 1000).toLocaleString(locale === "fr" ? "fr-FR" : "en-US", {
+              {(created.hardening.cpus_millicores / 1000).toLocaleString(getLocaleDefinition(locale).intlTag, {
                 maximumFractionDigits: 2,
               })}{" "}
-              vCPU · {created.hardening.memory_mb} {locale === "fr" ? "Mio" : "MiB"} RAM
+              vCPU · {created.hardening.memory_mb} {t("PersistentSessionWizardModal.mib_d9e091")} RAM
             </p>
           </div>
         ) : null}

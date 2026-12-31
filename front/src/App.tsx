@@ -16,9 +16,11 @@ import {
 import {
   Activity,
   AlertTriangle,
+  Check,
   CheckSquare,
   ChevronDown,
   Clock,
+  Compass,
   Cpu,
   FileText,
   FolderKanban,
@@ -45,7 +47,7 @@ import { HumanApiClient, HumanApiError, HumanSuperseded } from "./human-api.ts";
 import { HumanContractError, type HumanContext, type HumanIdentity } from "./human-model.ts";
 import type { HumanCapabilitiesV1 } from "./capabilities-model.ts";
 import { OidcSession, OidcSessionError } from "./oidc-session.ts";
-import { translateControlMessage } from "./human-messages.ts";
+import { formatControlMessageForLocale } from "./human-messages.ts";
 import { can } from "./access-model.ts";
 import { defaultViewForContext, navDestinations, type NavDestination } from "./nav-model.ts";
 import {
@@ -83,6 +85,11 @@ import { TableSkeleton } from "./ui/Skeleton.tsx";
 import { BrandMark } from "./components/BrandMark.tsx";
 import { BuildIdentityPill } from "./components/BuildIdentityPill.tsx";
 import { HealthStatusPill } from "./components/HealthStatusPill.tsx";
+import { LanguageSelector } from "./components/LanguageSelector.tsx";
+import { OvptAppSwitcher } from "./components/suite/OvptAppSwitcher.tsx";
+import { OvptGuidedTour } from "./components/tour/OvptGuidedTour.tsx";
+import { AI_GUARD_TOUR_PRODUCT_KEY, buildAiGuardTourSteps } from "./components/tour/ai-guard-tour-steps.ts";
+import { shouldAutoStartTour } from "./components/tour/tour-types.ts";
 import type { PaletteAction } from "./components/CommandPaletteModal.tsx";
 import type { EgressWizardInitialDraft } from "./components/EgressPolicyWizardModal.tsx";
 import { LoginView, oidcMessageToNoticeCode, type LoginNoticeCode } from "./views/LoginView.tsx";
@@ -90,6 +97,7 @@ import { ContextsView, type InterruptedContextResume } from "./views/ContextsVie
 import type { AttentionTarget } from "./views/SupervisionView.tsx";
 import type { UsageNavigationState } from "./views/UsageView.tsx";
 import { cn } from "./ui/cn.ts";
+import { translateMessage } from "./i18n/locales/index.ts";
 
 // UX-16 / AUI-1674 / AUI-3204: Factory that creates fresh React.lazy wrappers on retry so a transient
 // dynamic import rejection is genuinely re-attempted rather than re-throwing a cached module rejection.
@@ -157,11 +165,11 @@ export function resolveStorageUnavailableActions({
   const matchedItem = defaultDest ? allNavItems.find((item) => item.id === defaultDest) : undefined;
   let returnLabel: string;
   if (defaultDest === "overview") {
-    returnLabel = locale === "fr" ? "Retour à la synthèse" : "Return to overview";
+    returnLabel = translateMessage(locale, "App.return_to_overview_10e396");
   } else if (matchedItem) {
-    returnLabel = locale === "fr" ? `Retour à : ${matchedItem.label}` : `Return to: ${matchedItem.label}`;
+    returnLabel = translateMessage(locale, "App.return_to_4be96f", { v0: matchedItem.label });
   } else {
-    returnLabel = locale === "fr" ? "Retourner à l’accueil autorisé" : "Return to authorized home";
+    returnLabel = translateMessage(locale, "App.return_to_authorized_home_4fd9e5");
   }
   return { showConfiguration, configLabel, returnView, returnLabel };
 }
@@ -195,9 +203,7 @@ export function formatApprovalsBadge(
     return {
       badge: "!",
       badgeAriaLabel:
-        locale === "fr"
-          ? "Validations en attente : état indisponible"
-          : "Pending approvals: status unavailable",
+        translateMessage(locale, "App.pending_approvals_status_una_86c05c"),
     };
   }
   const count = state.count;
@@ -212,9 +218,7 @@ export function formatApprovalsBadge(
         : undefined;
   const badgeAriaLabel =
     malformed > 0
-      ? locale === "fr"
-        ? `${count} validation(s) lisible(s), ${malformed} entrée(s) illisible(s)`
-        : `${count} readable approval(s), ${malformed} unreadable entry(ies)`
+      ? translateMessage(locale, "App.readable_approval_s_unreadab_edfab4", { v0: count, v1: malformed })
       : count > 0
         ? formatCount(count, locale, {
             fr: ["validation en attente", "validations en attente"],
@@ -339,12 +343,8 @@ const ContextTtlDot = memo(function ContextTtlDot({
   if (expiringSoon) {
     const label =
       ttlSec === 0
-        ? locale === "fr"
-          ? "Expiré"
-          : "Expired"
-        : locale === "fr"
-          ? "Expire bientôt"
-          : "Expiring soon";
+        ? translateMessage(locale, "expired")
+        : translateMessage(locale, "App.expiring_soon_4f612e");
     return (
       <span
         data-testid="header-context-expiring"
@@ -385,12 +385,8 @@ const ContextTtlSummary = memo(function ContextTtlSummary({
   // AUI-4713: Explicitly clarify that the duration is the remaining access lifetime (or expired at 0).
   const expiryLabel =
     ttlSec === 0
-      ? locale === "fr"
-        ? "Cet accès a expiré"
-        : "This access has expired"
-      : locale === "fr"
-        ? `Cet accès expire dans ${formatDurationSeconds(ttlSec, locale)}`
-        : `This access expires in ${formatDurationSeconds(ttlSec, locale)}`;
+      ? translateMessage(locale, "App.this_access_has_expired_126624")
+      : translateMessage(locale, "App.this_access_expires_in_71d605", { v0: formatDurationSeconds(ttlSec, locale) });
   return (
     <p
       data-testid="identity-context-ttl"
@@ -442,7 +438,7 @@ class ViewErrorBoundary extends Component<
 
   render() {
     if (this.state.hasError) {
-      const isFr = this.props.locale === "fr";
+      const loc = this.props.locale;
       return (
         <div
           role="alert"
@@ -453,12 +449,10 @@ class ViewErrorBoundary extends Component<
           )}
         >
           <p className="font-semibold">
-            {isFr ? "Impossible de charger cette vue." : "Unable to load this view."}
+            {translateMessage(loc, "App.viewErrorTitle")}
           </p>
           <p className="text-xs">
-            {isFr
-              ? "Un module d’interface n’a pas pu être chargé. Vérifiez votre connexion ou rechargez la vue."
-              : "An interface module could not be loaded. Check your connection or retry loading the view."}
+            {translateMessage(loc, "App.viewErrorBody")}
           </p>
           <div className="flex flex-wrap items-center gap-2">
             <Button
@@ -470,7 +464,7 @@ class ViewErrorBoundary extends Component<
                 this.setState((s) => ({ hasError: false, retryNonce: s.retryNonce + 1 }));
               }}
             >
-              {isFr ? "Réessayer" : "Retry"}
+              {translateMessage(loc, "retry")}
             </Button>
             {this.props.onDismiss ? (
               <Button
@@ -482,7 +476,7 @@ class ViewErrorBoundary extends Component<
                   this.props.onDismiss?.();
                 }}
               >
-                {isFr ? "Fermer" : "Close"}
+                {translateMessage(loc, "close")}
               </Button>
             ) : null}
           </div>
@@ -639,12 +633,10 @@ interface NavItem {
 
 function errorMessage(error: unknown, locale: Locale): string {
   if (error instanceof HumanApiError) {
-    return locale === "fr" ? translateControlMessage(error.message, error.code) : error.message;
+    return formatControlMessageForLocale(error.message, error.code, locale);
   }
   if (error instanceof HumanContractError || error instanceof OidcSessionError) return error.message;
-  return locale === "fr"
-    ? "Connexion au contrôle impossible. Vérifiez le service puis réessayez."
-    : "Unable to reach the control plane. Check the service and try again.";
+  return translateMessage(locale, "App.unable_to_reach_the_control_9a8d0c");
 }
 
 function readBrowserRoute(): ParsedRoute {
@@ -663,7 +655,7 @@ function ViewFallback() {
 }
 
 function WorkspaceApp() {
-  const { t, locale, toggleLocale } = useI18n();
+  const { t, locale, localeMeta, supportedLocales, setLocale, toggleLocale } = useI18n();
   const localeRef = useRef<Locale>(locale);
   useEffect(() => {
     localeRef.current = locale;
@@ -740,6 +732,8 @@ function WorkspaceApp() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [simulatorOpen, setSimulatorOpen] = useState(false);
   const [healthOpen, setHealthOpen] = useState(false);
+  const [tourOpen, setTourOpen] = useState(false);
+  const tourAutoCheckedKeyRef = useRef<string | null>(null);
   const [versionsMatched, setVersionsMatched] = useState(false);
   const [dismissedOnboardingKeys, setDismissedOnboardingKeys] = useState<Set<string>>(() => new Set());
   const [lazyRetryGen, setLazyRetryGen] = useState(0);
@@ -1126,15 +1120,11 @@ function WorkspaceApp() {
         if (parsed.view !== "root" && parsed.view !== "login" && parsed.view !== "oidc_complete" && parsed.view !== "contexts") {
           if (!isAdmin && isAdminOnlyView(parsed.view)) {
             toast.info(
-              localeRef.current === "fr"
-                ? "Accès réservé à l’administration : votre compte ne dispose pas d’un contexte d’administration pour cette vue. Redirection vers votre espace."
-                : "Administration access required: your account does not have an administration context for this view. Redirected to your workspace.",
+              translateMessage(localeRef.current, "App.administration_access_requir_c1c9d8"),
             );
           } else {
             toast.info(
-              localeRef.current === "fr"
-                ? "La destination demandée n’est pas disponible dans cet espace. Redirection vers votre vue d’accueil autorisée."
-                : "The requested destination is not available in this workspace. Redirected to your authorized home view.",
+              translateMessage(localeRef.current, "App.the_requested_destination_is_c2e317"),
             );
           }
         }
@@ -1375,9 +1365,7 @@ function WorkspaceApp() {
               !id.contexts.some((c) => c.mode === "administration")
             ) {
               toast.info(
-                localeRef.current === "fr"
-                  ? "Accès réservé à l’administration : votre compte ne dispose pas d’un contexte d’administration pour cette vue."
-                  : "Administration access required: your account does not have an administration context for this view.",
+                translateMessage(localeRef.current, "App.administration_access_requir_b4783a"),
               );
             }
             contextRef.current = null;
@@ -1643,9 +1631,7 @@ function WorkspaceApp() {
       const personalCtx = fresh.contexts.find((c) => c.mode === "personal") ?? fresh.contexts[0];
       if (!personalCtx) {
         toast.info(
-          locale === "fr"
-            ? "Aucun contexte personnel actif n’a été retourné. Contactez un administrateur."
-            : "No active personal context was returned. Contact an administrator.",
+          t("App.no_active_personal_context_w_fa4d0b"),
         );
         return;
       }
@@ -1784,7 +1770,7 @@ function WorkspaceApp() {
             id: "overview",
             view: "overview",
             label: t("navOverviewAdmin"),
-            shortLabel: locale === "fr" ? "Vue" : "Overview",
+            shortLabel: t("App.overview_945991"),
             icon: <LayoutDashboard className="h-4 w-4" aria-hidden="true" />,
           };
         case "sessions":
@@ -1792,7 +1778,7 @@ function WorkspaceApp() {
             id: "sessions",
             view: "workspaces",
             label: isAdmin ? t("navSessions") : t("navMyWorkspace"),
-            shortLabel: isAdmin ? (locale === "fr" ? "Espaces" : "Spaces") : t("navMyWorkspace"),
+            shortLabel: isAdmin ? (t("App.spaces_229f97")) : t("navMyWorkspace"),
             icon: <FolderKanban className="h-4 w-4" aria-hidden="true" />,
           };
         case "approvals": {
@@ -1801,7 +1787,7 @@ function WorkspaceApp() {
             id: "approvals",
             view: "approvals",
             label: t("navApprovals"),
-            shortLabel: locale === "fr" ? "Validations" : "Approvals",
+            shortLabel: t("navApprovals"),
             icon: <CheckSquare className="h-4 w-4" aria-hidden="true" />,
             badge,
             badgeAriaLabel,
@@ -1812,7 +1798,7 @@ function WorkspaceApp() {
             id: "egress",
             view: "egress",
             label: t("navEgress"),
-            shortLabel: locale === "fr" ? "Réseau" : "Egress",
+            shortLabel: t("App.egress_62cd68"),
             icon: <GlobeLock className="h-4 w-4" aria-hidden="true" />,
           };
         case "journal":
@@ -1820,7 +1806,7 @@ function WorkspaceApp() {
             id: "journal",
             view: "journal",
             label: t("navJournal"),
-            shortLabel: locale === "fr" ? "Journal" : "Audit",
+            shortLabel: t("App.audit_9a1a28"),
             icon: <FileText className="h-4 w-4" aria-hidden="true" />,
           };
         case "supervision":
@@ -1928,9 +1914,7 @@ function WorkspaceApp() {
     }
     if (!isAdminContext && isAdminOnlyView(view)) {
       toast.info(
-        localeRef.current === "fr"
-          ? "Accès réservé à l’administration : votre compte ne dispose pas d’un contexte d’administration pour cette vue. Redirection vers votre espace."
-          : "Administration access required: your account does not have an administration context for this view. Redirected to your workspace.",
+        translateMessage(localeRef.current, "App.administration_access_requir_c1c9d8"),
       );
       navigateRoute("workspaces", { pushHistory: false });
       return;
@@ -1949,7 +1933,7 @@ function WorkspaceApp() {
     const list: PaletteAction[] = allNavItems.map((item) => ({
       id: `nav-${item.id}`,
       label: item.label,
-      group: locale === "fr" ? "Navigation" : "Navigate",
+      group: t("App.navigate_25df85"),
       icon: item.icon,
       onSelect: () => navigateRoute(item.view),
     }));
@@ -1960,7 +1944,7 @@ function WorkspaceApp() {
       list.push({
         id: "open-session-wizard",
         label: t("newPersistentSession"),
-        group: locale === "fr" ? "Actions rapides" : "Quick actions",
+        group: t("App.quick_actions_74df92"),
         keywords: "session sandbox worker unleash lancer",
         icon: <Terminal className="h-4 w-4" aria-hidden="true" />,
         onSelect: () => {
@@ -1974,7 +1958,7 @@ function WorkspaceApp() {
       list.push({
         id: "open-simulator",
         label: t("simulateActionCta"),
-        group: locale === "fr" ? "Actions rapides" : "Quick actions",
+        group: t("App.quick_actions_74df92"),
         keywords: "simuler tester action politique dry-run",
         icon: <Play className="h-4 w-4" aria-hidden="true" />,
         onSelect: () => navigateRoute("simulator"),
@@ -1984,7 +1968,7 @@ function WorkspaceApp() {
         list.push({
           id: "open-egress-wizard",
           label: t("addRule"),
-          group: locale === "fr" ? "Actions rapides" : "Quick actions",
+          group: t("App.quick_actions_74df92"),
           keywords: "egress réseau règle wizard preset",
           icon: <Plus className="h-4 w-4" aria-hidden="true" />,
           onSelect: () => {
@@ -1997,7 +1981,7 @@ function WorkspaceApp() {
       list.push({
         id: "open-health",
         label: t("serviceVersions"),
-        group: locale === "fr" ? "Diagnostic" : "Diagnostics",
+        group: t("App.diagnostics_af42f9"),
         keywords: "santé status gateway version mode",
         icon: <Activity className="h-4 w-4" aria-hidden="true" />,
         onSelect: () => setHealthOpen(true),
@@ -2008,23 +1992,31 @@ function WorkspaceApp() {
       list.push({
         id: "switch-ctx",
         label: t("navContexts"),
-        group: locale === "fr" ? "Espaces" : "Workspaces",
+        group: t("App.workspaces_e153b5"),
         icon: <Layers className="h-4 w-4" aria-hidden="true" />,
         onSelect: () => navigateRoute("contexts"),
       });
     }
     // AUI-4787: Every preference action supplies its matching icon for aligned columns.
     list.push({
+      id: "guided-tour",
+      label: t("guidedTour"),
+      group: t("App.preferences_1cbffa"),
+      keywords: "guide visite tour onboarding aide help",
+      icon: <Compass className="h-4 w-4" aria-hidden="true" />,
+      onSelect: () => setTourOpen(true),
+    });
+    list.push({
       id: "toggle-theme",
       label: dark ? t("lightTheme") : t("darkTheme"),
-      group: locale === "fr" ? "Préférences" : "Preferences",
+      group: t("App.preferences_1cbffa"),
       icon: dark ? <Sun className="h-4 w-4" aria-hidden="true" /> : <Moon className="h-4 w-4" aria-hidden="true" />,
       onSelect: handleToggleTheme,
     });
     list.push({
       id: "toggle-lang",
       label: t("switchLanguage"),
-      group: locale === "fr" ? "Préférences" : "Preferences",
+      group: t("App.preferences_1cbffa"),
       icon: <Globe className="h-4 w-4" aria-hidden="true" />,
       onSelect: toggleLocale,
     });
@@ -2042,7 +2034,7 @@ function WorkspaceApp() {
       return;
     }
     if (view === "not_found") {
-      document.title = `OVPT · AI-Guard — ${locale === "fr" ? "Page introuvable" : "Page not found"}`;
+      document.title = `OVPT · AI-Guard — ${t("App.page_not_found_92b076")}`;
       return;
     }
     const activeDest = viewToNavDestination(view);
@@ -2094,6 +2086,36 @@ function WorkspaceApp() {
     };
   }, [handleResumeInterruptedContext, interruptedSession, t]);
 
+  const activeTourRole = context ? (isAdminContext ? "admin" : "personal") : undefined;
+  const hasPersonalSessionsAccess = Boolean(
+    context &&
+      !isAdminContext &&
+      (can(context, "session_launch_prepare") ||
+        can(context, "session_launch") ||
+        can(context, "session_message_send") ||
+        can(context, "resources_read")),
+  );
+  const tourSteps = useMemo(
+    () => buildAiGuardTourSteps({ hasPersonalSessionsAccess }),
+    [hasPersonalSessionsAccess],
+  );
+  useEffect(() => {
+    if (!identity || !context || !activeTourRole) {
+      setTourOpen(false);
+      return;
+    }
+    if (view === "contexts" || view === "workspace_launch" || isDirectUnleashLaunchRoute(route) || ssoRenewing) {
+      return;
+    }
+    const autoKey = `${context.id}:${activeTourRole}`;
+    if (tourAutoCheckedKeyRef.current === autoKey) return;
+    tourAutoCheckedKeyRef.current = autoKey;
+    const conflictingModal = paletteOpen || simulatorOpen || healthOpen || mobileMenuOpen;
+    if (shouldAutoStartTour(AI_GUARD_TOUR_PRODUCT_KEY, conflictingModal, activeTourRole)) {
+      setTourOpen(true);
+    }
+  }, [activeTourRole, context, healthOpen, identity, mobileMenuOpen, paletteOpen, route, simulatorOpen, ssoRenewing, view]);
+
   // Unauthenticated view (AUI-4407 / R2-V1-AUI-1660: pass typed LoginNoticeCode for dynamic FR/EN translation)
   if (!identity || !apiRef.current) {
     return (
@@ -2119,7 +2141,6 @@ function WorkspaceApp() {
       }:${context.id}`
     : "";
   const onboardingDismissed = Boolean(onboardingScopeKey && dismissedOnboardingKeys.has(onboardingScopeKey));
-  const targetLangCode = locale === "fr" ? "EN" : "FR";
   const showGlobalRefresh = Boolean(context && view !== "workspace_launch") && !isDirectUnleashLaunchRoute(route);
   const paletteShortcutLabel = commandPaletteShortcutLabel();
 
@@ -2153,6 +2174,7 @@ function WorkspaceApp() {
                 disabled={ssoRenewing}
                 aria-label={t("menuOpen")}
                 data-testid="mobile-menu-open"
+                data-tour="mobile-menu-open"
                 className="flex lg:hidden shrink-0 min-h-[44px] min-w-[44px] h-11 w-11 items-center justify-center rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] text-[var(--ovpt-text-primary)] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <Menu className="h-4 w-4" aria-hidden="true" />
@@ -2204,6 +2226,7 @@ function WorkspaceApp() {
                       disabled={ssoRenewing}
                       aria-current={active ? "page" : undefined}
                       data-testid={`nav-${item.id}`}
+                      data-tour={`nav-${item.id}`}
                       onClick={() => navigateRoute(item.view)}
                       className={cn(
                         "relative inline-flex items-center gap-1 2xl:gap-1.5 rounded-lg border px-1.5 xl:px-2 2xl:px-2.5 py-2 min-h-[44px] text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
@@ -2241,7 +2264,7 @@ function WorkspaceApp() {
                         )}
                       >
                         <Shield className="hidden 2xl:inline-flex h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                        <span>{locale === "fr" ? "Plus" : "More"}</span>
+                        <span>{t("App.more_989daf")}</span>
                         <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                       </button>
                     </DropdownMenu.Trigger>
@@ -2275,9 +2298,7 @@ function WorkspaceApp() {
                             data-testid="nav-admin-storage-note"
                             className="mt-1 border-t border-[var(--ovpt-border)] px-3 py-2 text-[11px] text-[var(--ovpt-text-secondary)]"
                           >
-                            {locale === "fr"
-                              ? "Fournisseurs & Politiques : requiert stockage SQLite (profil MySQL actif)."
-                              : "Providers & Policies: requires SQLite storage (MySQL profile active)."}
+                            {t("App.providers_policies_requires_81b9a5")}
                           </div>
                         ) : null}
                       </DropdownMenu.Content>
@@ -2288,7 +2309,7 @@ function WorkspaceApp() {
             ) : null}
           </div>
 
-          {/* Compact Right Utility Actions */}
+          {/* Compact Right Utility Actions (AIG-B02 decluttered + SUITE-B01 App Switcher + SUITE-A02 canonical order) */}
           <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
             {/* UX-13 / UX-25: HealthStatusPill strictly hidden for standard `user` (Michel) */}
             {isAdminContext ? (
@@ -2301,61 +2322,88 @@ function WorkspaceApp() {
               />
             ) : null}
 
-            {/* AUI-3227 / AUI-4846 / R2-VIS-B-003: Hide global Refresh during live workspace_launch & below sm even when !context */}
-            {showGlobalRefresh ? (
+            {/* AIG-B02: Quiet grouped operational actions (Refresh + ⌘K) */}
+            <div
+              data-testid="header-ops-utilities"
+              className="hidden sm:inline-flex items-center gap-0.5 shrink-0"
+            >
+              {/* AUI-3227 / AUI-4846 / R2-VIS-B-003: Hide global Refresh during live workspace_launch & below sm even when !context */}
+              {showGlobalRefresh ? (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  disabled={ssoRenewing}
+                  data-testid="nav-refresh-btn"
+                  aria-label={t("refresh")}
+                  onClick={handleGlobalRefresh}
+                  className="hidden sm:inline-flex min-h-[44px] min-w-[44px] h-11 w-11 shrink-0"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                </Button>
+              ) : null}
+
+              <button
+                type="button"
+                disabled={ssoRenewing}
+                onClick={() => setPaletteOpen(true)}
+                aria-label={`${t("commandPaletteTitle")} (${paletteShortcutLabel})`}
+                title={`${t("commandPaletteTitle")} (${paletteShortcutLabel})`}
+                data-testid="header-palette-btn"
+                className="hidden sm:inline-flex h-8 items-center gap-1.5 rounded-lg border border-transparent bg-transparent px-2 text-xs text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)] cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <Search className="h-3.5 w-3.5" aria-hidden="true" />
+                <kbd
+                  data-testid="header-palette-shortcut"
+                  className="hidden xl:inline rounded border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-1 text-[10px] font-sans font-medium text-[var(--ovpt-text-primary)] whitespace-nowrap"
+                >
+                  {paletteShortcutLabel}
+                </kbd>
+              </button>
+            </div>
+
+            {/* SUITE-B01 + SUITE-A02: Unified OVPT Suite utility trio (App Switcher · Guide · Language · Theme) */}
+            <div
+              data-testid="header-suite-utilities"
+              className="hidden sm:inline-flex items-center gap-0.5 border-l border-[var(--ovpt-border)] pl-1.5 shrink-0"
+            >
+              <OvptAppSwitcher
+                currentApp="ai-guard"
+                t={t}
+                className="hidden sm:inline-flex shrink-0"
+              />
+
               <Button
                 variant="ghost"
                 size="icon"
                 disabled={ssoRenewing}
-                data-testid="nav-refresh-btn"
-                aria-label={t("refresh")}
-                onClick={handleGlobalRefresh}
-                className="hidden sm:inline-flex min-h-[44px] min-w-[44px] h-11 w-11 shrink-0"
+                onClick={() => setTourOpen(true)}
+                aria-label={t("startGuidedTour")}
+                title={t("guidedTour")}
+                data-testid="header-tour-btn"
+                data-tour-trigger="true"
+                data-tour="tour-replay-trigger"
+                className="hidden sm:inline-flex h-8 w-8 shrink-0"
               >
-                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                <Compass className="h-4 w-4" aria-hidden="true" />
               </Button>
-            ) : null}
 
-            <button
-              type="button"
-              disabled={ssoRenewing}
-              onClick={() => setPaletteOpen(true)}
-              aria-label={`${t("commandPaletteTitle")} (${paletteShortcutLabel})`}
-              title={`${t("commandPaletteTitle")} (${paletteShortcutLabel})`}
-              data-testid="header-palette-btn"
-              className="hidden sm:inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2 text-xs text-[var(--ovpt-text-secondary)] hover:border-[var(--ovpt-control-border-hover)] hover:text-[var(--ovpt-text-primary)] cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              <Search className="h-3.5 w-3.5" aria-hidden="true" />
-              <kbd
-                data-testid="header-palette-shortcut"
-                className="hidden xl:inline rounded border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface-elevated)] px-1 text-[10px] font-sans font-medium text-[var(--ovpt-text-primary)] whitespace-nowrap"
+              <LanguageSelector
+                data-testid="header-lang-toggle"
+                variant="header"
+                className="hidden sm:inline-flex h-8 min-w-8 px-1.5 shrink-0"
+              />
+
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={handleToggleTheme}
+                aria-label={dark ? t("lightTheme") : t("darkTheme")}
+                data-testid="header-theme-toggle"
+                className="hidden sm:inline-flex h-8 w-8 shrink-0"
               >
-                {paletteShortcutLabel}
-              </kbd>
-            </button>
-
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={toggleLocale}
-              aria-label={`${t("switchLanguage")} (${targetLangCode})`}
-              data-testid="header-lang-toggle"
-              className="hidden sm:inline-flex h-8 min-w-8 px-1.5 shrink-0"
-            >
-              <Globe className="hidden xl:inline h-3.5 w-3.5" aria-hidden="true" />
-              <span className="uppercase">{targetLangCode}</span>
-            </Button>
-
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={handleToggleTheme}
-              aria-label={dark ? t("lightTheme") : t("darkTheme")}
-              data-testid="header-theme-toggle"
-              className="hidden sm:inline-flex h-8 w-8 shrink-0"
-            >
-              {dark ? <Sun className="h-4 w-4" aria-hidden="true" /> : <Moon className="h-4 w-4" aria-hidden="true" />}
-            </Button>
+                {dark ? <Sun className="h-4 w-4" aria-hidden="true" /> : <Moon className="h-4 w-4" aria-hidden="true" />}
+              </Button>
+            </div>
 
             {/* Identity & Context Switcher */}
             <DropdownMenu.Root modal={false}>
@@ -2364,6 +2412,7 @@ function WorkspaceApp() {
                   type="button"
                   disabled={ssoRenewing}
                   data-testid="header-identity-trigger"
+                  data-tour="header-identity-trigger"
                   className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2 text-xs font-medium text-[var(--ovpt-text-primary)] hover:border-[var(--ovpt-control-border-hover)] cursor-pointer max-w-[130px] sm:max-w-[180px] lg:max-w-[150px] xl:max-w-[240px] 2xl:max-w-[260px] shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <ContextTtlDot expiresAt={context?.expires_at ?? null} locale={locale} />
@@ -2378,9 +2427,7 @@ function WorkspaceApp() {
                       <span className="2xl:hidden">
                         {context.mode === "administration"
                           ? "Admin"
-                          : locale === "fr"
-                            ? "Perso"
-                            : "Personal"}
+                          : t("App.personal_452181")}
                       </span>
                       <span className="hidden 2xl:inline">
                         {context.mode === "administration" ? t("adminMode") : t("personalMode")}
@@ -2448,15 +2495,40 @@ function WorkspaceApp() {
                       <span>{t("refresh")}</span>
                     </DropdownMenu.Item>
                     <DropdownMenu.Item
-                      onSelect={toggleLocale}
-                      data-testid="identity-menu-lang-toggle"
+                      onSelect={() => setTourOpen(true)}
+                      data-testid="identity-menu-tour-btn"
+                      data-tour-trigger="true"
                       className="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-xs text-[var(--ovpt-text-primary)] outline-none data-[highlighted]:bg-[var(--ovpt-accent-subtle)] data-[highlighted]:text-[var(--ovpt-accent-subtle-ink)] focus:bg-[var(--ovpt-accent-subtle)]"
                     >
-                      <Globe className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      <span>
-                        {t("switchLanguage")} ({targetLangCode})
+                      <Compass className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>{t("guidedTour")}</span>
+                    </DropdownMenu.Item>
+                    <DropdownMenu.Item
+                      onSelect={toggleLocale}
+                      data-testid="identity-menu-lang-toggle"
+                      className="flex cursor-pointer items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs text-[var(--ovpt-text-primary)] outline-none data-[highlighted]:bg-[var(--ovpt-accent-subtle)] data-[highlighted]:text-[var(--ovpt-accent-subtle-ink)] focus:bg-[var(--ovpt-accent-subtle)]"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Globe className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>{t("currentLanguage", { lang: localeMeta.label })}</span>
+                      </span>
+                      <span className="text-[11px] font-medium text-[var(--ovpt-text-secondary)]">
+                        {supportedLocales.map((entry) => entry.label).join(" / ")}
                       </span>
                     </DropdownMenu.Item>
+                    {supportedLocales.length > 2
+                      ? supportedLocales.map((entry) => (
+                          <DropdownMenu.Item
+                            key={entry.code}
+                            onSelect={() => setLocale(entry.code as Locale)}
+                            data-testid={`identity-menu-lang-option-${entry.code}`}
+                            className="flex cursor-pointer items-center justify-between gap-2 rounded-lg pl-7 pr-3 py-1.5 text-xs text-[var(--ovpt-text-primary)] outline-none data-[highlighted]:bg-[var(--ovpt-accent-subtle)]"
+                          >
+                            <span>{entry.nativeLabel}</span>
+                            {entry.code === locale ? <Check className="h-3 w-3 shrink-0" aria-hidden="true" /> : null}
+                          </DropdownMenu.Item>
+                        ))
+                      : null}
                     <DropdownMenu.Item
                       onSelect={handleToggleTheme}
                       data-testid="identity-menu-theme-toggle"
@@ -2470,6 +2542,29 @@ function WorkspaceApp() {
                       <span>{dark ? t("lightTheme") : t("darkTheme")}</span>
                     </DropdownMenu.Item>
                   </div>
+                  {/* AIG-B02: Secondary diagnostic & sign-out actions consolidated cleanly inside identity menu */}
+                  {isAdminContext ? (
+                    <>
+                      <DropdownMenu.Separator className="my-1 h-px bg-[var(--ovpt-border)]" />
+                      <DropdownMenu.Item
+                        onSelect={() => setHealthOpen(true)}
+                        data-testid="identity-menu-health-btn"
+                        className="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-xs text-[var(--ovpt-text-primary)] outline-none data-[highlighted]:bg-[var(--ovpt-accent-subtle)] data-[highlighted]:text-[var(--ovpt-accent-subtle-ink)] focus:bg-[var(--ovpt-accent-subtle)]"
+                      >
+                        <Activity className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>{t("serviceVersions")}</span>
+                      </DropdownMenu.Item>
+                    </>
+                  ) : null}
+                  <DropdownMenu.Separator className="my-1 h-px bg-[var(--ovpt-border)]" />
+                  <DropdownMenu.Item
+                    onSelect={() => void handleSignOut()}
+                    data-testid="identity-menu-signout-btn"
+                    className="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-xs text-[var(--ovpt-text-secondary)] outline-none data-[highlighted]:bg-[var(--ovpt-accent-subtle)] data-[highlighted]:text-[var(--ovpt-accent-subtle-ink)] focus:bg-[var(--ovpt-accent-subtle)]"
+                  >
+                    <LogOut className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>{t("signOut")}</span>
+                  </DropdownMenu.Item>
                 </DropdownMenu.Content>
               </DropdownMenu.Portal>
             </DropdownMenu.Root>
@@ -2567,9 +2662,7 @@ function WorkspaceApp() {
                 })}
                 {isAdminContext && !enterpriseGovernanceEnabled ? (
                   <p className="px-3.5 py-1.5 text-[11px] text-[var(--ovpt-text-secondary)]">
-                    {locale === "fr"
-                      ? "Fournisseurs & Politiques : requiert stockage SQLite."
-                      : "Providers & Policies: SQLite storage required."}
+                    {t("App.providers_policies_sqlite_st_60c27b")}
                   </p>
                 ) : null}
               </div>
@@ -2589,6 +2682,20 @@ function WorkspaceApp() {
               >
                 <Search className="h-4 w-4" aria-hidden="true" />
                 <span>{t("commandPaletteTitle")}</span>
+              </button>
+              <button
+                type="button"
+                disabled={ssoRenewing}
+                data-testid="mobile-tour-btn"
+                data-tour-trigger="true"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setTourOpen(true);
+                }}
+                className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium text-[var(--ovpt-text-secondary)] hover:bg-[var(--ovpt-surface-elevated)] hover:text-[var(--ovpt-text-primary)] cursor-pointer disabled:opacity-50"
+              >
+                <Compass className="h-4 w-4" aria-hidden="true" />
+                <span>{t("guidedTour")}</span>
               </button>
               {isAdminContext ? (
                 <button
@@ -2624,21 +2731,13 @@ function WorkspaceApp() {
               className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface-elevated)] px-2.5 py-2 text-xs font-medium text-[var(--ovpt-text-primary)] hover:border-[var(--ovpt-control-border-hover)] cursor-pointer"
             >
               {dark ? <Sun className="h-4 w-4 shrink-0" aria-hidden="true" /> : <Moon className="h-4 w-4 shrink-0" aria-hidden="true" />}
-              <span className="truncate">{dark ? (locale === "fr" ? "Clair" : "Light") : (locale === "fr" ? "Sombre" : "Dark")}</span>
+              <span className="truncate">{dark ? (t("App.light_a6c041")) : (t("App.dark_dbf850"))}</span>
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                toggleLocale();
-                setMobileMenuOpen(false);
-              }}
+            <LanguageSelector
               data-testid="mobile-lang-toggle"
-              aria-label={`${t("switchLanguage")} (${locale === "fr" ? "EN" : "FR"})`}
-              className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface-elevated)] px-3 py-2 text-xs font-medium text-[var(--ovpt-text-primary)] hover:border-[var(--ovpt-control-border-hover)] cursor-pointer shrink-0"
-            >
-              <Globe className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span className="uppercase">{targetLangCode}</span>
-            </button>
+              variant="mobile"
+              onLocaleSelect={() => setMobileMenuOpen(false)}
+            />
             {showGlobalRefresh ? (
               <button
                 type="button"
@@ -2675,9 +2774,7 @@ function WorkspaceApp() {
             className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--ovpt-info-border)] bg-[var(--ovpt-info-bg)] px-5 py-3.5 text-xs text-[var(--ovpt-info-ink)]"
           >
             <span className="font-medium">
-              {locale === "fr"
-                ? "Renouvellement de la session SSO en cours… Les commandes de lecture et d’action sont suspendues jusqu’à confirmation."
-                : "Renewing your SSO session… Read and action controls are paused until confirmation."}
+              {t("App.renewing_your_sso_session_re_234d58")}
             </span>
           </div>
         ) : null}
@@ -2739,12 +2836,10 @@ function WorkspaceApp() {
                 tabIndex={-1}
                 className="text-xl font-semibold text-[var(--ovpt-text-primary)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]"
               >
-                {locale === "fr" ? "Page introuvable" : "Page not found"}
+                {t("App.page_not_found_92b076")}
               </h1>
               <p className="text-sm text-[var(--ovpt-text-secondary)]">
-                {locale === "fr"
-                  ? "L’adresse demandée ne correspond à aucune destination reconnue dans cet espace."
-                  : "The requested address does not match any recognized view in this workspace."}
+                {t("App.the_requested_address_does_n_bafa3b")}
               </p>
               {route.unknownPath ? (
                 <p className="rounded-lg border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3 py-1.5 font-mono text-xs text-[var(--ovpt-text-secondary)] break-all">
@@ -2765,7 +2860,7 @@ function WorkspaceApp() {
                     navigateRoute(dest ? navDestinationToView(dest) : "contexts", { pushHistory: true });
                   }}
                 >
-                  {locale === "fr" ? "Retourner à l’accueil autorisé" : "Return to authorized home"}
+                  {t("App.return_to_authorized_home_4fd9e5")}
                 </Button>
               </div>
             </section>
@@ -2794,17 +2889,11 @@ function WorkspaceApp() {
                     className="text-lg font-semibold focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]"
                   >
                     {view === "providers"
-                      ? locale === "fr"
-                        ? "Fournisseurs IA & modèles indisponibles sur MySQL"
-                        : "AI Providers & Models unavailable on MySQL"
-                      : locale === "fr"
-                        ? "Politique Espaces & PVC indisponible sur MySQL"
-                        : "Workspaces & PVC Policy unavailable on MySQL"}
+                      ? t("App.ai_providers_models_unavaila_577314")
+                      : t("App.workspaces_storage_policy_un_dc49d0")}
                   </h1>
                   <p className="text-xs leading-relaxed">
-                    {locale === "fr"
-                      ? "Cet espace utilise un profil de stockage MySQL. Les écrans de gouvernance des fournisseurs IA et des politiques d’espaces persistants requièrent actuellement un stockage SQLite local."
-                      : "This workspace runs on a MySQL storage profile. AI provider and persistent workspace policy management currently requires a local SQLite store."}
+                    {t("App.this_workspace_runs_on_a_mys_347546")}
                   </p>
                   <div className="flex flex-wrap gap-2 pt-1">
                     {storageActions.showConfiguration ? (
@@ -2885,6 +2974,7 @@ function WorkspaceApp() {
               }}
               onOpenSimulator={() => navigateRoute("simulator")}
               onOpenHealth={() => setHealthOpen(true)}
+              onStartTour={() => setTourOpen(true)}
               onOpenEgressWizard={() => {
                 if (can(context, "egress_grant_approve")) {
                   setEgressAutoDraft({ selector: "tenant", destinations: [], ttlHours: 24 });
@@ -3071,6 +3161,17 @@ function WorkspaceApp() {
             />
           </Suspense>
         </ViewErrorBoundary>
+      ) : null}
+      {context ? (
+        <OvptGuidedTour
+          productKey={AI_GUARD_TOUR_PRODUCT_KEY}
+          steps={tourSteps}
+          activeRole={activeTourRole}
+          isOpen={tourOpen}
+          onClose={() => setTourOpen(false)}
+          t={t}
+          currentRoute={route.pathname}
+        />
       ) : null}
     </div>
   );

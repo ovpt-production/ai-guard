@@ -5,7 +5,7 @@ import { HumanSuperseded } from "../../human-api.ts";
 import type { EgressSimulateResultV1 } from "../../egress-model.ts";
 import { formatCount, humanEgressOutcome, humanEgressReason } from "../../human-display.ts";
 import { validateEgressPortInput, validateEgressTargetInput } from "../../egress-input-validation.ts";
-import { translateControlError } from "../../human-messages.ts";
+import { translateControlError, formatControlErrorForLocale } from "../../human-messages.ts";
 import { useI18n } from "../../i18n/index.tsx";
 import { Card } from "../../ui/Card.tsx";
 import { Badge } from "../../ui/Badge.tsx";
@@ -179,27 +179,15 @@ export function EgressSimulatorCard({
   const sessionError = useMemo(() => {
     if (!sessionDisappeared) return null;
     if (linkedSessionInvalid) {
-      return locale === "fr"
-        ? "Le lien de simulation ciblait une session non valide. Resélectionnez explicitement le périmètre (organisation ou session) avant de simuler."
-        : "The simulation link targeted an invalid session reference. Explicitly select a scope (organization or session) before simulating.";
+      return t("egress.EgressSimulatorCard.the_simulation_link_targeted_80c636");
     }
     const prior = lastKnownSessionLabelRef.current;
-    return locale === "fr"
-      ? prior
-        ? `La session « ${prior} » n’est plus présente dans la liste relue. Sélectionnez une nouvelle portée avant de simuler.`
-        : "La session sélectionnée n’est plus présente dans la liste relue. Sélectionnez une nouvelle portée avant de simuler."
-      : prior
-        ? `Session "${prior}" is no longer present in the refreshed list. Choose a new scope before simulating.`
-        : "The selected session is no longer present in the refreshed list. Choose a new scope before simulating.";
+    return (prior ? t("egress.EgressSimulatorCard.session_is_no_longer_present_43be6d", { v0: prior }) : t("egress.EgressSimulatorCard.the_selected_session_is_no_l_49bed7"));
   }, [linkedSessionInvalid, locale, sessionDisappeared]);
 
   const submitError = useMemo(() => {
     if (submitErrorRaw === null) return null;
-    return locale === "fr"
-      ? translateControlError(submitErrorRaw)
-      : submitErrorRaw instanceof Error
-        ? submitErrorRaw.message
-        : t("unavailable");
+    return formatControlErrorForLocale(submitErrorRaw, locale, t("unavailable"));
   }, [locale, submitErrorRaw, t]);
 
   const hasAnyError = hostError !== null || portError !== null || sessionError !== null || submitError !== null;
@@ -280,9 +268,9 @@ export function EgressSimulatorCard({
     const found = sessions.find((s) => s.id === result.session_id)?.label ?? evaluatedSessionLabel;
     const shortRef = compactRef(result.session_id);
     if (found) {
-      return locale === "fr" ? `${found} (réf. ${shortRef})` : `${found} (ref. ${shortRef})`;
+      return t("EgressPolicyWizardModal.ref_411cc6", { v0: found, v1: shortRef });
     }
-    return locale === "fr" ? `Session ciblée (réf. ${shortRef})` : `Targeted session (ref. ${shortRef})`;
+    return t("egress.EgressSimulatorCard.targeted_session_ref_7209f9", { v0: shortRef });
   }, [evaluatedSessionLabel, locale, result, sessions, t]);
 
   return (
@@ -385,9 +373,7 @@ export function EgressSimulatorCard({
               aria-describedby={sessionError ? "egress-sim-session-error" : undefined}
               title={
                 linkedSessionInvalid
-                  ? locale === "fr"
-                    ? "Référence de session invalide (sélectionnez une portée)"
-                    : "Invalid session reference (select a scope)"
+                  ? t("egress.EgressSimulatorCard.invalid_session_reference_se_501fff")
                   : hasRealSessionId
                     ? (sessions.find((s) => s.id === sessionId)?.label ??
                       lastKnownSessionLabelRef.current ??
@@ -399,25 +385,19 @@ export function EgressSimulatorCard({
             >
               {linkedSessionInvalid ? (
                 <option value={INVALID_LINKED_SESSION_VALUE} disabled>
-                  {locale === "fr"
-                    ? "Référence de session invalide (sélectionnez une portée)"
-                    : "Invalid session reference (select a scope)"}
+                  {t("egress.EgressSimulatorCard.invalid_session_reference_se_501fff")}
                 </option>
               ) : null}
               <option value="">{t("egressSimAllSessions")}</option>
               {sessionDisappeared && !linkedSessionInvalid && hasRealSessionId ? (
                 <option value={sessionId} disabled>
-                  {locale === "fr"
-                    ? `${lastKnownSessionLabelRef.current ?? `Session (${compactRef(sessionId)})`} (absente de la liste relue)`
-                    : `${lastKnownSessionLabelRef.current ?? `Session (${compactRef(sessionId)})`} (missing from refreshed list)`}
+                  {t("egress.EgressSimulatorCard.missing_from_refreshed_list_d52ba9", { v0: lastKnownSessionLabelRef.current ?? `Session (${compactRef(sessionId)})` })}
                 </option>
               ) : null}
               {sessions.map((s) => (
                 <option key={s.id} value={s.id}>
                   {(sessionLabelCounts.get(s.label) ?? 0) > 1
-                    ? locale === "fr"
-                      ? `${s.label} · réf. ${compactRef(s.id)}`
-                      : `${s.label} · ref. ${compactRef(s.id)}`
+                    ? t("EgressPolicyWizardModal.ref_7eb74a", { v0: s.label, v1: compactRef(s.id) })
                     : s.label}
                 </option>
               ))}
@@ -435,9 +415,7 @@ export function EgressSimulatorCard({
               {sessionsStatus === "partial" ? (
                 <>
                   <span>
-                    {locale === "fr"
-                      ? `Liste partielle (${formatCount(sessions.length, "fr", { fr: ["session chargée", "sessions chargées"], en: ["session loaded", "sessions loaded"] })}) · d’autres pages de ressources existent.`
-                      : `Partial list (${formatCount(sessions.length, "en", { fr: ["session chargée", "sessions chargées"], en: ["session loaded", "sessions loaded"] })}) · additional resource pages exist.`}
+                    {t("egress.EgressSimulatorCard.partial_list_additional_reso_6ca1fe", { v0: formatCount(sessions.length, locale, { fr: ["session chargée", "sessions chargées"], en: ["session loaded", "sessions loaded"] }) })}
                   </span>
                   {sessionsHasMore && onLoadMoreSessions ? (
                     <button
@@ -448,21 +426,15 @@ export function EgressSimulatorCard({
                       className="font-semibold text-[var(--primary)] underline-offset-2 hover:underline cursor-pointer disabled:opacity-50"
                     >
                       {sessionsLoadingMore
-                        ? locale === "fr"
-                          ? "Chargement…"
-                          : "Loading…"
-                        : locale === "fr"
-                          ? "Charger plus de sessions"
-                          : "Load more sessions"}
+                        ? t("loading")
+                        : t("EgressPolicyWizardModal.load_more_sessions_68994f")}
                     </button>
                   ) : null}
                 </>
               ) : sessionsStatus === "error" ? (
                 <>
                   <span className="text-[var(--rose-ink)]">
-                    {locale === "fr"
-                      ? `Liste des sessions indisponible${sessionsError ? ` (${sessionsError})` : ""}.`
-                      : `Sessions list unavailable${sessionsError ? ` (${sessionsError})` : ""}.`}
+                    {t("egress.EgressSimulatorCard.sessions_list_unavailable_c5a98d", { v0: sessionsError ? ` (${sessionsError})` : "" })}
                   </span>
                   {onRetrySessions ? (
                     <button
@@ -478,9 +450,7 @@ export function EgressSimulatorCard({
               ) : sessionsStatus === "stale" ? (
                 <>
                   <span className="text-[var(--amber-ink)]">
-                    {locale === "fr"
-                      ? "Liste des sessions périmée"
-                      : "Sessions list stale"}
+                    {t("EgressPolicyWizardModal.sessions_list_stale_a58646")}
                     {sessionsLoadedAt ? (
                       <>
                         {" "}
@@ -502,9 +472,7 @@ export function EgressSimulatorCard({
                 </>
               ) : (
                 <span>
-                  {locale === "fr"
-                    ? "Inventaire des sessions non accessible dans ce contexte (test global uniquement)."
-                    : "Session inventory unavailable in this context (global scope only)."}
+                  {t("egress.EgressSimulatorCard.session_inventory_unavailabl_d5c895")}
                 </span>
               )}
             </div>
@@ -561,7 +529,7 @@ export function EgressSimulatorCard({
                   invalidateInFlightAndResult();
                 }}
               >
-                {locale === "fr" ? "Choisir la portée organisation" : "Select organization scope"}
+                {t("egress.EgressSimulatorCard.select_organization_scope_65d07d")}
               </Button>
             </div>
           ) : null}
@@ -618,37 +586,35 @@ export function EgressSimulatorCard({
             <TechDetailsButton
               label={t("techDetailsShort")}
               title={
-                locale === "fr"
-                  ? "Preuve technique — simulation réseau"
-                  : "Technical proof — network simulation"
+                t("egress.EgressSimulatorCard.technical_proof_network_simu_7df44c")
               }
               entries={[
                 {
-                  label: locale === "fr" ? "Périmètre évalué" : "Evaluated Scope",
-                  value: result.session_id ?? (locale === "fr" ? "organisation (global)" : "organization (global)"),
+                  label: t("egress.EgressSimulatorCard.evaluated_scope_1f32ed"),
+                  value: result.session_id ?? (t("egress.EgressSimulatorCard.organization_global_d9f84e")),
                 },
                 {
-                  label: locale === "fr" ? "Code motif" : "Reason Code",
+                  label: t("egress.EgressSimulatorCard.reason_code_8bb2cb"),
                   value: result.reason_code,
                 },
                 {
-                  label: locale === "fr" ? "Politique associée" : "Matched Policy",
-                  value: result.matched_policy_id ?? (locale === "fr" ? "aucune" : "none"),
+                  label: t("egress.EgressSimulatorCard.matched_policy_ab7848"),
+                  value: result.matched_policy_id ?? (t("verdictEmptyLabel")),
                 },
                 {
-                  label: locale === "fr" ? "Autorisation associée" : "Matched Grant",
-                  value: result.matched_grant_id ?? (locale === "fr" ? "aucune" : "none"),
+                  label: t("egress.EgressSimulatorCard.matched_grant_5ac78d"),
+                  value: result.matched_grant_id ?? (t("verdictEmptyLabel")),
                 },
                 {
-                  label: locale === "fr" ? "Modifié" : "Mutated",
-                  value: locale === "fr" ? (result.mutated ? "oui" : "non") : String(result.mutated),
+                  label: t("egress.EgressSimulatorCard.mutated_04286e"),
+                  value: t(result.mutated ? "common.boolTrue" : "common.boolFalse"),
                 },
                 {
-                  label: locale === "fr" ? "Identifiant de reçu" : "Read Receipt ID",
+                  label: t("egress.EgressCoveragePanel.read_receipt_id_40f7cb"),
                   value: result.read_receipt.request_id,
                 },
                 {
-                  label: locale === "fr" ? "Identifiant d'événement d'audit" : "Audit Event ID",
+                  label: t("egress.EgressCoveragePanel.audit_event_id_0e1cb5"),
                   value: result.read_receipt.audit_event_id,
                 },
               ]}

@@ -44,8 +44,9 @@ const errorsEn: Record<string, string> = {
   invalid_request: "The sign-in response is incompatible. Check control plane and dashboard versions.",
   session_closed: "The local session is closed.",
 };
-export function oidcErrorMessage(code: string, locale: "fr" | "en" = "fr"): string {
-  const table = locale === "en" ? errorsEn : errors;
+import { pickLocalizedValue, type Locale } from "./i18n/locales/index.ts";
+export function oidcErrorMessage(code: string, locale: Locale = "fr"): string {
+  const table = pickLocalizedValue(locale, { fr: errors, en: errorsEn });
   return (Object.hasOwn(table, code) ? table[code] : undefined) ?? table.identity_unavailable ?? "";
 }
 export class OidcSessionError extends Error {

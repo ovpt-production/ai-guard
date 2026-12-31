@@ -19,7 +19,7 @@ import type {
   PolicySimulationResultV1,
 } from "../capabilities-model.ts";
 import { humanHostCategoryLabel, humanSimulationLayerLabel } from "../human-display.ts";
-import { translateControlError } from "../human-messages.ts";
+import { translateControlError, formatControlErrorForLocale } from "../human-messages.ts";
 import { useI18n } from "../i18n/index.tsx";
 import { NativeDialog } from "../ui/Dialog.tsx";
 import { Combobox, type ComboboxOption } from "../ui/Combobox.tsx";
@@ -28,6 +28,7 @@ import { Button } from "../ui/Button.tsx";
 import { Card } from "../ui/Card.tsx";
 import { RadixSelect } from "../ui/RadixPrimitives.tsx";
 import { cn } from "../ui/cn.ts";
+import { pickLocalizedValue } from "../i18n/locales/index.ts";
 
 const FALLBACK_ACTION_KINDS: readonly ActionKindOptionV1[] = [
   {
@@ -252,7 +253,7 @@ export function PolicySimulatorWorkspace({
     () =>
       actionKinds.map((ak) => ({
         value: ak.id,
-        label: locale === "fr" ? ak.label_fr : ak.label_en,
+        label: pickLocalizedValue(locale, { fr: ak.label_fr, en: ak.label_en }),
         hint: ak.example_target,
         keywords: ak.aliases.join(" "),
       })),
@@ -276,7 +277,7 @@ export function PolicySimulatorWorkspace({
       knownHosts.map((h) => ({
         value: `${h.host}:${h.port}`,
         label: `${h.host}:${h.port}`,
-        hint: locale === "fr" ? h.label_fr : h.label_en,
+        hint: pickLocalizedValue(locale, { fr: h.label_fr, en: h.label_en }),
         badge: humanHostCategoryLabel(h.category, locale),
         keywords: `${h.host} ${h.category}`,
       })),
@@ -318,18 +319,14 @@ export function PolicySimulatorWorkspace({
     if (running || runningRef.current) return;
     if (unknownAction) {
       setError(
-        locale === "fr"
-          ? `Le type d’action « ${actionKind} » n’est pas disponible dans le catalogue courant. Choisissez un type d’action proposé.`
-          : `Action type "${actionKind}" is not in the current catalog. Select an offered action type.`,
+        t("ActionSimulatorModal.action_type_is_not_in_the_cu_6fbc46", { v0: actionKind }),
       );
       return;
     }
     const cleanTarget = target.trim();
     if (!cleanTarget) {
       setError(
-        locale === "fr"
-          ? "Saisissez ou sélectionnez une cible avant de simuler."
-          : "Select or enter a target before running the simulation.",
+        t("ActionSimulatorModal.select_or_enter_a_target_bef_be7b72"),
       );
       return;
     }
@@ -367,18 +364,12 @@ export function PolicySimulatorWorkspace({
       setEvaluatedSnapshot(snapshot);
       const verdictText =
         sim.verdict === "allow"
-          ? locale === "fr"
-            ? "Action autorisée"
-            : "Action allowed"
+          ? t("ActionSimulatorModal.action_allowed_4966ce")
           : sim.verdict === "require_approval"
             ? t("requireApproval")
-            : locale === "fr"
-              ? "Action bloquée"
-              : "Action denied";
+            : t("ActionSimulatorModal.action_denied_3739a6");
       setLiveAnnouncement(
-        locale === "fr"
-          ? `Simulation terminée : ${verdictText}.`
-          : `Simulation complete: ${verdictText}.`,
+        t("ActionSimulatorModal.simulation_complete_4a9efa", { v0: verdictText }),
       );
       queueMicrotask(() => {
         resultSummaryRef.current?.focus();
@@ -395,12 +386,10 @@ export function PolicySimulatorWorkspace({
         formVersionRef.current += 1;
         setTarget("");
         setError(
-          locale === "fr"
-            ? "Secret ou jeton détecté : la valeur saisie a été retirée du champ pour votre sécurité (politique zéro-secret). Saisissez une cible sans secret."
-            : "Secret or token detected: the entered value was cleared from the field for your safety (zero-secret policy). Enter a target without secrets.",
+          t("ActionSimulatorModal.secret_or_token_detected_the_3071bf"),
         );
       } else {
-        setError(locale === "fr" ? translateControlError(err) : err instanceof Error ? err.message : t("unavailable"));
+        setError(formatControlErrorForLocale(err, locale, t("unavailable")));
       }
     } finally {
       if (mountedRef.current && simSeqRef.current === seq) {
@@ -438,7 +427,7 @@ export function PolicySimulatorWorkspace({
         locale,
         mode: "action_denial",
         error_code: result.reason_code,
-        error_message: locale === "fr" ? result.summary_fr : result.summary_en,
+        error_message: pickLocalizedValue(locale, { fr: result.summary_fr, en: result.summary_en }),
         action_kind: snap.actionKind,
         target: snap.target,
       });
@@ -448,15 +437,13 @@ export function PolicySimulatorWorkspace({
       }
       setExplanation(res);
       setLiveAnnouncement(
-        locale === "fr"
-          ? "Explication de la décision disponible."
-          : "Decision explanation is ready.",
+        t("ActionSimulatorModal.decision_explanation_is_read_839bdf"),
       );
     } catch (err) {
       if (!mountedRef.current || explainSeqRef.current !== seq || formVersionRef.current !== snap.formVersion) {
         return;
       }
-      setExplainError(locale === "fr" ? translateControlError(err) : err instanceof Error ? err.message : t("unavailable"));
+      setExplainError(formatControlErrorForLocale(err, locale, t("unavailable")));
     } finally {
       if (mountedRef.current && explainSeqRef.current === seq) {
         explainingRef.current = false;
@@ -470,33 +457,33 @@ export function PolicySimulatorWorkspace({
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="space-y-1.5">
           <label htmlFor="simulator-action-kind-trigger" className="block text-xs font-semibold text-[var(--ovpt-text-primary)]">
-            {locale === "fr" ? "Type d’action" : "Action type"}
+            {t("ActionSimulatorModal.action_type_5961de")}
           </label>
           <Combobox
             id="simulator-action-kind-trigger"
             value={actionKind}
             onChange={handleActionChange}
             options={actionOptions}
-            placeholder={locale === "fr" ? "Choisir une action…" : "Select an action…"}
-            ariaLabel={locale === "fr" ? "Type d’action" : "Action type"}
+            placeholder={t("ActionSimulatorModal.select_an_action_31d74e")}
+            ariaLabel={t("ActionSimulatorModal.action_type_5961de")}
             dataTestId="simulator-action-kind"
           />
         </div>
 
         <div className="space-y-1.5">
           <label htmlFor="simulator-isolation-select" className="block text-xs font-semibold text-[var(--ovpt-text-primary)]">
-            {locale === "fr" ? "Niveau de confinement" : "Isolation level"}
+            {t("ActionSimulatorModal.isolation_level_1b650c")}
           </label>
           <RadixSelect
             id="simulator-isolation-select"
             value={isolationMode}
             onValueChange={(v) => handleIsolationChange(v as "strict" | "standard")}
             placeholder="Strict"
-            ariaLabel={locale === "fr" ? "Niveau de confinement" : "Isolation level"}
+            ariaLabel={t("ActionSimulatorModal.isolation_level_1b650c")}
             className="w-full"
             dataTestId="simulator-isolation-select"
             options={[
-              { value: "strict", label: locale === "fr" ? "Strict (recommandé)" : "Strict (recommended)" },
+              { value: "strict", label: t("ActionSimulatorModal.strict_recommended_f0ddf7") },
               { value: "standard", label: "Standard" },
             ]}
           />
@@ -511,16 +498,14 @@ export function PolicySimulatorWorkspace({
         >
           <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
           <span>
-            {locale === "fr"
-              ? `Le type d’action « ${actionKind} » n’est plus présent dans le catalogue courant. Sélectionnez un type d’action proposé avant de lancer la simulation.`
-              : `Action type "${actionKind}" is no longer in the current catalog. Choose an offered action type before running the simulation.`}
+            {t("ActionSimulatorModal.action_type_is_no_longer_in_a26618", { v0: actionKind })}
           </span>
         </div>
       ) : null}
 
       <div className="space-y-1.5">
         <label htmlFor="simulator-target-input" className="block text-xs font-semibold text-[var(--ovpt-text-primary)]">
-          {locale === "fr" ? "Cible à vérifier" : "Target to verify"}
+          {t("ActionSimulatorModal.target_to_verify_a0f592")}
         </label>
         {isNetworkAction && hostOptions.length > 0 ? (
           <Combobox
@@ -531,9 +516,9 @@ export function PolicySimulatorWorkspace({
             allowCustom
             placeholder="api.github.com:443"
             searchPlaceholder={
-              locale === "fr" ? "Choisir un domaine connu ou saisir un hôte…" : "Pick a known host or type a custom host…"
+              t("ActionSimulatorModal.pick_a_known_host_or_type_a_d2aae8")
             }
-            ariaLabel={locale === "fr" ? "Cible réseau à vérifier" : "Network target to verify"}
+            ariaLabel={t("ActionSimulatorModal.network_target_to_verify_38fb46")}
             dataTestId="simulator-target-combobox"
           />
         ) : (
@@ -547,7 +532,7 @@ export function PolicySimulatorWorkspace({
             data-testid="simulator-target-input"
             placeholder={
               selectedActionDef?.example_target ??
-              (locale === "fr" ? "Choisissez d’abord un type d’action" : "Select an action type first")
+              (t("ActionSimulatorModal.select_an_action_type_first_3eb2fd"))
             }
             className="ovpt-input h-11 min-h-[44px] rounded-xl text-sm"
           />
@@ -616,29 +601,25 @@ export function PolicySimulatorWorkspace({
                 )}
                 <span>
                   {result.verdict === "allow"
-                    ? locale === "fr"
-                      ? "Action autorisée"
-                      : "Action allowed"
+                    ? t("ActionSimulatorModal.action_allowed_4966ce")
                     : result.verdict === "require_approval"
                       ? t("requireApproval")
-                      : locale === "fr"
-                        ? "Action bloquée"
-                        : "Action denied"}
+                      : t("ActionSimulatorModal.action_denied_3739a6")}
                 </span>
               </span>
               <Badge tone={verdictTone(result.verdict)}>
-                {locale === "fr" ? "Simulation sans effet" : "Dry run · no effect"}
+                {t("ActionSimulatorModal.dry_run_no_effect_d361ba")}
               </Badge>
             </div>
             <p className="text-xs leading-relaxed">
-              {locale === "fr" ? result.summary_fr : result.summary_en}
+              {pickLocalizedValue(locale, { fr: result.summary_fr, en: result.summary_en })}
             </p>
           </div>
 
           {result.checks.length > 0 ? (
             <div className="space-y-2">
               <p className="text-xs font-semibold text-[var(--ovpt-text-secondary)]">
-                {locale === "fr" ? "Contrôles évalués" : "Evaluated controls"}
+                {t("ActionSimulatorModal.evaluated_controls_c0eb53")}
               </p>
               <ul className="divide-y divide-[var(--ovpt-border)] rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)]">
                 {result.checks.map((chk, idx) => (
@@ -648,7 +629,7 @@ export function PolicySimulatorWorkspace({
                         {humanSimulationLayerLabel(chk.layer, locale)}
                       </p>
                       <p className="text-[var(--ovpt-text-secondary)]">
-                        {locale === "fr" ? chk.message_fr : chk.message_en}
+                        {pickLocalizedValue(locale, { fr: chk.message_fr, en: chk.message_en })}
                       </p>
                     </div>
                     <Badge tone={checkTone(chk.outcome)} className="shrink-0">
@@ -659,9 +640,7 @@ export function PolicySimulatorWorkspace({
                           : chk.outcome === "require_approval"
                             ? t("requireApproval")
                             : chk.outcome === "warn"
-                              ? locale === "fr"
-                                ? "Alerte"
-                                : "Warning"
+                              ? t("ActionSimulatorModal.warning_6c5b89")
                               : "—"}
                     </Badge>
                   </li>
@@ -674,9 +653,7 @@ export function PolicySimulatorWorkspace({
             <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3.5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-medium text-[var(--ovpt-text-secondary)]">
-                  {locale === "fr"
-                    ? "Besoin d’aide pour comprendre ce blocage ou préparer une correction sûre ?"
-                    : "Need help understanding this block or preparing a safe fix?"}
+                  {t("ActionSimulatorModal.need_help_understanding_this_213e50")}
                 </span>
                 <Button
                   variant="secondary"
@@ -723,13 +700,13 @@ export function PolicySimulatorWorkspace({
                   </div>
 
                   <p className="text-[var(--ovpt-text-primary)] leading-relaxed">
-                    {locale === "fr" ? explanation.explanation_fr : explanation.explanation_en}
+                    {pickLocalizedValue(locale, { fr: explanation.explanation_fr, en: explanation.explanation_en })}
                   </p>
 
                   {explanation.root_causes.length > 0 ? (
                     <ul className="list-disc pl-4 space-y-1 text-[var(--ovpt-text-secondary)]">
                       {explanation.root_causes.map((rc, i) => (
-                        <li key={`${rc.code}-${i}`}>{locale === "fr" ? rc.message_fr : rc.message_en}</li>
+                        <li key={`${rc.code}-${i}`}>{pickLocalizedValue(locale, { fr: rc.message_fr, en: rc.message_en })}</li>
                       ))}
                     </ul>
                   ) : null}
@@ -741,16 +718,16 @@ export function PolicySimulatorWorkspace({
                       className="rounded-lg border border-[var(--ovpt-danger-border)] bg-[var(--ovpt-danger-bg)] p-3 space-y-1 text-[var(--ovpt-danger-ink)]"
                     >
                       <p className="font-semibold">
-                        {locale === "fr" ? "Motifs de refus de validation" : "Validation errors"}
+                        {t("ActionSimulatorModal.validation_errors_5c081d")}
                       </p>
                       <ul className="list-disc pl-4 space-y-1">
                         {explanation.server_validation.errors.map((ve, i) => (
                           <li key={`${ve.code}-${ve.field}-${i}`}>
                             {ve.field ? <span className="font-mono font-semibold">{ve.field}: </span> : null}
-                            <span>{locale === "fr" ? ve.message_fr : ve.message_en}</span>
+                            <span>{pickLocalizedValue(locale, { fr: ve.message_fr, en: ve.message_en })}</span>
                             {ve.suggested_fix ? (
                               <span className="block opacity-90">
-                                {locale === "fr" ? "Correction suggérée : " : "Suggested fix: "}
+                                {t("ActionSimulatorModal.suggested_fix_f8e1de")}
                                 {ve.suggested_fix}
                               </span>
                             ) : null}
@@ -767,16 +744,16 @@ export function PolicySimulatorWorkspace({
                       className="rounded-lg border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] p-3 space-y-1 text-[var(--ovpt-warn-ink)]"
                     >
                       <p className="font-semibold">
-                        {locale === "fr" ? "Avertissements de validation" : "Validation warnings"}
+                        {t("ActionSimulatorModal.validation_warnings_9a19df")}
                       </p>
                       <ul className="list-disc pl-4 space-y-1">
                         {explanation.server_validation.warnings.map((vw, i) => (
                           <li key={`${vw.code}-${vw.field}-${i}`}>
                             {vw.field ? <span className="font-mono font-semibold">{vw.field}: </span> : null}
-                            <span>{locale === "fr" ? vw.message_fr : vw.message_en}</span>
+                            <span>{pickLocalizedValue(locale, { fr: vw.message_fr, en: vw.message_en })}</span>
                             {vw.suggested_fix ? (
                               <span className="block opacity-90">
-                                {locale === "fr" ? "Suggestion : " : "Suggestion: "}
+                                {t("ActionSimulatorModal.suggestion_b55ec0")}
                                 {vw.suggested_fix}
                               </span>
                             ) : null}

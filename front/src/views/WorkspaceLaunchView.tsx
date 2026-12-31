@@ -2,13 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, ArrowLeft, CheckCircle2, Loader2, RefreshCw } from "lucide-react";
 import type { HumanApiClient } from "../human-api.ts";
 import { HumanSuperseded } from "../human-api.ts";
-import { translateControlError } from "../human-messages.ts";
+import { translateControlError, formatControlErrorForLocale } from "../human-messages.ts";
 import { BrandMark } from "../components/BrandMark.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card } from "../ui/Card.tsx";
 import { useI18n } from "../i18n/index.tsx";
 import { isLoopbackHostname } from "../router.ts";
 import { cn } from "../ui/cn.ts";
+import { getLocaleDefinition, translateMessage } from "../i18n/locales/index.ts";
 
 type LaunchStep = "resolve" | "prepare" | "ticket" | "redirect";
 type LaunchOutcome = "in_progress" | "timeout" | "killed" | "expired" | "error";
@@ -72,7 +73,7 @@ function formatFailureClock(iso: string | null, locale: "fr" | "en"): string {
   if (!iso) return "";
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return "";
-  return new Date(ms).toLocaleTimeString(locale === "fr" ? "fr-FR" : "en-US", {
+  return new Date(ms).toLocaleTimeString(getLocaleDefinition(locale).intlTag, {
     hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",
@@ -96,23 +97,15 @@ function stepShortLabel(step: LaunchStep, locale: "fr" | "en", autoResolveMode: 
           ? 3
           : 1;
   if (step === "resolve") {
-    return locale === "fr"
-      ? `étape ${stepNum} (préparation de votre espace personnel)`
-      : `step ${stepNum} (preparing your personal workspace)`;
+    return translateMessage(locale, "WorkspaceLaunchView.step_preparing_your_personal_b29e1b", { v0: stepNum });
   }
   if (step === "prepare") {
-    return locale === "fr"
-      ? `étape ${stepNum} (vérification et démarrage)`
-      : `step ${stepNum} (verifying and starting)`;
+    return translateMessage(locale, "WorkspaceLaunchView.step_verifying_and_starting_46050e", { v0: stepNum });
   }
   if (step === "ticket") {
-    return locale === "fr"
-      ? `étape ${stepNum} (émission du jeton)`
-      : `step ${stepNum} (issuing access ticket)`;
+    return translateMessage(locale, "WorkspaceLaunchView.step_issuing_access_ticket_26b276", { v0: stepNum });
   }
-  return locale === "fr"
-    ? `étape ${stepNum} (ouverture d’Unleash)`
-    : `step ${stepNum} (opening Unleash)`;
+  return translateMessage(locale, "WorkspaceLaunchView.step_opening_unleash_253885", { v0: stepNum });
 }
 
 function translateDetailStatus(
@@ -123,67 +116,39 @@ function translateDetailStatus(
   autoResolveMode: boolean,
 ): string {
   const clock = formatFailureClock(failedAtIso, locale);
-  const atSuffix = clock ? (locale === "fr" ? ` à ${clock}` : ` at ${clock}`) : "";
+  const atSuffix = clock ? (translateMessage(locale, "WorkspaceLaunchView.at_c5a9ea", { v0: clock })) : "";
   const stepText = stepShortLabel(step, locale, autoResolveMode);
   switch (code) {
     case "resolving_personal":
-      return locale === "fr"
-        ? "Recherche de votre espace personnel confiné…"
-        : "Locating your confined personal workspace…";
+      return translateMessage(locale, "WorkspaceLaunchView.locating_your_confined_perso_ead103");
     case "provisioning_personal":
-      return locale === "fr"
-        ? "Création de votre espace personnel Unleash…"
-        : "Provisioning your personal Unleash workspace…";
+      return translateMessage(locale, "WorkspaceLaunchView.provisioning_your_personal_u_90360f");
     case "checking":
-      return locale === "fr"
-        ? "Vérification et réveil de votre espace…"
-        : "Checking and waking your workspace…";
+      return translateMessage(locale, "WorkspaceLaunchView.checking_and_waking_your_wor_c351e9");
     case "waking":
-      return locale === "fr"
-        ? "Réveil de votre espace en veille…"
-        : "Waking your sleeping workspace…";
+      return translateMessage(locale, "WorkspaceLaunchView.waking_your_sleeping_workspa_b424df");
     case "first_starting":
-      return locale === "fr"
-        ? "Activation initiale de l’espace provisionné…"
-        : "Starting newly provisioned workspace for the first time…";
+      return translateMessage(locale, "WorkspaceLaunchView.starting_newly_provisioned_w_8bbabb");
     case "provisioning_active":
-      return locale === "fr"
-        ? "Démarrage déjà engagé — attente de disponibilité…"
-        : "Startup already in progress — waiting for readiness…";
+      return translateMessage(locale, "WorkspaceLaunchView.startup_already_in_progress_23efcf");
     case "workspace_mounting":
-      return locale === "fr"
-        ? "Montage du volume persistant et des compétences…"
-        : "Mounting persistent storage and skills…";
+      return translateMessage(locale, "WorkspaceLaunchView.mounting_persistent_storage_bde059");
     case "ui_booting":
-      return locale === "fr"
-        ? "Démarrage de l’interface Unleash…"
-        : "Booting Unleash interface…";
+      return translateMessage(locale, "WorkspaceLaunchView.booting_unleash_interface_c87a4a");
     case "ready":
-      return locale === "fr" ? "Espace prêt" : "Workspace ready";
+      return translateMessage(locale, "WorkspaceLaunchView.workspace_ready_6c761a");
     case "issuing_ticket":
-      return locale === "fr"
-        ? "Émission d’un jeton d’accès à usage unique…"
-        : "Issuing a single-use access ticket…";
+      return translateMessage(locale, "WorkspaceLaunchView.issuing_a_single_use_access_725c45");
     case "redirecting":
-      return locale === "fr"
-        ? "Ouverture sécurisée de votre espace Unleash…"
-        : "Opening your Unleash workspace securely…";
+      return translateMessage(locale, "WorkspaceLaunchView.opening_your_unleash_workspa_f2d24e");
     case "timeout":
-      return locale === "fr"
-        ? `Délai d’attente dépassé à l’${stepText}${atSuffix}.`
-        : `Wait timed out at ${stepText}${atSuffix}.`;
+      return translateMessage(locale, "WorkspaceLaunchView.wait_timed_out_at_0e60f1", { v0: stepText, v1: atSuffix });
     case "killed":
-      return locale === "fr"
-        ? `Ouverture impossible (${stepText}${atSuffix}) : espace fermé définitivement.`
-        : `Cannot open (${stepText}${atSuffix}): workspace permanently closed.`;
+      return translateMessage(locale, "WorkspaceLaunchView.cannot_open_workspace_perman_c52202", { v0: stepText, v1: atSuffix });
     case "expired":
-      return locale === "fr"
-        ? `Ouverture impossible (${stepText}${atSuffix}) : espace expiré.`
-        : `Cannot open (${stepText}${atSuffix}): workspace expired.`;
+      return translateMessage(locale, "WorkspaceLaunchView.cannot_open_workspace_expire_5f8405", { v0: stepText, v1: atSuffix });
     case "error":
-      return locale === "fr"
-        ? `Échec à l’${stepText}${atSuffix}.`
-        : `Failed at ${stepText}${atSuffix}.`;
+      return translateMessage(locale, "WorkspaceLaunchView.failed_at_e897ab", { v0: stepText, v1: atSuffix });
   }
 }
 
@@ -195,27 +160,15 @@ function translateErrorInfo(
   if (!errorInfo) return null;
   switch (errorInfo.kind) {
     case "killed":
-      return locale === "fr"
-        ? "Cet espace a été arrêté définitivement et ne peut plus être ouvert."
-        : "This workspace was permanently closed and can no longer be opened.";
+      return translateMessage(locale, "WorkspaceLaunchView.this_workspace_was_permanent_6880b1");
     case "expired":
-      return locale === "fr"
-        ? "Espace expiré : sa durée de validité est dépassée et il ne peut plus être réveillé."
-        : "Workspace expired: its validity deadline has passed and it can no longer be woken.";
+      return translateMessage(locale, "WorkspaceLaunchView.workspace_expired_its_validi_5e5984");
     case "timeout":
-      return locale === "fr"
-        ? "Le délai d’attente de 60 s a expiré avant que l’espace ne soit confirmé prêt. Aucun jeton d’accès n’a été émis."
-        : "The 60-second wait expired before the workspace was confirmed ready. No access ticket was issued.";
+      return translateMessage(locale, "WorkspaceLaunchView.the_60_second_wait_expired_b_d00557");
     case "invalid_origin":
-      return locale === "fr"
-        ? "Origine d’espace invalide."
-        : "Invalid workspace origin.";
+      return translateMessage(locale, "WorkspaceLaunchView.invalid_workspace_origin_a549a3");
     case "api":
-      return locale === "fr"
-        ? translateControlError(errorInfo.err)
-        : errorInfo.err instanceof Error
-          ? errorInfo.err.message
-          : unavailableLabel;
+      return formatControlErrorForLocale(errorInfo.err, locale, unavailableLabel);
   }
 }
 
@@ -440,29 +393,23 @@ export function WorkspaceLaunchView({
           {
             id: "resolve" as const,
             label:
-              locale === "fr"
-                ? "Préparation de votre espace personnel"
-                : "Preparing your personal workspace",
+              t("WorkspaceLaunchView.preparing_your_personal_work_28da45"),
           },
         ]
       : []),
     {
       id: "prepare",
       label:
-        locale === "fr"
-          ? "Vérification et démarrage de l’espace"
-          : "Verifying and starting workspace",
+        t("WorkspaceLaunchView.verifying_and_starting_works_9da1c1"),
     },
     {
       id: "ticket",
       label:
-        locale === "fr"
-          ? "Émission du jeton d’accès sécurisé"
-          : "Issuing secure access ticket",
+        t("WorkspaceLaunchView.issuing_secure_access_ticket_a9ae43"),
     },
     {
       id: "redirect",
-      label: locale === "fr" ? "Ouverture d’Unleash" : "Opening Unleash",
+      label: t("WorkspaceLaunchView.opening_unleash_706a39"),
     },
   ];
   const steps = rawSteps.map((item, idx) => ({
@@ -499,9 +446,7 @@ export function WorkspaceLaunchView({
           >
             {isConfinedDirectHandoff
               ? t("openingConfinedUnleash")
-              : locale === "fr"
-                ? "Ouverture de votre espace Unleash"
-                : "Opening your Unleash space"}
+              : t("WorkspaceLaunchView.opening_your_unleash_space_c93ebf")}
           </h1>
           <p
             className={cn(
@@ -526,21 +471,7 @@ export function WorkspaceLaunchView({
               const active = !isFailureState && idx === reachedIdx;
               const stepState = done ? "done" : failed ? "failed" : active ? "active" : "pending";
               const srStateLabel =
-                locale === "fr"
-                  ? done
-                    ? " — Terminée"
-                    : failed
-                      ? " — En échec"
-                      : active
-                        ? " — En cours"
-                        : " — À venir"
-                  : done
-                    ? " — Completed"
-                    : failed
-                      ? " — Failed"
-                      : active
-                        ? " — In progress"
-                        : " — Pending";
+                (done ? t("WorkspaceLaunchView.completed_ab5f8e") : (failed ? t("WorkspaceLaunchView.failed_e5d8e2") : (active ? t("WorkspaceLaunchView.in_progress_460140") : t("WorkspaceLaunchView.pending_bdb43d"))));
               return (
                 <li
                   key={item.id}
@@ -590,7 +521,7 @@ export function WorkspaceLaunchView({
           <div className="flex flex-wrap items-center justify-between gap-2 pt-4 border-t border-[var(--ovpt-border-control)]">
             <Button variant="secondary" size="sm" onClick={onBack} data-testid="workspace-launch-back-btn">
               <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{locale === "fr" ? "Retour aux espaces" : "Back to workspaces"}</span>
+              <span>{t("WorkspaceLaunchView.back_to_workspaces_3bd129")}</span>
             </Button>
             {canRetry ? (
               <Button

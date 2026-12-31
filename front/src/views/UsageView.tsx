@@ -28,6 +28,7 @@ import { TableSkeleton } from "../ui/Skeleton.tsx";
 import { RelativeTime } from "../ui/RelativeTime.tsx";
 import { TechDetailsButton } from "../ui/TechDetailsDrawer.tsx";
 import { QuotaGaugeChart } from "../components/charts/QuotaGaugeChart.tsx";
+import { getLocaleDefinition, translateMessage } from "../i18n/locales/index.ts";
 
 export interface UsageNavigationState {
   limit: UsagePageSize;
@@ -169,9 +170,11 @@ function writeUsageUrl(
 function formatVcpuSeconds(cpuMillicoreNs: string, locale: "fr" | "en"): string {
   const raw = BigInt(cpuMillicoreNs);
   const unit = 1_000_000_000_000n;
-  const whole = (raw / unit).toLocaleString(locale === "fr" ? "fr-FR" : "en-US");
+  const nf = new Intl.NumberFormat(locale);
+  const decimal = nf.formatToParts(1000.5).find((part) => part.type === "decimal")?.value ?? ".";
+  const whole = nf.format(raw / unit);
   const fraction = (raw % unit).toString().padStart(12, "0").replace(/0+$/, "");
-  return whole + (fraction ? (locale === "fr" ? "," : ".") + fraction : "") + " vCPU·s";
+  return whole + (fraction ? decimal + fraction : "") + " vCPU·s";
 }
 
 export function UsageView({
@@ -446,10 +449,12 @@ export function UsageView({
 
   const measureHeader = (field: SortableMeasure, label: string) => {
     const active = sort?.field === field;
-    const scopeHint =
-      locale === "fr"
-        ? `Trier cette page par ${label} (${active ? (sort.descending ? "décroissant" : "croissant") : "non trié"})`
-        : `Sort this page by ${label} (${active ? (sort.descending ? "descending" : "ascending") : "unsorted"})`;
+    const scopeHint = t("UsageView.sortHint", {
+      v0: label,
+      v1: active
+        ? t(sort.descending ? "UsageView.sortDesc" : "UsageView.sortAsc")
+        : t("UsageView.sortUnsorted"),
+    });
     return (
       <th className="ag-measure-sort" aria-sort={active ? (sort.descending ? "descending" : "ascending") : undefined}>
         <button
@@ -514,7 +519,7 @@ export function UsageView({
 
   const readAt = (at: string, id: string) => (
     <time data-testid={id} dateTime={at}>
-      {new Date(at).toLocaleString(locale === "fr" ? "fr-FR" : "en-US", {
+      {new Date(at).toLocaleString(getLocaleDefinition(locale).intlTag, {
         year: "numeric",
         month: "numeric",
         day: "numeric",
@@ -652,11 +657,11 @@ export function UsageView({
                 label={t("techDetailsShort")}
                 entries={[
                   {
-                    label: locale === "fr" ? "Identifiant de reçu" : "Read Receipt ID",
+                    label: t("egress.EgressCoveragePanel.read_receipt_id_40f7cb"),
                     value: quota.read_receipt.request_id,
                   },
                   {
-                    label: locale === "fr" ? "Identifiant d'événement d'audit" : "Audit Event ID",
+                    label: t("egress.EgressCoveragePanel.audit_event_id_0e1cb5"),
                     value: quota.read_receipt.audit_event_id,
                   },
                 ]}
@@ -668,7 +673,7 @@ export function UsageView({
             {quota.evaluated_at ? (
               <p className="mt-2 text-xs text-[var(--ink-muted)]">
                 {keepQuota ? <strong>{t("loading")} </strong> : null}
-                {locale === "fr" ? "Quota lu le " : "Quota read on "}
+                {t("UsageView.quota_read_on_38a138")}
                 {readAt(quota.evaluated_at, "quota-read-at")}
               </p>
             ) : null}
@@ -764,7 +769,7 @@ export function UsageView({
               {displayedUsage.stale && <strong>{t("staleWarning")} </strong>}
               {displayedUsage.page.evaluated_at ? (
                 <>
-                  {locale === "fr" ? "Allocations lues le " : "Allocations read on "}
+                  {t("UsageView.allocations_read_on_0d548c")}
                   {readAt(displayedUsage.page.evaluated_at, "allocation-read-at")}
                 </>
               ) : null}
@@ -774,14 +779,14 @@ export function UsageView({
           {showPage && displayedUsage?.page.read_receipt ? (
             <TechDetailsButton
               subtitle={reading}
-              label={locale === "fr" ? "Reçu de lecture des allocations" : "Allocation read receipt"}
+              label={t("UsageView.allocation_read_receipt_814ac4")}
               entries={[
                 {
-                  label: locale === "fr" ? "Identifiant de reçu" : "Read Receipt ID",
+                  label: t("egress.EgressCoveragePanel.read_receipt_id_40f7cb"),
                   value: displayedUsage.page.read_receipt.request_id,
                 },
                 {
-                  label: locale === "fr" ? "Identifiant d'événement d'audit" : "Audit Event ID",
+                  label: t("egress.EgressCoveragePanel.audit_event_id_0e1cb5"),
                   value: displayedUsage.page.read_receipt.audit_event_id,
                 },
               ]}
@@ -794,21 +799,19 @@ export function UsageView({
                   data-testid="usage-sort-scope-note"
                   className="border-b border-[var(--border)] bg-[var(--bg-subtle)] px-4 py-2 text-xs text-[var(--ink-secondary)]"
                 >
-                  {locale === "fr"
-                    ? `Tri local sur cette page uniquement (Page ${currentPageNumber}) : Durée, CPU et Mémoire classent les lignes affichées sans modifier les autres pages.`
-                    : `Local sort on this page only (Page ${currentPageNumber}): Duration, CPU, and Memory sort displayed rows without reordering other pages.`}
+                  {t("UsageView.local_sort_on_this_page_only_17c15d", { v0: currentPageNumber })}
                 </div>
                 <div className="ag-table-wrap" tabIndex={0} role="region" aria-label={t("usageTitle")}>
                   <table className="ag-table ag-table-stack">
                     <thead className="ag-measure-head">
                       <tr>
-                        <th>{locale === "fr" ? "Exécution" : "Run"}</th>
-                        <th>{locale === "fr" ? "Moteur" : "Runtime"}</th>
+                        <th>{t("UsageView.run_7e014a")}</th>
+                        <th>{t("EphemeralSandboxesPanel.runtime_cdd9de")}</th>
                         {measureHeader("duration_ns", t("durationColumn"))}
                         {measureHeader("cpu_millicore_nanoseconds", t("cpu"))}
                         {measureHeader("memory_byte_nanoseconds", t("memory"))}
                         <th>{t("date")}</th>
-                        <th>{locale === "fr" ? "Repère worker" : "Worker ref"}</th>
+                        <th>{t("UsageView.worker_ref_2d98c3")}</th>
                         <th className="text-right">{t("actions")}</th>
                       </tr>
                     </thead>
@@ -817,17 +820,17 @@ export function UsageView({
                         const rowNumber =
                           ((displayedUsage?.pageNumber ?? 1) - 1) * (displayedUsage?.limit ?? activeNav.limit) + i + 1;
                         const memLabel = formatGibSeconds(alloc.memory_byte_nanoseconds, locale);
-                        const humanMemLabel = locale === "fr" ? memLabel.replace("GiB", "Gio") : memLabel;
+                        const humanMemLabel = memLabel;
                         const workerRef = formatWorkerRef(alloc.worker_id);
                         return (
                           <tr key={alloc.attempt_id}>
                             <td
-                              data-label={locale === "fr" ? "Exécution" : "Execution"}
+                              data-label={t("UsageView.execution_4f9d49")}
                               className="font-medium text-[var(--ovpt-text-primary)]"
                             >
-                              {locale === "fr" ? `Exécution #${rowNumber}` : `Run #${rowNumber}`}
+                              {t("UsageView.run_1d06d9", { v0: rowNumber })}
                             </td>
-                            <td data-label={locale === "fr" ? "Moteur" : "Runtime"}>
+                            <td data-label={t("EphemeralSandboxesPanel.runtime_cdd9de")}>
                               <Badge tone="neutral">{humanRuntimeLabel(alloc.source.runtime_kind)}</Badge>
                             </td>
                             <td data-label={t("durationColumn")} className="tabular-nums text-xs">
@@ -851,11 +854,11 @@ export function UsageView({
                               {Number.isFinite(Date.parse(alloc.finished_at)) ? (
                                 <RelativeTime iso={alloc.finished_at} className="text-xs text-[var(--ovpt-text-secondary)]" />
                               ) : (
-                                <span>{alloc.finished_at} · {locale === "fr" ? "UTC du registre" : "Ledger UTC"}</span>
+                                <span>{alloc.finished_at} · {t("UsageView.ledger_utc_fbe508")}</span>
                               )}
                             </td>
                             <td
-                              data-label={locale === "fr" ? "Repère worker" : "Worker ref"}
+                              data-label={t("UsageView.worker_ref_2d98c3")}
                               data-testid="usage-worker-ref"
                               className="text-xs font-medium text-[var(--ovpt-text-secondary)] whitespace-nowrap"
                             >
@@ -867,24 +870,24 @@ export function UsageView({
                                 subtitle={reading}
                                 label={t("techDetailsShort")}
                                 entries={[
-                                  { label: locale === "fr" ? "Début" : "Started", value: alloc.started_at },
-                                  { label: locale === "fr" ? "Fin" : "Finished", value: alloc.finished_at },
-                                  { label: locale === "fr" ? "Durée (ns)" : "Duration (ns)", value: alloc.duration_ns },
+                                  { label: t("UsageView.started_ae6dde"), value: alloc.started_at },
+                                  { label: t("UsageView.finished_52c00e"), value: alloc.finished_at },
+                                  { label: t("UsageView.duration_ns_f7b1cf"), value: alloc.duration_ns },
                                   { label: "CPU (mCPU·ns)", value: alloc.cpu_millicore_nanoseconds },
-                                  { label: locale === "fr" ? "Mémoire (octet·ns)" : "Memory (byte·ns)", value: alloc.memory_byte_nanoseconds },
-                                  { label: locale === "fr" ? "Méthode" : "Method", value: String(alloc.method_version) },
+                                  { label: t("UsageView.memory_byte_ns_925ea9"), value: alloc.memory_byte_nanoseconds },
+                                  { label: t("UsageView.method_1d51bf"), value: String(alloc.method_version) },
                                   { label: t("provenance"), value: t("observed") },
                                   {
-                                    label: locale === "fr" ? "Identifiant d’exécution (worker)" : "Worker ID",
+                                    label: t("UsageView.worker_id_304575"),
                                     value: alloc.worker_id,
                                   },
                                   {
-                                    label: locale === "fr" ? "Identifiant de tentative" : "Attempt ID",
+                                    label: t("EgressView.attempt_id_806f31"),
                                     value: alloc.attempt_id,
                                   },
-                                  { label: locale === "fr" ? "Identifiant de conteneur" : "Container ID", value: alloc.source.container_id },
-                                  { label: locale === "fr" ? "Empreinte de spécification (SHA-256)" : "Spec Hash (SHA-256)", value: alloc.source.spec_hash },
-                                  { label: locale === "fr" ? "Identifiant d'autorité" : "Authority ID", value: alloc.source.authority_id },
+                                  { label: t("UsageView.container_id_8d1f14"), value: alloc.source.container_id },
+                                  { label: t("UsageView.spec_hash_sha_256_9a2e90"), value: alloc.source.spec_hash },
+                                  { label: t("UsageView.authority_id_28ee2f"), value: alloc.source.authority_id },
                                 ]}
                               />
                             </td>

@@ -21,6 +21,7 @@ import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
 import { useI18n } from "../i18n/index.tsx";
+import { getLocaleDefinition } from "../i18n/locales/index.ts";
 
 function dotTone(frontend: FrontendIdentity, reading: IdentityReading): "match" | "mismatch" | "unknown" {
   if (reading.kind !== "available") return "unknown";
@@ -161,12 +162,8 @@ export function BuildIdentityPill({ announce = true }: { announce?: boolean } = 
               {copied ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
               <span>
                 {copied
-                  ? locale === "fr"
-                    ? "Copié"
-                    : "Copied"
-                  : locale === "fr"
-                    ? "Copier la version"
-                    : "Copy version"}
+                  ? t("BuildIdentityPill.copied_4d474c")
+                  : t("BuildIdentityPill.copy_version_7e1c14")}
               </span>
             </Button>
             <Button variant="secondary" size="sm" onClick={() => void storeRef.current?.refresh()}>
@@ -190,9 +187,9 @@ export function BuildIdentityPill({ announce = true }: { announce?: boolean } = 
             </div>
             {state.checkedAt ? (
               <p className="text-[11px] text-[var(--ovpt-text-secondary)] tabular-nums">
-                {locale === "fr" ? "Dernière vérification : " : "Last checked: "}
+                {t("BuildIdentityPill.last_checked_0c52d0")}
                 <time dateTime={state.checkedAt}>
-                  {new Intl.DateTimeFormat(locale === "fr" ? "fr-FR" : "en-US", {
+                  {new Intl.DateTimeFormat(getLocaleDefinition(locale).intlTag, {
                     day: "2-digit",
                     month: "2-digit",
                     hour: "2-digit",
@@ -222,17 +219,17 @@ export function BuildIdentityPill({ announce = true }: { announce?: boolean } = 
                   <div className="flex flex-wrap items-center gap-2">
                     <p className="text-sm font-semibold text-[var(--ovpt-text-primary)]">{row.label}</p>
                     {divergent ? (
-                      <Badge tone="rose">{locale === "fr" ? "Divergent" : "Divergent"}</Badge>
+                      <Badge tone="rose">{t("BuildIdentityPill.divergent_b9e726")}</Badge>
                     ) : null}
                   </div>
                   <p className="mt-0.5 text-xs text-[var(--ovpt-text-secondary)]">{row.message}</p>
                   {row.version !== null ? (
                     <p className="mt-1 text-[11px] font-mono text-[var(--ovpt-text-secondary)] break-all">
-                      {locale === "fr" ? "Révision : " : "Revision: "}
+                      {t("BuildIdentityPill.revision_b73c31")}
                       {row.build?.revision ? (
                         <span title={row.build.revision}>{row.build.revision}</span>
                       ) : (
-                        <span>{locale === "fr" ? "indisponible" : "unavailable"}</span>
+                        <span>{t("BuildIdentityPill.unavailable_427da6")}</span>
                       )}
                     </p>
                   ) : null}
@@ -243,7 +240,7 @@ export function BuildIdentityPill({ announce = true }: { announce?: boolean } = 
                     <p className="mt-0.5 text-[11px] font-mono text-[var(--ovpt-text-secondary)] break-all">{row.build.id}</p>
                   ) : row.version !== null ? (
                     <p className="mt-0.5 text-[11px] text-[var(--ovpt-text-secondary)]">
-                      {locale === "fr" ? "Build inconnu" : "Unknown build"}
+                      {t("BuildIdentityPill.unknown_build_772565")}
                     </p>
                   ) : null}
                 </div>

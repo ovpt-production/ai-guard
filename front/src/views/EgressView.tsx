@@ -85,6 +85,7 @@ import {
 } from "../components/egress/egress-ui-helpers.ts";
 import { useToast } from "../ui/Toast.tsx";
 import { cn } from "../ui/cn.ts";
+import { pickLocalizedValue } from "../i18n/locales/index.ts";
 
 const EGRESS_COLLAPSE_THRESHOLD = 8;
 const GRANTS_PAGE_LIMIT = 100;
@@ -96,6 +97,20 @@ type InspectDetail =
   | { kind: "policy"; item: EgressPolicyItem }
   | { kind: "grant"; item: EgressGrantItemV1 }
   | { kind: "attempt"; item: EgressAttemptItemV1 };
+
+export type EgressPoleId = "policies" | "traffic" | "coverage";
+
+export const EGRESS_POLE_TABS: Readonly<Record<EgressPoleId, readonly EgressTabId[]>> = {
+  policies: ["policies", "grants", "revocations"],
+  traffic: ["pending", "attempts", "denied"],
+  coverage: ["coverage"],
+};
+
+export function resolveEgressPole(tab: EgressTabId): EgressPoleId {
+  if (EGRESS_POLE_TABS.policies.includes(tab)) return "policies";
+  if (EGRESS_POLE_TABS.traffic.includes(tab)) return "traffic";
+  return "coverage";
+}
 
 type AttemptTabKey = "pending" | "attempts" | "denied";
 
@@ -454,6 +469,7 @@ export function EgressView({
   const [destSearch, setDestSearch] = useState(initialUrl.q);
   const [protoFilter, setProtoFilter] = useState<"all" | "https" | "http" | "tcp">(initialUrl.proto);
   const [expandedPolicies, setExpandedPolicies] = useState<Record<string, boolean>>({});
+  const lastTabByPoleRef = useRef<Partial<Record<EgressPoleId, EgressTabId>>>({});
 
   // Sync non-navigation filter edits with replaceState (never spamming browser history on keystrokes)
   useEffect(() => {
@@ -1355,9 +1371,7 @@ export function EgressView({
       const inspection = await api.inspectEgressPolicy(revokeTarget.selector);
       if (inspection.head.presence !== "present") {
         toast.info(
-          locale === "fr"
-            ? "Aucune règle active à révoquer sur ce périmètre."
-            : "No active rule remains to revoke on this scope.",
+          t("EgressView.no_active_rule_remains_to_re_40d375"),
         );
         revokeOpMapRef.current.delete(
           revokeIntentKey(revokeTarget.selector, confirmedRevNum, confirmedEpochNum),
@@ -1379,9 +1393,7 @@ export function EgressView({
           destinationCount: refreshed ? refreshed.count : -1,
           destinationsSummary: refreshed
             ? refreshed.summary
-            : locale === "fr"
-              ? `Détail des destinations indisponible pour ${formatRevision(inspection.head.revision, "fr")} (la liste locale n’a pas encore renvoyé cette révision).`
-              : `Destination details unavailable for ${formatRevision(inspection.head.revision, "en")} (local list has not yet returned this revision).`,
+            : t("EgressView.destination_details_unavaila_dcefb1", { v0: formatRevision(inspection.head.revision, locale) }),
           refreshedDestinationsState: refreshed ? "loaded" : "unavailable",
           reloadAttemptCount: 0,
           lastReloadFailedAt: null,
@@ -1416,15 +1428,11 @@ export function EgressView({
         revokeOpMapRef.current.delete(exactIntentKey);
         if (receipt.state === "revoke_requested") {
           toast.success(
-            locale === "fr"
-              ? "Demande de révocation enregistrée et auditée (en cours d’application — effet final en attente d’observation)."
-              : "Revocation request recorded and audited (enforcement in progress — final effect awaiting observation).",
+            t("EgressPolicyWizardModal.revocation_request_recorded_00f6d4"),
           );
         } else {
           toast.success(
-            locale === "fr"
-              ? "Révocation confirmée et auditée."
-              : "Revocation confirmed and audited.",
+            t("EgressView.revocation_confirmed_and_aud_68def5"),
           );
         }
         setRevokeTarget(null);
@@ -1532,9 +1540,7 @@ export function EgressView({
   const handleRevokeGrant = (grant: EgressGrantItemV1) => {
     if (grant.source_kind !== "policy_scope") {
       toast.info(
-        locale === "fr"
-          ? "La révocation unitaire d’une autorisation temporaire n’est pas disponible sur cette route : révoquez la politique du périmètre ou attendez son expiration."
-          : "Unitary revocation of a temporary grant is unavailable via this endpoint: revoke the scope policy or wait for expiry.",
+        t("EgressView.unitary_revocation_of_a_temp_ee0c4f"),
       );
       return;
     }
@@ -1591,9 +1597,7 @@ export function EgressView({
     a.click();
     URL.revokeObjectURL(url);
     toast.success(
-      locale === "fr"
-        ? `Politique exportée (${formatCount(policy.destinations.length, "fr", { fr: ["destination", "destinations"], en: ["destination", "destinations"] })}, sans secret).`
-        : `Policy exported (${formatCount(policy.destinations.length, "en", { fr: ["destination", "destinations"], en: ["destination", "destinations"] })}, zero secrets).`,
+      t("EgressView.policy_exported_zero_secrets_a77b1e", { v0: formatCount(policy.destinations.length, locale, { fr: ["destination", "destinations"], en: ["destination", "destinations"] }) }),
     );
   };
 
@@ -1663,7 +1667,7 @@ export function EgressView({
         id: "grants",
         testId: "egress-tab-grants",
         // AUI-4106 / AUI-4708: Harmonize tab name with "Autorisations temporaires" / "Temporary grants".
-        label: locale === "fr" ? "Autorisations temporaires" : "Temporary grants",
+        label: t("activeEgressGrants"),
         icon: Clock,
         badge: summary && summary.active_grants > 0 ? summary.active_grants : undefined,
         enabled: canGrantsRead,
@@ -1672,7 +1676,7 @@ export function EgressView({
         id: "revocations",
         testId: "egress-tab-revocations",
         // AUI-4712: Honest point-in-time tab name (never promise live streaming when refresh is manual).
-        label: locale === "fr" ? "Révocations" : "Revocations",
+        label: t("EgressView.revocations_ba581d"),
         icon: ShieldOff,
         badge: revokingBadgeCount > 0 ? revokingBadgeCount : undefined,
         enabled: canGrantsRead || canRevokeEgress,
@@ -1713,6 +1717,55 @@ export function EgressView({
     ],
   );
 
+  const visiblePoles = useMemo(() => {
+    const poleDefs: {
+      id: EgressPoleId;
+      label: string;
+      desc: string;
+      icon: typeof ShieldCheck;
+      tabs: typeof visibleTabs;
+      badge?: number;
+    }[] = [
+      {
+        id: "policies",
+        label: t("egress.pole.policies"),
+        desc: t("egress.pole.policiesDesc"),
+        icon: ShieldCheck,
+        tabs: visibleTabs.filter((tab) => EGRESS_POLE_TABS.policies.includes(tab.id)),
+        badge:
+          items.length + (summary?.active_grants ?? 0) + revokingBadgeCount > 0
+            ? items.length + (summary?.active_grants ?? 0) + revokingBadgeCount
+            : undefined,
+      },
+      {
+        id: "traffic",
+        label: t("egress.pole.traffic"),
+        desc: t("egress.pole.trafficDesc"),
+        icon: FileText,
+        tabs: visibleTabs.filter((tab) => EGRESS_POLE_TABS.traffic.includes(tab.id)),
+        badge:
+          pendingBadgeCount + (summary ? summary.denied_attempts + summary.direct_drops : 0) > 0
+            ? pendingBadgeCount + (summary ? summary.denied_attempts + summary.direct_drops : 0)
+            : undefined,
+      },
+      {
+        id: "coverage",
+        label: t("egress.pole.coverage"),
+        desc: t("egress.pole.coverageDesc"),
+        icon: Activity,
+        tabs: visibleTabs.filter((tab) => EGRESS_POLE_TABS.coverage.includes(tab.id)),
+      },
+    ];
+    return poleDefs.filter((pole) => pole.tabs.length > 0);
+  }, [items.length, pendingBadgeCount, revokingBadgeCount, summary, t, visibleTabs]);
+
+  const activePoleId = resolveEgressPole(activeTab);
+  lastTabByPoleRef.current[activePoleId] = activeTab;
+  const activePoleTabs = useMemo(() => {
+    const found = visiblePoles.find((pole) => pole.id === activePoleId);
+    return found ? found.tabs : visibleTabs;
+  }, [activePoleId, visiblePoles, visibleTabs]);
+
   // Build InspectionDrawer props cleanly for whichever entity is being inspected (policy / grant / attempt).
   const drawerProps = useMemo(() => {
     if (!inspectDetail) return null;
@@ -1730,22 +1783,20 @@ export function EgressView({
           decisionLabel: humanEgressStatus(policy.status, locale),
           decisionTone: statusTone(policy.status),
           reason:
-            locale === "fr"
-              ? "Politique de refus par défaut avec autorisations explicites bornées dans le temps."
-              : "Default-deny network policy with explicit, time-bounded outbound destinations.",
+            t("EgressView.default_deny_network_policy_de0d21"),
           timestampIso: policy.updated_at,
           primaryRefId: policy.policy_id,
         },
         timeline: [
           {
-            label: locale === "fr" ? "Dernière mise à jour vérifiée" : "Last verified update",
+            label: t("EgressView.last_verified_update_38e3f9"),
             at: policy.updated_at,
             detail: formatRevision(policy.revision, locale),
           },
           ...(policy.expires_at
             ? [
                 {
-                  label: locale === "fr" ? "Expiration automatique" : "Automatic expiration",
+                  label: t("EgressView.automatic_expiration_bf6f2e"),
                   at: policy.expires_at,
                 },
               ]
@@ -1753,19 +1804,19 @@ export function EgressView({
         ],
         techEntries: [
           {
-            label: locale === "fr" ? "Identifiant de politique" : "Policy ID",
+            label: t("EgressView.policy_id_a174fb"),
             value: policy.policy_id,
           },
           {
-            label: locale === "fr" ? "Sélecteur cible" : "Target Selector",
+            label: t("EgressView.target_selector_1c9bb2"),
             value: policy.session_id,
           },
           {
-            label: locale === "fr" ? "Révision" : "Revision",
+            label: t("revisionLabel"),
             value: policy.revision,
           },
           {
-            label: locale === "fr" ? "Action par défaut" : "Default Action",
+            label: t("EgressView.default_action_6d1068"),
             value: policy.default_action,
           },
         ],
@@ -1787,9 +1838,7 @@ export function EgressView({
           decisionTone: statusTone(grant.status),
           reason:
             grant.reason ??
-            (locale === "fr"
-              ? "Autorisation réseau bornée dans le temps et auditée."
-              : "Time-bounded audited network authorization."),
+            (t("EgressView.time_bounded_audited_network_a772fc")),
           timestampIso: grant.issued_at,
           primaryRefId: grant.grant_id,
         },
@@ -1808,27 +1857,27 @@ export function EgressView({
         ],
         techEntries: [
           {
-            label: locale === "fr" ? "Identifiant d'autorisation" : "Grant ID",
+            label: t("EgressView.grant_id_4590cb"),
             value: grant.grant_id,
           },
           {
-            label: locale === "fr" ? "Type de source" : "Source Kind",
+            label: t("EgressView.source_kind_6c26a5"),
             value: grant.source_kind,
           },
           {
-            label: locale === "fr" ? "Sélecteur" : "Selector",
+            label: t("EgressView.selector_56d7d7"),
             value: grant.selector_kind,
           },
           {
-            label: locale === "fr" ? "Identifiant de session" : "Session ID",
-            value: grant.session_id ?? (locale === "fr" ? "organisation" : "tenant"),
+            label: t("EgressView.session_id_918d36"),
+            value: grant.session_id ?? (t("EgressView.tenant_df06b2")),
           },
           {
-            label: locale === "fr" ? "Révision" : "Revision",
+            label: t("revisionLabel"),
             value: grant.revision ?? "—",
           },
           {
-            label: locale === "fr" ? "Époque" : "Epoch",
+            label: t("EgressView.epoch_c53c5f"),
             value: grant.epoch ?? "—",
           },
         ],
@@ -1839,18 +1888,14 @@ export function EgressView({
     return {
       title:
         attempt.kind === "direct_drop"
-          ? locale === "fr"
-            ? "Tentative directe bloquée"
-            : "Blocked direct attempt"
+          ? t("EgressView.blocked_direct_attempt_fdce7d")
           : attempt.destination,
       subtitle: humanGuardScopeLabel(attempt.session_label, locale),
       summary: {
         who: humanGuardScopeLabel(attempt.session_label, locale),
         what:
           attempt.kind === "direct_drop"
-            ? locale === "fr"
-              ? "Sortie directe non médiée"
-              : "Direct unmediated attempt"
+            ? t("egress.EgressAttemptsPanel.direct_unmediated_attempt_624606")
             : `${attempt.destination} (${attempt.protocol.toUpperCase()})`,
         decisionLabel: humanEgressOutcome(attempt.outcome, locale),
         decisionTone: statusTone(attempt.outcome),
@@ -1866,46 +1911,46 @@ export function EgressView({
       },
       timeline: [
         {
-          label: locale === "fr" ? "Décision enregistrée" : "Decision recorded",
+          label: t("EgressView.decision_recorded_caea42"),
           at: attempt.observed_at,
           detail: humanEgressOutcome(attempt.outcome, locale),
         },
         {
-          label: locale === "fr" ? "État de connexion observé" : "Observed connection state",
+          label: t("EgressView.observed_connection_state_7051b3"),
           detail: humanEgressConnectionStatus(attempt.connection_status, locale),
         },
       ],
       techEntries: [
         {
-          label: locale === "fr" ? "Identifiant de tentative" : "Attempt ID",
+          label: t("EgressView.attempt_id_806f31"),
           value: attempt.attempt_id,
         },
         {
-          label: locale === "fr" ? "Identifiant de décision" : "Decision ID",
+          label: t("EgressView.decision_id_2d4066"),
           value: attempt.decision_id ?? "—",
         },
         {
-          label: locale === "fr" ? "Identifiant d'autorisation" : "Grant ID",
+          label: t("EgressView.grant_id_4590cb"),
           value: attempt.grant_id ?? "—",
         },
         {
-          label: locale === "fr" ? "Identifiant de session" : "Session ID",
+          label: t("EgressView.session_id_918d36"),
           value: attempt.session_id ?? "—",
         },
         {
-          label: locale === "fr" ? "Identifiant d'instance" : "Worker ID",
+          label: t("EgressView.worker_id_6f520e"),
           value: attempt.worker_id ?? "—",
         },
         {
-          label: locale === "fr" ? "Séquence d'audit" : "Audit Seq",
+          label: t("EgressView.audit_seq_546b1a"),
           value: attempt.audit_seq,
         },
         {
-          label: locale === "fr" ? "Source de politique" : "Policy Source",
+          label: t("EgressView.policy_source_c6bb76"),
           value: attempt.policy_source ?? "—",
         },
         {
-          label: locale === "fr" ? "Échec de connexion" : "Connection Failure",
+          label: t("EgressView.connection_failure_bf3388"),
           value: attempt.connection_failure ?? "—",
         },
       ],
@@ -1918,16 +1963,14 @@ export function EgressView({
     if (loading) {
       return {
         tone: "neutral",
-        label: locale === "fr" ? "Refus par défaut : vérification…" : "Default deny: checking…",
+        label: t("EgressView.default_deny_checking_42c1a4"),
       };
     }
     if (endpointPending || error || visibleTabs.length === 0) {
       return {
         tone: "amber",
         label:
-          locale === "fr"
-            ? "Refus par défaut : non vérifié (source indisponible)"
-            : "Default deny: unverified (source unavailable)",
+          t("EgressView.default_deny_unverified_sour_d6beeb"),
       };
     }
     if (summary !== null) {
@@ -1936,12 +1979,8 @@ export function EgressView({
           tone: "amber",
           dot: true,
           label: summary.default_deny_active
-            ? locale === "fr"
-              ? "Refus par défaut : dernier relevé périmé (actualisation en échec)"
-              : "Default deny: stale snapshot (refresh failed)"
-            : locale === "fr"
-              ? "Refus par défaut non confirmé (dernier relevé périmé)"
-              : "Default deny not confirmed (stale snapshot)",
+            ? t("EgressView.default_deny_stale_snapshot_3b3ec0")
+            : t("EgressView.default_deny_not_confirmed_s_524cdf"),
         };
       }
       if (summary.default_deny_active) {
@@ -1950,7 +1989,7 @@ export function EgressView({
       return {
         tone: "rose",
         dot: true,
-        label: locale === "fr" ? "Refus par défaut non confirmé" : "Default deny not confirmed",
+        label: t("EgressView.default_deny_not_confirmed_3d643a"),
       };
     }
     if (summaryError) {
@@ -1958,9 +1997,7 @@ export function EgressView({
         tone: "amber",
         dot: true,
         label:
-          locale === "fr"
-            ? "Refus par défaut : non vérifié (dernier relevé périmé)"
-            : "Default deny: unverified (stale snapshot)",
+          t("EgressView.default_deny_unverified_stal_c97c42"),
       };
     }
     if (coverage?.default_policy === "deny_all") {
@@ -1969,9 +2006,7 @@ export function EgressView({
     return {
       tone: "neutral",
       label:
-        locale === "fr"
-          ? "Conception refus par défaut (statut non relevé)"
-          : "Default-deny design (live status unverified)",
+        t("EgressView.default_deny_design_live_sta_889e90"),
     };
   }, [coverage?.default_policy, endpointPending, error, loading, locale, summary, summaryError, t, visibleTabs.length]);
 
@@ -2014,22 +2049,16 @@ export function EgressView({
         data-testid="egress-tab-stale-notice"
         className="mb-3 rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3.5 py-2 text-xs text-[var(--amber-ink)]"
       >
-        {locale === "fr"
-          ? "Les éléments ci-dessous proviennent d’une lecture antérieure ("
-          : "Items below are from an earlier read ("}
+        {t("EgressView.items_below_are_from_an_earl_cc58b9")}
         <RelativeTime iso={loadedAt} />
-        {locale === "fr"
-          ? ") — la dernière actualisation a échoué."
-          : ") — the latest refresh failed."}
+        {t("EgressView.the_latest_refresh_failed_835f4f")}
       </div>
     ) : null;
 
   const revokeEffectiveRev =
     revokeTarget?.refreshedInspection?.revision ?? revokeTarget?.displayedRevision ?? null;
   const revokeDialogBody =
-    locale === "fr"
-      ? "Cette action enregistre une demande de révocation dans l’audit durable pour ce périmètre, puis engage l’application effective de la coupure (statut « En application » jusqu’à observation de la révocation)."
-      : "This records a revocation request in durable audit for this scope, then begins enforcement (status remains enforcing until revocation is observed).";
+    t("EgressView.this_records_a_revocation_re_d7a72f");
 
   return (
     <div className="space-y-6" data-testid="egress-view">
@@ -2070,9 +2099,7 @@ export function EgressView({
           className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--indigo-border)] bg-[var(--indigo-bg)] px-4 py-2.5 text-xs text-[var(--indigo-ink)]"
         >
           <span>
-            {locale === "fr"
-              ? `Brouillon de règle conservé en mémoire (${formatCount(savedWizardDraft.destinations.length, "fr", { fr: ["destination", "destinations"], en: ["destination", "destinations"] })}).`
-              : `Unsaved rule draft retained in memory (${formatCount(savedWizardDraft.destinations.length, "en", { fr: ["destination", "destinations"], en: ["destination", "destinations"] })}).`}
+            {t("EgressView.unsaved_rule_draft_retained_4e637e", { v0: formatCount(savedWizardDraft.destinations.length, locale, { fr: ["destination", "destinations"], en: ["destination", "destinations"] }) })}
           </span>
           <div className="flex flex-wrap items-center gap-2">
             <Button
@@ -2081,7 +2108,7 @@ export function EgressView({
               data-testid="egress-wizard-resume-draft-btn"
               onClick={() => openWizardModal(savedWizardDraft, "resumed")}
             >
-              {locale === "fr" ? "Reprendre le brouillon" : "Resume draft"}
+              {t("EgressView.resume_draft_aac38c")}
             </Button>
             <Button
               variant="secondary"
@@ -2089,7 +2116,7 @@ export function EgressView({
               data-testid="egress-wizard-clear-saved-draft-btn"
               onClick={() => setSavedWizardDraft(null)}
             >
-              {locale === "fr" ? "Effacer" : "Discard"}
+              {t("EgressView.discard_d64eab")}
             </Button>
           </div>
         </div>
@@ -2104,16 +2131,12 @@ export function EgressView({
         >
           <span>
             {summary
-              ? locale === "fr"
-                ? `Actualisation de la synthèse réseau en échec (${summaryError}). Les compteurs affichés datent du dernier relevé réussi (`
-                : `Network summary refresh failed (${summaryError}). Counters shown are from the last successful read (`
-              : locale === "fr"
-                ? `Synthèse réseau indisponible : ${summaryError}`
-                : `Network summary unavailable: ${summaryError}`}
+              ? t("EgressView.network_summary_refresh_fail_dc9370", { v0: summaryError })
+              : t("EgressView.network_summary_unavailable_918363", { v0: summaryError })}
             {summary && summaryLoadedAt ? (
               <>
                 <RelativeTime iso={summaryLoadedAt} />
-                {locale === "fr" ? ")." : ")."}
+                {t("EgressView.msg_400a9c")}
               </>
             ) : null}
           </span>
@@ -2123,7 +2146,7 @@ export function EgressView({
             data-testid="egress-summary-retry-btn"
             onClick={() => void loadSummary()}
           >
-            {locale === "fr" ? "Réessayer la synthèse" : "Retry summary"}
+            {t("EgressView.retry_summary_03d6e3")}
           </Button>
         </div>
       ) : null}
@@ -2172,52 +2195,103 @@ export function EgressView({
           <EmptyState
             icon={<GlobeLock className="h-6 w-6 text-[var(--amber-solid)]" />}
             title={
-              locale === "fr"
-                ? "Aucune opération réseau disponible dans ce contexte"
-                : "No network egress operations available in this context"
+              t("EgressView.no_network_egress_operations_fe2632")
             }
             description={
-              locale === "fr"
-                ? "Ce contexte ne dispose d’aucun droit de consultation ni de gestion des politiques, de la couverture, des demandes ou des autorisations réseau. Sélectionnez un contexte doté de droits métadonnées ou d’approbation réseau."
-                : "This context has no read or management permissions for network policies, coverage, pending requests, or grants. Select a context with metadata read or network approval permissions."
+              t("EgressView.this_context_has_no_read_or_eb8aaf")
             }
           />
         </div>
       ) : null}
 
-      {/* 7-View Accessible Radix Tabs Navigation */}
+      {/* AIG-B01: 3 Clear Business Poles + Contextual Accessible Sub-Views (zero feature loss, full ?tab= compatibility) */}
       {!loading && !endpointPending && !error && visibleTabs.length > 0 ? (
         <Tabs.Root
           value={activeTab}
           onValueChange={(v) => selectTab(v as EgressTabId)}
           className="space-y-4"
         >
-          <Tabs.List
-            ref={tabsListRef}
-            data-testid="egress-tabs-list"
-            aria-label={t("egressTitle")}
-            className="flex flex-nowrap overflow-x-auto lg:flex-wrap gap-1 scroll-px-2 rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] p-1 shadow-[var(--shadow-xs)]"
-          >
-            {visibleTabs.map((tab) => {
-              const Icon = tab.icon;
-              return (
-                <Tabs.Trigger
-                  key={tab.id}
-                  value={tab.id}
-                  data-testid={tab.testId}
-                  className="inline-flex shrink-0 min-h-[36px] sm:min-h-[32px] items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--ovpt-text-secondary)] whitespace-nowrap transition-colors cursor-pointer hover:text-[var(--ovpt-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] focus-visible:ring-inset data-[state=active]:bg-[var(--primary)] data-[state=active]:text-[var(--primary-ink)]"
-                >
-                  <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>{tab.label}</span>
-                  {tab.badge !== undefined ? (
-                    <span className="rounded-full bg-[var(--ovpt-surface-elevated)] px-1.5 py-0.2 text-[10px] font-semibold text-[var(--ovpt-text-primary)] tabular-nums">
-                      {tab.badge}
-                    </span>
-                  ) : null}
-                </Tabs.Trigger>
-              );
-            })}
-          </Tabs.List>
+          <div className="space-y-2.5">
+            {visiblePoles.length > 1 ? (
+              <div
+                role="group"
+                aria-label={t("egress.polesLabel")}
+                data-testid="egress-poles-nav"
+                className="grid grid-cols-1 sm:grid-cols-3 gap-2"
+              >
+                {visiblePoles.map((pole) => {
+                  const PoleIcon = pole.icon;
+                  const isActivePole = pole.id === activePoleId;
+                  return (
+                    <button
+                      key={pole.id}
+                      type="button"
+                      aria-pressed={isActivePole}
+                      data-testid={`egress-pole-${pole.id}`}
+                      onClick={() => {
+                        const preferred = lastTabByPoleRef.current[pole.id];
+                        const nextTab =
+                          preferred && pole.tabs.some((tab) => tab.id === preferred)
+                            ? preferred
+                            : pole.tabs[0]?.id;
+                        if (nextTab) selectTab(nextTab);
+                      }}
+                      className={cn(
+                        "flex min-h-[48px] items-center justify-between gap-2.5 rounded-xl border px-3.5 py-2.5 text-left transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ovpt-focus)]",
+                        isActivePole
+                          ? "border-[var(--ovpt-accent)] bg-[var(--ovpt-accent-subtle)] text-[var(--ovpt-accent-subtle-ink)] shadow-[var(--shadow-xs)]"
+                          : "border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] text-[var(--ovpt-text-primary)] hover:border-[var(--ovpt-control-border-hover)] hover:bg-[var(--ovpt-surface-elevated)]",
+                      )}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <PoleIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span className="min-w-0">
+                          <span className="block text-xs font-semibold leading-tight truncate">
+                            {pole.label}
+                          </span>
+                          <span className="block text-[11px] text-[var(--ovpt-text-secondary)] leading-tight truncate">
+                            {pole.desc}
+                          </span>
+                        </span>
+                      </span>
+                      {pole.badge !== undefined ? (
+                        <span className="rounded-full bg-[var(--ovpt-surface-elevated)] border border-[var(--ovpt-border)] px-2 py-0.5 text-[10px] font-semibold text-[var(--ovpt-text-primary)] tabular-nums shrink-0">
+                          {pole.badge}
+                        </span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+
+            <Tabs.List
+              ref={tabsListRef}
+              data-testid="egress-tabs-list"
+              aria-label={t("egressTitle")}
+              className="flex flex-nowrap overflow-x-auto lg:flex-wrap gap-1 scroll-px-2 rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] p-1 shadow-[var(--shadow-xs)]"
+            >
+              {activePoleTabs.map((tab) => {
+                const Icon = tab.icon;
+                return (
+                  <Tabs.Trigger
+                    key={tab.id}
+                    value={tab.id}
+                    data-testid={tab.testId}
+                    className="inline-flex shrink-0 min-h-[36px] sm:min-h-[32px] items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--ovpt-text-secondary)] whitespace-nowrap transition-colors cursor-pointer hover:text-[var(--ovpt-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] focus-visible:ring-inset data-[state=active]:bg-[var(--primary)] data-[state=active]:text-[var(--primary-ink)]"
+                  >
+                    <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>{tab.label}</span>
+                    {tab.badge !== undefined ? (
+                      <span className="rounded-full bg-[var(--ovpt-surface-elevated)] px-1.5 py-0.2 text-[10px] font-semibold text-[var(--ovpt-text-primary)] tabular-nums">
+                        {tab.badge}
+                      </span>
+                    ) : null}
+                  </Tabs.Trigger>
+                );
+              })}
+            </Tabs.List>
+          </div>
 
           {activeTabError ? (
             <div
@@ -2248,9 +2322,7 @@ export function EgressView({
                   <summary>
                     <span className="inline-flex flex-wrap items-center gap-2">
                       <span>
-                        {locale === "fr"
-                          ? "Tester une destination réseau (simulateur rapide)"
-                          : "Test a network destination (quick simulator)"}
+                        {t("EgressView.test_a_network_destination_q_ae9fde")}
                       </span>
                       <a
                         href="/simulator"
@@ -2258,7 +2330,7 @@ export function EgressView({
                         onClick={(e) => e.stopPropagation()}
                         className="text-xs font-medium text-[var(--ovpt-link)] underline underline-offset-2 hover:text-[var(--ovpt-link-hover)]"
                       >
-                        {locale === "fr" ? "Ouvrir /simulator →" : "Open /simulator →"}
+                        {t("EgressView.open_full_simulator_3ee26a")}
                       </a>
                     </span>
                   </summary>
@@ -2289,9 +2361,7 @@ export function EgressView({
                     description={
                       canApproveEgress
                         ? t("noEgressDesc")
-                        : locale === "fr"
-                          ? `${t("noEgressDesc")} Ce contexte est en consultation seule : contactez un administrateur ou un opérateur d’approbation réseau de votre organisation pour demander l’ajout d’une règle.`
-                          : `${t("noEgressDesc")} This context is read-only: contact an organization administrator or network approval operator to request a new rule.`
+                        : t("EgressView.this_context_is_read_only_co_ccc2d0", { v0: t("noEgressDesc") })
                     }
                     action={
                       canApproveEgress ? (
@@ -2330,7 +2400,7 @@ export function EgressView({
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink)]">
                                 <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--primary)]" aria-hidden="true" />
-                                <span>{locale === "fr" ? starter.label_fr : starter.label_en}</span>
+                                <span>{pickLocalizedValue(locale, { fr: starter.label_fr, en: starter.label_en })}</span>
                               </span>
                               <div className="flex flex-wrap items-center gap-1">
                                 <Badge tone={starter.destinations.length === 0 ? "neutral" : "emerald"}>
@@ -2345,7 +2415,7 @@ export function EgressView({
                               </div>
                             </div>
                             <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">
-                              {locale === "fr" ? starter.description_fr : starter.description_en}
+                              {pickLocalizedValue(locale, { fr: starter.description_fr, en: starter.description_en })}
                             </p>
                           </button>
                         );
@@ -2367,11 +2437,9 @@ export function EgressView({
                         onChange={(e) => setDestSearch(e.target.value)}
                         data-testid="egress-dest-search"
                         placeholder={
-                          locale === "fr"
-                            ? `Filtrer parmi ${formatCount(totalDestinations, "fr", { fr: ["destination", "destinations"], en: ["destination", "destinations"] })}…`
-                            : `Filter across ${formatCount(totalDestinations, "en", { fr: ["destination", "destinations"], en: ["destination", "destinations"] })}…`
+                          t("EgressView.filter_across_4e54a4", { v0: formatCount(totalDestinations, locale, { fr: ["destination", "destinations"], en: ["destination", "destinations"] }) })
                         }
-                        aria-label={locale === "fr" ? "Filtrer les destinations réseau" : "Filter network destinations"}
+                        aria-label={t("EgressView.filter_network_destinations_6b3761")}
                         className="min-h-[44px] w-full rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] pl-9 pr-3 text-sm text-[var(--ovpt-text-primary)] placeholder:text-[var(--ovpt-text-muted)]"
                       />
                     </div>
@@ -2379,7 +2447,7 @@ export function EgressView({
                     <div
                       className="flex flex-wrap items-center gap-1.5"
                       role="group"
-                      aria-label={locale === "fr" ? "Protocole" : "Protocol"}
+                      aria-label={t("protocolLabel")}
                     >
                       {(["all", "https", "http", "tcp"] as const).map((proto) => (
                         <button
@@ -2395,7 +2463,7 @@ export function EgressView({
                               : "border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]",
                           )}
                         >
-                          {proto === "all" ? (locale === "fr" ? "Tous" : "All") : proto.toUpperCase()}
+                          {proto === "all" ? (t("allCategories")) : proto.toUpperCase()}
                         </button>
                       ))}
                     </div>
@@ -2467,7 +2535,7 @@ export function EgressView({
                                     variant="ghost"
                                     size="sm"
                                     data-testid="egress-policy-actions-menu"
-                                    aria-label={locale === "fr" ? "Autres actions de la règle" : "More rule actions"}
+                                    aria-label={t("EgressView.more_rule_actions_213849")}
                                   >
                                     <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
                                   </Button>
@@ -2495,7 +2563,7 @@ export function EgressView({
                                       className="flex cursor-pointer select-none items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[var(--ink)] outline-none data-[highlighted]:bg-[var(--surface-hover)]"
                                     >
                                       <Download className="h-3.5 w-3.5 text-[var(--ink-secondary)]" aria-hidden="true" />
-                                      <span>{locale === "fr" ? "Exporter en JSON" : "Export JSON"}</span>
+                                      <span>{t("EgressView.export_json_8a99e5")}</span>
                                     </DropdownMenu.Item>
 
                                     {canRevokeEgress && policy.can_manage && policy.status === "active" ? (
@@ -2526,9 +2594,7 @@ export function EgressView({
                                 </Badge>
                               ) : filteredDests.length === 0 ? (
                                 <span className="text-xs text-[var(--ink-secondary)]">
-                                  {locale === "fr"
-                                    ? "Aucune destination ne correspond au filtre actif."
-                                    : "No destination matches the active filter."}
+                                  {t("EgressView.no_destination_matches_the_a_601953")}
                                 </span>
                               ) : (
                                 visibleDests.map((dest, idx) => (
@@ -2565,15 +2631,19 @@ export function EgressView({
                                   {isExpanded ? (
                                     <>
                                       <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-                                      <span>{locale === "fr" ? "Réduire la liste" : "Collapse list"}</span>
+                                      <span>{t("EgressView.collapse_list_6ce2ff")}</span>
                                     </>
                                   ) : (
                                     <>
                                       <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
                                       <span>
-                                        {locale === "fr"
-                                          ? `Afficher +${hiddenCount} autre${hiddenCount > 1 ? "s" : ""} (${filteredDests.length} au total)`
-                                          : `Show +${hiddenCount} more (${filteredDests.length} total)`}
+                                        {t("EgressView.showMoreDests", {
+                                          v0: formatCount(hiddenCount, locale, {
+                                            fr: ["autre", "autres"],
+                                            en: ["more", "more"],
+                                          }),
+                                          v1: filteredDests.length,
+                                        })}
                                       </span>
                                     </>
                                   )}
@@ -2682,14 +2752,10 @@ export function EgressView({
                   className="p-5 text-sm text-[var(--ink-secondary)] space-y-1.5"
                 >
                   <p className="font-semibold text-[var(--ink)]">
-                    {locale === "fr"
-                      ? "Consultation de l’inventaire des autorisations indisponible"
-                      : "Grant inventory consultation unavailable"}
+                    {t("EgressView.grant_inventory_consultation_809dc5")}
                   </p>
                   <p>
-                    {locale === "fr"
-                      ? "Votre contexte autorise la révocation, mais ne dispose pas du droit de lecture des autorisations pour afficher la liste des règles actives ou en cours de révocation."
-                      : "Your context permits revocation, but lacks grants read permission to list active or revoking authorizations."}
+                    {t("EgressView.your_context_permits_revocat_13bb75")}
                   </p>
                 </Card>
               ) : tabLoading && !grantsLoadedAt ? (
@@ -2823,9 +2889,7 @@ export function EgressView({
         body={revokeDialogBody}
         confirmLabel={
           revokeTarget?.refreshedInspection
-            ? locale === "fr"
-              ? `Confirmer la révocation (${formatRevision(revokeTarget.refreshedInspection.revision, "fr")})`
-              : `Confirm revocation (${formatRevision(revokeTarget.refreshedInspection.revision, "en")})`
+            ? t("EgressView.confirm_revocation_493c52", { v0: formatRevision(revokeTarget.refreshedInspection.revision, locale) })
             : t("revokePolicy")
         }
         confirmVariant="danger"
@@ -2841,9 +2905,7 @@ export function EgressView({
                 <dd className="font-semibold text-[var(--ink)] text-right break-words">
                   {revokeTarget.label} (
                   {revokeTarget.scopeKind === "tenant"
-                    ? locale === "fr"
-                      ? "Organisation"
-                      : "Organization"
+                    ? t("organization")
                     : "Session"}
                   )
                 </dd>
@@ -2853,14 +2915,12 @@ export function EgressView({
                 <dd className="font-semibold text-[var(--ink)] tabular-nums">
                   {revokeEffectiveRev !== null
                     ? formatRevision(revokeEffectiveRev, locale)
-                    : locale === "fr"
-                      ? "Vérifiée au contrôle"
-                      : "Verified on control plane"}
+                    : t("EgressView.verified_on_control_plane_7065c7")}
                 </dd>
               </div>
               <div className="flex items-start justify-between gap-2">
                 <dt className="text-[var(--ink-secondary)]">
-                  {locale === "fr" ? "Destinations visées" : "Affected destinations"}
+                  {t("EgressView.affected_destinations_9a1d45")}
                 </dt>
                 <dd className="text-[var(--ink)] text-right break-all">
                   {revokeTarget.destinationsSummary}
@@ -2875,9 +2935,12 @@ export function EgressView({
                 className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3.5 py-2.5 text-xs text-[var(--amber-ink)] space-y-2"
               >
                 <p>
-                  {locale === "fr"
-                    ? `La règle a changé entre l’affichage (${revokeTarget.displayedRevision ? formatRevision(revokeTarget.displayedRevision, "fr") : "version antérieure"}) et la vérification serveur (${formatRevision(revokeTarget.refreshedInspection.revision, "fr")}). Relisez la cible mise à jour puis confirmez à nouveau pour révoquer cette nouvelle révision.`
-                    : `The rule changed between display (${revokeTarget.displayedRevision ? formatRevision(revokeTarget.displayedRevision, "en") : "previous version"}) and server verification (${formatRevision(revokeTarget.refreshedInspection.revision, "en")}). Review the updated target and confirm again to revoke this new revision.`}
+                  {t("EgressView.ruleChangedBetween", {
+                    v0: revokeTarget.displayedRevision
+                      ? formatRevision(revokeTarget.displayedRevision, locale)
+                      : t("EgressView.previousVersion"),
+                    v1: formatRevision(revokeTarget.refreshedInspection.revision, locale),
+                  })}
                 </p>
                 {revokeTarget.refreshedDestinationsState === "unavailable" ? (
                   <div
@@ -2886,9 +2949,7 @@ export function EgressView({
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span>
-                        {locale === "fr"
-                          ? "Les destinations effectives de cette nouvelle révision n’ont pas pu être relues."
-                          : "Effective destinations for this new revision could not be reloaded."}
+                        {t("EgressView.effective_destinations_for_t_3acf03")}
                       </span>
                       <Button
                         variant="secondary"
@@ -2898,7 +2959,7 @@ export function EgressView({
                         data-testid="egress-revoke-reload-destinations-btn"
                         onClick={() => void handleReloadRevokeDestinations()}
                       >
-                        {locale === "fr" ? "Recharger les destinations" : "Reload destinations"}
+                        {t("EgressView.reload_destinations_ee6bfe")}
                       </Button>
                     </div>
                     {revokeTarget.lastReloadFailedAt ? (
@@ -2908,9 +2969,7 @@ export function EgressView({
                         data-testid="egress-revoke-reload-failed-status"
                         className="text-[11px] font-medium text-[var(--amber-ink)]"
                       >
-                        {locale === "fr"
-                          ? `Nouvelle tentative de relecture (${revokeTarget.reloadAttemptCount ?? 1}) : les destinations de ${formatRevision(revokeTarget.refreshedInspection.revision, "fr")} n’ont toujours pas été retrouvées (`
-                          : `Reload retry (${revokeTarget.reloadAttemptCount ?? 1}): destinations for ${formatRevision(revokeTarget.refreshedInspection.revision, "en")} could still not be retrieved (`}
+                        {t("EgressView.reload_retry_destinations_fo_14bb3c", { v0: revokeTarget.reloadAttemptCount ?? 1, v1: formatRevision(revokeTarget.refreshedInspection.revision, locale) })}
                         <RelativeTime iso={revokeTarget.lastReloadFailedAt} />
                         {")."}
                       </p>
@@ -2926,9 +2985,7 @@ export function EgressView({
                 data-testid="egress-revoke-uncertain-notice"
                 className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3.5 py-2.5 text-xs text-[var(--amber-ink)]"
               >
-                {locale === "fr"
-                  ? "Le résultat de la tentative précédente est incertain (la demande a peut-être été enregistrée). Une nouvelle tentative sur cette cible et révision exactes réutilisera la même référence d’opération de façon idempotente."
-                  : "The previous attempt outcome is uncertain (the request may have been recorded). Retrying this exact target and revision safely reuses the same idempotent operation reference."}
+                {t("EgressView.the_previous_attempt_outcome_4cde27")}
               </div>
             ) : null}
 

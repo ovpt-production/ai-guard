@@ -1,3 +1,4 @@
+import { loadI18nMessages, createTestI18n } from "./i18n-test-helper.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -6,14 +7,7 @@ import { setImmediate } from "node:timers/promises";
 import { compileFunction } from "node:vm";
 import ts from "typescript";
 
-function loadI18nMessages() {
-  const file = new URL("../src/i18n/index.tsx", import.meta.url);
-  const src = readFileSync(file, "utf8");
-  const start = src.indexOf("const MESSAGES =");
-  const end = src.indexOf("} as const;", start);
-  const expr = src.slice(start + "const MESSAGES =".length, end + 1);
-  return compileFunction(`return (${expr});`, [])();
-}
+// i18n messages loaded via ./i18n-test-helper.mjs
 
 function pending() {
   let fulfill;
@@ -38,10 +32,7 @@ function mountUsageView(initialProps, locale = "fr") {
   const effectEntries = [];
   let cursorIdx = 0;
   let props = initialProps;
-  const labels = {
-    locale,
-    t: (key) => messages[locale][key] ?? key,
-  };
+  const labels = createTestI18n(locale);
 
   function useState(initial) {
     const k = cursorIdx++;

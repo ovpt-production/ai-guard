@@ -241,9 +241,7 @@ export function Combobox({
   );
   // AUI-3195: Keep a single role="combobox" (the search input when open); the trigger is a distinct disclosure button.
   const triggerAriaLabel = open
-    ? locale === "fr"
-      ? `${ariaLabel} — fermer la liste`
-      : `${ariaLabel} — close list`
+    ? t("Combobox.close_list_47b321", { v0: ariaLabel })
     : ariaLabel;
 
   return (
@@ -346,7 +344,7 @@ export function Combobox({
               spellCheck={false}
               placeholder={
                 searchPlaceholder ??
-                (locale === "fr" ? "Filtrer ou rechercher…" : "Filter or search…")
+                (t("Combobox.filter_or_search_65c45a"))
               }
               aria-label={ariaLabel}
               aria-controls={listboxId}
@@ -459,9 +457,7 @@ export function Combobox({
                 <span className="truncate">
                   {customOptionLabel
                     ? customOptionLabel(trimmedQuery)
-                    : locale === "fr"
-                      ? `Saisie personnalisée : ${trimmedQuery}`
-                      : `Custom entry: ${trimmedQuery}`}
+                    : t("Combobox.custom_entry_064466", { v0: trimmedQuery })}
                 </span>
               </li>
             ) : null}
