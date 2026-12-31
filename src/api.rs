@@ -3251,7 +3251,10 @@ fn dashboard_router_with_bounds(
         .route("/auth/oidc/native-intent", post(dashboard_oidc_proxy))
         .route("/auth/oidc/admit", post(dashboard_oidc_proxy))
         .route("/auth/oidc/rotate", post(dashboard_oidc_proxy))
-        .route("/auth/oidc/complete", get(dashboard_spa_index_route))
+        .route_service(
+            "/auth/oidc/complete",
+            tower_http::services::ServeFile::new(front.join("index.html")),
+        )
         .fallback(dashboard_spa_fallback)
         .layer(middleware::from_fn_with_state(
             s.clone(),
@@ -3411,20 +3414,6 @@ pub(crate) fn inject_runtime_version_meta_into_html(
         out.push_str(html);
         out.into_bytes()
     }
-}
-
-async fn dashboard_spa_index_route(
-    State(state): State<DashboardState>,
-    request: Request,
-) -> Response {
-    let is_head = *request.method() == axum::http::Method::HEAD;
-    let Ok(canonical_root) = tokio::fs::canonicalize(&state.front_dir).await else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let index = canonical_root.join("index.html");
-    serve_front_file(&canonical_root, &index, is_head, true)
-        .await
-        .unwrap_or_else(|| StatusCode::NOT_FOUND.into_response())
 }
 
 async fn serve_front_file(
