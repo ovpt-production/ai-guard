@@ -12,11 +12,11 @@ Prepare the [local ai-guard stack](../local/README.md), including `agentsandbox-
 
 | File | Purpose |
 |---|---|
-| [`.env.exemple.local-qwen`](../../../.env.exemple.local-qwen) | Public image, ports and CPU/RAM/context defaults. |
+| [`examples/env/local-ai-qwen.env.example`](../../../examples/env/local-ai-qwen.env.example) | Public image, ports and CPU/RAM/context defaults. |
 | [`deploy/local-ai/compose.yaml`](../../../deploy/local-ai/compose.yaml) | Model and fixed-destination Rust ingress. |
 | [`deploy/local-ai/Dockerfile`](../../../deploy/local-ai/Dockerfile) | Pinned llama.cpp runtime and checksum-verified GGUF weight. |
-| [Combined example](../../../.env.exemple.local-keycloak-qwen) | Same model settings plus the local Keycloak settings. |
-| [TLS example](../../../.env.exemple.local-qwen-tls) | Internal HTTPS route for the containerized judge; follow the [TLS guide](TLS.md). |
+| [Combined example](../../../examples/env/local-ai-qwen.env.example) | Same model settings plus the local Keycloak settings. |
+| [TLS example](../../../examples/env/local-ai-qwen.env.example) | Internal HTTPS route for the containerized judge; follow the [TLS guide](TLS.md). |
 
 The first image build downloads the public runtime and the weight of 491,400,032 bytes. The weight revision and SHA256 are fixed in the Dockerfile. Building requires support for `ADD --checksum` (Dockerfile frontend 1.6+); see [Docker's reference](https://docs.docker.com/reference/dockerfile/#add---checksum). Prepare the resulting image on a connected build machine, then transfer it with your normal image distribution process for offline use. Runtime startup does not download a model.
 
@@ -42,10 +42,10 @@ The model runs one inference slot, 2 threads aligned with the 2-CPU limit, batch
 From the repository root:
 
 ```sh
-docker compose --env-file .env.exemple.local-qwen -p ai-guard-local-ai -f deploy/local-ai/compose.yaml config --quiet
-docker compose --env-file .env.exemple.local-qwen -p ai-guard-local-ai -f deploy/local-ai/compose.yaml build model
-docker compose --env-file .env.exemple.local-qwen -p ai-guard-local-ai -f deploy/local-ai/compose.yaml up --no-build -d
-docker compose --env-file .env.exemple.local-qwen -p ai-guard-local-ai -f deploy/local-ai/compose.yaml ps
+docker compose --env-file examples/env/local-ai-qwen.env.example -p ai-guard-local-ai -f deploy/local-ai/compose.yaml config --quiet
+docker compose --env-file examples/env/local-ai-qwen.env.example -p ai-guard-local-ai -f deploy/local-ai/compose.yaml build model
+docker compose --env-file examples/env/local-ai-qwen.env.example -p ai-guard-local-ai -f deploy/local-ai/compose.yaml up --no-build -d
+docker compose --env-file examples/env/local-ai-qwen.env.example -p ai-guard-local-ai -f deploy/local-ai/compose.yaml ps
 ```
 
 Wait for the ingress health check, which queries the actual model health endpoint. Diagnose the service state before making an inference; `running` alone does not establish readiness.
@@ -54,7 +54,7 @@ Wait for the ingress health check, which queries the actual model health endpoin
 ./target/release/agentsandbox healthcheck --url http://127.0.0.1:18090/health
 ```
 
-For the combined context, replace only the env-file path with `.env.exemple.local-keycloak-qwen` and retain this model project name. The Keycloak and ai-guard projects keep their own names and networks.
+For the combined context, replace only the env-file path with `examples/env/local-ai-qwen.env.example` and retain this model project name. The Keycloak and ai-guard projects keep their own names and networks.
 
 ## API and application profiles
 
@@ -120,8 +120,8 @@ The local adapter requests at most256 output tokens, temperature0, no streaming 
 Stop or restart only this project:
 
 ```sh
-docker compose --env-file .env.exemple.local-qwen -p ai-guard-local-ai -f deploy/local-ai/compose.yaml stop
-docker compose --env-file .env.exemple.local-qwen -p ai-guard-local-ai -f deploy/local-ai/compose.yaml start
+docker compose --env-file examples/env/local-ai-qwen.env.example -p ai-guard-local-ai -f deploy/local-ai/compose.yaml stop
+docker compose --env-file examples/env/local-ai-qwen.env.example -p ai-guard-local-ai -f deploy/local-ai/compose.yaml start
 ```
 
 There is no mutable model-data volume to delete. Preserve images, ai-guard audit and Keycloak data independently. An availability check is not a benchmark of model judgment; a small model must not authorize an action by itself.

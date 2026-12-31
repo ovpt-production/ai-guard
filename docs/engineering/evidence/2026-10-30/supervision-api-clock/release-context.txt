@@ -1,3 +1,0 @@
-workspace=/home/operator/Documents/ai-guard/.worktrees/broker-supervision
-command=cargo build --release --locked
-exit_code=0

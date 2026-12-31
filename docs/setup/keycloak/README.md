@@ -10,8 +10,8 @@ The local profile uses public demonstration accounts on the host loopback. For n
 
 | File | Purpose |
 |---|---|
-| [`.env.exemple.local-keycloak`](../../../.env.exemple.local-keycloak) | Local identity provider with the agent/provider settings chosen separately. |
-| [`.env.exemple.local-keycloak-qwen`](../../../.env.exemple.local-keycloak-qwen) | Same identity settings combined with the Qwen inference context. Identity does not change the model's role or safety policy. |
+| [`examples/env/keycloak-sso.env.example`](../../../examples/env/keycloak-sso.env.example) | Local identity provider with the agent/provider settings chosen separately. |
+| [`examples/env/local-ai-qwen.env.example`](../../../examples/env/local-ai-qwen.env.example) | Same identity settings combined with the Qwen inference context. Identity does not change the model's role or safety policy. |
 | [`compose.yaml`](../../../deploy/keycloak-demo/compose.yaml) | Separate, explicitly enabled identity project with Keycloak and its fixed-destination Rust ingress. |
 | [`Dockerfile`](../../../deploy/keycloak-demo/Dockerfile) and [realm](../../../deploy/keycloak-demo/ai-guard-demo-realm.json) | Pinned Keycloak image and initial DEMO realm. |
 
@@ -26,9 +26,9 @@ These four variables configure the local identity provider:
 | `AI_GUARD_DEMO_WEB_ORIGIN` | `http://127.0.0.1:4000` | Exact dashboard origin, without a trailing slash, path, query or fragment. |
 | `AI_GUARD_DEMO_CONTROL_IMAGE` | `agentsandbox-control:local` | Prepared ai-guard control image used only as the DEMO ingress. |
 
-Use the same file for every command below. To combine Keycloak with Qwen, replace `.env.exemple.local-keycloak` with `.env.exemple.local-keycloak-qwen` throughout. These variables configure the provider; the product's identity configuration is described separately below. Shell environment values take precedence over values in a Compose environment file; resolve conflicting settings before starting.
+Use the same file for every command below. To combine Keycloak with Qwen, replace `examples/env/keycloak-sso.env.example` with `examples/env/local-ai-qwen.env.example` throughout. These variables configure the provider; the product's identity configuration is described separately below. Shell environment values take precedence over values in a Compose environment file; resolve conflicting settings before starting.
 
-Keep `-p ai-guard-keycloak` on every identity Compose command. The local `.env.exemple.local*` files set `COMPOSE_PROJECT_NAME=agentsandbox` for the main application stack (matching `agentsandbox up`); the explicit `-p ai-guard-keycloak` project option keeps the IdP separate.
+Keep `-p ai-guard-keycloak` on every identity Compose command. The local `examples/env/local-sqlite.env.example*` files set `COMPOSE_PROJECT_NAME=agentsandbox` for the main application stack (matching `agentsandbox up`); the explicit `-p ai-guard-keycloak` project option keeps the IdP separate.
 
 ## Prepare DNS, images and a new project
 
@@ -58,9 +58,9 @@ The Keycloak Dockerfile pins version 26.8.2 and the multi-platform digest below.
 
 ```sh
 docker pull quay.io/keycloak/keycloak:26.8.2@sha256:b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43
-docker compose --env-file .env.exemple.local-keycloak -p ai-guard-keycloak \
+docker compose --env-file examples/env/keycloak-sso.env.example -p ai-guard-keycloak \
   -f deploy/keycloak-demo/compose.yaml --profile keycloak-demo-http config --quiet
-docker compose --env-file .env.exemple.local-keycloak -p ai-guard-keycloak \
+docker compose --env-file examples/env/keycloak-sso.env.example -p ai-guard-keycloak \
   -f deploy/keycloak-demo/compose.yaml --profile keycloak-demo-http build keycloak-demo
 ```
 
@@ -71,10 +71,10 @@ For an offline installation, prepare or import the required images and build dep
 From the repository root, after the images are prepared:
 
 ```sh
-docker compose --env-file .env.exemple.local-keycloak -p ai-guard-keycloak \
+docker compose --env-file examples/env/keycloak-sso.env.example -p ai-guard-keycloak \
   -f deploy/keycloak-demo/compose.yaml --profile keycloak-demo-http \
   up -d --no-build --pull never keycloak-demo keycloak-demo-ingress
-docker compose --env-file .env.exemple.local-keycloak -p ai-guard-keycloak \
+docker compose --env-file examples/env/keycloak-sso.env.example -p ai-guard-keycloak \
   -f deploy/keycloak-demo/compose.yaml --profile keycloak-demo-http ps
 ```
 
@@ -166,9 +166,9 @@ Before admitting users, exercise Web/CLI sign-in, two separate application scope
 Keep the project name, environment file, image identities and volume reference with the installation record. A restart retains the DEMO's users and provider data:
 
 ```sh
-docker compose --env-file .env.exemple.local-keycloak -p ai-guard-keycloak \
+docker compose --env-file examples/env/keycloak-sso.env.example -p ai-guard-keycloak \
   -f deploy/keycloak-demo/compose.yaml --profile keycloak-demo-http stop
-docker compose --env-file .env.exemple.local-keycloak -p ai-guard-keycloak \
+docker compose --env-file examples/env/keycloak-sso.env.example -p ai-guard-keycloak \
   -f deploy/keycloak-demo/compose.yaml --profile keycloak-demo-http start
 ```
 

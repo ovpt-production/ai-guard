@@ -16,25 +16,18 @@ fn parent() -> tempfile::TempDir {
         .tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap())
         .unwrap()
 }
-fn legacy() -> SetupManifestV1 {
-    // Keep the historical public shape independent of the upgraded DEMO file.
-    let mut value: serde_json::Value = serde_json::from_str(include_str!(
+fn manifest() -> SetupManifestV2 {
+    let mut v2: SetupManifestV2 = serde_json::from_str(include_str!(
         "../../docs/setup/sso/examples/local-demo.json"
     ))
     .unwrap();
-    value["version"] = 1.into();
-    value.as_object_mut().unwrap().remove("capacity_plan");
-    serde_json::from_value(value).unwrap()
-}
-fn manifest() -> SetupManifestV2 {
-    let v1 = legacy();
-    let plan = AuthenticationCapacityPlanV1 {
+    v2.capacity_plan = AuthenticationCapacityPlanV1 {
         version: 1,
         unscoped: AuthenticationCapacityV1 {
             max_records: 20,
             max_serialized_bytes: 100_000,
         },
-        tenants: v1
+        tenants: v2
             .tenants
             .iter()
             .map(|tenant| AuthenticationTenantCapacityV1 {
@@ -46,14 +39,7 @@ fn manifest() -> SetupManifestV2 {
             })
             .collect(),
     };
-    SetupManifestV2 {
-        version: 2,
-        gateway: v1.gateway,
-        authentication_policy: v1.authentication_policy,
-        capacity_plan: plan,
-        ca_bundle_pem: v1.ca_bundle_pem,
-        tenants: v1.tenants,
-    }
+    v2
 }
 fn entries(root: &Path) -> BTreeSet<std::ffi::OsString> {
     fs::read_dir(root)
@@ -78,7 +64,7 @@ fn invalid_v2_funding_or_scope_fails_before_any_artifact() {
                 .push(input.capacity_plan.tenants[0].clone()),
         }
         if kind == 1 {
-            let mut common = legacy();
+            let mut common = manifest();
             common.authentication_policy = input.authentication_policy.clone();
             assert!(
                 common.validate_common().is_ok(),
@@ -90,22 +76,6 @@ fn invalid_v2_funding_or_scope_fails_before_any_artifact() {
         assert_eq!(entries(root.path()), before);
         assert!(!output.exists());
     }
-}
-
-#[test]
-fn v1_manifest_is_refused_without_creating_files() {
-    let root = parent();
-    let output = root.path().join("legacy");
-    let before = entries(root.path());
-    let err = storage::prepare(legacy(), &output)
-        .expect_err("legacy version 1 setup manifest must be refused in V1");
-    assert!(
-        err.to_string()
-            .contains("legacy version 1 setup manifests are removed in V1"),
-        "unexpected refusal diagnostic: {err:#}"
-    );
-    assert_eq!(entries(root.path()), before);
-    assert!(!output.exists());
 }
 
 #[test]
@@ -855,7 +825,7 @@ mod native_oidc {
         )?;
         let mut https = input()?;
         https.ca_bundle_pem = None;
-        let manifest: SetupManifest = https.into();
+        let manifest: SetupManifest = https;
         let intent = Preparation {
             version: 2,
             installation_id,
@@ -1137,7 +1107,6 @@ mod native_oidc {
                 capabilities: Vec::new(),
             })
             .collect();
-        let oversized = SetupManifest::from(oversized);
         oversized.validate()?;
         let empty = parent();
         let error = storage::prepare(oversized, &empty.path().join("installation")).unwrap_err();

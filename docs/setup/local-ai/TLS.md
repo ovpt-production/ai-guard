@@ -14,7 +14,7 @@ Follow the [workstation guide](../local/README.md) first: initialize the private
 cargo build --release --locked
 AIGUARD_BIN="$PWD/target/release/agentsandbox"
 "$AIGUARD_BIN" build --runtime docker --source .
-docker compose --env-file .env.exemple.local-qwen -p ai-guard-local-ai -f deploy/local-ai/compose.yaml build model
+docker compose --env-file examples/env/local-ai-qwen.env.example -p ai-guard-local-ai -f deploy/local-ai/compose.yaml build model
 docker image inspect --format '{{.Id}}' agentsandbox-control:local
 docker image inspect --format '{{.Id}}' ai-guard-local-ai:qwen2.5-0.5b-q4km
 ```
@@ -30,7 +30,7 @@ Create **new** paths; the subshell stops on error and refuses overwrites:
   mkdir -m 700 "$AIGUARD_CONFIG/local-judge-tls-volumes"
   ./target/release/ai-guard-demo-pki --out "$AIGUARD_CONFIG/local-judge-tls-volumes/issued" --dns llm.ai-guard.test
   set -C
-  cat .env.exemple.local-qwen-tls-volumes > "$AIGUARD_CONFIG/local-qwen-tls-volumes.env"
+  cat examples/env/local-ai-qwen.env.example > "$AIGUARD_CONFIG/local-qwen-tls-volumes.env"
 )
 ```
 
@@ -72,7 +72,7 @@ A failure or timeout preserves new volumes and diagnostic identifiers. An unconf
 
 ## Start and diagnose
 
-Stop only an already active HTTP or bind model project first, using its original configuration; do not run a second model. Reconcile active operations before changing the control stack. Keep the **original control project name** and audit volume initialized via `agentsandbox up --initialize-new` (default stack name `agentsandbox`, matching `deploy/docker/compose.yaml` and `.env.exemple.local-qwen-tls-volumes`). Pass the base env **first**, then the published `volumes.env`; the latter supplies all five selectors. Do not source either file. Remove conflicting inherited `AI_GUARD_*`/`JEV_*` settings, because shell variables can override Compose interpolation. Select exactly one judge override.
+Stop only an already active HTTP or bind model project first, using its original configuration; do not run a second model. Reconcile active operations before changing the control stack. Keep the **original control project name** and audit volume initialized via `agentsandbox up --initialize-new` (default stack name `agentsandbox`, matching `deploy/docker/compose.yaml` and `examples/env/local-ai-qwen.env.example`). Pass the base env **first**, then the published `volumes.env`; the latter supplies all five selectors. Do not source either file. Remove conflicting inherited `AI_GUARD_*`/`JEV_*` settings, because shell variables can override Compose interpolation. Select exactly one judge override.
 
 ```sh
 docker compose --env-file "$AIGUARD_CONFIG/local-qwen-tls-volumes.env" --env-file "$AIGUARD_CONFIG/local-judge-tls-volumes/selection/volumes.env" -p ai-guard-local-ai-tls-volumes -f deploy/local-ai/compose.tls-volumes.yaml config --quiet
@@ -110,7 +110,7 @@ Retirement is an operator action after retention/backup review: identify this ge
 
 ## Alternative: host binds on supported filesystems
 
-The existing [bind model profile](../../../deploy/local-ai/compose.tls.yaml), [gateway override](../../../deploy/docker/compose.jev-local-tls.example.yaml) and [env example](../../../.env.exemple.local-qwen-tls) remain an explicit alternative **only where the real container filesystem is accepted by the strict TLS reader**. Host POSIX modes alone do not qualify a Docker Desktop projection. Never retry a rejected bind by weakening checks.
+The existing [bind model profile](../../../deploy/local-ai/compose.tls.yaml), [gateway override](../../../deploy/docker/compose.jev-local-tls.example.yaml) and [env example](../../../examples/env/local-ai-qwen.env.example) remain an explicit alternative **only where the real container filesystem is accepted by the strict TLS reader**. Host POSIX modes alone do not qualify a Docker Desktop projection. Never retry a rejected bind by weakening checks.
 
 Prepare a distinct new directory using the same test PKI procedure:
 
@@ -125,7 +125,7 @@ Prepare a distinct new directory using the same test PKI procedure:
   install -m 444 "$AIGUARD_CONFIG/local-judge-tls/issued/server-chain.pem" "$AIGUARD_CONFIG/local-judge-tls/mounted-tls/server-chain.pem"
   install -m 444 "$AIGUARD_CONFIG/local-judge-tls/issued/server.key" "$AIGUARD_CONFIG/local-judge-tls/mounted-tls/server.key"
   set -C
-  cat .env.exemple.local-qwen-tls > "$AIGUARD_CONFIG/local-qwen-tls.env"
+  cat examples/env/local-ai-qwen.env.example > "$AIGUARD_CONFIG/local-qwen-tls.env"
 )
 ```
 

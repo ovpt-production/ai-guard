@@ -16,13 +16,6 @@
     "test:ci-hermetic": "npx playwright test --config=tests/ci-e2e-mocked/playwright.ci-hermetic.config.ts",
     "typecheck:e2e": "tsc -p tsconfig.e2e.json --noEmit",
     "test:e2e:live": "node e2e/run-with-local-ca.mjs npx playwright test --config=playwright.config.ts",
-    "test:e2e:demos": "node e2e/run-with-local-ca.mjs node node_modules/playwright/cli.js test --config=playwright.demos.config.ts",
-    "test:e2e:m131": "node node_modules/playwright/cli.js test --config=playwright.m131.config.ts",
-    "test:e2e:pass6": "node e2e/run-with-local-ca.mjs node node_modules/playwright/cli.js test --config=e2e/pass6/playwright.pass6.config.ts",
-    "demos:reset-seed": "node e2e/demos/reset-and-seed.mjs",
-    "demos:showcase": "node e2e/demos/generate-showcase.mjs",
-    "demos:index": "node e2e/demos/generate-index.mjs && node e2e/demos/generate-matrix.mjs && node e2e/demos/generate-showcase.mjs && node e2e/demos/generate-index.mjs",
-    "demos:full": "node e2e/demos/reset-and-seed.mjs && npm run test:e2e:demos && npm run demos:index",
     "test:browser": "node tests/browser_owned_snapshot.mjs",
     "test:browser:oidc-native": "node tests/browser_oidc_native_live.mjs"
   },

@@ -1,3 +1,0 @@
-workspace=/home/operator/Documents/ai-guard/.worktrees/broker-supervision
-command=cargo fmt --all -- --check
-exit_code=0

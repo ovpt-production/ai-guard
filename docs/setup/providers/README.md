@@ -34,7 +34,7 @@ Create a new private credential input outside the project. The parent below is c
 (
   umask 077
   set -C
-  cat .env.example > "$AIGUARD_CONFIG/secrets/providers.env"
+  cat examples/env/providers.env.example > "$AIGUARD_CONFIG/secrets/providers.env"
 )
 ```
 
@@ -170,10 +170,10 @@ For TypeSafe or local-openai HTTPS with a private CA, configure `gateway --jev-c
 
 New decision records include the resolved backend, selection source and a non-secret configuration fingerprint. Historical replays retain their original decision and provenance. Scores, models and tokens remain provider-reported data. The [official TypeSafe response types](https://github.com/typesafe-ai/typesafe-sdk-js/blob/main/src/types.ts) permit null input/output token counts; unknown counts never become zero.
 
-For the built-in Rust catalogue, first initialize the base `agentsandbox` project volume and `mounted-secrets/native-binding` once with `agentsandbox up --initialize-new` (see the [local guide](../local/README.md)), then apply the [rules example](../../../.env.exemple.local-rules) and explicit override on the same `agentsandbox` project:
+For the built-in Rust catalogue, first initialize the base `agentsandbox` project volume and `mounted-secrets/native-binding` once with `agentsandbox up --initialize-new` (see the [local guide](../local/README.md)), then apply the [rules example](../../../examples/env/local-sqlite.env.example) and explicit override on the same `agentsandbox` project:
 
 ```sh
-docker compose --env-file .env.exemple.local-rules -p agentsandbox -f deploy/docker/compose.yaml -f deploy/docker/compose.jev-rules.example.yaml up -d
+docker compose --env-file examples/env/local-sqlite.env.example -p agentsandbox -f deploy/docker/compose.yaml -f deploy/docker/compose.jev-rules.example.yaml up -d
 ```
 
 Keep its configuration directory identical to the one passed to `init` and `up`. With Podman, use `podman compose` and `deploy/podman/compose.yaml`; retain the same rules override and `-p agentsandbox`. It adds no model, credential mount or outbound network. The built-in exact commands are `/usr/bin/id`, `/usr/bin/true` and `/bin/pwd`, without arguments. Managed Codex/Claude bootstrap is recognized only after complete resolution/argv/mode/model validation and the mandatory policy. That validates invocation structure, not the prompt or transitive actions.
