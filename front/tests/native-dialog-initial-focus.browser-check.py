@@ -87,7 +87,6 @@ def scenario(page, lang):
 
     log={}
     issues=[]
-    close="Fermer" if lang=="fr" else "Close"
     for mode in ("palette","confirm","plain"):
         for turn in (1,2):
             tag=mode+str(turn)
@@ -95,7 +94,7 @@ def scenario(page, lang):
             key("Enter")
             first=snapshot()
             assert first["open"]==1
-            expect={"palette":"palette-search-input","confirm":"zone-cancel","plain":close}[mode]
+            expect={"palette":"palette-search-input","confirm":"zone-cancel","plain":"dialog-close-btn"}[mode]
             ok=first["id"]==expect
             during=None
             if mode=="palette":
@@ -116,7 +115,7 @@ def scenario(page, lang):
     page.locator("#confirm").focus()
     key("Enter")
     locked=snapshot()
-    assert locked["id"]==close and page.get_by_test_id("zone-cancel").is_disabled(),locked
+    assert locked["id"]=="zone-close" and page.get_by_test_id("zone-cancel").is_disabled(),locked
     key("Escape")
     log["pending"]=[locked,snapshot()]
     return log,issues

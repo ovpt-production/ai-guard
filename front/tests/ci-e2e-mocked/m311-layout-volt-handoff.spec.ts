@@ -49,7 +49,7 @@ async function measureFullWidth(page: Page, label: string): Promise<LayoutMetric
     const viewportWidth = window.innerWidth;
     const scrollWidth = document.documentElement.scrollWidth;
     const clientWidth = document.documentElement.clientWidth;
-    const main = document.getElementById("main-content");
+    const main = document.querySelector<HTMLElement>("[data-testid='app-main']");
     const mainRect = main ? main.getBoundingClientRect() : null;
     const mainStyle = main ? window.getComputedStyle(main) : null;
     const padL = mainStyle ? parseFloat(mainStyle.paddingLeft || "0") : 0;
@@ -63,7 +63,7 @@ async function measureFullWidth(page: Page, label: string): Promise<LayoutMetric
       ) ?? main?.firstElementChild?.firstElementChild as HTMLElement | null;
     const contentWidth = viewRoot ? viewRoot.getBoundingClientRect().width : mainInnerWidth;
 
-    const header = document.querySelector("header");
+    const header = document.querySelector<HTMLElement>("[data-testid='app-header']");
     const headerOverflow = header ? header.scrollWidth > header.clientWidth + 1 : false;
 
     // Check direct grid siblings inside main for horizontal/vertical overlap

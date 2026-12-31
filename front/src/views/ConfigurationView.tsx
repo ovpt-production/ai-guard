@@ -301,7 +301,7 @@ export function ConfigurationView({
           <p className="mt-1 text-sm text-[var(--ink-secondary)]">{t("configSub")}</p>
         </div>
         {config ? (
-          <TechDetailsButton
+          <TechDetailsButton data-testid="configuration-btn-tech-details-short"
             label={t("techDetailsShort")}
             entries={[
               {
@@ -394,12 +394,12 @@ export function ConfigurationView({
       )}
 
       {!loading && error ? (
-        <div
+        <div data-testid="configuration-alert-retry"
           role="alert"
           className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-5 py-4 text-sm text-[var(--rose-ink)]"
         >
           <span>{error}</span>
-          <Button variant="secondary" size="sm" onClick={() => void load()}>
+          <Button data-testid="configuration-btn-retry" variant="secondary" size="sm" onClick={() => void load()}>
             {t("retry")}
           </Button>
         </div>
@@ -425,7 +425,7 @@ export function ConfigurationView({
                 <span>{verifying ? t("verifying") : t("verifyIntegrity")}</span>
               </Button>
             ) : (
-              <Badge tone="neutral">{t("ConfigurationView.permission_required_dea332")}</Badge>
+              <Badge data-testid="configuration-badge-permission-required" tone="neutral">{t("ConfigurationView.permission_required_dea332")}</Badge>
             )
           }
         />
@@ -444,7 +444,7 @@ export function ConfigurationView({
 
         {integrityError ? (
           <div className="px-5 pb-5">
-            <div role="alert" className="rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-4 py-3 text-xs text-[var(--rose-ink)]">
+            <div data-testid="configuration-alert" role="alert" className="rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-4 py-3 text-xs text-[var(--rose-ink)]">
               {integrityError}
             </div>
           </div>
@@ -554,7 +554,7 @@ export function ConfigurationView({
             </div>
 
             {/* Head hash & durable receipt UUID tucked inside collapsed cryptographic proof! */}
-            <TechDetailsInline
+            <TechDetailsInline data-testid="configuration-disclosure"
               entries={[
                 { label: t("integrityHeadHash"), value: integrity.head_hash },
                 { label: t("integrityReceiptId"), value: integrity.read_receipt.audit_event_id },
@@ -570,7 +570,7 @@ export function ConfigurationView({
 
       {/* Effective Configuration (humanized labels, values & provenance!) */}
       {loading ? (
-        <TableSkeleton rows={5} />
+        <TableSkeleton data-testid="configuration-loading" rows={5} />
       ) : config ? (
         <Card>
           <CardHeader
@@ -589,7 +589,7 @@ export function ConfigurationView({
             ) : null}
 
             <div className="flex flex-wrap gap-1.5 min-w-0 max-w-full">
-              <button
+              <button data-testid="configuration-btn-button"
                 type="button"
                 onClick={() => setAxisFilter("all")}
                 aria-pressed={effectiveAxisFilter === "all"}
@@ -603,7 +603,7 @@ export function ConfigurationView({
                 {t("allCategories")}
               </button>
               {axes.map((axis) => (
-                <button
+                <button data-testid={`configuration-btn-button-item-${axis}`}
                   key={axis}
                   type="button"
                   onClick={() => setAxisFilter(axis)}
@@ -632,14 +632,14 @@ export function ConfigurationView({
                     : t("ConfigurationView.no_settings_available_for_th_f905a7")}
                 </span>
                 {effectiveAxisFilter !== "all" ? (
-                  <Button variant="secondary" size="sm" onClick={() => setAxisFilter("all")}>
+                  <Button data-testid="configuration-btn-show-all-categories" variant="secondary" size="sm" onClick={() => setAxisFilter("all")}>
                     {t("ConfigurationView.show_all_categories_8f7e88")}
                   </Button>
                 ) : null}
               </div>
             ) : (
               <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                {visibleEntries.map((entry) => (
+                {visibleEntries.map((entry, itemIdx) => (
                   <div
                     key={`${entry.axis}/${entry.key}`}
                     className="flex items-start justify-between gap-3 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-4 py-3"
@@ -659,7 +659,7 @@ export function ConfigurationView({
                       </p>
                     </div>
                     <div className="text-right shrink-0 space-y-1">
-                      <Badge
+                      <Badge data-testid={`configuration-badge-item-${itemIdx}`}
                         tone={
                           entry.value === "unknown" || entry.value === "selected_unavailable"
                             ? "amber"
@@ -682,7 +682,7 @@ export function ConfigurationView({
 
             {diagnosticEntries.length > 0 ? (
               <div className="border-t border-[var(--border)] pt-3">
-                <button
+                <button data-testid="configuration-btn-button-2"
                   type="button"
                   onClick={() => setShowAdvanced((v) => !v)}
                   aria-expanded={showAdvanced}

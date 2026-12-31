@@ -376,11 +376,10 @@ export async function loginViaOidc(
 
   if (page.url().includes("/realms/")) {
     const usernameInput = page.locator("#username");
-    if (await usernameInput.isVisible({ timeout: 5_000 }).catch(() => false)) {
-      await usernameInput.fill(credentials.username);
-      await page.locator("#password").fill(credentials.password);
-      await page.locator("#kc-login").click();
-    }
+    await expect(usernameInput).toBeVisible({ timeout: 10_000 });
+    await usernameInput.fill(credentials.username);
+    await page.locator("#password").fill(credentials.password);
+    await page.locator("#kc-login").click();
   }
 
   // Wait for dashboard post-OIDC identity load
@@ -391,11 +390,11 @@ export async function loginViaOidc(
 
   // If multiple workspaces are offered, explicitly enter the requested workspace
   const targetEnter = page.getByTestId(`context-enter-${preferredMode}`).first();
-  if (await targetEnter.isVisible({ timeout: 2_000 }).catch(() => false)) {
+  if ((await targetEnter.count()) > 0 && (await targetEnter.isVisible())) {
     await targetEnter.click();
   } else {
     const fallbackPersonal = page.getByTestId("context-enter-personal").first();
-    if (await fallbackPersonal.isVisible({ timeout: 1_000 }).catch(() => false)) {
+    if ((await fallbackPersonal.count()) > 0 && (await fallbackPersonal.isVisible())) {
       await fallbackPersonal.click();
     }
   }
@@ -415,9 +414,9 @@ export async function loginViaLocalToken(
 ): Promise<void> {
   await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
   const tokenInput = page.getByTestId("login-token-input");
-  if (!(await tokenInput.isVisible({ timeout: 2_000 }).catch(() => false))) {
+  if (!((await tokenInput.count()) > 0 && (await tokenInput.isVisible()))) {
     const localToggle = page.getByTestId("login-local-toggle");
-    if (await localToggle.isVisible({ timeout: 3_000 }).catch(() => false)) {
+    if ((await localToggle.count()) > 0 && (await localToggle.isVisible())) {
       await localToggle.click();
     }
   }
@@ -430,7 +429,7 @@ export async function loginViaLocalToken(
     { timeout: 20_000 },
   );
   const targetEnter = page.getByTestId(`context-enter-${preferredMode}`).first();
-  if (await targetEnter.isVisible({ timeout: 2_000 }).catch(() => false)) {
+  if ((await targetEnter.count()) > 0 && (await targetEnter.isVisible())) {
     await targetEnter.click();
   }
   await expect(page.getByTestId("primary-nav")).toBeVisible({ timeout: 15_000 });

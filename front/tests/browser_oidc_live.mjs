@@ -288,7 +288,7 @@ async function runAccount(browser, config, account) {
     requireEvidence(summary.version === 1 && summary.enabled === true && summary.issuer === config.issuer.href &&
       summary.provider_label === "Keycloak DEMO", "Le SSO actif et l’issuer exact du profil Keycloak DEMO sont requis.");
     stage = "bouton de connexion Keycloak DEMO";
-    const signIn = page.getByRole("button", { name: "Se connecter avec Keycloak DEMO", exact: true });
+    const signIn = page.getByTestId("login-sso-btn");
     await signIn.waitFor().catch(() => {
       throw new EvidenceError("Le bouton de connexion Keycloak DEMO doit être visible après validation de l’état SSO.");
     });

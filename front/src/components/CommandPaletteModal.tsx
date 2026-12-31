@@ -188,7 +188,7 @@ export function CommandPaletteModal({
           </div>
         ) : null}
 
-        <ul
+        <ul data-testid="command-palette-list-label-menu-item"
           id={listId}
           ref={listRef}
           onScroll={updateScrollCue}

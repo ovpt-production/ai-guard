@@ -226,10 +226,10 @@ def scenario(page, lang):
                 elif mode=="other":
                     check(state["focus"]=="supervision-tab-brokers",base+" displaced tab")
                 else:
-                    check(state["target"]==["DIV",None,None,-1,"active"],base+" replacement")
+                    check(state["target"]==["DIV","supervision-tabpanel-"+source,None,-1,"active"],base+" replacement")
                     assert state["active"]=="supervision-tab-"+source
                     if mode=="cap":
-                        content=page.locator('[role="tabpanel"][data-state="active"]').inner_text()
+                        content=page.get_by_test_id("supervision-tabpanel-"+source).inner_text()
                         assert ("Limite d’affichage atteinte." if lang=="fr" else "Display limit reached.") in content
                     elif source=="workers":assert len(state["rows"])==4
     return log,issues

@@ -77,13 +77,13 @@ export function SuiteReturnBanner({
             : t("m321.suite.returnBanner.title", { app: fromLabel })}
         </span>
         {inbound.domain ? (
-          <Badge tone="neutral">{t("m321.suite.returnBanner.detailDomain", { domain: inbound.domain })}</Badge>
+          <Badge data-testid="suite-return-banner-badge-detail-domain" tone="neutral">{t("m321.suite.returnBanner.detailDomain", { domain: inbound.domain })}</Badge>
         ) : null}
         {inbound.ws ? (
-          <Badge tone="neutral">{t("m321.suite.returnBanner.detailWorkspace", { ws: inbound.ws })}</Badge>
+          <Badge data-testid="suite-return-banner-badge-detail-workspace" tone="neutral">{t("m321.suite.returnBanner.detailWorkspace", { ws: inbound.ws })}</Badge>
         ) : null}
         {inbound.reason ? (
-          <Badge tone="amber">{t("m321.suite.returnBanner.detailReason", { reason: inbound.reason })}</Badge>
+          <Badge data-testid="suite-return-banner-badge-detail-reason" tone="amber">{t("m321.suite.returnBanner.detailReason", { reason: inbound.reason })}</Badge>
         ) : null}
       </div>
 
@@ -99,7 +99,7 @@ export function SuiteReturnBanner({
           </a>
         ) : null}
         {onDismiss ? (
-          <button
+          <button data-testid="suite-return-banner-btn-button"
             type="button"
             onClick={onDismiss}
             aria-label={t("m321.suite.returnBanner.dismiss")}

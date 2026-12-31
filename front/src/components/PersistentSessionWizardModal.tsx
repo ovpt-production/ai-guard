@@ -191,11 +191,11 @@ export function PersistentSessionWizardModal({
       dataTestId="persistent-session-wizard"
       footer={
         <>
-          <Button variant="secondary" onClick={onClose} disabled={launching}>
+          <Button data-testid="persistent-session-wizard-btn-close" variant="secondary" onClick={onClose} disabled={launching}>
             {created ? t("close") : t("cancel")}
           </Button>
           {step === 2 && !created ? (
-            <Button variant="secondary" onClick={() => setStep(1)} disabled={launching}>
+            <Button data-testid="persistent-session-wizard-btn-back" variant="secondary" onClick={() => setStep(1)} disabled={launching}>
               <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{t("back")}</span>
             </Button>
@@ -505,7 +505,7 @@ export function PersistentSessionWizardModal({
                 <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
                 <span>{t("PersistentSessionWizardModal.isolated_session_ready_8f3886")}</span>
               </h2>
-              <Badge tone="emerald" dot>
+              <Badge data-testid="persistent-session-wizard-badge" tone="emerald" dot>
                 {humanPersistentSessionState(created.state, locale)}
               </Badge>
             </div>

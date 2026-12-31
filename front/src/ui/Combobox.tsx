@@ -278,7 +278,11 @@ export function Combobox({
           >
             {displayedValue}
           </span>
-          {selectedOption?.badge ? <Badge tone="neutral">{selectedOption.badge}</Badge> : null}
+          {selectedOption?.badge ? (
+            <Badge tone="neutral" data-testid={dataTestId ? `${dataTestId}-selected-badge` : undefined}>
+              {selectedOption.badge}
+            </Badge>
+          ) : null}
         </span>
         <ChevronDown
           className={cn("h-4 w-4 shrink-0 text-[var(--ovpt-text-secondary)] transition-transform", open && "rotate-180")}
@@ -360,6 +364,7 @@ export function Combobox({
             {query ? (
               <button
                 type="button"
+                data-testid={dataTestId ? `${dataTestId}-clear` : "combobox-clear-btn"}
                 onClick={() => {
                   setQuery("");
                   inputRef.current?.focus();
@@ -376,6 +381,7 @@ export function Combobox({
             id={listboxId}
             role="listbox"
             aria-label={ariaLabel}
+            data-testid={dataTestId ? `${dataTestId}-listbox` : undefined}
             className="max-h-60 overflow-y-auto space-y-0.5"
           >
             {filtered.length === 0 && !canUseCustom ? (

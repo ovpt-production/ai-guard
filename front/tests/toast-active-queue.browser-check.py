@@ -80,7 +80,7 @@ def scenario(page, lang):
         page.locator("#source").focus()
         page.keyboard.press("Enter")
         paint(page)
-        region.locator("button").first.focus()
+        region.locator('[data-testid^="toast-dismiss-"]').first.focus()
         paint(page)
     fresh()
     snapshot("one")
@@ -105,7 +105,7 @@ def scenario(page, lang):
     snapshot("close-second")
     fresh()
     add("Berlin")
-    region.locator("button").last.focus()
+    region.locator('[data-testid^="toast-dismiss-"]').last.focus()
     page.keyboard.press("Enter")
     paint(page)
     paint(page)
@@ -122,9 +122,9 @@ def scenario(page, lang):
         for item in ("Berlin","Cape","Docks"):
             add(item)
         if mode=="split":
-            region.locator("button").nth(1).focus()
+            region.locator('[data-testid^="toast-dismiss-"]').nth(1).focus()
         if mode!="fifo":
-            region.locator("button").first.hover()
+            region.locator('[data-testid^="toast-dismiss-"]').first.hover()
             paint(page)
         snapshot(mode+"-before")
         add("East")

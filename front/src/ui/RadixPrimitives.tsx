@@ -18,12 +18,14 @@ export function ToggleSwitch({
   disabled,
   id,
   "aria-label": ariaLabel,
+  "data-testid": dataTestId,
 }: {
   checked: boolean;
   onCheckedChange: (checked: boolean) => void;
   disabled?: boolean;
   id?: string;
   "aria-label"?: string;
+  "data-testid"?: string;
 }) {
   return (
     <Switch.Root
@@ -32,6 +34,7 @@ export function ToggleSwitch({
       onCheckedChange={onCheckedChange}
       disabled={disabled}
       aria-label={ariaLabel}
+      data-testid={dataTestId}
       className={cn(
         "relative inline-flex h-[26px] min-h-[26px] w-[46px] shrink-0 cursor-pointer items-center rounded-full border transition-colors",
         "disabled:cursor-not-allowed disabled:opacity-60",
@@ -124,6 +127,7 @@ export function RadixSelect({
         <DropdownMenu.Content
           align="start"
           sideOffset={4}
+          data-testid={dataTestId ? `${dataTestId}-menu` : undefined}
           className="z-50 max-h-64 min-w-[180px] overflow-y-auto rounded-xl border border-[var(--ovpt-border-strong)] bg-[var(--ovpt-popover)] p-1 shadow-[var(--ovpt-shadow-md)]"
         >
           <DropdownMenu.RadioGroup value={value} onValueChange={onValueChange}>
@@ -131,6 +135,7 @@ export function RadixSelect({
               <DropdownMenu.RadioItem
                 key={opt.value}
                 value={opt.value}
+                data-testid={dataTestId ? `${dataTestId}-option-${opt.value}` : undefined}
                 className="relative flex cursor-pointer select-none items-center justify-between gap-3 rounded-lg px-3 py-2 text-sm text-[var(--ovpt-text-primary)] outline-none data-[highlighted]:bg-[var(--ovpt-surface-elevated)] data-[state=checked]:font-medium"
               >
                 <div className="min-w-0">

@@ -96,18 +96,18 @@ export function PersonalBlocksPanel({
           <div className="flex flex-wrap items-center gap-2">
             {data ? (
               <>
-                <Badge tone="rose">
+                <Badge data-testid="personal-blocks-badge-blocked-count" tone="rose">
                   {t("m321.personal.blockedCount", { count: String(data.summary.blocked_count) })}
                 </Badge>
-                <Badge tone="amber">
+                <Badge data-testid="personal-blocks-badge-pending-count" tone="amber">
                   {t("m321.personal.pendingCount", { count: String(data.summary.pending_requests_count) })}
                 </Badge>
-                <Badge tone="emerald">
+                <Badge data-testid="personal-blocks-badge-resolved-count" tone="emerald">
                   {t("m321.personal.resolvedCount", { count: String(data.summary.resolved_count) })}
                 </Badge>
               </>
             ) : null}
-            <Button size="sm" variant="secondary" loading={loading} onClick={() => void load()}>
+            <Button data-testid="personal-blocks-btn-refresh" size="sm" variant="secondary" loading={loading} onClick={() => void load()}>
               <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
               {t("m321.personal.refresh")}
             </Button>
@@ -117,7 +117,7 @@ export function PersonalBlocksPanel({
 
       <div className="px-5 pb-5 space-y-5">
         {error ? (
-          <div
+          <div data-testid="personal-blocks-alert"
             role="alert"
             className="rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] p-3 text-xs text-[var(--rose-ink)]"
           >
@@ -176,7 +176,7 @@ export function PersonalBlocksPanel({
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <div className="flex items-center gap-2 font-semibold text-[var(--ovpt-text-primary)]">
                     <span className="font-mono">{block.destination}</span>
-                    <Badge tone="rose">{block.reason_code}</Badge>
+                    <Badge data-testid={`personal-blocks-badge-item-${block.id}`} tone="rose">{block.reason_code}</Badge>
                   </div>
                   <div className="text-[var(--ovpt-text-secondary)]">
                     {block.workspace_label || block.workspace_id || block.kind} · {block.observed_at}
@@ -215,7 +215,7 @@ export function PersonalBlocksPanel({
                   </div>
                   <div className="text-[var(--ovpt-text-secondary)]">{req.reason}</div>
                 </div>
-                <Badge
+                <Badge data-testid={`personal-blocks-badge-status-approved-item-${req.request_id}`}
                   tone={
                     req.status === "approved"
                       ? "emerald"

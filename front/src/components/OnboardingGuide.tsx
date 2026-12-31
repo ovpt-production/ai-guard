@@ -235,12 +235,12 @@ export function OnboardingGuide({
                   <span>{step.title}</span>
                 </span>
                 {step.done ? (
-                  <Badge tone="emerald">
+                  <Badge data-testid={`onboarding-guide-badge-item-${step.id}`} tone="emerald">
                     <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
                     <span>OK</span>
                   </Badge>
                 ) : step.badgeText ? (
-                  <Badge tone="neutral">{step.badgeText}</Badge>
+                  <Badge data-testid={`onboarding-guide-badge-item-2-${step.id}`} tone="neutral">{step.badgeText}</Badge>
                 ) : null}
               </div>
               <p className="text-xs text-[var(--ovpt-text-secondary)] leading-relaxed">{step.desc}</p>

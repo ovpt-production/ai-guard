@@ -254,7 +254,7 @@ export function HealthStatusPill({
                   >
                     {result}
                   </p>
-                  <Badge tone={versionsMatch ? "emerald" : "amber"}>{modeLabel}</Badge>
+                  <Badge data-testid="health-status-badge" tone={versionsMatch ? "emerald" : "amber"}>{modeLabel}</Badge>
                 </div>
                 <p className="text-xs text-[var(--ovpt-text-secondary)] tabular-nums">
                   <span className="font-medium text-[var(--ovpt-text-primary)]">
@@ -391,7 +391,7 @@ export function HealthStatusPill({
                           )}
                         </td>
                         <td className="mt-2 sm:mt-0 block sm:table-cell sm:px-4 sm:py-3 sm:text-right align-top">
-                          <Badge tone={divergent ? "rose" : ok ? "emerald" : "amber"} dot>
+                          <Badge data-testid={`health-status-badge-divergent-item-${row.component}`} tone={divergent ? "rose" : ok ? "emerald" : "amber"} dot>
                             {divergent
                               ? t("BuildIdentityPill.divergent_b9e726")
                               : ok
@@ -442,7 +442,7 @@ export function HealthStatusPill({
                       : t("HealthStatusPill.decision_explanations_057751", { v0: t("aiSourceDeterministic") })}
                   </span>
                   {capabilities.features.persistent_sessions_enabled ? (
-                    <Badge tone="neutral">
+                    <Badge data-testid="health-status-badge-persistent-sessions-title" tone="neutral">
                       <Activity className="h-3 w-3" aria-hidden="true" />
                       <span>{t("persistentSessionsTitle")}</span>
                     </Badge>

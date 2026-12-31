@@ -5,11 +5,19 @@ export function Skeleton({ className }: { className?: string }) {
   return <div aria-hidden="true" className={cn("ag-skeleton rounded-lg", className)} />;
 }
 
-export function KpiGridSkeleton({ count = 4, label }: { count?: number; label?: string }) {
+export function KpiGridSkeleton({
+  count = 4,
+  label,
+  "data-testid": dataTestId,
+}: {
+  count?: number;
+  label?: string;
+  "data-testid"?: string;
+}) {
   const i18n = useOptionalI18n();
   const loadingText = label ?? i18n?.t("loading") ?? "Chargement…";
   return (
-    <div role="status" aria-live="polite" aria-busy="true">
+    <div role="status" aria-live="polite" aria-busy="true" data-testid={dataTestId}>
       <span className="sr-only">{loadingText}</span>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-hidden="true">
         {Array.from({ length: count }).map((_, i) => (
@@ -24,7 +32,15 @@ export function KpiGridSkeleton({ count = 4, label }: { count?: number; label?: 
   );
 }
 
-export function TableSkeleton({ rows = 4, label }: { rows?: number; label?: string }) {
+export function TableSkeleton({
+  rows = 4,
+  label,
+  "data-testid": dataTestId,
+}: {
+  rows?: number;
+  label?: string;
+  "data-testid"?: string;
+}) {
   const i18n = useOptionalI18n();
   const loadingText = label ?? i18n?.t("loading") ?? "Chargement…";
   return (
@@ -32,6 +48,7 @@ export function TableSkeleton({ rows = 4, label }: { rows?: number; label?: stri
       role="status"
       aria-live="polite"
       aria-busy="true"
+      data-testid={dataTestId}
       className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-3"
     >
       <span className="sr-only">{loadingText}</span>

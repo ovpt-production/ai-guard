@@ -26,7 +26,7 @@ test.describe("15 — Full Lifecycle: Action Simulator Multi-Target + Egress Dry
 
       // 2. Test a hostile SSRF target (169.254.169.254:80) -> MUST be blocked -> invoke Opt-In AI Explain -> prove auto_applied===false
       const combo = page.getByTestId("simulator-target-combobox");
-      if (await combo.isVisible().catch(() => false)) {
+      if ((await combo.count()) > 0 && (await combo.isVisible())) {
         await combo.click();
         await page.getByTestId("simulator-target-combobox-search").fill("169.254.169.254:80");
         await page.getByTestId("simulator-target-combobox-custom").click();
@@ -45,7 +45,7 @@ test.describe("15 — Full Lifecycle: Action Simulator Multi-Target + Egress Dry
       await expect(page.getByTestId("simulator-result")).toBeVisible({ timeout: 15_000 });
 
       const aiBtn = page.getByTestId("simulator-ai-explain-btn");
-      if (await aiBtn.isVisible().catch(() => false)) {
+      if ((await aiBtn.count()) > 0 && (await aiBtn.isVisible())) {
         const [explainRes] = await Promise.all([
           page.waitForResponse(
             (r) =>

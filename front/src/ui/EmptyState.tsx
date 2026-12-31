@@ -7,15 +7,18 @@ export function EmptyState({
   description,
   action,
   className,
+  "data-testid": dataTestId,
 }: {
   icon: ReactNode;
   title: string;
   description: string;
   action?: ReactNode;
   className?: string;
+  "data-testid"?: string;
 }) {
   return (
     <div
+      data-testid={dataTestId}
       className={cn(
         "flex w-full flex-col items-center justify-center rounded-2xl border border-dashed border-[var(--ovpt-border-strong)] bg-[var(--ovpt-surface-elevated)] px-6 py-12 text-center",
         className,

@@ -149,7 +149,7 @@ test.describe("Approvals (real end-to-end decision), Sessions & Journal", () => 
       // Inspect the first pending approval card via structured InspectionDrawer (zero raw JSON on facade)
       await pendingCards.first().getByTestId("approval-inspect-btn").click();
       await expect(page.getByTestId("approval-inspection-drawer")).toBeVisible();
-      const pendingProofToggle = page.getByTestId("approval-inspection-drawer-crypto-proof").locator("button").first();
+      const pendingProofToggle = page.getByTestId("approval-inspection-drawer-tech-details-toggle");
       await expect(pendingProofToggle).toHaveAttribute("aria-expanded", "false");
       await page.keyboard.press("Escape");
       await expect(page.getByTestId("approval-inspection-drawer")).toBeHidden();
@@ -293,7 +293,7 @@ test.describe("Approvals (real end-to-end decision), Sessions & Journal", () => 
       await expect(page.getByTestId("session-target-combobox")).toBeVisible();
 
       const emergencyStopBtn = page.getByTestId("session-emergency-stop-btn").first();
-      if (await emergencyStopBtn.isVisible({ timeout: 1_500 }).catch(() => false)) {
+      if ((await emergencyStopBtn.count()) > 0 && (await emergencyStopBtn.isVisible())) {
         await emergencyStopBtn.click();
         await expect(page.getByTestId("session-stop-dialog")).toBeVisible();
         await page.getByTestId("session-stop-dialog-cancel").click();
@@ -301,7 +301,7 @@ test.describe("Approvals (real end-to-end decision), Sessions & Journal", () => 
       }
 
       const psWizardBtn = page.getByTestId("ps-open-wizard-btn");
-      if (await psWizardBtn.isVisible({ timeout: 1_500 }).catch(() => false)) {
+      if ((await psWizardBtn.count()) > 0 && (await psWizardBtn.isVisible())) {
         await psWizardBtn.click();
         await expect(page.getByTestId("ps-wizard-step-1")).toBeVisible();
         await page.getByTestId("ps-wizard-next-btn").click();
@@ -325,10 +325,10 @@ test.describe("Approvals (real end-to-end decision), Sessions & Journal", () => 
       await page.getByTestId("journal-search-input").fill("");
 
       const inspectBtn = page.getByTestId("journal-inspect-btn").first();
-      if (await inspectBtn.isVisible({ timeout: 3_000 }).catch(() => false)) {
+      if ((await inspectBtn.count()) > 0 && (await inspectBtn.isVisible())) {
         await inspectBtn.click();
         await expect(page.getByTestId("journal-inspection-drawer")).toBeVisible();
-        const proofToggle = page.getByTestId("journal-inspection-drawer-crypto-proof").locator("button").first();
+        const proofToggle = page.getByTestId("journal-inspection-drawer-tech-details-toggle");
         await expect(proofToggle).toHaveAttribute("aria-expanded", "false");
         await maybeSaveEvidenceScreenshot(page, "08-journal-inspection-drawer");
         await page.keyboard.press("Escape");

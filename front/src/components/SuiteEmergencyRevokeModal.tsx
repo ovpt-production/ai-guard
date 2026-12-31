@@ -109,7 +109,7 @@ export function SuiteEmergencyRevokeModal({
       dataTestId="m321-suite-revoke-modal"
       footer={
         <div className="flex flex-wrap items-center justify-end gap-2">
-          <Button variant="secondary" onClick={onClose} disabled={busy}>
+          <Button data-testid="suite-emergency-revoke-btn-cancel" variant="secondary" onClick={onClose} disabled={busy}>
             {t("cancel")}
           </Button>
           {mfaRequired ? (
@@ -157,13 +157,13 @@ export function SuiteEmergencyRevokeModal({
               })}
             </p>
             <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-              {receipt.results.map((r) => (
+              {receipt.results.map((r, itemIdx) => (
                 <div
                   key={r.app}
                   className="flex items-center justify-between rounded-lg border border-[var(--emerald-border)] bg-[var(--ovpt-surface)] px-2.5 py-1.5 text-[var(--ovpt-text-primary)]"
                 >
                   <span className="font-medium uppercase">{r.app}</span>
-                  <Badge tone="neutral">{r.status}</Badge>
+                  <Badge data-testid={`suite-emergency-revoke-badge-item-${itemIdx}`} tone="neutral">{r.status}</Badge>
                 </div>
               ))}
             </div>
@@ -171,7 +171,7 @@ export function SuiteEmergencyRevokeModal({
         ) : null}
 
         {error ? (
-          <div
+          <div data-testid="suite-emergency-revoke-alert"
             role="alert"
             className="rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] p-3 text-xs text-[var(--rose-ink)]"
           >
@@ -226,19 +226,19 @@ export function SuiteEmergencyRevokeModal({
 
         <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3 space-y-2 text-xs text-[var(--ovpt-text-primary)]">
           <label className="flex items-center gap-2 cursor-pointer">
-            <input type="checkbox" checked={revokeSessions} onChange={(e) => setRevokeSessions(e.target.checked)} className="h-4 w-4" />
+            <input data-testid="suite-emergency-revoke-input-checkbox" type="checkbox" checked={revokeSessions} onChange={(e) => setRevokeSessions(e.target.checked)} className="h-4 w-4" />
             <span>{t("m321.lev18.revokeScopeSessions")}</span>
           </label>
           <label className="flex items-center gap-2 cursor-pointer">
-            <input type="checkbox" checked={killWorkspaces} onChange={(e) => setKillWorkspaces(e.target.checked)} className="h-4 w-4" />
+            <input data-testid="suite-emergency-revoke-input-checkbox-2" type="checkbox" checked={killWorkspaces} onChange={(e) => setKillWorkspaces(e.target.checked)} className="h-4 w-4" />
             <span>{t("m321.lev18.revokeScopeWorkspaces")}</span>
           </label>
           <label className="flex items-center gap-2 cursor-pointer">
-            <input type="checkbox" checked={revokeEgress} onChange={(e) => setRevokeEgress(e.target.checked)} className="h-4 w-4" />
+            <input data-testid="suite-emergency-revoke-input-checkbox-3" type="checkbox" checked={revokeEgress} onChange={(e) => setRevokeEgress(e.target.checked)} className="h-4 w-4" />
             <span>{t("m321.lev18.revokeScopeEgress")}</span>
           </label>
           <label className="flex items-center gap-2 cursor-pointer">
-            <input type="checkbox" checked={keycloakBackchannel} onChange={(e) => setKeycloakBackchannel(e.target.checked)} className="h-4 w-4" />
+            <input data-testid="suite-emergency-revoke-input-checkbox-4" type="checkbox" checked={keycloakBackchannel} onChange={(e) => setKeycloakBackchannel(e.target.checked)} className="h-4 w-4" />
             <span>{t("m321.lev18.revokeScopeKeycloak")}</span>
           </label>
         </div>
@@ -254,7 +254,7 @@ export function SuiteEmergencyRevokeModal({
                 <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
                 {t("m321.emergency.mfaRequiredTitle")}
               </span>
-              <Badge tone="amber">MFA</Badge>
+              <Badge data-testid="suite-emergency-revoke-badge-mfa" tone="amber">MFA</Badge>
             </div>
             <p>{t("m321.emergency.mfaRequiredDesc")}</p>
             <label className="block space-y-1">

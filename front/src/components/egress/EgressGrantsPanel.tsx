@@ -312,7 +312,7 @@ export function EgressGrantsPanel({
 
       {visibleGrants.length === 0 ? (
         isFilteredEmpty ? (
-          <EmptyState
+          <EmptyState data-testid="egress-grants-empty-no-grants-matching-status"
             className="[&_p]:text-balance"
             icon={mode === "grants" ? <Clock className="h-6 w-6" /> : <ShieldOff className="h-6 w-6" />}
             title={
@@ -344,7 +344,7 @@ export function EgressGrantsPanel({
             }
           />
         ) : hasOtherModeGrantsOnly ? (
-          <EmptyState
+          <EmptyState data-testid="egress-grants-empty"
             className="[&_p]:text-balance"
             icon={<ShieldOff className="h-6 w-6" />}
             title={revocationsGeneralEmptyTitle}
@@ -358,7 +358,7 @@ export function EgressGrantsPanel({
             }
           />
         ) : (
-          <EmptyState
+          <EmptyState data-testid="egress-grants-empty-title-empty"
             className="[&_p]:text-balance"
             icon={mode === "grants" ? <Clock className="h-6 w-6" /> : <ShieldOff className="h-6 w-6" />}
             title={mode === "grants" ? t("egressGrantsEmptyTitle") : revocationsGeneralEmptyTitle}
@@ -412,7 +412,7 @@ export function EgressGrantsPanel({
                       >
                         {humanEgressStatus(grant.status, locale)}
                       </Badge>
-                      <Badge tone="neutral">
+                      <Badge data-testid={`egress-grants-badge-temporary-grant-item-${grant.grant_id}`} tone="neutral">
                         {grant.source_kind === "temporary_grant"
                           ? t("egress.EgressGrantsPanel.temporary_grant_98a6d3")
                           : t("egress.EgressGrantsPanel.bounded_policy_ad48a1")}

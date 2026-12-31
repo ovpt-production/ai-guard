@@ -275,7 +275,7 @@ export function EgressCoveragePanel({
                   })}
                 </Badge>
               ) : null}
-              <TechDetailsButton
+              <TechDetailsButton data-testid="egress-coverage-btn-technical-proof-attempts"
                 label={t("egress.EgressCoveragePanel.attempts_technical_proof_02e99f")}
                 title={
                   t("egress.EgressCoveragePanel.technical_proof_attempts_bre_f48e69")
@@ -372,7 +372,7 @@ export function EgressCoveragePanel({
               <Badge tone="emerald" dot data-testid="egress-enforcement-mode-badge">
                 {humanEgressEnforcementMode(coverage.enforcement_mode, locale)}
               </Badge>
-              <TechDetailsButton
+              <TechDetailsButton data-testid="egress-coverage-btn-technical-proof-network"
                 label={t("egress.EgressCoveragePanel.coverage_technical_proof_5d4596")}
                 title={
                   t("egress.EgressCoveragePanel.technical_proof_network_cove_6bd8c5")
@@ -431,7 +431,7 @@ export function EgressCoveragePanel({
                 }
                 icon={<Radio className="h-4 w-4" aria-hidden="true" />}
                 action={
-                  <Badge
+                  <Badge data-testid="egress-coverage-badge-active"
                     tone={
                       coverage.broker_proxy.status === "active"
                         ? "emerald"
@@ -476,7 +476,7 @@ export function EgressCoveragePanel({
                 }
                 icon={<Activity className="h-4 w-4" aria-hidden="true" />}
                 action={
-                  <Badge tone={mediatorConfigured ? "emerald" : "amber"} dot>
+                  <Badge data-testid="egress-coverage-badge-configured" tone={mediatorConfigured ? "emerald" : "amber"} dot>
                     {mediatorConfigured
                       ? t("egress.EgressCoveragePanel.configured_150595")
                       : t("egress.EgressCoveragePanel.not_configured_378e60")}
@@ -599,13 +599,13 @@ export function EgressCoveragePanel({
                   {t("egressTlsNoDecrypt")}
                 </p>
                 <div className="flex flex-wrap gap-1.5" data-testid="egress-remote-tools-badges">
-                  <Badge tone={coverage.remote_tools.web_tools_mediated ? "emerald" : "amber"}>
+                  <Badge data-testid="egress-coverage-badge-web-tools-mediated" tone={coverage.remote_tools.web_tools_mediated ? "emerald" : "amber"}>
                     <Wrench className="h-3 w-3" aria-hidden="true" />
                     <span>
                       {(coverage.remote_tools.web_tools_mediated ? t("egress.EgressCoveragePanel.web_tools_mediated_221f32") : t("egress.EgressCoveragePanel.web_tools_unmediated_7d7da6"))}
                     </span>
                   </Badge>
-                  <Badge tone={coverage.remote_tools.mcp_remote_mediated ? "emerald" : "amber"}>
+                  <Badge data-testid="egress-coverage-badge-remote-mcp-mediated" tone={coverage.remote_tools.mcp_remote_mediated ? "emerald" : "amber"}>
                     <span>
                       {(coverage.remote_tools.mcp_remote_mediated ? t("egress.EgressCoveragePanel.remote_mcp_mediated_efc79a") : t("egress.EgressCoveragePanel.remote_mcp_unmediated_30c167"))}
                     </span>

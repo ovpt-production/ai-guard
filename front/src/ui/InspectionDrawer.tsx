@@ -78,17 +78,21 @@ export function InspectionDrawer({
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
-              <Badge tone={summary.decisionTone} dot>
+              <Badge tone={summary.decisionTone} dot data-testid={`${dataTestId}-decision-badge`}>
                 {stripBidiControls(summary.decisionLabel)}
               </Badge>
               {summary.extraBadges?.map((b, i) => (
-                <Badge key={`${b.label}-${i}`} tone={b.tone ?? "neutral"}>
+                <Badge key={`${b.label}-${i}`} tone={b.tone ?? "neutral"} data-testid={`${dataTestId}-extra-badge-${i}`}>
                   {stripBidiControls(b.label)}
                 </Badge>
               ))}
             </div>
             {showTechDetails && summary.primaryRefId ? (
-              <CopyIdButton value={summary.primaryRefId} label={t("copyId")} />
+              <CopyIdButton
+                value={summary.primaryRefId}
+                label={t("copyId")}
+                data-testid={`${dataTestId}-copy-id-btn`}
+              />
             ) : null}
           </div>
 
@@ -159,6 +163,7 @@ export function InspectionDrawer({
                 label={t("rawAuditDetails")}
                 entries={techEntries}
                 rawJson={rawJson}
+                data-testid={`${dataTestId}-tech-details-toggle`}
               />
             </div>
 

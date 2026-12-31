@@ -660,8 +660,8 @@ function readBrowserRoute(): ParsedRoute {
 
 function ViewFallback() {
   return (
-    <div className="py-4" role="status" aria-busy="true">
-      <TableSkeleton rows={4} />
+    <div data-testid="app-loading" className="py-4" role="status" aria-busy="true">
+      <TableSkeleton data-testid="app-loading-2" rows={4} />
     </div>
   );
 }
@@ -2463,7 +2463,7 @@ function WorkspaceApp() {
       </a>
 
       {/* UX-08 / AUI-2659 / AUI-4650 / AUI-5032 / R2-VIS-B-003 / R2-VIS-B-013: Compact Mono-Bar OVPT v2.1 Header aligned with main & footer (max-w-[1640px]) */}
-      <header className="sticky top-0 z-30 h-14 max-h-16 border-b border-[var(--ovpt-border)] bg-[var(--ovpt-surface)]">
+      <header data-testid="app-header" className="sticky top-0 z-30 h-14 max-h-16 border-b border-[var(--ovpt-border)] bg-[var(--ovpt-surface)]">
         <div className="w-full max-w-[1640px] mx-auto flex h-full items-center justify-between gap-2 px-4 sm:px-6 lg:px-8">
           <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
             {context ? (
@@ -2789,7 +2789,7 @@ function WorkspaceApp() {
                       <span className="font-medium truncate">
                         {humanTenantName(ctx, locale)} · {ctx.mode === "administration" ? t("adminMode") : t("personalMode")}
                       </span>
-                      {context?.id === ctx.id ? <Badge tone="accent">{t("activeWorkspace")}</Badge> : null}
+                      {context?.id === ctx.id ? <Badge data-testid={`app-badge-active-workspace-item-${ctx.id}`} tone="accent">{t("activeWorkspace")}</Badge> : null}
                     </DropdownMenu.Item>
                   ))}
                   {identity.contexts.length > 1 ? (
@@ -2928,7 +2928,7 @@ function WorkspaceApp() {
             {primaryNavItems.map((item) => {
               const active = activeDest === item.id;
               return (
-                <button
+                <button data-testid={`app-btn-button-item-${item.id}`}
                   key={item.id}
                   type="button"
                   disabled={ssoRenewing}
@@ -2968,7 +2968,7 @@ function WorkspaceApp() {
                 {adminNavItems.map((item) => {
                   const active = activeDest === item.id;
                   return (
-                    <button
+                    <button data-testid={`app-btn-button-item-2-${item.id}`}
                       key={item.id}
                       type="button"
                       disabled={ssoRenewing}
@@ -3088,7 +3088,7 @@ function WorkspaceApp() {
       </NativeDialog>
 
       {/* Main Content Area */}
-      <main
+      <main data-testid="app-main"
         id="main-content"
         tabIndex={-1}
         aria-busy={ssoRenewing || undefined}
@@ -3473,7 +3473,7 @@ function WorkspaceApp() {
       </main>
 
       {/* Subtle Footer — BuildIdentityPill shown ONLY to Administration roles (UX-20 / UX-25 / AUI-3203 / AUI-4411) */}
-      <footer className="border-t border-[var(--ovpt-border)] bg-[var(--ovpt-canvas)]">
+      <footer data-testid="app-footer" className="border-t border-[var(--ovpt-border)] bg-[var(--ovpt-canvas)]">
         <div className="w-full max-w-[1640px] mx-auto flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 lg:px-8 py-3">
           {isAdminContext ? <BuildIdentityPill announce={false} /> : null}
           <span className="text-xs text-[var(--ovpt-text-secondary)]">OVPT · AI-Guard</span>

@@ -18,10 +18,12 @@ export function CopyIdButton({
   value,
   label,
   compact = false,
+  "data-testid": dataTestId,
 }: {
   value: string;
   label?: string;
   compact?: boolean;
+  "data-testid"?: string;
 }) {
   const [copied, setCopied] = useState(false);
   const attempt = useRef(0);
@@ -60,6 +62,7 @@ export function CopyIdButton({
       size="sm"
       onClick={() => void handleCopy()}
       aria-label={label ?? t("copyId")}
+      data-testid={dataTestId}
       className={cn("h-7 px-2 text-xs text-[var(--ink-secondary)]", compact && "px-1.5")}
     >
       {copied ? (
@@ -85,6 +88,7 @@ export function TechDetailsButton({
   label,
   ariaLabel,
   className,
+  "data-testid": dataTestId,
 }: {
   title?: string;
   subtitle?: string;
@@ -94,6 +98,7 @@ export function TechDetailsButton({
   label?: string;
   ariaLabel?: string;
   className?: string;
+  "data-testid"?: string;
 }) {
   const [open, setOpen] = useState(false);
   // A row can move when the next page snapshot arrives. Moving an open
@@ -117,6 +122,7 @@ export function TechDetailsButton({
         type="button"
         onClick={() => setOpen(true)}
         aria-label={resolvedAriaLabel}
+        data-testid={dataTestId}
         className={cn(
           "inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--bg-subtle)] px-3 py-2 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)] transition-colors cursor-pointer",
           className,
@@ -133,6 +139,7 @@ export function TechDetailsButton({
         variant="drawer"
         title={title ?? label ?? t("techDetails")}
         subtitle={subtitle}
+        dataTestId={dataTestId ? `${dataTestId}-dialog` : "tech-details-dialog"}
       >
         <div className="space-y-4">
           {filtered.length > 0 ? (
@@ -185,10 +192,12 @@ export function TechDetailsInline({
   entries,
   rawJson,
   label,
+  "data-testid": dataTestId,
 }: {
   entries: TechDetailEntry[];
   rawJson?: unknown;
   label?: string;
+  "data-testid"?: string;
 }) {
   const [expanded, setExpanded] = useState(false);
   const { t, locale } = useI18n();
@@ -203,6 +212,7 @@ export function TechDetailsInline({
         type="button"
         onClick={() => setExpanded((v) => !v)}
         aria-expanded={expanded}
+        data-testid={dataTestId}
         className="flex w-full items-center justify-between px-4 py-3 text-left text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink)] cursor-pointer"
       >
         <span className="inline-flex items-center gap-2">
