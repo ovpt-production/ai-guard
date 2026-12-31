@@ -43,7 +43,7 @@ const DOCKERIGNORE: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "
 const COMPOSE_FILE: &str = "deploy/docker/compose.yaml";
 
 /// Build inputs of the synthetic source.
-const INPUTS: [&str; 30] = [
+const INPUTS: [&str; 32] = [
     ".dockerignore",
     "Cargo.toml",
     "Cargo.lock",
@@ -69,6 +69,8 @@ const INPUTS: [&str; 30] = [
     "front/src/views/extra.ts",
     "front/src/views/extra.tsx",
     "front/src/theme/extra.css",
+    "front/src/i18n/locales/fr.json",
+    "front/src/i18n/locales/en.json",
     "front/public/favicon.svg",
     "front/public/favicon.ico",
     "front/public/apple-touch-icon.png",
@@ -76,7 +78,7 @@ const INPUTS: [&str; 30] = [
     "policies/extra.json",
 ];
 /// Files of the synthetic source that the build allowlist does not admit.
-const OTHERS: [&str; 11] = [
+const OTHERS: [&str; 12] = [
     "notes.txt",
     "deny.toml",
     "src/data.bin",
@@ -84,6 +86,7 @@ const OTHERS: [&str; 11] = [
     "policies/nested/deep.json",
     "front/extra.json",
     "front/src/notes.md",
+    "front/src/i18n/README-I18N.md",
     "front/public/other.svg",
     "images/notes.md",
     "target/debug/junk.rs",

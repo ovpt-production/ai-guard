@@ -82,7 +82,7 @@ const BUILD_IGNORE_FILE: &str = ".dockerignore";
 /// engine would apply rules the copy was not selected with. Change the file,
 /// the allowlist and this digest together.
 pub(super) const BUILD_IGNORE_SHA256: &str =
-    "65c98f105fed9cd0ad0d79e3ff7ea3096616c3f2ec514060ab9b345bd5b26056";
+    "268f1a63be2b33fd6f7fd28791dfaf523f0272fa1579736482268868de8b66a5";
 /// Suffix of a per-Dockerfile ignore file. The shipped distribution has none,
 /// and a builder may apply such a file instead of `.dockerignore`.
 const DOCKERFILE_IGNORE_SUFFIX: &str = ".Dockerfile.dockerignore";
@@ -282,7 +282,7 @@ impl Scope {
                         || length >= 3
                             && named(0, "front")
                             && named(1, "src")
-                            && (ends(".ts") || ends(".tsx") || ends(".css"))
+                            && (ends(".ts") || ends(".tsx") || ends(".css") || ends(".json"))
                         || length == 3
                             && named(0, "front")
                             && named(1, "public")
