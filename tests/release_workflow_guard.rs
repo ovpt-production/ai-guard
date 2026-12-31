@@ -436,7 +436,22 @@ fn non_native_release_frontend_accepts_shipped_icons_and_assets_and_refuses_extr
     for path in [
         "favicon.svg",
         "favicon.ico",
+        "favicon-16x16.png",
+        "favicon-32x32.png",
         "apple-touch-icon.png",
+        "theme-init.js",
+        "theme-sync.js",
+        "favicons/ai-guard/apple-touch-icon.png",
+        "favicons/ai-guard/favicon-128x128.png",
+        "favicons/ai-guard/favicon-16x16.png",
+        "favicons/ai-guard/favicon-32x32.png",
+        "favicons/ai-guard/favicon.ico",
+        "favicons/ai-guard/favicon.svg",
+        "favicons/ai-guard/icon-512.png",
+        "logos/ai-guard-dark.png",
+        "logos/ai-guard-dark.webp",
+        "logos/ai-guard-light.png",
+        "logos/ai-guard-light.webp",
         "assets/index-BH-7UWYv.js",
         "assets/index-BvklI-JP.css",
         "assets/vendor-D4A9_y8-.js",
@@ -1207,7 +1222,10 @@ fn publish_oci_control_meta_step_validates_tags_triggers_and_oat_credentials() {
     .unwrap();
     fs::set_permissions(&uname_shim, fs::Permissions::from_mode(0o755)).unwrap();
 
-    let path_env = format!("{}:/usr/bin:/bin", bin_dir.display());
+    let path_env = format!(
+        "{}:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin",
+        bin_dir.display()
+    );
     let sha = "34eb0a2eea37f18411e2b02a1f98dd850ad708f5";
 
     struct Case<'a> {
@@ -1219,15 +1237,17 @@ fn publish_oci_control_meta_step_validates_tags_triggers_and_oat_credentials() {
 
     let cases = [
         Case {
-            name: "dispatch_default_sha_no_dockerhub",
+            name: "dispatch_default_main_produces_calver_qa_no_dockerhub",
             envs: &[
                 ("GITHUB_EVENT_NAME", "workflow_dispatch"),
                 ("GITHUB_REF_TYPE", "branch"),
                 ("GITHUB_REF_NAME", "main"),
+                ("OCI_TODAY_UTC", "2026-12-30"),
+                ("OCI_GIT_TAGS", "v26.12.30.0"),
             ],
             expected_rc: 0,
             expected_outputs: &[
-                "image_tag=sha-34eb0a2eea37",
+                "image_tag=v26.12.30.1-qa",
                 "dockerhub_enabled=false",
                 "dockerhub_repo=docker.io/dolicorp/ai-guard-control",
             ],
@@ -1236,6 +1256,8 @@ fn publish_oci_control_meta_step_validates_tags_triggers_and_oat_credentials() {
             name: "dispatch_rejects_latest_prefix",
             envs: &[
                 ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+                ("GITHUB_REF_TYPE", "branch"),
+                ("GITHUB_REF_NAME", "main"),
                 ("TAG_PREFIX", "latest"),
             ],
             expected_rc: 1,
@@ -1245,6 +1267,8 @@ fn publish_oci_control_meta_step_validates_tags_triggers_and_oat_credentials() {
             name: "dispatch_rejects_uppercase_latest_prefix",
             envs: &[
                 ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+                ("GITHUB_REF_TYPE", "branch"),
+                ("GITHUB_REF_NAME", "main"),
                 ("TAG_PREFIX", "LATEST"),
             ],
             expected_rc: 1,
@@ -1254,33 +1278,46 @@ fn publish_oci_control_meta_step_validates_tags_triggers_and_oat_credentials() {
             name: "dispatch_rejects_path_traversal_prefix",
             envs: &[
                 ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+                ("GITHUB_REF_TYPE", "branch"),
+                ("GITHUB_REF_NAME", "main"),
                 ("TAG_PREFIX", "../bad"),
             ],
             expected_rc: 1,
             expected_outputs: &[],
         },
         Case {
-            name: "push_main_branch_produces_sha_tag",
+            name: "push_main_branch_produces_calver_qa_tag",
             envs: &[
                 ("GITHUB_EVENT_NAME", "push"),
                 ("GITHUB_REF_TYPE", "branch"),
                 ("GITHUB_REF_NAME", "main"),
+                ("OCI_TODAY_UTC", "2026-12-30"),
+                ("OCI_GIT_TAGS", "v26.12.30.0"),
             ],
             expected_rc: 0,
-            expected_outputs: &["image_tag=sha-34eb0a2eea37"],
+            expected_outputs: &["image_tag=v26.12.30.1-qa"],
         },
         Case {
-            name: "push_v_tag_produces_immutable_tag",
+            name: "push_dev_branch_produces_calver_dev_tag",
+            envs: &[
+                ("GITHUB_EVENT_NAME", "push"),
+                ("GITHUB_REF_TYPE", "branch"),
+                ("GITHUB_REF_NAME", "dev"),
+                ("OCI_TODAY_UTC", "2026-12-30"),
+                ("OCI_GIT_TAGS", "v26.12.30.0"),
+            ],
+            expected_rc: 0,
+            expected_outputs: &["image_tag=v26.12.30.1-dev"],
+        },
+        Case {
+            name: "push_v_tag_refused_on_publish_workflow",
             envs: &[
                 ("GITHUB_EVENT_NAME", "push"),
                 ("GITHUB_REF_TYPE", "tag"),
-                ("GITHUB_REF_NAME", "v0.1.0"),
+                ("GITHUB_REF_NAME", "v26.12.30.1"),
             ],
-            expected_rc: 0,
-            expected_outputs: &[
-                "image_tag=v0.1.0",
-                "dockerhub_ref=docker.io/dolicorp/ai-guard-control:v0.1.0",
-            ],
+            expected_rc: 1,
+            expected_outputs: &[],
         },
         Case {
             name: "push_tag_rejects_latest",
@@ -1303,13 +1340,13 @@ fn publish_oci_control_meta_step_validates_tags_triggers_and_oat_credentials() {
             expected_outputs: &[],
         },
         Case {
-            name: "release_published_v_tag",
+            name: "release_published_refused_on_publish_workflow",
             envs: &[
                 ("GITHUB_EVENT_NAME", "release"),
-                ("RELEASE_TAG", "v0.2.0-rc.1"),
+                ("RELEASE_TAG", "v26.12.30.1"),
             ],
-            expected_rc: 0,
-            expected_outputs: &["image_tag=v0.2.0-rc.1"],
+            expected_rc: 1,
+            expected_outputs: &[],
         },
         Case {
             name: "release_published_rejects_latest",
@@ -1321,16 +1358,22 @@ fn publish_oci_control_meta_step_validates_tags_triggers_and_oat_credentials() {
             name: "oat_valid_matching_dolicorp_username",
             envs: &[
                 ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+                ("GITHUB_REF_TYPE", "branch"),
+                ("GITHUB_REF_NAME", "main"),
+                ("OCI_TODAY_UTC", "2026-12-30"),
+                ("OCI_GIT_TAGS", "v26.12.30.0"),
                 ("DOCKERHUB_USERNAME", "dolicorp"),
                 ("DOCKERHUB_TOKEN", "dckr_oat_synthetic_test_only"),
             ],
             expected_rc: 0,
-            expected_outputs: &["dockerhub_enabled=true"],
+            expected_outputs: &["dockerhub_enabled=true", "image_tag=v26.12.30.1-qa"],
         },
         Case {
             name: "oat_rejects_mismatched_username",
             envs: &[
                 ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+                ("GITHUB_REF_TYPE", "branch"),
+                ("GITHUB_REF_NAME", "main"),
                 ("DOCKERHUB_USERNAME", "wronguser"),
                 ("DOCKERHUB_TOKEN", "dckr_oat_synthetic_test_only"),
             ],
@@ -1341,6 +1384,8 @@ fn publish_oci_control_meta_step_validates_tags_triggers_and_oat_credentials() {
             name: "rejects_half_set_dockerhub_user_only",
             envs: &[
                 ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+                ("GITHUB_REF_TYPE", "branch"),
+                ("GITHUB_REF_NAME", "main"),
                 ("DOCKERHUB_USERNAME", "dolicorp"),
             ],
             expected_rc: 1,
@@ -1350,6 +1395,8 @@ fn publish_oci_control_meta_step_validates_tags_triggers_and_oat_credentials() {
             name: "rejects_half_set_dockerhub_token_only",
             envs: &[
                 ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+                ("GITHUB_REF_TYPE", "branch"),
+                ("GITHUB_REF_NAME", "main"),
                 ("DOCKERHUB_TOKEN", "dckr_pat_synthetic_test_only"),
             ],
             expected_rc: 1,
@@ -1359,6 +1406,8 @@ fn publish_oci_control_meta_step_validates_tags_triggers_and_oat_credentials() {
             name: "rejects_half_set_scout_user_only",
             envs: &[
                 ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+                ("GITHUB_REF_TYPE", "branch"),
+                ("GITHUB_REF_NAME", "main"),
                 ("DOCKER_SCOUT_HUB_USER", "dolicorp"),
             ],
             expected_rc: 1,
@@ -1368,6 +1417,8 @@ fn publish_oci_control_meta_step_validates_tags_triggers_and_oat_credentials() {
             name: "rejects_scout_oat_with_wrong_username",
             envs: &[
                 ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+                ("GITHUB_REF_TYPE", "branch"),
+                ("GITHUB_REF_NAME", "main"),
                 ("DOCKER_SCOUT_HUB_USER", "wronguser"),
                 ("DOCKER_SCOUT_HUB_PASSWORD", "dckr_oat_synthetic_test_only"),
             ],
@@ -1526,7 +1577,7 @@ fn aud_guard_004_010_011_ci_sharding_and_oci_publish_gates_and_dynamic_receipts(
         "ci-gate:",
         "uses: ./.github/workflows/ci.yaml",
         "needs: [ci-gate]",
-        "github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')",
+        "github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'",
         "environment: oci-publish",
         "Protected environment: `oci-publish`",
         "Refuse overwrite of existing immutable GHCR tag",

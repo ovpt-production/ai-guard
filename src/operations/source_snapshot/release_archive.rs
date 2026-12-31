@@ -289,7 +289,10 @@ fn verify_non_native_layout(
         }
         let allowed = match (target, member) {
             ("release-metadata", Member::Directory) => path == "manifest",
-            ("frontend", Member::Directory) => matches!(path.as_str(), "assets" | "licenses"),
+            ("frontend", Member::Directory) => matches!(
+                path.as_str(),
+                "assets" | "licenses" | "favicons" | "favicons/ai-guard" | "logos"
+            ),
             ("frontend", Member::File { size, .. }) if *size > 0 => {
                 if let Some(extension) = frontend_asset_extension(path) {
                     has_script |= extension == "js";
@@ -297,7 +300,24 @@ fn verify_non_native_layout(
                 } else {
                     matches!(
                         path.as_str(),
-                        "favicon.svg" | "favicon.ico" | "apple-touch-icon.png"
+                        "favicon.svg"
+                            | "favicon.ico"
+                            | "favicon-16x16.png"
+                            | "favicon-32x32.png"
+                            | "apple-touch-icon.png"
+                            | "theme-init.js"
+                            | "theme-sync.js"
+                            | "favicons/ai-guard/apple-touch-icon.png"
+                            | "favicons/ai-guard/favicon-128x128.png"
+                            | "favicons/ai-guard/favicon-16x16.png"
+                            | "favicons/ai-guard/favicon-32x32.png"
+                            | "favicons/ai-guard/favicon.ico"
+                            | "favicons/ai-guard/favicon.svg"
+                            | "favicons/ai-guard/icon-512.png"
+                            | "logos/ai-guard-dark.png"
+                            | "logos/ai-guard-dark.webp"
+                            | "logos/ai-guard-light.png"
+                            | "logos/ai-guard-light.webp"
                     )
                 }
             }

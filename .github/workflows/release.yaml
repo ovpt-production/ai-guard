@@ -63,7 +63,7 @@ concurrency:
 jobs:
   verify:
     runs-on: ${{ vars.CI_RELEASE_RUNS_ON && !github.event.pull_request.head.repo.fork && fromJSON(vars.CI_RELEASE_RUNS_ON) || 'ubuntu-24.04' }}
-    timeout-minutes: 10
+    timeout-minutes: 25
     permissions:
       actions: read
       contents: read
@@ -288,26 +288,61 @@ jobs:
           BUILD_MATRIX: ${{ steps.select.outputs.build_matrix }}
         run: |
           set -euo pipefail
-          find_green_ci() {
+          find_ci_run() {
             local branch=$1
-            local run
-            run=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs" \
-              -f branch="$branch" -f event=push -f head_sha="$GITHUB_SHA" -F per_page=1 \
-              --jq '.workflow_runs[0] // {}')
-            if jq -e --arg sha "$GITHUB_SHA" \
-              '.head_sha == $sha and .status == "completed" and .conclusion == "success"' <<< "$run" >/dev/null; then
-              printf '%s\n' "$run"
-              return 0
-            fi
-            return 1
+            gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs" \
+              -f branch="$branch" -f event=push -f head_sha="$GITHUB_SHA" -F per_page=5 \
+              --jq '.workflow_runs[0] // {}'
           }
-          if ! run=$(find_green_ci main); then
-            if [[ "$TAG_MODE" == existing && "$IS_PRERELEASE" == true ]] && run=$(find_green_ci dev); then
-              :
-            else
-              echo "::error::The latest main push CI on this exact commit must finish successfully (dev push CI is also accepted for existing pre-release tags)"
-              exit 1
+          wait_for_green_ci() {
+            local max_wait="${CI_WAIT_TIMEOUT_SECONDS:-900}"
+            local poll_sec="${CI_WAIT_POLL_SECONDS:-20}"
+            local deadline=$(( $(date +%s) + max_wait ))
+            local branches=(main)
+            if [[ "$TAG_MODE" == existing && "$IS_PRERELEASE" == true ]]; then
+              branches=(main dev)
             fi
+            while true; do
+              local saw_active=0
+              local active_desc=""
+              local last_summary=""
+              for br in "${branches[@]}"; do
+                local cand
+                cand=$(find_ci_run "$br")
+                local status conclusion url
+                status=$(jq -r '.status // ""' <<< "$cand")
+                conclusion=$(jq -r '.conclusion // ""' <<< "$cand")
+                url=$(jq -r '.html_url // ""' <<< "$cand")
+                if jq -e --arg sha "$GITHUB_SHA" \
+                  '.head_sha == $sha and .status == "completed" and .conclusion == "success"' <<< "$cand" >/dev/null; then
+                  printf '%s\n' "$cand"
+                  return 0
+                fi
+                if jq -e --arg sha "$GITHUB_SHA" \
+                  '.head_sha == $sha and (.status == "queued" or .status == "in_progress" or .status == "waiting" or .status == "pending" or .status == "requested")' <<< "$cand" >/dev/null; then
+                  saw_active=1
+                  active_desc="branch=${br} status=${status} url=${url}"
+                elif [[ -n "$status" ]]; then
+                  last_summary="branch=${br} status=${status} conclusion=${conclusion} url=${url}"
+                fi
+              done
+              if (( saw_active == 1 )); then
+                local now
+                now=$(date +%s)
+                if (( now >= deadline )); then
+                  echo "::error::Timed out after ${max_wait}s waiting for in-progress CI on ${GITHUB_SHA} (${active_desc}). Re-run release.yaml once CI finishes green." >&2
+                  return 1
+                fi
+                echo "CI run still active for ${GITHUB_SHA} (${active_desc}); waiting ${poll_sec}s..." >&2
+                sleep "$poll_sec"
+                continue
+              fi
+              echo "::error::The latest main push CI on this exact commit must finish successfully (dev push CI is also accepted for existing pre-release tags). Last observed: ${last_summary:-none}" >&2
+              return 1
+            done
+          }
+          if ! run=$(wait_for_green_ci); then
+            exit 1
           fi
           ci_prefix="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/"
           if ! ci_url=$(jq -er --arg prefix "$ci_prefix" '
@@ -805,6 +840,50 @@ jobs:
           fetch-tags: true
           persist-credentials: false
 
+      - name: Checkout canonical OVPT OCI CalVer tag resolver (ovpt-production/.github@cd449c3e)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ovpt-production/.github
+          ref: cd449c3e71d67086abc4f2a4c79dd528fbec1427
+          path: .ovpt-oci-tags
+          sparse-checkout: scripts/resolve_oci_tags.py
+          sparse-checkout-cone-mode: false
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Verify and stage canonical resolve_oci_tags.py (SHA-256 pinned)
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'cc148924b130522c29f03e038a83156b6a3a1fe2ea194335c1476a85d6ef067e  .ovpt-oci-tags/scripts/resolve_oci_tags.py\n' | sha256sum --strict -c -
+          install -m 0644 .ovpt-oci-tags/scripts/resolve_oci_tags.py "$RUNNER_TEMP/resolve_oci_tags.py"
+          rm -rf .ovpt-oci-tags
+
+      - name: Resolve canonical CalVer OCI source candidates & :latest policy (resolve_oci_tags.py)
+        id: oci_tags
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          resolver_args=(
+            --role release
+            --repo-dir .
+            --event-name "$EVENT_NAME"
+            --ref-type "$REF_TYPE"
+            --ref-name "$REF_NAME"
+            --commit-sha "$RELEASE_SHA"
+            --tag "$RELEASE_TAG"
+            --prerelease "$IS_PRERELEASE"
+            --format github-output
+          )
+          if [[ "$DRY_RUN" == "true" ]]; then
+            resolver_args+=(--dry-run)
+          fi
+          python3 -B "$RUNNER_TEMP/resolve_oci_tags.py" "${resolver_args[@]}" | tee -a "$GITHUB_OUTPUT"
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: release-*
@@ -982,6 +1061,7 @@ jobs:
         env:
           GHCR_REPO: ${{ steps.oci_meta.outputs.ghcr_repo }}
           DOCKERHUB_REPO: ${{ steps.oci_meta.outputs.dockerhub_repo }}
+          SOURCE_CANDIDATES_CSV: ${{ steps.oci_tags.outputs.source_candidates_csv }}
         run: |
           set -euo pipefail
           inspect_digest() {
@@ -1066,22 +1146,33 @@ jobs:
             fi
           fi
 
-          # 2. Try exact commit immutable tag sha-<short12> on GHCR (with SLSA revision verification).
+          # 2. Try canonical resolve_oci_tags.py candidates (CalVer -qa, UTC rollover, prev stable, legacy sha-*) on GHCR with strict SLSA revision verification.
           if [[ -z "$resolved_digest" ]]; then
-            if ghcr_d=$(inspect_digest "${GHCR_REPO}:sha-${short_sha}"); then
-              if ! verify_revision_label "${GHCR_REPO}@${ghcr_d}" "$RELEASE_SHA"; then
-                echo "::error::GHCR tag ${GHCR_REPO}:sha-${short_sha} (${ghcr_d}) SLSA revision does not match ${RELEASE_SHA}"
-                exit 1
+            IFS=',' read -r -a release_candidates <<< "${SOURCE_CANDIDATES_CSV:-sha-${short_sha}}"
+            for cand_tag in "${release_candidates[@]}"; do
+              [[ -n "$cand_tag" ]] || continue
+              if ghcr_d=$(inspect_digest "${GHCR_REPO}:${cand_tag}"); then
+                if verify_revision_label "${GHCR_REPO}@${ghcr_d}" "$RELEASE_SHA"; then
+                  resolved_digest="$ghcr_d"
+                  resolved_source_tag="$cand_tag"
+                  resolved_commit="$RELEASE_SHA"
+                  break
+                elif [[ "$latest_build_sha" != "$RELEASE_SHA" ]] && verify_revision_label "${GHCR_REPO}@${ghcr_d}" "$latest_build_sha"; then
+                  resolved_digest="$ghcr_d"
+                  resolved_source_tag="$cand_tag"
+                  resolved_commit="$latest_build_sha"
+                  echo "Zero build-path diff since ${latest_build_sha:0:12}; promoting verified ${cand_tag} (${resolved_digest}) without rebuild."
+                  break
+                else
+                  echo "Skipping GHCR candidate ${GHCR_REPO}:${cand_tag} (${ghcr_d}): SLSA revision != ${RELEASE_SHA} (fail-closed)" >&2
+                fi
+              else
+                rc=$?
+                if [[ "$rc" -ne 2 ]]; then
+                  exit 1
+                fi
               fi
-              resolved_digest="$ghcr_d"
-              resolved_source_tag="sha-${short_sha}"
-              resolved_commit="$RELEASE_SHA"
-            else
-              rc=$?
-              if [[ "$rc" -ne 2 ]]; then
-                exit 1
-              fi
-            fi
+            done
           fi
 
           # 3. If RELEASE_SHA did not touch any publish-oci-control.yaml build path
@@ -1898,6 +1989,33 @@ jobs:
                 --certificate-identity-regexp "^https://github\.com/${GITHUB_REPOSITORY}/\.github/workflows/release\.yaml@"
               echo "COSIGN_SIGNED_VERIFIED mode=keyless-oidc ref=${ref}"
             done
+          fi
+
+      - name: Promote :latest on GHCR & Docker Hub (stable PROD post-Cosign verify PASS only)
+        if: needs.verify.outputs.dry_run != 'true' && steps.oci_tags.outputs.update_latest == 'true' && needs.verify.outputs.prerelease == 'false'
+        shell: bash
+        env:
+          GHCR_REPO: ${{ steps.oci_meta.outputs.ghcr_repo }}
+          DOCKERHUB_REPO: ${{ steps.oci_meta.outputs.dockerhub_repo }}
+          DOCKERHUB_ENABLED: ${{ steps.oci_meta.outputs.dockerhub_enabled }}
+          RESOLVED_DIGEST: ${{ steps.oci_resolve.outputs.digest }}
+        run: |
+          set -euo pipefail
+          promote_latest() {
+            local target_ref=$1
+            local source_ref=$2
+            docker buildx imagetools create --tag "$target_ref" "$source_ref"
+            local verified
+            verified=$(docker buildx imagetools inspect "$target_ref" --format '{{.Manifest.Digest}}')
+            if [[ "$verified" != "$RESOLVED_DIGEST" ]]; then
+              echo "::error::Promoted :latest tag ${target_ref} digest (${verified}) differs from Cosign-verified ${RESOLVED_DIGEST}"
+              exit 1
+            fi
+            echo "PROMOTED_LATEST_VERIFIED ${target_ref}@${verified}"
+          }
+          promote_latest "${GHCR_REPO}:latest" "${GHCR_REPO}@${RESOLVED_DIGEST}"
+          if [[ "$DOCKERHUB_ENABLED" == "true" ]]; then
+            promote_latest "${DOCKERHUB_REPO}:latest" "${GHCR_REPO}@${RESOLVED_DIGEST}"
           fi
 
       - name: Attest SLSA v1 Build Provenance (live release only)
