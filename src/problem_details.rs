@@ -4,6 +4,9 @@
 //! Zero-regression boundaries strictly enforced:
 //! - GuardPort `/v1/*` (`Unleash` `#[serde(deny_unknown_fields)]`) -> closed JSON preserved.
 //! - Mode 2 AIFM `/api/v1/installations/*` (`ovpt-aifm` `#[serde(deny_unknown_fields)]`) -> closed JSON preserved.
+//! - Worker supervision & admission `/api/v1/workers/*` (`AdmissionResultV1` `#[serde(deny_unknown_fields)]`,
+//!   `supervision_inactive` typed code) -> closed JSON preserved.
+//! - Worker relay `/api/v1/relay/*` (`RelaySendRefusalV1` closed `Envelope<T>`) -> closed JSON preserved.
 //! - Opaque disabled-namespace `404`s (`OpaqueEmptyNotFound`) -> empty body preserved.
 //! - `/healthz` `503` -> exact legacy JSON payload preserved (`http_tests.rs`).
 //! - Public/Human/OIDC/Dashboard/Ingress/Model-Ingress errors -> RFC 7807 `application/problem+json`
@@ -64,9 +67,17 @@ pub fn is_problem_details_exempt_path(path: &str, policy: ProblemDetailsPolicy) 
     if path == "/healthz" {
         return true;
     }
+    let canonical = path
+        .strip_prefix("/control")
+        .filter(|tail| tail.is_empty() || tail.starts_with('/'))
+        .unwrap_or(path);
     match policy {
         ProblemDetailsPolicy::Standard => {
-            within_namespace(path, "/v1") || within_namespace(path, "/api/v1/installations")
+            within_namespace(canonical, "/v1")
+                || within_namespace(canonical, "/api/v1/installations")
+                || within_namespace(canonical, "/api/v1/workers")
+                || within_namespace(canonical, "/api/workers")
+                || within_namespace(canonical, "/api/v1/relay")
         }
         ProblemDetailsPolicy::ModelIngress => false,
     }
@@ -668,6 +679,26 @@ mod tests {
         ));
         assert!(is_problem_details_exempt_path(
             "/api/v1/installations/1/missions",
+            ProblemDetailsPolicy::Standard
+        ));
+        assert!(is_problem_details_exempt_path(
+            "/api/v1/workers/reservations",
+            ProblemDetailsPolicy::Standard
+        ));
+        assert!(is_problem_details_exempt_path(
+            "/api/workers/1/transitions",
+            ProblemDetailsPolicy::Standard
+        ));
+        assert!(is_problem_details_exempt_path(
+            "/control/api/v1/workers/supervised-reservations",
+            ProblemDetailsPolicy::Standard
+        ));
+        assert!(is_problem_details_exempt_path(
+            "/api/v1/relay/messages",
+            ProblemDetailsPolicy::Standard
+        ));
+        assert!(is_problem_details_exempt_path(
+            "/control/api/v1/relay/messages",
             ProblemDetailsPolicy::Standard
         ));
         assert!(looks_like_internal_leak("rusqlite: table missing"));

@@ -237,7 +237,26 @@ async fn dashboard_preserves_real_cumulative_read_budget_refusal() {
 fn assert_local_failure(headers: &HeaderMap, body: &Value, code: &str, action: &str) {
     assert_eq!(body["error"]["code"], code);
     assert_eq!(body["error"]["retry_action"], action);
-    assert_eq!(body.as_object().unwrap().len(), 1);
+    let mut keys: Vec<&str> = body
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "code",
+            "detail",
+            "error",
+            "instance",
+            "request_id",
+            "status",
+            "title",
+            "type",
+        ]
+    );
     assert_eq!(body["error"].as_object().unwrap().len(), 3);
     assert!(!body.to_string().contains("PRIVATE_ECHO"));
     assert!(headers.get(header::RETRY_AFTER).is_none());

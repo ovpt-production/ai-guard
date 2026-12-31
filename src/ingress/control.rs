@@ -399,4 +399,7 @@ async fn forward(State(state): State<ControlRelay>, request: Request) -> Respons
     *response.status_mut() = status;
     *response.headers_mut() = headers;
     response
+        .extensions_mut()
+        .insert(crate::problem_details::SkipProblemDetails);
+    response
 }

@@ -151,7 +151,9 @@ impl Transport {
         tokio::time::timeout(timeout, async {
             let (parts, body) = request.into_parts();
             let mut outbound_headers = parts.headers;
-            crate::observability::apply_current_correlation_to_headers(&mut outbound_headers);
+            if let Some(corr) = crate::observability::current_correlation() {
+                corr.apply_to_header_map(&mut outbound_headers);
+            }
             let response = self
                 .client
                 .request(parts.method, &url)

@@ -354,10 +354,12 @@ impl Client {
             .get(header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
             .unwrap_or("");
-        let is_json = content_type
-            .split(';')
-            .next()
-            .is_some_and(|part| part.trim().eq_ignore_ascii_case("application/json"));
+        let media = content_type.split(';').next().map(str::trim);
+        let is_json = media.is_some_and(|part| part.eq_ignore_ascii_case("application/json"));
+        let is_error_json = is_json
+            || media.is_some_and(|part| {
+                part.eq_ignore_ascii_case(crate::problem_details::PROBLEM_JSON_CONTENT_TYPE)
+            });
         let no_store = response
             .headers()
             .get(header::CACHE_CONTROL)
@@ -392,7 +394,7 @@ impl Client {
         if !status.is_success() {
             // Never echo an error body, URL or remote text. Even a compromised
             // peer cannot cause a supplied bearer to reach the user's terminal.
-            let body = if is_json { bytes.as_slice() } else { &[] };
+            let body = if is_error_json { bytes.as_slice() } else { &[] };
             return Err(public_error(status.as_u16(), body));
         }
         ensure!(
