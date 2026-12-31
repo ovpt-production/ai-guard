@@ -112,7 +112,7 @@ export function SuiteProvisionWizardModal({
       dataTestId="m321-suite-provision-modal"
       footer={
         <div className="flex flex-wrap items-center justify-end gap-2">
-          <Button variant="secondary" onClick={onClose} disabled={busy}>
+          <Button data-testid="suite-provision-wizard-btn-cancel" variant="secondary" onClick={onClose} disabled={busy}>
             {t("cancel")}
           </Button>
           <Button
@@ -140,16 +140,16 @@ export function SuiteProvisionWizardModal({
                 <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
                 {t("m321.lev18.provisionReceiptTitle", { slug: receipt.slug })}
               </span>
-              {receipt.replayed ? <Badge tone="amber">{t("m321.lev18.provisionReplayed")}</Badge> : null}
+              {receipt.replayed ? <Badge data-testid="suite-provision-wizard-badge-provision-replayed" tone="amber">{t("m321.lev18.provisionReplayed")}</Badge> : null}
             </div>
             <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-              {receipt.results.map((r) => (
+              {receipt.results.map((r, itemIdx) => (
                 <div
                   key={r.app}
                   className="flex items-center justify-between rounded-lg border border-[var(--emerald-border)] bg-[var(--ovpt-surface)] px-2.5 py-1.5 text-[var(--ovpt-text-primary)]"
                 >
                   <span className="font-medium uppercase">{r.app}</span>
-                  <Badge tone={r.status === "provisioned" || r.status === "active" || r.status === "ready" ? "emerald" : "neutral"}>
+                  <Badge data-testid={`suite-provision-wizard-badge-item-${itemIdx}`} tone={r.status === "provisioned" || r.status === "active" || r.status === "ready" ? "emerald" : "neutral"}>
                     {r.status}
                   </Badge>
                 </div>
@@ -159,7 +159,7 @@ export function SuiteProvisionWizardModal({
         ) : null}
 
         {error ? (
-          <div
+          <div data-testid="suite-provision-wizard-alert"
             role="alert"
             className="rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] p-3 text-xs text-[var(--rose-ink)]"
           >
@@ -241,9 +241,9 @@ export function SuiteProvisionWizardModal({
             {t("m321.lev18.appsLabel")}
           </legend>
           <div className="flex flex-wrap gap-3 pt-1">
-            {ALL_APPS.map((app) => (
+            {ALL_APPS.map((app, itemIdx) => (
               <label key={app} className="flex items-center gap-2 text-xs font-medium text-[var(--ovpt-text-primary)] cursor-pointer">
-                <input
+                <input data-testid={`suite-provision-wizard-input-checkbox-item-${itemIdx}`}
                   type="checkbox"
                   checked={apps.includes(app)}
                   onChange={() => toggleApp(app)}

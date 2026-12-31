@@ -70,6 +70,7 @@ export function AuthGate({
             {errorMessage ? (
               <div
                 role={noticeTone === "error" ? "alert" : "status"}
+                data-testid="ovpt-auth-gate-notice"
                 className={
                   noticeTone === "error"
                     ? "ovpt-auth-gate__alert ovpt-auth-gate__alert--danger"
@@ -81,7 +82,12 @@ export function AuthGate({
             ) : null}
 
             {state === "loading" ? (
-              <div className="ovpt-auth-gate__loading" role="status" aria-live="polite">
+              <div
+                className="ovpt-auth-gate__loading"
+                role="status"
+                aria-live="polite"
+                data-testid="ovpt-auth-gate-loading"
+              >
                 <span className="ovpt-auth-gate__spinner" aria-hidden="true" />
                 <span>{resolvedLoadingLabel}</span>
               </div>

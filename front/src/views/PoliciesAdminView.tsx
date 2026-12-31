@@ -741,7 +741,7 @@ export function PoliciesAdminView({
 
       {/* Policy Card: never render a prefilled form when initial policy read failed (AUI-3229 / AUI-3575) */}
       {policyLoading && !policyResp ? (
-        <TableSkeleton rows={4} />
+        <TableSkeleton data-testid="policies-admin-loading" rows={4} />
       ) : !policyResp || !draft ? (
         <Card data-testid="policy-load-error">
           <CardHeader
@@ -785,7 +785,7 @@ export function PoliciesAdminView({
           </div>
         </Card>
       ) : (
-        <form onSubmit={(e) => void handleSavePolicy(e)} className="space-y-6" noValidate>
+        <form data-testid="policies-admin-form-default-policy-for" onSubmit={(e) => void handleSavePolicy(e)} className="space-y-6" noValidate>
           <Card data-testid="policy-form-card">
             <CardHeader
               icon={<Sliders className="h-4 w-4" aria-hidden="true" />}
@@ -900,7 +900,7 @@ export function PoliciesAdminView({
                           formDisabled && "opacity-75 cursor-not-allowed",
                         )}
                       >
-                        <input
+                        <input data-testid={`policies-admin-input-instance-lifecycle-mode-item-${mode}`}
                           type="radio"
                           name="instance_lifecycle_mode"
                           value={mode}
@@ -994,7 +994,7 @@ export function PoliciesAdminView({
                     ))}
                   </div>
                   {storageInputOutOfRange ? (
-                    <p role="alert" className="text-xs text-[var(--ovpt-danger-ink)]">
+                    <p data-testid="policies-admin-alert-enter-an-integer-between" role="alert" className="text-xs text-[var(--ovpt-danger-ink)]">
                       {t("PoliciesAdminView.enter_an_integer_between_and_f0323b", { v0: MIN_STORAGE_MIB, v1: MAX_STORAGE_MIB })}
                     </p>
                   ) : null}
@@ -1082,7 +1082,7 @@ export function PoliciesAdminView({
                     />
                     {defaultModelMissingFromCatalog ? (
                       <div className="space-y-1.5" data-testid="policy-default-model-missing">
-                        <p role="status" className="text-xs text-[var(--amber-ink)]">
+                        <p data-testid="policies-admin-status-configured-model-is-not" role="status" className="text-xs text-[var(--amber-ink)]">
                           {t("PoliciesAdminView.configured_model_is_not_pres_cf6c3b", { v0: draft.defaultModelId })}
                         </p>
                         {canManage ? (
@@ -1115,7 +1115,7 @@ export function PoliciesAdminView({
                     <span className="text-xs font-medium text-[var(--ovpt-text-primary)]">
                       {t("PoliciesAdminView.allow_all_catalog_models_a74de1")}
                     </span>
-                    <ToggleSwitch
+                    <ToggleSwitch data-testid="policies-admin-switch-allow-all-catalog-models"
                       checked={draft.allowAllModels}
                       disabled={formDisabled}
                       onCheckedChange={(checked) => {
@@ -1296,7 +1296,7 @@ export function PoliciesAdminView({
                     {t("PoliciesAdminView.enables_automatic_synchroniz_eef29e")}
                   </p>
                 </div>
-                <ToggleSwitch
+                <ToggleSwitch data-testid="policies-admin-switch-automatic-aifm-skills-sync"
                   checked={draft.autoSyncSkills}
                   disabled={formDisabled}
                   onCheckedChange={(checked) =>
@@ -1452,7 +1452,7 @@ export function PoliciesAdminView({
               <span>
                 {t("PoliciesAdminView.workspace_list_refresh_faile_0c14bc", { v0: workspacesErrorText })}
               </span>
-              <Button
+              <Button data-testid="policies-admin-btn-retry"
                 variant="secondary"
                 size="sm"
                 onClick={() => void loadWorkspaces()}
@@ -1465,7 +1465,7 @@ export function PoliciesAdminView({
 
           {workspacesLoading && workspaces === null ? (
             <div data-testid="policy-workspaces-loading">
-              <TableSkeleton rows={2} />
+              <TableSkeleton data-testid="policies-admin-loading-2" rows={2} />
             </div>
           ) : workspaces === null ? (
             <div
@@ -1546,7 +1546,7 @@ export function PoliciesAdminView({
                         >
                           {outcome ? (
                             <span className="inline-flex flex-wrap items-center gap-1.5">
-                              <Badge tone={outcome.status === "scheduled_for_running_workspace" ? "indigo" : "amber"}>
+                              <Badge data-testid={`policies-admin-badge-item-${ws.workspace_id}`} tone={outcome.status === "scheduled_for_running_workspace" ? "indigo" : "amber"}>
                                 {describeSkillsSyncOutcome(outcome.status, locale).badgeLabel}
                               </Badge>
                               <RelativeTime iso={outcome.syncedAt} />

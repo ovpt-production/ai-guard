@@ -173,6 +173,7 @@ export function NativeDialog({
             </div>
             <button
               type="button"
+              data-testid={dataTestId ? `${dataTestId}-close` : "dialog-close-btn"}
               onClick={() => {
                 if (busy) return;
                 if (guardClose) {

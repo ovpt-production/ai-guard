@@ -463,7 +463,7 @@ export function LoginView({
       : undefined;
 
   return (
-    <div className="min-h-dvh flex flex-col overflow-x-hidden bg-[var(--ovpt-canvas)] text-[var(--ovpt-text-primary)]">
+    <div data-testid="login-view" className="min-h-dvh flex flex-col overflow-x-hidden bg-[var(--ovpt-canvas)] text-[var(--ovpt-text-primary)]">
       <div className="mx-auto flex w-full max-w-[28rem] items-center justify-end gap-2 px-4 pt-3 sm:px-0">
         <LanguageSelector data-testid="login-lang-toggle" variant="login" />
         <Button
@@ -522,7 +522,7 @@ export function LoginView({
         ) : null}
 
         {showLocalSection ? (
-          <form onSubmit={(e) => void handleLocalSubmit(e)} className="space-y-4">
+          <form data-testid="login-form-local-token-label" onSubmit={(e) => void handleLocalSubmit(e)} className="space-y-4">
             <div className="space-y-1.5">
               <label htmlFor="human-token" className="block text-xs font-semibold text-[var(--ovpt-text-primary)]">
                 {t("localTokenLabel")}
@@ -540,7 +540,7 @@ export function LoginView({
                   placeholder={t("localTokenPlaceholder")}
                   className="border-0 bg-transparent h-11 min-h-[44px] flex-1 min-w-0 pl-3.5 pr-2 text-sm text-[var(--ovpt-text-primary)] placeholder:text-[var(--ovpt-text-muted)] focus:outline-none"
                 />
-                <button
+                <button data-testid="login-btn-button"
                   type="button"
                   onClick={() => setTokenVisible((v) => !v)}
                   aria-label={tokenVisible ? t("hideToken") : t("showToken")}

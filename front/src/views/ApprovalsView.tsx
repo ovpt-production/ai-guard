@@ -835,7 +835,7 @@ export function ApprovalsView({
 
       {/* M321 (LEV-04): Unified Approvals Tabs — Critical Actions · Network Requests · Suite Inbox */}
       <div className="flex flex-wrap items-center justify-between gap-3" data-testid="m321-approvals-tabs">
-        <div role="tablist" className="inline-flex flex-wrap items-center gap-1.5 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-1">
+        <div data-testid="approvals-tab-critical" role="tablist" className="inline-flex flex-wrap items-center gap-1.5 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-1">
           <button
             type="button"
             role="tab"
@@ -921,10 +921,10 @@ export function ApprovalsView({
           className="border-[var(--ovpt-volt-deep)] bg-[var(--ovpt-surface-elevated)] p-4 space-y-3"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <Badge tone="accent">
+            <Badge data-testid="approvals-badge-selected-count" tone="accent">
               {t("m321.approvals.selectedCount", { count: String(selectedIds.size) })}
             </Badge>
-            <Button variant="ghost" size="sm" onClick={() => setSelectedIds(new Set())}>
+            <Button data-testid="approvals-btn-clear-selection" variant="ghost" size="sm" onClick={() => setSelectedIds(new Set())}>
               {t("m321.approvals.clearSelection")}
             </Button>
           </div>
@@ -980,9 +980,9 @@ export function ApprovalsView({
       {activeTab === "egress" ? (
         <section className="space-y-3" data-testid="m321-approvals-egress-panel">
           {egressLoading && egressPending.length === 0 ? (
-            <TableSkeleton rows={3} />
+            <TableSkeleton data-testid="approvals-loading" rows={3} />
           ) : filteredEgressPending.length === 0 ? (
-            <EmptyState
+            <EmptyState data-testid="approvals-empty-tab-egress"
               icon={<GlobeLock className="h-6 w-6 text-[var(--emerald-solid)]" />}
               title={t("m321.approvals.tabEgress", { count: "0" })}
               description={t("noApprovalsDesc")}
@@ -992,7 +992,7 @@ export function ApprovalsView({
               {filteredEgressPending.map((attempt) => (
                 <Card key={attempt.attempt_id} data-testid="m321-egress-request-card" className="p-4 flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-start gap-3 min-w-0 flex-1">
-                    <input
+                    <input data-testid={`approvals-input-checkbox-item-${attempt.attempt_id}`}
                       type="checkbox"
                       checked={selectedIds.has(attempt.attempt_id)}
                       onChange={() => toggleSelection(attempt.attempt_id)}
@@ -1001,8 +1001,8 @@ export function ApprovalsView({
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-mono text-sm font-semibold text-[var(--ink)]">{attempt.destination}</span>
-                        <Badge tone="neutral">{attempt.protocol.toUpperCase()}</Badge>
-                        <Badge tone="amber">{attempt.reason}</Badge>
+                        <Badge data-testid={`approvals-badge-item-${attempt.attempt_id}`} tone="neutral">{attempt.protocol.toUpperCase()}</Badge>
+                        <Badge data-testid={`approvals-badge-item-2-${attempt.attempt_id}`} tone="amber">{attempt.reason}</Badge>
                       </div>
                       <p className="text-xs text-[var(--ink-secondary)]">
                         {attempt.session_label} · <RelativeTime iso={attempt.observed_at} />
@@ -1029,7 +1029,7 @@ export function ApprovalsView({
                       >
                         {t("m321.approvals.quickTempAllow", { ttl: "1h" })}
                       </Button>
-                      <Button
+                      <Button data-testid={`approvals-btn-quick-temp-allow-item-${attempt.attempt_id}`}
                         size="sm"
                         variant="secondary"
                         disabled={batchBusy}
@@ -1037,7 +1037,7 @@ export function ApprovalsView({
                       >
                         {t("m321.approvals.quickTempAllow", { ttl: "4h" })}
                       </Button>
-                      <Button
+                      <Button data-testid={`approvals-btn-quick-keep-denied-item-${attempt.attempt_id}`}
                         size="sm"
                         variant="ghost"
                         disabled={batchBusy}
@@ -1063,15 +1063,15 @@ export function ApprovalsView({
               <p className="text-xs text-[var(--ink-secondary)]">{t("m321.approvals.suiteSubtitle")}</p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {suiteFeed?.sources.map((src) => (
-                <Badge
+              {suiteFeed?.sources.map((src, itemIdx) => (
+                <Badge data-testid={`approvals-badge-suite-source-ok-item-${itemIdx}`}
                   key={src.app}
                   tone={src.status === "ok" ? "emerald" : src.status === "airgap_isolated" ? "neutral" : "amber"}
                 >
                   {src.app}: {src.status === "ok" ? `${src.total_pending} · ${t("m321.approvals.suiteSourceOk")}` : src.status === "airgap_isolated" ? t("m321.approvals.suiteSourceAirgap") : t("m321.approvals.suiteSourceDegraded")}
                 </Badge>
               ))}
-              <Button size="sm" variant="secondary" loading={suiteLoading} onClick={() => void loadUnifiedQueues()}>
+              <Button data-testid="approvals-btn-suite-refresh" size="sm" variant="secondary" loading={suiteLoading} onClick={() => void loadUnifiedQueues()}>
                 <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                 {t("m321.approvals.suiteRefresh")}
               </Button>
@@ -1079,9 +1079,9 @@ export function ApprovalsView({
           </div>
 
           {suiteLoading && !suiteFeed ? (
-            <TableSkeleton rows={3} />
+            <TableSkeleton data-testid="approvals-loading-2" rows={3} />
           ) : !suiteFeed || suiteFeed.items.length === 0 ? (
-            <EmptyState
+            <EmptyState data-testid="approvals-empty-suite-empty"
               icon={<Inbox className="h-6 w-6 text-[var(--emerald-solid)]" />}
               title={t("m321.approvals.suiteEmpty")}
               description={t("noApprovalsDesc")}
@@ -1110,15 +1110,15 @@ export function ApprovalsView({
                   >
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <Badge tone={sItem.priority === "high" ? "rose" : sItem.priority === "normal" ? "amber" : "neutral"}>
+                        <Badge data-testid={`approvals-badge-suite-priority-high-item-${idx}`} tone={sItem.priority === "high" ? "rose" : sItem.priority === "normal" ? "amber" : "neutral"}>
                           {sItem.priority === "high"
                             ? t("m321.approvals.suitePriorityHigh")
                             : sItem.priority === "normal"
                               ? t("m321.approvals.suitePriorityNormal")
                               : t("m321.approvals.suitePriorityLow")}
                         </Badge>
-                        <Badge tone="indigo">{(sItem.app ?? "ai-guard").toUpperCase()}</Badge>
-                        {sItem.workspace ? <Badge tone="neutral">{sItem.workspace}</Badge> : null}
+                        <Badge data-testid={`approvals-badge-item-3-${idx}`} tone="indigo">{(sItem.app ?? "ai-guard").toUpperCase()}</Badge>
+                        {sItem.workspace ? <Badge data-testid={`approvals-badge-item-4-${idx}`} tone="neutral">{sItem.workspace}</Badge> : null}
                         <span className="text-sm font-semibold text-[var(--ink)]">{sItem.title}</span>
                       </div>
                       <p className="text-xs text-[var(--ink-secondary)]">
@@ -1150,7 +1150,7 @@ export function ApprovalsView({
                           </Button>
                         </>
                       ) : peerHref ? (
-                        <a
+                        <a data-testid={`approvals-link-suite-open-in-app-item-${idx}`}
                           href={peerHref}
                           className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-3 text-xs font-semibold text-[var(--ovpt-text-primary)] hover:bg-[var(--ovpt-surface-elevated)]"
                         >
@@ -1229,15 +1229,15 @@ export function ApprovalsView({
         </div>
       ) : null}
 
-      {blockingLoad ? <TableSkeleton rows={3} /> : null}
+      {blockingLoad ? <TableSkeleton data-testid="approvals-loading-3" rows={3} /> : null}
 
       {!blockingLoad && endpointPending ? (
-        <EmptyState
+        <EmptyState data-testid="approvals-title-empty"
           icon={<ShieldAlert className="h-6 w-6" />}
           title={t("approvalsTitle")}
           description={t("approvalsEndpointPending")}
           action={
-            <Button variant="secondary" size="sm" disabled={loading} onClick={() => void load(false)}>
+            <Button data-testid="approvals-btn-retry" variant="secondary" size="sm" disabled={loading} onClick={() => void load(false)}>
               {t("retry")}
             </Button>
           }
@@ -1245,12 +1245,12 @@ export function ApprovalsView({
       ) : null}
 
       {!blockingLoad && error ? (
-        <div
+        <div data-testid="approvals-alert-retry"
           role="alert"
           className="rounded-2xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-5 py-4 text-sm text-[var(--rose-ink)] flex items-center justify-between gap-3"
         >
           <span>{error}</span>
-          <Button variant="secondary" size="sm" disabled={loading} onClick={() => void load(false)}>
+          <Button data-testid="approvals-btn-retry-2" variant="secondary" size="sm" disabled={loading} onClick={() => void load(false)}>
             {t("retry")}
           </Button>
         </div>
@@ -1268,14 +1268,14 @@ export function ApprovalsView({
 
       {!blockingLoad && hasLoaded && !endpointPending && !error && items.length === 0 && malformedCount > 0 ? (
         <div data-testid="approvals-unreadable-state">
-          <EmptyState
+          <EmptyState data-testid="approvals-empty-no-readable-approval"
             icon={<ShieldAlert className="h-6 w-6 text-[var(--amber-solid)]" />}
             title={t("ApprovalsView.no_readable_approval_entries_36809d")}
             description={
               t("ApprovalsView.all_returned_entries_were_ma_b5b916")
             }
             action={
-              <Button variant="secondary" size="sm" disabled={loading} onClick={() => void load(false)}>
+              <Button data-testid="approvals-btn-retry-3" variant="secondary" size="sm" disabled={loading} onClick={() => void load(false)}>
                 {t("retry")}
               </Button>
             }
@@ -1285,7 +1285,7 @@ export function ApprovalsView({
 
       {activeTab === "critical" && !blockingLoad && hasLoaded && !endpointPending && !error && items.length === 0 && malformedCount === 0 ? (
         <div className="space-y-6">
-          <EmptyState
+          <EmptyState data-testid="approvals-empty-no-approvals-title"
             icon={<ShieldCheck className="h-6 w-6 text-[var(--emerald-solid)]" />}
             title={t("noApprovalsTitle")}
             description={t("noApprovalsDesc")}
@@ -1395,14 +1395,14 @@ export function ApprovalsView({
 
       {!blockingLoad && hasLoaded && !endpointPending && !error && items.length > 0 && visibleItems.length === 0 ? (
         <div data-testid="approvals-filter-empty-state">
-          <EmptyState
+          <EmptyState data-testid="approvals-empty-no-requests-in-this"
             icon={<ShieldCheck className="h-6 w-6 text-[var(--ink-muted)]" />}
             title={t("ApprovalsView.no_requests_in_this_workspac_41d8a2")}
             description={
               t("ApprovalsView.other_requests_exist_outside_b71fc9")
             }
             action={
-              <Button variant="secondary" size="sm" onClick={() => setWorkspaceFilter("all")}>
+              <Button data-testid="approvals-btn-show-all-workspaces" variant="secondary" size="sm" onClick={() => setWorkspaceFilter("all")}>
                 {t("ApprovalsView.show_all_workspaces_58c18f")}
               </Button>
             }
@@ -1458,7 +1458,7 @@ export function ApprovalsView({
                           className="h-4 w-4 rounded"
                         />
                       ) : null}
-                      <Badge tone="amber" dot>
+                      <Badge data-testid={`approvals-badge-item-5-${item.approval_id}`} tone="amber" dot>
                         {humanApprovalStatus(item.status, locale)}
                       </Badge>
                       {workspaceLabel ? (
@@ -1531,7 +1531,7 @@ export function ApprovalsView({
                         </Button>
                       </>
                     ) : (
-                      <Badge tone="neutral">{t("readOnlyApproval")}</Badge>
+                      <Badge data-testid={`approvals-badge-read-only-approval-item-${item.approval_id}`} tone="neutral">{t("readOnlyApproval")}</Badge>
                     )}
                   </div>
                 </div>
@@ -1616,7 +1616,7 @@ export function ApprovalsView({
                         </td>
                         <td data-label={t("requester")}>{requesterLabel}</td>
                         <td data-label={t("status")}>
-                          <Badge tone={statusTone(item.status)}>
+                          <Badge data-testid={`approvals-badge-item-6-${item.approval_id}`} tone={statusTone(item.status)}>
                             {historyStatusLabel}
                           </Badge>
                         </td>

@@ -152,7 +152,7 @@ export function BuildIdentityPill({
         <span className="text-[var(--ovpt-text-secondary)] truncate max-w-[180px] sm:max-w-none">{shortStatus}</span>
       </button>
 
-      <NativeDialog
+      <NativeDialog dataTestId="build-identity-title-dialog"
         open={open}
         onClose={() => setOpen(false)}
         title={t("buildIdentityTitle")}
@@ -173,7 +173,7 @@ export function BuildIdentityPill({
                   : t("BuildIdentityPill.copy_version_7e1c14")}
               </span>
             </Button>
-            <Button variant="secondary" size="sm" onClick={() => void storeRef.current?.refresh()}>
+            <Button data-testid="build-identity-btn-refresh" variant="secondary" size="sm" onClick={() => void storeRef.current?.refresh()}>
               <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
               {t("refresh")}
             </Button>
@@ -295,7 +295,7 @@ export function BuildIdentityPill({
                         )}
                       </td>
                       <td className="mt-2 sm:mt-0 block sm:table-cell sm:px-4 sm:py-3 sm:text-right align-top">
-                        <Badge tone={divergent ? "rose" : ok ? "emerald" : "amber"} dot>
+                        <Badge data-testid={`build-identity-badge-divergent-item-${row.component}`} tone={divergent ? "rose" : ok ? "emerald" : "amber"} dot>
                           {divergent
                             ? t("BuildIdentityPill.divergent_b9e726")
                             : ok

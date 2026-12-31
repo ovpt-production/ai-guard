@@ -2381,7 +2381,7 @@ export function SessionsView({
               >
                 <span>{tab[locale]}</span>
                 {typeof tab.count === "number" ? (
-                  <Badge tone="neutral">{tab.count}</Badge>
+                  <Badge data-testid={`sessions-badge-item-${tab.id}`} tone="neutral">{tab.count}</Badge>
                 ) : null}
               </button>
             );
@@ -2396,7 +2396,7 @@ export function SessionsView({
           className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-4 py-3 text-xs text-[var(--rose-ink)]"
         >
           <span>{sessionsLoadError}</span>
-          <Button
+          <Button data-testid="sessions-btn-retry"
             size="sm"
             variant="secondary"
             loading={sessionsLoading}
@@ -2448,7 +2448,7 @@ export function SessionsView({
             }
           />
           {isAdminMode && !ephReadFailed && !ephemeralSandboxes?.enabled ? (
-            <EmptyState
+            <EmptyState data-testid="sessions-empty-ephemeral-environments"
               icon={<Terminal className="h-6 w-6" />}
               title={
                 t("SessionsView.ephemeral_environments_unava_662c51")
@@ -2459,7 +2459,7 @@ export function SessionsView({
                   : t("SessionsView.no_ephemeral_environment_is_e3f64c")
               }
               action={
-                <Button
+                <Button data-testid="sessions-btn-refresh"
                   size="sm"
                   variant="secondary"
                   loading={ephLoading}
@@ -2485,7 +2485,7 @@ export function SessionsView({
             {unleashWorkspaces.length > 0 &&
               (t("SessionsView.the_last_available_data_may_7aba6a"))}
           </span>
-          <Button
+          <Button data-testid="sessions-btn-retry-2"
             size="sm"
             variant="secondary"
             loading={wsLoading}
@@ -2502,7 +2502,7 @@ export function SessionsView({
             subtitle={
               t("SessionsView.feature_disabled_on_this_con_2504a8")
             }
-            action={<Badge tone="neutral">{t("ProvidersAdminView.disabled_8f0b1f")}</Badge>}
+            action={<Badge data-testid="sessions-badge-disabled" tone="neutral">{t("ProvidersAdminView.disabled_8f0b1f")}</Badge>}
           />
         </Card>
       ) : unleashWorkspaces.length === 0 && !wsReadFailed && typeof api.listPersistentWorkspaces === "function" ? (
@@ -2517,7 +2517,7 @@ export function SessionsView({
               </>
             }
             action={
-              <Button
+              <Button data-testid="sessions-btn-refresh-2"
                 variant="ghost"
                 size="sm"
                 loading={wsLoading}
@@ -2530,7 +2530,7 @@ export function SessionsView({
           />
           <div className="px-5 pb-5">
             {wsLoading ? (
-              <p role="status" className="text-xs text-[var(--ovpt-text-secondary)]">
+              <p data-testid="sessions-status-loading-unleash-workspaces" role="status" className="text-xs text-[var(--ovpt-text-secondary)]">
                 {t("SessionsView.loading_unleash_workspaces_afac60")}
               </p>
             ) : (
@@ -2583,7 +2583,7 @@ export function SessionsView({
               </>
             }
             action={
-              <Badge tone="indigo">
+              <Badge data-testid="sessions-badge" tone="indigo">
                 {runningWsCount} / {visibleWorkspaces.length}{" "}
                 {t(isPlural(runningWsCount, locale) ? "SessionsView.runningMany" : "SessionsView.runningOne")}
               </Badge>
@@ -2740,7 +2740,7 @@ export function SessionsView({
                         {ws.owner_display_name}
                       </td>
                       <td data-label={t("status")}>
-                        <Badge tone={persistentWorkspaceStateTone(ws.state)} dot>
+                        <Badge data-testid={`sessions-badge-item-2-${ws.workspace_id}`} tone={persistentWorkspaceStateTone(ws.state)} dot>
                           {persistentWorkspaceStateLabel(ws.state, locale)}
                         </Badge>
                       </td>
@@ -2844,7 +2844,7 @@ export function SessionsView({
             }
             icon={<Terminal className="h-4 w-4" />}
             action={
-              <Button
+              <Button data-testid="sessions-btn-refresh-3"
                 variant="ghost"
                 size="sm"
                 loading={psLoading}
@@ -2861,7 +2861,7 @@ export function SessionsView({
                 <span>
                   {t("SessionsView.could_not_load_isolated_sess_01efda")}
                 </span>
-                <Button
+                <Button data-testid="sessions-btn-retry-3"
                   size="sm"
                   variant="secondary"
                   loading={psLoading}
@@ -2871,7 +2871,7 @@ export function SessionsView({
                 </Button>
               </div>
             ) : psLoading && persistentSessions.length === 0 ? (
-              <p role="status" className="text-xs text-[var(--ovpt-text-secondary)] py-4">
+              <p data-testid="sessions-status-loading-isolated-sessions" role="status" className="text-xs text-[var(--ovpt-text-secondary)] py-4">
                 {t("SessionsView.loading_isolated_sessions_f74295")}
               </p>
             ) : persistentSessions.length === 0 ? (
@@ -2881,14 +2881,14 @@ export function SessionsView({
                     {t("SessionsView.no_active_cli_isolated_sessi_a54bee")}
                   </span>
                   {offers.prepare ? (
-                    <Button variant="secondary" size="sm" onClick={() => setPsWizardOpen(true)}>
+                    <Button data-testid="sessions-btn-new-persistent-session" variant="secondary" size="sm" onClick={() => setPsWizardOpen(true)}>
                       <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>{t("newPersistentSession")}</span>
                     </Button>
                   ) : null}
                 </div>
               ) : (
-                <EmptyState
+                <EmptyState data-testid="sessions-empty-no-active-isolated"
                   icon={<Terminal className="h-6 w-6" />}
                   title={t("SessionsView.no_active_isolated_sessions_2f5864")}
                   description={
@@ -2898,12 +2898,12 @@ export function SessionsView({
                   }
                   action={
                     offers.prepare ? (
-                      <Button variant="primary" size="sm" onClick={() => setPsWizardOpen(true)}>
+                      <Button data-testid="sessions-btn-new-persistent-session-2" variant="primary" size="sm" onClick={() => setPsWizardOpen(true)}>
                         <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>{t("newPersistentSession")}</span>
                       </Button>
                     ) : onSwitchContexts ? (
-                      <Button variant="secondary" size="sm" onClick={onSwitchContexts}>
+                      <Button data-testid="sessions-btn-choose-a-workspace" variant="secondary" size="sm" onClick={onSwitchContexts}>
                         <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>{t("SessionsView.choose_a_workspace_2927a3")}</span>
                       </Button>
@@ -3076,7 +3076,7 @@ export function SessionsView({
                       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                         <div className="space-y-1 min-w-0">
                           <div className="flex flex-wrap items-center gap-2">
-                            <button
+                            <button data-testid={`sessions-btn-button-item-${ps.session_id}`}
                               type="button"
                               aria-pressed={selected}
                               aria-controls={selected && ps.state === "running" && canMessage ? cmdPanelId : undefined}
@@ -3085,10 +3085,10 @@ export function SessionsView({
                             >
                               {t("SessionsView.isolated_session_3c8a7e", { v0: idx + 1 })}
                             </button>
-                            <Badge tone={persistentStateTone(ps.state)} dot>
+                            <Badge data-testid={`sessions-badge-item-3-${ps.session_id}`} tone={persistentStateTone(ps.state)} dot>
                               {humanPersistentSessionState(ps.state, locale)}
                             </Badge>
-                            <Badge
+                            <Badge data-testid={`sessions-badge-item-4-${ps.session_id}`}
                               tone="neutral"
                               title={ps.image_ref}
                               className="max-w-full whitespace-normal break-all text-left"
@@ -3268,7 +3268,7 @@ export function SessionsView({
                       <span className="font-semibold text-[var(--ink)]">
                         {t("SessionsView.last_output_isolated_session_6f4c35", { v0: selectedPersistentEntry.idx + 1, v1: selectedPersistentEntry.ps.image_ref, v2: psLastExec.exec_seq })}
                       </span>
-                      <Badge tone={psLastExec.exit_code === 0 ? "emerald" : "rose"}>
+                      <Badge data-testid="sessions-badge-exit" tone={psLastExec.exit_code === 0 ? "emerald" : "rose"}>
                         exit {psLastExec.exit_code} · {psLastExec.duration_ms} ms
                       </Badge>
                     </div>
@@ -3278,7 +3278,7 @@ export function SessionsView({
                       </pre>
                     ) : null}
                     {psLastExec.stdout_truncated ? (
-                      <p role="status" className="text-[11px] text-[var(--amber-ink)]">
+                      <p data-testid="sessions-status-incomplete-standard" role="status" className="text-[11px] text-[var(--amber-ink)]">
                         {t("SessionsView.incomplete_standard_output_s_0bb273")}
                       </p>
                     ) : null}
@@ -3288,7 +3288,7 @@ export function SessionsView({
                       </pre>
                     ) : null}
                     {psLastExec.stderr_truncated ? (
-                      <p role="status" className="text-[11px] text-[var(--amber-ink)]">
+                      <p data-testid="sessions-status-incomplete-error-output" role="status" className="text-[11px] text-[var(--amber-ink)]">
                         {t("SessionsView.incomplete_error_output_stde_d2bb78")}
                       </p>
                     ) : null}
@@ -3313,7 +3313,7 @@ export function SessionsView({
           </div>
         </Card>
       ) : showIsolatedSection && isAdminMode && !persistentEnabled ? (
-        <EmptyState
+        <EmptyState data-testid="sessions-empty-isolated-sessions-disabled"
           icon={<Terminal className="h-6 w-6" />}
           title={t("SessionsView.isolated_sessions_disabled_da750f")}
           description={
@@ -3336,7 +3336,7 @@ export function SessionsView({
             title={t("newSession")}
             icon={<Sparkles className="h-4 w-4" />}
             action={
-              <Button
+              <Button data-testid="sessions-btn-refresh-4"
                 variant="ghost"
                 size="sm"
                 onClick={() => void loadTargetsAndSessions()}
@@ -3482,7 +3482,7 @@ export function SessionsView({
                       {selectedTarget.conversation.client_revision}
                     </p>
                   </div>
-                  <ToggleSwitch
+                  <ToggleSwitch data-testid="sessions-switch-conv-v2-switch"
                     id="conv-v2-switch"
                     checked={useConversation}
                     onCheckedChange={setUseConversation}
@@ -3648,7 +3648,7 @@ export function SessionsView({
             )}
 
             {launchError ? (
-              <div role="alert" className="rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-3.5 py-2.5 text-xs text-[var(--rose-ink)]">
+              <div data-testid="sessions-alert" role="alert" className="rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-3.5 py-2.5 text-xs text-[var(--rose-ink)]">
                 {launchError}
               </div>
             ) : null}
@@ -3672,7 +3672,7 @@ export function SessionsView({
                       {t("SessionsView.launch_outcome_unknown_deaf6d")}
                     </Badge>
                   ) : (
-                    <Badge tone="emerald" dot>
+                    <Badge data-testid="sessions-badge-preparation-ready" tone="emerald" dot>
                       {t("SessionsView.preparation_ready_4f5fe3")}
                     </Badge>
                   )}
@@ -3687,11 +3687,11 @@ export function SessionsView({
                     {t("SessionsView.this_preparation_has_passed_b1cac5")}
                   </p>
                 ) : launchJourney.launchUnknown ? (
-                  <p role="status" className="text-[var(--amber-ink)] font-medium">
+                  <p data-testid="sessions-status-the-initial-confirmation" role="status" className="text-[var(--amber-ink)] font-medium">
                     {t("SessionsView.the_initial_confirmation_rec_825f51")}
                   </p>
                 ) : null}
-                <TechDetailsInline
+                <TechDetailsInline data-testid="sessions-disclosure"
                   entries={[
                     {
                       label: t("SessionsView.preparation_id_a40881"),
@@ -3735,7 +3735,7 @@ export function SessionsView({
                 <p className="text-[var(--ovpt-text-secondary)]">
                   {t("SessionsView.authorization_and_durable_re_a6e0fd")}
                 </p>
-                <TechDetailsInline
+                <TechDetailsInline data-testid="sessions-disclosure-2"
                   entries={[
                     {
                       label: t("EgressView.session_id_918d36"),
@@ -3800,7 +3800,7 @@ export function SessionsView({
               ) : null}
 
               {prepareReceipt || launchReceipt ? (
-                <Button
+                <Button data-testid="sessions-btn-prepare-again"
                   variant="secondary"
                   disabled={launchBusy || launchJourney.launchUnknown}
                   onClick={() => {
@@ -3861,7 +3861,7 @@ export function SessionsView({
               </div>
             ) : null}
             {resourcePage && (resourcePage.next || resourcePage.index > 1) ? (
-              <nav className="flex items-center gap-2" aria-label={t("SessionsView.resource_pages_f437b4")}>
+              <nav data-testid="sessions-view-resource-pages" className="flex items-center gap-2" aria-label={t("SessionsView.resource_pages_f437b4")}>
                 {resourcePage.index > 1 && <Button data-testid="sessions-resources-prev" loading={resourcePending} onClick={() => void navigateSessions("prev")}>
                   {t("SessionsView.previous_14b747")}
                 </Button>}
@@ -3876,7 +3876,7 @@ export function SessionsView({
             {sessionsLoading ? (
               <p className="text-xs text-[var(--ovpt-text-secondary)]">{t("loading")}</p>
             ) : !resourcePage ? null : sessions.length === 0 && (resourcePage.next || resourcePage.index > 1) ? (
-              <EmptyState
+              <EmptyState data-testid="sessions-empty-no-sessions-on-this-page"
                 icon={<Terminal className="h-6 w-6" />}
                 title={t("SessionsView.no_sessions_on_this_page_e2b15d")}
                 description={
@@ -4009,7 +4009,7 @@ export function SessionsView({
                     <span>
                       {t("SessionsView.new_session_accepted_and_sel_54aa0f", { v0: pendingLaunchedSessionId.slice(0, 8) })}
                     </span>
-                    <Button
+                    <Button data-testid="sessions-btn-refresh-5"
                       size="sm"
                       variant="secondary"
                       loading={sessionsLoading}
@@ -4034,7 +4034,7 @@ export function SessionsView({
                       locale,
                     });
                     return (
-                      <button
+                      <button data-testid={`sessions-btn-button-item-2-${idx}`}
                         key={id}
                         type="button"
                         aria-pressed={active}
@@ -4079,11 +4079,11 @@ export function SessionsView({
                   {!canMessage ? (
                     <div data-testid="session-conv-not-offered" className="space-y-2.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <Badge tone="neutral">
+                        <Badge data-testid="sessions-badge-not-available-in-this" tone="neutral">
                           {t("SessionsView.not_available_in_this_contex_afed9a")}
                         </Badge>
                         {onSwitchContexts ? (
-                          <Button size="sm" variant="secondary" onClick={onSwitchContexts}>
+                          <Button data-testid="sessions-btn-choose-a-workspace-2" size="sm" variant="secondary" onClick={onSwitchContexts}>
                             <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden="true" />
                             <span>{t("SessionsView.choose_a_workspace_2927a3")}</span>
                           </Button>
@@ -4097,7 +4097,7 @@ export function SessionsView({
                     <>
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2">
-                          <Badge
+                          <Badge data-testid="sessions-badge-read-error"
                             tone={
                               convError
                                 ? "rose"
@@ -4162,7 +4162,7 @@ export function SessionsView({
                       ) : null}
 
                       {conversation?.messages_truncated ? (
-                        <p role="status" className="text-xs text-[var(--ovpt-text-secondary)]">
+                        <p data-testid="sessions-status-partial-history-only-the" role="status" className="text-xs text-[var(--ovpt-text-secondary)]">
                           {t("SessionsView.partial_history_only_the_lat_bff2e2")}
                         </p>
                       ) : conversation?.conversation && !conversation.messages?.length ? (
@@ -4172,7 +4172,7 @@ export function SessionsView({
                       ) : null}
 
                       {latestState ? (
-                        <p role="status" className="text-sm font-medium">
+                        <p data-testid="sessions-status-latest-instruction-state" role="status" className="text-sm font-medium">
                           {t("SessionsView.latest_instruction_state_bd22d2")}
                           {humanDeliveryStep(latestState, locale)}
                         </p>
@@ -4214,7 +4214,7 @@ export function SessionsView({
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex flex-wrap items-center gap-2">
-                              <Badge tone={messageReceiptTone(correlatedLastReceipt.status)} dot>
+                              <Badge data-testid="sessions-badge-2" tone={messageReceiptTone(correlatedLastReceipt.status)} dot>
                                 {correlatedLastReceipt.status}
                               </Badge>
                               <span className="font-medium">
@@ -4251,7 +4251,7 @@ export function SessionsView({
                             </p>
                           ) : null}
                           {receiptReadError ? (
-                            <p role="alert" className="text-[11px] text-[var(--rose-ink)]">
+                            <p data-testid="sessions-alert-2" role="alert" className="text-[11px] text-[var(--rose-ink)]">
                               {receiptReadError}
                             </p>
                           ) : null}
@@ -4265,7 +4265,7 @@ export function SessionsView({
                             {t("SessionsView.received_instruction_history_660482", { v0: conversation.messages.length })}
                           </p>
                           <div className="space-y-1.5">
-                            {[...conversation.messages].reverse().map((msg) => {
+                            {[...conversation.messages].reverse().map((msg, itemIdx) => {
                               const isActiveEpoch = msg.input_epoch === conversation.input_epoch;
                               const msgClose = msg.closed_reason ? humanCloseReason(msg.closed_reason, locale) : null;
                               const lastStep = msg.steps.at(-1)?.state;
@@ -4278,7 +4278,7 @@ export function SessionsView({
                                 >
                                   <div className="flex flex-wrap items-center justify-between gap-2">
                                     <div className="flex flex-wrap items-center gap-1.5">
-                                      <Badge tone={isActiveEpoch ? "indigo" : "neutral"}>
+                                      <Badge data-testid={`sessions-badge-active-epoch-item-${itemIdx}`} tone={isActiveEpoch ? "indigo" : "neutral"}>
                                         {isActiveEpoch
                                           ? t("SessionsView.active_epoch_85be93", { v0: msg.input_epoch })
                                           : t("SessionsView.previous_epoch_44774f", { v0: msg.input_epoch })}
@@ -4314,7 +4314,7 @@ export function SessionsView({
                     className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-3.5 py-2.5 text-xs text-[var(--rose-ink)]"
                   >
                     <span>{convError}</span>
-                    <Button
+                    <Button data-testid="sessions-btn-retry-4"
                       size="sm"
                       variant="secondary"
                       loading={convLoading}
@@ -4434,7 +4434,7 @@ export function SessionsView({
                 {selectedSessionId ? (
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="min-w-0 flex-1">
-                      <TechDetailsInline
+                      <TechDetailsInline data-testid="sessions-disclosure-3"
                         entries={[
                           {
                             label: t("EgressView.session_id_918d36"),
@@ -4497,7 +4497,7 @@ export function SessionsView({
                   <span className="text-sm font-semibold text-[var(--ink)]">
                     {t("SessionsView.nominative_sessions_instruct_df36ab")}
                   </span>
-                  <Badge tone="neutral">
+                  <Badge data-testid="sessions-badge-personal-workspace" tone="neutral">
                     {t("SessionsView.personal_workspace_0916c5")}
                   </Badge>
                 </div>
@@ -4607,14 +4607,14 @@ export function SessionsView({
                       {workerName}
                     </td>
                     <td data-label={t("status")}>
-                      <Badge tone={workerTone(w.state)} dot>
+                      <Badge data-testid={`sessions-badge-item-5-${idx}`} tone={workerTone(w.state)} dot>
                         {humanWorkerState(w.state, locale)}
                       </Badge>
                       {w.allocation_inconsistent ? (
-                        <Badge tone="amber">{humanAttentionKind("worker_allocation_inconsistent", locale)}</Badge>
+                        <Badge data-testid={`sessions-badge-item-6-${idx}`} tone="amber">{humanAttentionKind("worker_allocation_inconsistent", locale)}</Badge>
                       ) : null}
                       {w.last_observation?.oom_killed === true ? (
-                        <Badge tone="rose">{humanAttentionKind("worker_oom_killed", locale)}</Badge>
+                        <Badge data-testid={`sessions-badge-item-7-${idx}`} tone="rose">{humanAttentionKind("worker_oom_killed", locale)}</Badge>
                       ) : null}
                     </td>
                     <td data-label={t("EphemeralSandboxesPanel.runtime_cdd9de")}>{humanRuntimeLabel(w.runtime_kind)}</td>

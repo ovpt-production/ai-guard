@@ -133,7 +133,7 @@ export function RelativeTime({
       }}
       className={cn("inline-block align-middle", className)}
     >
-      <summary
+      <summary data-testid="relative-time-disclosure"
         aria-label={accessibleLabel}
         title={exact}
         onClick={(e) => {

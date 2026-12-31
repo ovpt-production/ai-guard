@@ -2396,7 +2396,7 @@ function compactSessionRef(id: string): string {
                           : t("EgressPolicyWizardModal.conflict_or_issue_detected_b_6a24ce")}
                       </span>
                     </span>
-                    <Badge tone={simulation.valid ? "emerald" : "rose"}>
+                    <Badge data-testid="egress-policy-wizard-badge-dry-run" tone={simulation.valid ? "emerald" : "rose"}>
                       {t("EgressPolicyWizardModal.dry_run_0436f1")}
                     </Badge>
                   </div>
@@ -2422,7 +2422,7 @@ function compactSessionRef(id: string): string {
                           <span className="font-semibold">
                             {pickLocalizedValue(locale, { fr: c.message_fr, en: c.message_en })}
                           </span>
-                          <Badge tone={c.severity === "error" ? "rose" : "amber"}>
+                          <Badge data-testid={`egress-policy-wizard-badge-blocking-item-${idx}`} tone={c.severity === "error" ? "rose" : "amber"}>
                             {c.severity === "error"
                               ? t("EgressPolicyWizardModal.blocking_eb0249")
                               : t("EgressPolicyWizardModal.warning_73c143")}
@@ -2450,7 +2450,7 @@ function compactSessionRef(id: string): string {
                             · {pickLocalizedValue(locale, { fr: chk.message_fr, en: chk.message_en })}
                           </span>
                         </div>
-                        <Badge tone={chk.outcome === "pass" ? "emerald" : chk.outcome === "deny" ? "rose" : "amber"}>
+                        <Badge data-testid={`egress-policy-wizard-badge-verdict-deny-single-item-${idx}`} tone={chk.outcome === "pass" ? "emerald" : chk.outcome === "deny" ? "rose" : "amber"}>
                           {chk.outcome === "pass" ? "OK" : chk.outcome === "deny" ? t("verdictDenySingle") : "!"}
                         </Badge>
                       </li>
@@ -2504,7 +2504,7 @@ function compactSessionRef(id: string): string {
                     className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3 text-xs"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <Badge tone={explanation.source === "ai_assistant" ? "indigo" : "neutral"}>
+                      <Badge data-testid="egress-policy-wizard-badge-ai-source-assistant" tone={explanation.source === "ai_assistant" ? "indigo" : "neutral"}>
                         {explanation.source === "ai_assistant" ? (
                           <Bot className="h-3 w-3" aria-hidden="true" />
                         ) : (
@@ -2539,8 +2539,8 @@ function compactSessionRef(id: string): string {
                         </p>
                         {explanation.proposed_patch.remove_hosts.length > 0 ? (
                           <div className="flex flex-wrap gap-1.5">
-                            {explanation.proposed_patch.remove_hosts.map((h) => (
-                              <Badge key={h} tone="rose" className="max-w-full whitespace-normal break-all text-left">
+                            {explanation.proposed_patch.remove_hosts.map((h, itemIdx) => (
+                              <Badge data-testid={`egress-policy-wizard-badge-item-${itemIdx}`} key={h} tone="rose" className="max-w-full whitespace-normal break-all text-left">
                                 − {h}
                               </Badge>
                             ))}
@@ -2548,8 +2548,8 @@ function compactSessionRef(id: string): string {
                         ) : null}
                         {explanation.proposed_patch.add_destinations.length > 0 ? (
                           <div className="flex flex-wrap gap-1.5">
-                            {explanation.proposed_patch.add_destinations.map((d) => (
-                              <Badge
+                            {explanation.proposed_patch.add_destinations.map((d, itemIdx) => (
+                              <Badge data-testid={`egress-policy-wizard-badge-item-2-${itemIdx}`}
                                 key={`${d.host}:${d.port}`}
                                 tone="emerald"
                                 className="max-w-full whitespace-normal break-all text-left"

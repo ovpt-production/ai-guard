@@ -175,7 +175,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     <ToastContext.Provider value={api}>
       {children}
       {/* Pre-populated screen-reader live region fallback */}
-      <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+      <div
+        className="sr-only"
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        data-testid="toast-live-status"
+      >
         {announcement}
       </div>
       <div
@@ -206,6 +212,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           return (
             <div
               key={item.id}
+              data-testid={`toast-item-${item.tone}-${item.id}`}
               onFocus={(e) => {
                 focused.current.add(item.id);
                 if (e.relatedTarget instanceof HTMLElement && !regionRef.current?.contains(e.relatedTarget)) {
@@ -246,6 +253,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                   else closeBtnRefs.current.delete(item.id);
                 }}
                 type="button"
+                data-testid={`toast-dismiss-${item.id}`}
                 onClick={() => dismiss(item.id, true)}
                 aria-label={t("close")}
                 className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)] cursor-pointer"

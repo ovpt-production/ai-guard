@@ -62,6 +62,7 @@ export function KpiCard({
   badge,
   onClick,
   tone = "neutral",
+  "data-testid": dataTestId,
 }: {
   label: string;
   value: ReactNode;
@@ -70,6 +71,7 @@ export function KpiCard({
   badge?: ReactNode;
   onClick?: () => void;
   tone?: "neutral" | "emerald" | "rose" | "amber" | "accent";
+  "data-testid"?: string;
 }) {
   const accentBar =
     tone === "emerald"
@@ -106,10 +108,15 @@ export function KpiCard({
 
   if (onClick) {
     return (
-      <button type="button" onClick={onClick} className="block w-full text-left cursor-pointer rounded-2xl">
+      <button
+        type="button"
+        onClick={onClick}
+        data-testid={dataTestId}
+        className="block w-full text-left cursor-pointer rounded-2xl"
+      >
         {inner}
       </button>
     );
   }
-  return inner;
+  return dataTestId ? <div data-testid={dataTestId}>{inner}</div> : inner;
 }

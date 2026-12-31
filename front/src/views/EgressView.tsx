@@ -2188,15 +2188,15 @@ export function EgressView({
         />
       ) : null}
 
-      {loading ? <TableSkeleton rows={3} /> : null}
+      {loading ? <TableSkeleton data-testid="egress-loading" rows={3} /> : null}
 
       {!loading && endpointPending ? (
-        <EmptyState
+        <EmptyState data-testid="egress-title-empty"
           icon={<GlobeLock className="h-6 w-6" />}
           title={t("egressTitle")}
           description={t("egressEndpointPending")}
           action={
-            <Button variant="secondary" size="sm" onClick={() => void reloadAll()}>
+            <Button data-testid="egress-btn-retry" variant="secondary" size="sm" onClick={() => void reloadAll()}>
               {t("retry")}
             </Button>
           }
@@ -2210,7 +2210,7 @@ export function EgressView({
           className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-5 py-4 text-sm text-[var(--rose-ink)]"
         >
           <span>{error}</span>
-          <Button variant="secondary" size="sm" onClick={() => void reloadAll()}>
+          <Button data-testid="egress-btn-retry-2" variant="secondary" size="sm" onClick={() => void reloadAll()}>
             {t("retry")}
           </Button>
         </div>
@@ -2219,7 +2219,7 @@ export function EgressView({
       {/* AUI-1756: Explicit explanation when an administrative/limited context has zero available egress operations */}
       {!loading && !endpointPending && !error && visibleTabs.length === 0 ? (
         <div data-testid="egress-no-operations-available">
-          <EmptyState
+          <EmptyState data-testid="egress-empty-no-network-egress"
             icon={<GlobeLock className="h-6 w-6 text-[var(--amber-solid)]" />}
             title={
               t("EgressView.no_network_egress_operations_fe2632")
@@ -2340,13 +2340,13 @@ export function EgressView({
 
           {/* View 2 (Default): Règles & Simulateur (`egress_policies_read` + `POST /api/v1/human/egress/simulate`) */}
           {canPoliciesRead ? (
-            <Tabs.Content value="policies" className="space-y-5 scroll-mt-20 sm:scroll-mt-24">
+            <Tabs.Content data-testid="egress-tabpanel-policies" value="policies" className="space-y-5 scroll-mt-20 sm:scroll-mt-24">
               <div className="space-y-2">
                 <details
                   className="ovpt-disclosure"
                   data-testid="egress-inline-simulator-disclosure"
                 >
-                  <summary>
+                  <summary data-testid="egress-disclosure-test-a-network">
                     <span className="inline-flex flex-wrap items-center gap-2">
                       <span>
                         {t("EgressView.test_a_network_destination_q_ae9fde")}
@@ -2402,7 +2402,7 @@ export function EgressView({
 
               {items.length === 0 ? (
                 <div className="space-y-4">
-                  <EmptyState
+                  <EmptyState data-testid="egress-empty-no-egress-title"
                     className="[&_p]:text-balance"
                     icon={<GlobeLock className="h-6 w-6 text-[var(--emerald-solid)]" />}
                     title={t("noEgressTitle")}
@@ -2451,7 +2451,7 @@ export function EgressView({
                                 <span>{pickLocalizedValue(locale, { fr: starter.label_fr, en: starter.label_en })}</span>
                               </span>
                               <div className="flex flex-wrap items-center gap-1">
-                                <Badge tone={starter.destinations.length === 0 ? "neutral" : "emerald"}>
+                                <Badge data-testid={`egress-badge-item-${starter.id}`} tone={starter.destinations.length === 0 ? "neutral" : "emerald"}>
                                   {formatCount(starter.destinations.length, locale, {
                                     fr: ["hôte", "hôtes"],
                                     en: ["host", "hosts"],
@@ -2540,14 +2540,14 @@ export function EgressView({
                                 <h2 className="text-base font-semibold text-[var(--ink)] break-words">
                                   {formatEgressScopeLabel(policy.session_label, locale)}
                                 </h2>
-                                <Badge
+                                <Badge data-testid={`egress-badge-item-2-${policy.policy_id}`}
                                   tone={statusTone(policy.status)}
                                   dot
                                   pulse={policy.status === "revoke_requested"}
                                 >
                                   {humanEgressStatus(policy.status, locale)}
                                 </Badge>
-                                <Badge tone="neutral">
+                                <Badge data-testid={`egress-badge-item-3-${policy.policy_id}`} tone="neutral">
                                   {formatCount(policy.destinations.length, locale, {
                                     fr: ["destination", "destinations"],
                                     en: ["destination", "destinations"],
@@ -2589,7 +2589,7 @@ export function EgressView({
                                   </Button>
                                 </DropdownMenu.Trigger>
                                 <DropdownMenu.Portal>
-                                  <DropdownMenu.Content
+                                  <DropdownMenu.Content data-testid={`egress-menu-item-duplicate-rule-item-${policy.policy_id}`}
                                     align="end"
                                     sideOffset={6}
                                     className="z-50 min-w-[200px] rounded-xl border border-[var(--border-strong)] bg-[var(--surface-raised)] p-1 shadow-[var(--shadow-md)]"
@@ -2636,7 +2636,7 @@ export function EgressView({
                           <div className="space-y-2.5">
                             <div id={listId} className="flex flex-wrap gap-2">
                               {policy.destinations.length === 0 ? (
-                                <Badge tone="neutral">
+                                <Badge data-testid={`egress-badge-default-deny-badge-item-${policy.policy_id}`} tone="neutral">
                                   <ShieldOff className="h-3 w-3" aria-hidden="true" />
                                   <span>{t("defaultDenyBadge")}</span>
                                 </Badge>
@@ -2710,9 +2710,9 @@ export function EgressView({
 
           {/* View 1: État & Couverture */}
           {canCoverageRead || canSummaryRead ? (
-            <Tabs.Content value="coverage" className="scroll-mt-20 sm:scroll-mt-24">
+            <Tabs.Content data-testid="egress-tabpanel-coverage" value="coverage" className="scroll-mt-20 sm:scroll-mt-24">
               {tabLoading && !coverageLoadedAt && !summary ? (
-                <TableSkeleton rows={3} />
+                <TableSkeleton data-testid="egress-loading-2" rows={3} />
               ) : activeTabError && !coverageLoadedAt && !summary ? null : (
                 <>
                   {renderTabStaleNotice(coverageLoadedAt)}
@@ -2729,9 +2729,9 @@ export function EgressView({
 
           {/* View 3: Demandes en attente */}
           {canAttemptsRead ? (
-            <Tabs.Content value="pending" className="scroll-mt-20 sm:scroll-mt-24">
+            <Tabs.Content data-testid="egress-tabpanel-pending" value="pending" className="scroll-mt-20 sm:scroll-mt-24">
               {tabLoading && !attemptsByTab.pending.loadedAt ? (
-                <TableSkeleton rows={3} />
+                <TableSkeleton data-testid="egress-loading-3" rows={3} />
               ) : activeTabError && !attemptsByTab.pending.loadedAt ? null : (
                 <>
                   {renderTabStaleNotice(attemptsByTab.pending.loadedAt)}
@@ -2758,9 +2758,9 @@ export function EgressView({
 
           {/* View 4: Autorisations temporaires */}
           {canGrantsRead ? (
-            <Tabs.Content value="grants" className="scroll-mt-20 sm:scroll-mt-24">
+            <Tabs.Content data-testid="egress-tabpanel-grants" value="grants" className="scroll-mt-20 sm:scroll-mt-24">
               {tabLoading && !grantsLoadedAt ? (
-                <TableSkeleton rows={3} />
+                <TableSkeleton data-testid="egress-loading-4" rows={3} />
               ) : activeTabError && !grantsLoadedAt ? null : (
                 <>
                   {renderTabStaleNotice(grantsLoadedAt)}
@@ -2798,7 +2798,7 @@ export function EgressView({
 
           {/* View 5: Révocations */}
           {canGrantsRead || canRevokeEgress ? (
-            <Tabs.Content value="revocations" className="scroll-mt-20 sm:scroll-mt-24">
+            <Tabs.Content data-testid="egress-tabpanel-revocations" value="revocations" className="scroll-mt-20 sm:scroll-mt-24">
               {!canGrantsRead ? (
                 <Card
                   data-testid="egress-revocations-read-unavailable"
@@ -2812,7 +2812,7 @@ export function EgressView({
                   </p>
                 </Card>
               ) : tabLoading && !grantsLoadedAt ? (
-                <TableSkeleton rows={3} />
+                <TableSkeleton data-testid="egress-loading-5" rows={3} />
               ) : activeTabError && !grantsLoadedAt ? null : (
                 <>
                   {renderTabStaleNotice(grantsLoadedAt)}
@@ -2850,9 +2850,9 @@ export function EgressView({
 
           {/* View 6: Journal des décisions & connexions corrélées */}
           {canAttemptsRead ? (
-            <Tabs.Content value="attempts" className="scroll-mt-20 sm:scroll-mt-24">
+            <Tabs.Content data-testid="egress-tabpanel-attempts" value="attempts" className="scroll-mt-20 sm:scroll-mt-24">
               {tabLoading && !attemptsByTab.attempts.loadedAt ? (
-                <TableSkeleton rows={4} />
+                <TableSkeleton data-testid="egress-loading-6" rows={4} />
               ) : activeTabError && !attemptsByTab.attempts.loadedAt ? null : (
                 <>
                   {renderTabStaleNotice(attemptsByTab.attempts.loadedAt)}
@@ -2881,9 +2881,9 @@ export function EgressView({
 
           {/* View 7: Tentatives refusées & blocages */}
           {canAttemptsRead ? (
-            <Tabs.Content value="denied" className="scroll-mt-20 sm:scroll-mt-24">
+            <Tabs.Content data-testid="egress-tabpanel-denied" value="denied" className="scroll-mt-20 sm:scroll-mt-24">
               {tabLoading && !attemptsByTab.denied.loadedAt ? (
-                <TableSkeleton rows={3} />
+                <TableSkeleton data-testid="egress-loading-7" rows={3} />
               ) : activeTabError && !attemptsByTab.denied.loadedAt ? null : (
                 <>
                   {renderTabStaleNotice(attemptsByTab.denied.loadedAt)}
