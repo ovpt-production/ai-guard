@@ -1091,12 +1091,14 @@ async fn fetch_live_models_catalog() -> Option<ParsedModelsCatalog> {
         return None;
     }
     let client = build_models_http_client()?;
-    let mut resp = client
-        .get(parsed)
-        .header(header::ACCEPT, "application/json")
-        .send()
-        .await
-        .ok()?;
+    let mut resp = crate::observability::apply_current_correlation(
+        client
+            .get(parsed)
+            .header(header::ACCEPT, "application/json"),
+    )
+    .send()
+    .await
+    .ok()?;
     if !resp.status().is_success() {
         return None;
     }

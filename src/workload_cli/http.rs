@@ -104,11 +104,13 @@ impl Client {
     fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
         let mut url = self.origin.clone();
         url.set_path(path);
-        self.http
-            .request(method, url)
-            .header(header::AUTHORIZATION, self.authorization.clone())
-            .header(header::ACCEPT, "application/json")
-            .header(header::CACHE_CONTROL, "no-store")
+        crate::observability::apply_current_correlation(
+            self.http
+                .request(method, url)
+                .header(header::AUTHORIZATION, self.authorization.clone())
+                .header(header::ACCEPT, "application/json")
+                .header(header::CACHE_CONTROL, "no-store"),
+        )
     }
 
     pub async fn protocol(&self) -> Result<ControlProtocolV1> {
@@ -184,14 +186,18 @@ async fn response_bytes(response: reqwest::Response) -> Result<(StatusCode, Vec<
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
+    let status = response.status();
+    let media = content_type.split(';').next().map(str::trim);
+    let valid_ct = media == Some("application/json")
+        || (!status.is_success()
+            && media == Some(crate::problem_details::PROBLEM_JSON_CONTENT_TYPE));
     if headers.len() > 64
         || header_bytes > 32_768
         || response.content_length().is_some_and(|n| n > 16_384)
-        || content_type.split(';').next() != Some("application/json")
+        || !valid_ct
     {
         return Err(E::Protocol);
     }
-    let status = response.status();
     if status.is_redirection() {
         return Err(E::Protocol);
     }

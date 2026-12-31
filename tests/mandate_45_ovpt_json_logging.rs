@@ -93,15 +93,21 @@ async fn m45_ndjson_schema_validation_and_injection_defense() {
     assert_eq!(parsed["level"], "info");
     assert_eq!(parsed["message"], "service.started");
 
-    // Strict X-Request-ID validation
+    // Strict X-Request-ID validation (M333: 1..=128 ASCII [A-Za-z0-9._-], rejecting secret prefixes)
     assert_eq!(
         parse_valid_request_id("req-test-chain-1234"),
         Some("req-test-chain-1234")
     );
-    assert_eq!(parse_valid_request_id("short"), None);
+    assert_eq!(parse_valid_request_id("a"), Some("a"));
+    assert_eq!(parse_valid_request_id(""), None);
     assert_eq!(parse_valid_request_id("req-bad\r\ninject"), None);
     assert_eq!(parse_valid_request_id("req with spaces"), None);
-    assert_eq!(parse_valid_request_id(&"a".repeat(65)), None);
+    assert_eq!(
+        parse_valid_request_id(&"a".repeat(128)),
+        Some("a".repeat(128).as_str())
+    );
+    assert_eq!(parse_valid_request_id(&"a".repeat(129)), None);
+    assert_eq!(parse_valid_request_id("sk-proj-1234567890abcdef"), None);
 
     // Strict W3C traceparent validation
     let tp = parse_valid_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
@@ -270,15 +276,18 @@ async fn m45_end_to_end_chain_ingress_dashboard_gateway_and_zero_secret() {
         .send()
         .await
         .unwrap();
-    // Invalid X-Request-ID MUST be replaced by a freshly generated req_* ID!
+    // Invalid X-Request-ID MUST be replaced by a freshly generated RFC 4122 UUIDv4!
     let generated_id = neg_resp
         .headers()
         .get(HEADER_REQUEST_ID)
         .and_then(|v| v.to_str().ok())
         .expect("generated X-Request-ID header");
-    assert!(
-        generated_id.starts_with("req_"),
-        "invalid X-Request-ID must be replaced, got: {generated_id}"
+    let generated_uuid = uuid::Uuid::parse_str(generated_id)
+        .expect("invalid X-Request-ID must be replaced by valid UUID");
+    assert_eq!(
+        generated_uuid.get_version_num(),
+        4,
+        "generated X-Request-ID must be UUIDv4, got: {generated_id}"
     );
 
     let all_lines = capture.snapshot();

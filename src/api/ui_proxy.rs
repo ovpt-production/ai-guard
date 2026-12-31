@@ -947,6 +947,7 @@ fn shared_proxy_http_client() -> Option<&'static reqwest::Client> {
             reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(UPSTREAM_CONNECT_TIMEOUT)
+                .read_timeout(UPSTREAM_READ_TIMEOUT)
                 .build()
                 .ok()
         })

@@ -527,8 +527,14 @@ impl Execution<'_> {
         .await;
         if delivery.is_err() {
             // Closed warning only: no error text, credential, or invented ACK.
-            eprintln!(
-                "ai-guard: retirement Final is durable; final audit delivery remains pending"
+            crate::observability::log_service_event(
+                crate::observability::SERVICE_BROKER_EXECUTOR,
+                "warn",
+                "retirement Final is durable; final audit delivery remains pending",
+                &[(
+                    "event",
+                    serde_json::json!("broker.executor.retirement_audit_pending"),
+                )],
             );
         }
     }

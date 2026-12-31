@@ -871,6 +871,9 @@ fn build_json_response(
         }
     }
     response
+        .extensions_mut()
+        .insert(crate::problem_details::SkipProblemDetails);
+    response
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -886,6 +889,9 @@ fn error_response(
     audit_ref: Option<String>,
     existing_request_hash: Option<String>,
 ) -> Response {
+    if let Ok(serde_json::Value::String(code_str)) = serde_json::to_value(code) {
+        crate::observability::record_current_error_code(&code_str);
+    }
     let payload = GuardErrorResponseV1 {
         schema_version: contract.as_str().to_owned(),
         error: GuardErrorDetailV1 {

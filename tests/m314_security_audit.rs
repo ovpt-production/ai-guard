@@ -1151,12 +1151,16 @@ fn h07_redactor_and_observability_secret_leakage() {
 
 #[test]
 fn h08_log_forging_crlf_and_audit_chain_integrity() {
-    // 1. Incoming X-Request-ID and traceparent reject CRLF, JSON injection, and all-zero IDs.
+    // 1. Incoming X-Request-ID and traceparent reject CRLF, JSON injection, secret prefixes, and bounds.
+    let too_long = "a".repeat(129);
+    let fake_bao = format!("{}{}", "hvs.", "CAESIFakeVaultToken");
     for forged_req_id in [
+        "",
         "req12345\r\n{\"level\":\"info\"}",
         "req12345\nforged",
         "req\"injected",
-        "short",
+        fake_bao.as_str(),
+        too_long.as_str(),
     ] {
         assert!(parse_valid_request_id(forged_req_id).is_none());
     }

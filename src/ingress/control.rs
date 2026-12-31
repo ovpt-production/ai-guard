@@ -117,6 +117,7 @@ fn router_with_timeouts(upstream: &str, timeouts: Timeouts) -> anyhow::Result<Ro
         origin: upstream_origin(upstream)?,
         client: reqwest::Client::builder()
             .connect_timeout(timeouts.connect)
+            .read_timeout(timeouts.chunk)
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .pool_max_idle_per_host(0)
@@ -127,6 +128,14 @@ fn router_with_timeouts(upstream: &str, timeouts: Timeouts) -> anyhow::Result<Ro
     };
     Ok(Router::new()
         .fallback(any(forward))
+        .layer(axum::middleware::from_fn(|req, next| {
+            crate::problem_details::rfc7807_and_panic_middleware(
+                crate::observability::SERVICE_INGRESS,
+                crate::problem_details::ProblemDetailsPolicy::Standard,
+                req,
+                next,
+            )
+        }))
         .layer(axum::middleware::from_fn(|req, next| {
             crate::observability::http_observability_middleware(
                 crate::observability::SERVICE_INGRESS,
@@ -389,5 +398,8 @@ async fn forward(State(state): State<ControlRelay>, request: Request) -> Respons
     let mut response = Response::new(Body::from(bytes));
     *response.status_mut() = status;
     *response.headers_mut() = headers;
+    response
+        .extensions_mut()
+        .insert(crate::problem_details::SkipProblemDetails);
     response
 }

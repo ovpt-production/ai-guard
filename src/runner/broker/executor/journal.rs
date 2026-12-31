@@ -510,29 +510,37 @@ impl<'a> Execution<'a> {
             // Enqueue may already be durable when HTTP/ACK delivery fails.
             // Do not claim that it is absent, retry the start, or print the
             // underlying error (which may carry a provider's private text).
-            if let Some(create_issued) = diagnostic.create_issued() {
-                eprintln!(
-                    "broker batch CreateIssued diagnostic delivery incomplete: {create_issued:?}"
-                );
+            let (phase, detail) = if let Some(create_issued) = diagnostic.create_issued() {
+                ("create_issued", format!("{create_issued:?}"))
             } else if let Some(ownership) = diagnostic.ownership_commit() {
-                eprintln!(
-                    "broker batch ownership_commit diagnostic delivery incomplete: {ownership:?}"
-                );
+                ("ownership_commit", format!("{ownership:?}"))
             } else if let Some(reload) = diagnostic.created_reload() {
-                eprintln!("broker batch Created reload diagnostic delivery incomplete: {reload:?}");
+                ("created_reload", format!("{reload:?}"))
             } else if let Some(advance) = diagnostic.created_advance() {
-                eprintln!(
-                    "broker batch Created advance diagnostic delivery incomplete: {advance:?}"
-                );
+                ("created_advance", format!("{advance:?}"))
             } else if let Some(step) = diagnostic.created_exchange_step() {
-                eprintln!("broker batch diagnostic delivery incomplete at {step:?}");
+                ("created_exchange_step", format!("{step:?}"))
             } else if let Some(binding) = diagnostic.full3_binding() {
-                eprintln!("broker batch Full3 binding diagnostic delivery incomplete: {binding:?}");
+                ("full3_binding", format!("{binding:?}"))
             } else {
-                eprintln!(
-                    "broker batch diagnostic delivery incomplete; inspect pending journal events"
-                );
-            }
+                (
+                    "pending_journal",
+                    "inspect pending journal events".to_owned(),
+                )
+            };
+            crate::observability::log_service_event(
+                crate::observability::SERVICE_BROKER_EXECUTOR,
+                "warn",
+                "broker batch diagnostic delivery incomplete",
+                &[
+                    (
+                        "event",
+                        serde_json::json!("broker.executor.diagnostic_delivery_incomplete"),
+                    ),
+                    ("phase", serde_json::json!(phase)),
+                    ("stage", serde_json::json!(detail)),
+                ],
+            );
         }
     }
 

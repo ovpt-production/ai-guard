@@ -515,8 +515,8 @@ async fn modern_route_matrix_closes_before_body_extractors_and_store() {
                         *path,
                         HUMAN_EVENT_DETAIL_PATH | HUMAN_SESSION_CONVERSATION_PATH
                     ))
-                || *path == "/healthz"
-                || (*path == "/api/version" || *path == "/api/v1/status")
+                || matches!(*path, "/healthz" | "/readyz")
+                || matches!(*path, "/version" | "/api/version" | "/api/v1/status")
                     && ["GET", "HEAD"].contains(method)
             {
                 continue;

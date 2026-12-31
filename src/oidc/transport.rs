@@ -150,10 +150,14 @@ impl Transport {
         let timeout = Duration::from_millis(self.config.limits.request_timeout_ms);
         tokio::time::timeout(timeout, async {
             let (parts, body) = request.into_parts();
+            let mut outbound_headers = parts.headers;
+            if let Some(corr) = crate::observability::current_correlation() {
+                corr.apply_to_header_map(&mut outbound_headers);
+            }
             let response = self
                 .client
                 .request(parts.method, &url)
-                .headers(parts.headers)
+                .headers(outbound_headers)
                 .body(body)
                 .send()
                 .await

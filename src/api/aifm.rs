@@ -258,7 +258,16 @@ pub(super) fn is_aifm_template(template: &str) -> bool {
 type AifmApiResult<T> = Result<T, (StatusCode, Json<AifmErrorEnvelopeV1>)>;
 
 fn err_response(error: AifmServiceError) -> (StatusCode, Json<AifmErrorEnvelopeV1>) {
-    (error.status_code(), Json(error.envelope()))
+    let mut env = error.envelope();
+    if let Some(corr) = crate::observability::current_correlation()
+        && let Ok(uuid) = Uuid::parse_str(&corr.request_id)
+    {
+        env.correlation_id = uuid;
+    }
+    if let Ok(serde_json::Value::String(code_str)) = serde_json::to_value(env.code) {
+        crate::observability::record_current_error_code(&code_str);
+    }
+    (error.status_code(), Json(env))
 }
 
 fn err_code(code: AifmErrorCodeV1) -> (StatusCode, Json<AifmErrorEnvelopeV1>) {
@@ -282,6 +291,8 @@ impl FromRequestParts<GatewayState> for AifmAuthenticated {
         let Some(service) = state.aifm.as_ref().cloned() else {
             return Err(err_code(AifmErrorCodeV1::NotFound));
         };
+        crate::observability::record_current_tenant(&service.tenant_id().to_string());
+        crate::observability::record_current_actor_type("service");
         let identity = match service.authenticator().authenticate_headers(&parts.headers) {
             Ok(identity) => identity,
             Err(_) => {

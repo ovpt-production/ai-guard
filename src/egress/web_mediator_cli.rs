@@ -319,14 +319,15 @@ impl Evaluator for GatewayMediatedConnectEvaluator {
             let mut auth_val = HeaderValue::from_str(&format!("Bearer {}", token.as_str()))
                 .map_err(|_| MediatorError::Evaluation("invalid credential header".into()))?;
             auth_val.set_sensitive(true);
-            let resp = self
-                .client
-                .post(&self.endpoint)
-                .header(AUTHORIZATION, auth_val)
-                .json(&req_body)
-                .send()
-                .await
-                .map_err(|_| MediatorError::Evaluation("gateway request failed".into()))?;
+            let resp = crate::observability::apply_current_correlation(
+                self.client
+                    .post(&self.endpoint)
+                    .header(AUTHORIZATION, auth_val)
+                    .json(&req_body),
+            )
+            .send()
+            .await
+            .map_err(|_| MediatorError::Evaluation("gateway request failed".into()))?;
             if resp.status() != reqwest::StatusCode::OK {
                 return Err(MediatorError::Evaluation(format!(
                     "gateway returned HTTP {}",

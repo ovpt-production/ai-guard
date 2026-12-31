@@ -229,7 +229,10 @@ impl AuthHttp {
         request: reqwest::RequestBuilder,
         expected: reqwest::StatusCode,
     ) -> Result<T> {
-        let response = request.send().await.map_err(|_| anyhow::anyhow!(
+        let response = crate::observability::apply_current_correlation(request)
+            .send()
+            .await
+            .map_err(|_| anyhow::anyhow!(
             "OIDC control request failed: connection, TLS or timeout; no exchange is retried automatically"
         ))?;
         let status = response.status();
@@ -251,7 +254,13 @@ impl AuthHttp {
                 .headers()
                 .get(header::CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok())
-                .is_some_and(|v| v.split(';').next() == Some("application/json")),
+                .and_then(|v| v.split(';').next())
+                .map(str::trim)
+                .is_some_and(|media| {
+                    media == "application/json"
+                        || (!status.is_success()
+                            && media == crate::problem_details::PROBLEM_JSON_CONTENT_TYPE)
+                }),
             "OIDC control response format is invalid"
         );
         ensure!(

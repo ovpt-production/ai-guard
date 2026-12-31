@@ -1296,6 +1296,22 @@ impl GatewaySessionPolicies {
     }
 }
 
+fn daemon_service_for_subcommand(matches: &clap::ArgMatches) -> Option<&'static str> {
+    match matches.subcommand_name() {
+        Some("gateway") => Some(agentsandbox::observability::SERVICE_GATEWAY),
+        Some("dashboard") => Some(agentsandbox::observability::SERVICE_DASHBOARD),
+        Some("ingress") => Some(agentsandbox::observability::SERVICE_INGRESS),
+        Some("http-relay") => Some(agentsandbox::observability::SERVICE_HTTP_RELAY),
+        Some("model-ingress") => Some(agentsandbox::observability::SERVICE_MODEL_INGRESS),
+        Some("web-egress-mediator") => {
+            Some(agentsandbox::observability::SERVICE_WEB_EGRESS_MEDIATOR)
+        }
+        Some("container-init") => Some(agentsandbox::observability::SERVICE_SETUP_PREPARE),
+        Some("__broker-enforcer") => Some(agentsandbox::observability::SERVICE_BROKER_ENFORCER),
+        _ => None,
+    }
+}
+
 fn main() -> Result<()> {
     if let Some(code) = agentsandbox::build_identity::early_exit(
         agentsandbox::build_identity::Component::Agentsandbox,
@@ -1303,12 +1319,29 @@ fn main() -> Result<()> {
         std::process::exit(code);
     }
     let matches = Cli::command().get_matches();
+    let daemon_service = daemon_service_for_subcommand(&matches);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_stack_size(8 * 1024 * 1024)
         .build()
         .context("build tokio runtime")?;
-    runtime.block_on(run(matches))
+    let result = runtime.block_on(run(matches));
+    if let Err(err) = &result
+        && let Some(service) = daemon_service
+    {
+        agentsandbox::observability::log_service_event_stderr(
+            service,
+            "error",
+            "service.fatal",
+            &[
+                ("event", serde_json::json!("service.fatal")),
+                ("error_code", serde_json::json!("SERVICE_FATAL")),
+                ("detail", serde_json::json!(format!("{err:#}"))),
+            ],
+        );
+        std::process::exit(1);
+    }
+    result
 }
 
 async fn run(matches: clap::ArgMatches) -> Result<()> {
@@ -1666,7 +1699,7 @@ async fn run(matches: clap::ArgMatches) -> Result<()> {
         }
         Command::HttpRelay(args) => {
             validate_bind(args.listen, args.container_listen)?;
-            let router = agentsandbox::ingress::ingress_router(&args.upstream)?;
+            let router = agentsandbox::ingress::http_relay_router(&args.upstream)?;
             let shutdown = shutdown_signal()?;
             let listener = tokio::net::TcpListener::bind(args.listen).await?;
             agentsandbox::observability::log_service_event(
@@ -1757,6 +1790,7 @@ async fn run(matches: clap::ArgMatches) -> Result<()> {
             let http = trust
                 .apply_to_client(
                     reqwest::Client::builder()
+                        .connect_timeout(std::time::Duration::from_secs(2))
                         .timeout(std::time::Duration::from_secs(3))
                         .redirect(reqwest::redirect::Policy::none())
                         .retry(reqwest::retry::never())
