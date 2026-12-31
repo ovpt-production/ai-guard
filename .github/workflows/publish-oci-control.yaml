@@ -367,8 +367,15 @@ jobs:
           IMAGE_REF: ${{ steps.meta.outputs.image_ref }}
         run: |
           set -euo pipefail
-          # AUD-GUARD-010: Fail closed on tag collision AND on registry/auth/network errors;
-          # only an explicit not-found / manifest-unknown response proves the tag is unused.
+          # AUD-GUARD-010 / M325: Fail closed on immutable tag collision AND on registry/auth/network
+          # errors; only an explicit not-found / manifest-unknown response proves an immutable tag is
+          # unused. Daily rolling channel tags (`vYY.MM.DD.FIX-dev` / `vYY.MM.DD.FIX-qa`) are updated
+          # in place on each branch push per docs/release-contract.md §0bis.
+          tag_part="${IMAGE_REF##*:}"
+          is_rolling_channel="false"
+          if [[ "$tag_part" =~ ^v[0-9]{2}\.(0[1-9]|1[0-2])\.(0[1-9]|[12][0-9]|3[01])\.[0-9]+-(dev|qa)$ ]]; then
+            is_rolling_channel="true"
+          fi
           err_file=$(mktemp "$RUNNER_TEMP/ghcr-inspect-err.XXXXXX")
           trap 'rm -f "$err_file"' EXIT
           set +e
@@ -376,10 +383,13 @@ jobs:
           rc=$?
           set -e
           if [[ "$rc" -eq 0 ]]; then
-            echo "ERROR: immutable tag ${IMAGE_REF} already exists on GHCR (${existing_digest}); refusing silent overwrite." >&2
-            exit 1
-          fi
-          if ! grep -Eiq 'not found|manifest unknown|NAME_UNKNOWN|404' "$err_file"; then
+            if [[ "$is_rolling_channel" == "true" ]]; then
+              echo "INFO: rolling CalVer channel tag ${IMAGE_REF} currently points to ${existing_digest}; allowing daily channel update."
+            else
+              echo "ERROR: immutable tag ${IMAGE_REF} already exists on GHCR (${existing_digest}); refusing silent overwrite." >&2
+              exit 1
+            fi
+          elif ! grep -Eiq 'not found|manifest unknown|NAME_UNKNOWN|404' "$err_file"; then
             echo "ERROR: GHCR tag collision check failed closed (rc=${rc}); registry error is not a confirmed 404:" >&2
             cat "$err_file" >&2
             exit 1
@@ -512,8 +522,14 @@ jobs:
             echo "ERROR: pushed linux/amd64 config digest ($pushed_config_digest) differs from CVE-scanned local image ($scanned_image_id)" >&2
             exit 1
           fi
-          # CDX-GUARD-015: Promote the verified candidate digest to the immutable GHCR tag
+          # CDX-GUARD-015: Promote the verified candidate digest to the GHCR tag
           # ONLY after all attestation, provenance, and config-parity checks have passed.
+          # M325: Daily rolling channel tags (`-dev`/`-qa`) may advance; immutable tags refuse overwrite.
+          ghcr_tag_part="${IMAGE_REF##*:}"
+          ghcr_rolling="false"
+          if [[ "$ghcr_tag_part" =~ ^v[0-9]{2}\.(0[1-9]|1[0-2])\.(0[1-9]|[12][0-9]|3[01])\.[0-9]+-(dev|qa)$ ]]; then
+            ghcr_rolling="true"
+          fi
           ghcr_err=$(mktemp "$RUNNER_TEMP/ghcr-promote-err.XXXXXX")
           set +e
           existing_ghcr=$(docker buildx imagetools inspect "${IMAGE_REF}" --format '{{.Manifest.Digest}}' 2>"$ghcr_err")
@@ -521,9 +537,13 @@ jobs:
           set -e
           if [[ "$ghcr_rc" -eq 0 ]]; then
             if [[ -n "${existing_ghcr}" && "${existing_ghcr}" != "${INDEX_DIGEST}" ]]; then
-              rm -f "$ghcr_err"
-              echo "ERROR: immutable GHCR tag ${IMAGE_REF} already points to ${existing_ghcr} != ${INDEX_DIGEST}; refusing overwrite." >&2
-              exit 1
+              if [[ "$ghcr_rolling" == "true" ]]; then
+                echo "INFO: advancing rolling GHCR channel tag ${IMAGE_REF} from ${existing_ghcr} to ${INDEX_DIGEST}."
+              else
+                rm -f "$ghcr_err"
+                echo "ERROR: immutable GHCR tag ${IMAGE_REF} already points to ${existing_ghcr} != ${INDEX_DIGEST}; refusing overwrite." >&2
+                exit 1
+              fi
             fi
           elif ! grep -Eiq 'not found|manifest unknown|NAME_UNKNOWN|404' "$ghcr_err"; then
             echo "ERROR: GHCR tag promotion check failed closed (rc=${ghcr_rc}):" >&2
@@ -605,7 +625,13 @@ jobs:
             exit 1
           }
 
-          # AUD-GUARD-010: Fail closed on Docker Hub tag collision AND on registry/auth/network errors.
+          # AUD-GUARD-010 / M325: Fail closed on immutable Docker Hub tag collision AND on
+          # registry/auth/network errors. Daily rolling channel tags (`-dev`/`-qa`) may advance.
+          dh_tag_part="${DOCKERHUB_REF##*:}"
+          dh_rolling="false"
+          if [[ "$dh_tag_part" =~ ^v[0-9]{2}\.(0[1-9]|1[0-2])\.(0[1-9]|[12][0-9]|3[01])\.[0-9]+-(dev|qa)$ ]]; then
+            dh_rolling="true"
+          fi
           dh_err=$(mktemp "$RUNNER_TEMP/dh-inspect-err.XXXXXX")
           set +e
           existing_dh=$(docker buildx imagetools inspect "${DOCKERHUB_REF}" --format '{{.Manifest.Digest}}' 2>"$dh_err")
@@ -613,9 +639,13 @@ jobs:
           set -e
           if [[ "$dh_rc" -eq 0 ]]; then
             if [[ -n "${existing_dh}" && "${existing_dh}" != "${INDEX_DIGEST}" ]]; then
-              rm -f "$dh_err"
-              echo "ERROR: immutable Docker Hub tag ${DOCKERHUB_REF} already points to ${existing_dh} != ${INDEX_DIGEST}; refusing overwrite." >&2
-              exit 1
+              if [[ "$dh_rolling" == "true" ]]; then
+                echo "INFO: advancing rolling Docker Hub channel tag ${DOCKERHUB_REF} from ${existing_dh} to ${INDEX_DIGEST}."
+              else
+                rm -f "$dh_err"
+                echo "ERROR: immutable Docker Hub tag ${DOCKERHUB_REF} already points to ${existing_dh} != ${INDEX_DIGEST}; refusing overwrite." >&2
+                exit 1
+              fi
             fi
           elif ! grep -Eiq 'not found|manifest unknown|NAME_UNKNOWN|404' "$dh_err"; then
             echo "ERROR: Docker Hub tag collision check failed closed (rc=${dh_rc}); registry error is not a confirmed 404:" >&2
