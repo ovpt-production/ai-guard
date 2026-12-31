@@ -1231,11 +1231,149 @@ pub(crate) fn resolve_worker_return_url(
     }
 }
 
+/// Sanitize an explicit public AIFM origin (`aifm_public_url` / `UNLEASH_AIFM_PUBLIC_URL`).
+/// Requires `https://`, no credentials/query/fragment, root path or `/skills`, and never an
+/// `ai-guard` / `ws-ai-guard` hostname. Returns the canonical origin (`https://<host[:port]>`).
+pub(crate) fn sanitize_aifm_public_url(raw: &str) -> Option<String> {
+    let parsed = reqwest::Url::parse(raw.trim()).ok()?;
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return None;
+    }
+    let path = parsed.path().trim_end_matches('/');
+    if !path.is_empty() && path != "/skills" {
+        return None;
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    if host.is_empty()
+        || host.starts_with("ai-guard.")
+        || host.starts_with("ai-guard-")
+        || host.starts_with("ws-ai-guard.")
+        || host.starts_with("ws-ai-guard-")
+    {
+        return None;
+    }
+    let authority = match parsed.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host,
+    };
+    Some(format!("https://{authority}"))
+}
+
+/// Derive the public AIFM base origin (`https://aifm.<lane>` or `https://aifm-<suffix>`) from
+/// the workspace `ui_proxy_origin` (`ws-ai-guard.*` / `ws-ai-guard-*` / `ai-guard.*`).
+/// Preserves the exact deployment lane (Cloud Demo, Airgap Demo, QA/DEV LAN) with zero
+/// hardcoded domain and zero Cloud leak in Airgap (`FB-02`).
+pub(crate) fn derive_aifm_public_url_from_ui_proxy_origin(ui_proxy_origin: &str) -> Option<String> {
+    let normalized = ui_proxy_origin
+        .trim()
+        .strip_prefix(UI_PROXY_WORKSPACE_ORIGIN_TEMPLATE)
+        .map(|suffix| format!("https://{suffix}"))
+        .unwrap_or_else(|| ui_proxy_origin.trim().to_owned());
+    let parsed = reqwest::Url::parse(&normalized).ok()?;
+    if parsed.scheme() != "https" {
+        return None;
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let aifm_host = if let Some(rest) = host.strip_prefix("ws-ai-guard.") {
+        format!("aifm.{rest}")
+    } else if let Some(rest) = host.strip_prefix("ws-ai-guard-") {
+        format!("aifm-{rest}")
+    } else if let Some(rest) = host.strip_prefix("ai-guard.") {
+        format!("aifm.{rest}")
+    } else {
+        let rest = host.strip_prefix("ai-guard-")?;
+        format!("aifm-{rest}")
+    };
+    let authority = match parsed.port() {
+        Some(port) => format!("{aifm_host}:{port}"),
+        None => aifm_host,
+    };
+    Some(format!("https://{authority}"))
+}
+
+/// Resolve `UNLEASH_AIFM_PUBLIC_URL` for a confined workspace worker (`FB-02`):
+/// - Uses an explicit sanitized override when configured, unless it would leak `.home.arpa`
+///   onto a non-`.home.arpa` origin or leak `.cloud.` onto an `airgap` lane.
+/// - Otherwise deterministically derives `https://aifm.<same-lane>` from `ui_proxy_origin`.
+pub(crate) fn resolve_worker_aifm_public_url(
+    configured_aifm_public_url: Option<&str>,
+    ui_proxy_origin: Option<&str>,
+) -> Option<String> {
+    let derived = ui_proxy_origin.and_then(derive_aifm_public_url_from_ui_proxy_origin);
+    let proxy_trimmed = ui_proxy_origin.map(str::trim).filter(|s| !s.is_empty());
+    let proxy_is_non_home_arpa = proxy_trimmed.is_some_and(|origin| !is_home_arpa_url(origin));
+    let proxy_is_airgap =
+        proxy_trimmed.is_some_and(|origin| origin.to_ascii_lowercase().contains("airgap"));
+    if let Some(clean) = configured_aifm_public_url.and_then(sanitize_aifm_public_url) {
+        if proxy_is_non_home_arpa && is_home_arpa_url(&clean) {
+            return derived;
+        }
+        if proxy_is_airgap && clean.to_ascii_lowercase().contains(".cloud.") {
+            return derived;
+        }
+        return Some(clean);
+    }
+    derived
+}
+
+/// Read a public PEM CA bundle from `path` (bounded <= 256 KiB), strictly refusing any PEM
+/// containing private key material so only public trust anchors can be projected into worker Pods.
+pub(crate) fn read_public_ca_pem_file(path: &Path) -> Option<String> {
+    const MAX_CA_PEM_BYTES: u64 = 256 * 1024;
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_CA_PEM_BYTES {
+        return None;
+    }
+    let raw = std::fs::read_to_string(path).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || !trimmed.contains("-----BEGIN CERTIFICATE-----")
+        || !trimmed.contains("-----END CERTIFICATE-----")
+        || trimmed.contains("PRIVATE KEY")
+    {
+        return None;
+    }
+    Some(format!("{trimmed}\n"))
+}
+
+/// Load the optional public GuardPort/platform CA bundle that workspace Pods need alongside their
+/// client mTLS CA (`FB-01`: fixes TLS trust mismatch when GuardPort server cert is signed by the
+/// cluster/platform CA rather than the worker client CA).
+pub(crate) fn load_optional_workspace_guard_ca_pem() -> Option<String> {
+    if let Ok(explicit) = std::env::var("AI_GUARD_WORKSPACE_GUARD_CA_FILE") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            return read_public_ca_pem_file(Path::new(trimmed));
+        }
+    }
+    for candidate in ["/run/ovtp-ca/ca.crt", "/etc/ssl/certs/ovtp-ca.crt"] {
+        if let Some(pem) = read_public_ca_pem_file(Path::new(candidate)) {
+            return Some(pem);
+        }
+    }
+    None
+}
+
 /// Build the strictly Zero-Secret environment map injected into a persistent Unleash worker
 /// (validated via `verify_worker_zero_llm_secrets` before emission).
 pub fn build_zero_secret_worker_env(
     record: &PersistentWorkspaceRecordV1,
     ui_proxy_origin: Option<&str>,
+) -> Result<BTreeMap<String, String>, String> {
+    build_zero_secret_worker_env_with_aifm_public_url(record, ui_proxy_origin, None)
+}
+
+/// Same strictly Zero-Secret worker environment map as [`build_zero_secret_worker_env`],
+/// allowing an optional explicit public AIFM origin (`UNLEASH_AIFM_PUBLIC_URL`, `FB-02`).
+pub fn build_zero_secret_worker_env_with_aifm_public_url(
+    record: &PersistentWorkspaceRecordV1,
+    ui_proxy_origin: Option<&str>,
+    aifm_public_url: Option<&str>,
 ) -> Result<BTreeMap<String, String>, String> {
     let mut env = BTreeMap::new();
     let (aifm_skills_url, models_catalog_url) =
@@ -1260,6 +1398,9 @@ pub fn build_zero_secret_worker_env(
     );
     env.insert("UNLEASH_SKILLS_DIR".into(), DEFAULT_SKILLS_DIR.into());
     env.insert("UNLEASH_AIFM_SKILLS_URL".into(), aifm_skills_url);
+    if let Some(public_aifm) = resolve_worker_aifm_public_url(aifm_public_url, ui_proxy_origin) {
+        env.insert("UNLEASH_AIFM_PUBLIC_URL".into(), public_aifm);
+    }
     env.insert("UNLEASH_MODELS_CATALOG_URL".into(), models_catalog_url);
     env.insert("UNLEASH_EMBEDDED_IN_AIGUARD".into(), "true".into());
     env.insert("UNLEASH_ENTERPRISE_POLICY_LOCKED".into(), "true".into());
@@ -1365,6 +1506,33 @@ pub fn build_docker_run_args_with_workspace_creds(
     c14_relay_token_host_file: Option<&Path>,
     ui_proxy_origin: Option<&str>,
 ) -> Result<Vec<String>, String> {
+    build_docker_run_args_with_workspace_creds_and_aifm(
+        record,
+        internal_network,
+        runtime,
+        proxy_key_host_file,
+        guard_creds_volume,
+        guard_token_host_file,
+        guard_hmac_host_file,
+        c14_relay_token_host_file,
+        ui_proxy_origin,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_docker_run_args_with_workspace_creds_and_aifm(
+    record: &PersistentWorkspaceRecordV1,
+    internal_network: &str,
+    runtime: &str,
+    proxy_key_host_file: Option<&Path>,
+    guard_creds_volume: Option<&str>,
+    guard_token_host_file: Option<&Path>,
+    guard_hmac_host_file: Option<&Path>,
+    c14_relay_token_host_file: Option<&Path>,
+    ui_proxy_origin: Option<&str>,
+    aifm_public_url: Option<&str>,
+) -> Result<Vec<String>, String> {
     if internal_network.trim().is_empty()
         || internal_network
             .chars()
@@ -1377,7 +1545,11 @@ pub fn build_docker_run_args_with_workspace_creds(
     if !is_sandboxed_docker_runtime(runtime) {
         return Err("runtime must be runsc or kata* (daemon default runc refused)".into());
     }
-    let env = build_zero_secret_worker_env(record, ui_proxy_origin)?;
+    let env = build_zero_secret_worker_env_with_aifm_public_url(
+        record,
+        ui_proxy_origin,
+        aifm_public_url,
+    )?;
     let cpus = format!("{:.3}", f64::from(record.resources.cpu_millicores) / 1000.0);
     let mut args = vec![
         "run".to_owned(),
@@ -1805,6 +1977,35 @@ pub fn build_kubernetes_workspace_pod_with_ids(
     run_as_user: u32,
     run_as_group: u32,
 ) -> Result<Value, String> {
+    build_kubernetes_workspace_pod_with_options(
+        namespace,
+        record,
+        service_account_name,
+        runtime_class_name,
+        mtls_secret_name,
+        proxy_key_secret_name,
+        ui_proxy_origin,
+        None,
+        false,
+        run_as_user,
+        run_as_group,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_kubernetes_workspace_pod_with_options(
+    namespace: &str,
+    record: &PersistentWorkspaceRecordV1,
+    service_account_name: &str,
+    runtime_class_name: &str,
+    mtls_secret_name: Option<&str>,
+    proxy_key_secret_name: &str,
+    ui_proxy_origin: Option<&str>,
+    aifm_public_url: Option<&str>,
+    include_guard_ca_cert: bool,
+    run_as_user: u32,
+    run_as_group: u32,
+) -> Result<Value, String> {
     if run_as_user == 0 || run_as_group == 0 {
         return Err("workspace pod run_as_user and run_as_group must be non-root (> 0)".into());
     }
@@ -1821,7 +2022,11 @@ pub fn build_kubernetes_workspace_pod_with_ids(
             "runtime_class_name '{runtime_class_name}' is not a qualified kernel-isolation class (gvisor/kata*)"
         ));
     }
-    let env_map = build_zero_secret_worker_env(record, ui_proxy_origin)?;
+    let env_map = build_zero_secret_worker_env_with_aifm_public_url(
+        record,
+        ui_proxy_origin,
+        aifm_public_url,
+    )?;
     let env_list: Vec<Value> = env_map
         .into_iter()
         .map(|(name, value)| json!({ "name": name, "value": value }))
@@ -1863,6 +2068,13 @@ pub fn build_kubernetes_workspace_pod_with_ids(
         }),
     ];
     if let Some(mtls_secret) = mtls_secret_name {
+        let mut proxy_mtls_items = vec![
+            json!({ "key": "workspace-guard.token", "path": "workspace-guard.token" }),
+            json!({ "key": "workspace-guard-hmac.key", "path": "workspace-guard-hmac.key" }),
+        ];
+        if include_guard_ca_cert {
+            proxy_mtls_items.push(json!({ "key": "guard-ca.crt", "path": "guard-ca.crt" }));
+        }
         volume_mounts.push(json!({
             "name": "worker-mtls",
             "mountPath": "/run/secrets/mtls",
@@ -1886,10 +2098,7 @@ pub fn build_kubernetes_workspace_pod_with_ids(
                     {
                         "secret": {
                             "name": proxy_key_secret_name,
-                            "items": [
-                                { "key": "workspace-guard.token", "path": "workspace-guard.token" },
-                                { "key": "workspace-guard-hmac.key", "path": "workspace-guard-hmac.key" }
-                            ]
+                            "items": proxy_mtls_items
                         }
                     }
                 ]
@@ -2328,6 +2537,7 @@ pub struct DockerPersistentWorkspaceBackend {
     key_dir: PathBuf,
     guard_creds_volume: Option<String>,
     ui_proxy_origin: Option<String>,
+    aifm_public_url: Option<String>,
 }
 
 impl DockerPersistentWorkspaceBackend {
@@ -2345,11 +2555,17 @@ impl DockerPersistentWorkspaceBackend {
             key_dir,
             guard_creds_volume,
             ui_proxy_origin: None,
+            aifm_public_url: None,
         }
     }
 
     pub fn with_ui_proxy_origin(mut self, ui_proxy_origin: Option<String>) -> Self {
         self.ui_proxy_origin = ui_proxy_origin;
+        self
+    }
+
+    pub fn with_aifm_public_url(mut self, aifm_public_url: Option<String>) -> Self {
+        self.aifm_public_url = aifm_public_url;
         self
     }
 
@@ -2511,7 +2727,7 @@ impl PersistentWorkspaceBackend for DockerPersistentWorkspaceBackend {
             )?),
             None => None,
         };
-        let run_args = build_docker_run_args_with_workspace_creds(
+        let run_args = build_docker_run_args_with_workspace_creds_and_aifm(
             record,
             &self.internal_network,
             &self.runtime,
@@ -2521,6 +2737,7 @@ impl PersistentWorkspaceBackend for DockerPersistentWorkspaceBackend {
             guard_hmac_path.as_deref(),
             c14_relay_token_path.as_deref(),
             self.ui_proxy_origin.as_deref(),
+            self.aifm_public_url.as_deref(),
         )
         .map_err(|e| PersistentWorkspaceBackendError::new(e, false))?;
         let out = Command::new(&self.program)
@@ -2743,6 +2960,8 @@ pub struct KubernetesPersistentWorkspaceBackend {
     runtime_class_name: String,
     mtls_secret_name: Option<String>,
     ui_proxy_origin: Option<String>,
+    aifm_public_url: Option<String>,
+    guard_ca_cert_pem: Option<String>,
     gateway_namespace: String,
     aifm_namespace: String,
     workspace_run_as_user: u32,
@@ -2770,6 +2989,8 @@ impl KubernetesPersistentWorkspaceBackend {
             runtime_class_name,
             mtls_secret_name,
             ui_proxy_origin: None,
+            aifm_public_url: None,
+            guard_ca_cert_pem: None,
             gateway_namespace: "ai-guard".to_owned(),
             aifm_namespace: "ovpt-aifm".to_owned(),
             workspace_run_as_user: 1000,
@@ -2806,6 +3027,16 @@ impl KubernetesPersistentWorkspaceBackend {
 
     pub fn with_ui_proxy_origin(mut self, ui_proxy_origin: Option<String>) -> Self {
         self.ui_proxy_origin = ui_proxy_origin;
+        self
+    }
+
+    pub fn with_aifm_public_url(mut self, aifm_public_url: Option<String>) -> Self {
+        self.aifm_public_url = aifm_public_url;
+        self
+    }
+
+    pub fn with_guard_ca_cert_pem(mut self, guard_ca_cert_pem: Option<String>) -> Self {
+        self.guard_ca_cert_pem = guard_ca_cert_pem;
         self
     }
 
@@ -2856,15 +3087,20 @@ impl KubernetesPersistentWorkspaceBackend {
         self
     }
 
-    /// R2-VIS-B-014: Compare a live workspace Pod's `UNLEASH_WEB_PUBLIC_ORIGIN` and
-    /// `UNLEASH_RETURN_URL` env entries against the gateway's current expected values.
+    /// R2-VIS-B-014 / FB-02: Compare a live workspace Pod's `UNLEASH_WEB_PUBLIC_ORIGIN`,
+    /// `UNLEASH_RETURN_URL`, `UNLEASH_AIFM_PUBLIC_URL`, and `AIGUARD_WORKSPACE_GENERATION` env
+    /// entries against the gateway's current expected values.
     pub fn pod_env_diverges(
         &self,
         pod_doc: &Value,
         record: &PersistentWorkspaceRecordV1,
     ) -> Result<bool, PersistentWorkspaceBackendError> {
-        let expected_env = build_zero_secret_worker_env(record, self.ui_proxy_origin.as_deref())
-            .map_err(|e| PersistentWorkspaceBackendError::new(e, false))?;
+        let expected_env = build_zero_secret_worker_env_with_aifm_public_url(
+            record,
+            self.ui_proxy_origin.as_deref(),
+            self.aifm_public_url.as_deref(),
+        )
+        .map_err(|e| PersistentWorkspaceBackendError::new(e, false))?;
         let containers = pod_doc["spec"]["containers"].as_array().ok_or_else(|| {
             PersistentWorkspaceBackendError::new(
                 "existing workspace pod missing spec.containers",
@@ -2883,6 +3119,7 @@ impl KubernetesPersistentWorkspaceBackend {
             })?;
         let mut actual_origin: Option<&str> = None;
         let mut actual_return_url: Option<&str> = None;
+        let mut actual_aifm_public_url: Option<&str> = None;
         let mut actual_generation: Option<&str> = None;
         if let Some(env_list) = container["env"].as_array() {
             for entry in env_list {
@@ -2892,6 +3129,9 @@ impl KubernetesPersistentWorkspaceBackend {
                     }
                     Some("UNLEASH_RETURN_URL") => {
                         actual_return_url = entry["value"].as_str();
+                    }
+                    Some("UNLEASH_AIFM_PUBLIC_URL") => {
+                        actual_aifm_public_url = entry["value"].as_str();
                     }
                     Some("AIGUARD_WORKSPACE_GENERATION") => {
                         actual_generation = entry["value"].as_str();
@@ -2904,12 +3144,33 @@ impl KubernetesPersistentWorkspaceBackend {
             .get("UNLEASH_WEB_PUBLIC_ORIGIN")
             .map(String::as_str);
         let expected_return_url = expected_env.get("UNLEASH_RETURN_URL").map(String::as_str);
+        let expected_aifm_public_url = expected_env
+            .get("UNLEASH_AIFM_PUBLIC_URL")
+            .map(String::as_str);
         let expected_generation = expected_env
             .get("AIGUARD_WORKSPACE_GENERATION")
             .map(String::as_str);
+        let guard_ca_missing = self.guard_ca_cert_pem.is_some()
+            && self.mtls_secret_name.is_some()
+            && !pod_doc["spec"]["volumes"].as_array().is_some_and(|vols| {
+                vols.iter().any(|v| {
+                    v["name"].as_str() == Some("worker-mtls")
+                        && v["projected"]["sources"].as_array().is_some_and(|sources| {
+                            sources.iter().any(|src| {
+                                src["secret"]["items"].as_array().is_some_and(|items| {
+                                    items
+                                        .iter()
+                                        .any(|it| it["key"].as_str() == Some("guard-ca.crt"))
+                                })
+                            })
+                        })
+                })
+            });
         Ok(actual_origin != expected_origin
             || actual_return_url != expected_return_url
-            || actual_generation != expected_generation)
+            || actual_aifm_public_url != expected_aifm_public_url
+            || actual_generation != expected_generation
+            || guard_ca_missing)
     }
 
     async fn workload_env_diverges_async(
@@ -3307,6 +3568,12 @@ impl KubernetesPersistentWorkspaceBackend {
                 json!(base64::engine::general_purpose::STANDARD.encode(relay_tok.as_bytes())),
             );
         }
+        if let Some(ca_pem) = self.guard_ca_cert_pem.as_deref() {
+            secret_data.insert(
+                "guard-ca.crt".into(),
+                json!(base64::engine::general_purpose::STANDARD.encode(ca_pem.as_bytes())),
+            );
+        }
         let secret_manifest = json!({
             "apiVersion": "v1",
             "kind": "Secret",
@@ -3330,7 +3597,7 @@ impl KubernetesPersistentWorkspaceBackend {
             &self.gateway_namespace,
             &self.aifm_namespace,
         );
-        let pod = build_kubernetes_workspace_pod_with_ids(
+        let pod = build_kubernetes_workspace_pod_with_options(
             &self.namespace,
             record,
             &self.service_account_name,
@@ -3338,6 +3605,8 @@ impl KubernetesPersistentWorkspaceBackend {
             self.mtls_secret_name.as_deref(),
             &secret_name,
             self.ui_proxy_origin.as_deref(),
+            self.aifm_public_url.as_deref(),
+            self.guard_ca_cert_pem.is_some(),
             self.workspace_run_as_user,
             self.workspace_run_as_group,
         )
@@ -5580,6 +5849,146 @@ mod p1_01_orphan_reconciler_tests {
             .expect("aligned reconcile no-op");
         assert_eq!(noop, None);
         assert_eq!(state.lock().unwrap().posted_pods.len(), 1);
+    }
+
+    #[test]
+    fn fb01_fb02_worker_aifm_public_url_derivation_and_guard_ca_projection() {
+        // 1. Dynamic lane derivation (Cloud Demo, Airgap Demo, QA/DEV LAN, per-workspace template).
+        assert_eq!(
+            derive_aifm_public_url_from_ui_proxy_origin("https://ws-ai-guard.cloud.demo.ovpt.ai")
+                .as_deref(),
+            Some("https://aifm.cloud.demo.ovpt.ai")
+        );
+        assert_eq!(
+            derive_aifm_public_url_from_ui_proxy_origin("https://ws-ai-guard.airgap.demo.ovpt.ai")
+                .as_deref(),
+            Some("https://aifm.airgap.demo.ovpt.ai")
+        );
+        assert_eq!(
+            derive_aifm_public_url_from_ui_proxy_origin(
+                "https://ws-ai-guard-airgap.qa.k8s.home.arpa"
+            )
+            .as_deref(),
+            Some("https://aifm-airgap.qa.k8s.home.arpa")
+        );
+        assert_eq!(
+            derive_aifm_public_url_from_ui_proxy_origin("https://ws-ai-guard.dev.k8s.home.arpa")
+                .as_deref(),
+            Some("https://aifm.dev.k8s.home.arpa")
+        );
+        assert_eq!(
+            derive_aifm_public_url_from_ui_proxy_origin(
+                "https://{workspace}.ws-ai-guard.cloud.demo.ovpt.ai"
+            )
+            .as_deref(),
+            Some("https://aifm.cloud.demo.ovpt.ai")
+        );
+
+        // 2. Override sanitization rejects ai-guard origins, http://, credentials, arbitrary paths;
+        //    normalizes trailing /skills to canonical origin.
+        assert_eq!(
+            sanitize_aifm_public_url("https://aifm.cloud.demo.ovpt.ai/skills").as_deref(),
+            Some("https://aifm.cloud.demo.ovpt.ai")
+        );
+        assert_eq!(
+            sanitize_aifm_public_url("https://ai-guard.cloud.demo.ovpt.ai"),
+            None
+        );
+        assert_eq!(
+            sanitize_aifm_public_url("https://ws-ai-guard.cloud.demo.ovpt.ai"),
+            None
+        );
+        assert_eq!(
+            sanitize_aifm_public_url("http://aifm.cloud.demo.ovpt.ai"),
+            None
+        );
+        assert_eq!(
+            sanitize_aifm_public_url("https://aifm.cloud.demo.ovpt.ai/contexts"),
+            None
+        );
+
+        // 3. Anti-leak guards: never leak .home.arpa on public demo or .cloud. on airgap!
+        assert_eq!(
+            resolve_worker_aifm_public_url(
+                Some("https://aifm.qa.k8s.home.arpa"),
+                Some("https://ws-ai-guard.cloud.demo.ovpt.ai"),
+            )
+            .as_deref(),
+            Some("https://aifm.cloud.demo.ovpt.ai")
+        );
+        assert_eq!(
+            resolve_worker_aifm_public_url(
+                Some("https://aifm.cloud.demo.ovpt.ai"),
+                Some("https://ws-ai-guard.airgap.demo.ovpt.ai"),
+            )
+            .as_deref(),
+            Some("https://aifm.airgap.demo.ovpt.ai")
+        );
+
+        // 4. Worker env + K8s pod projection (UNLEASH_AIFM_PUBLIC_URL + guard-ca.crt).
+        let rec = sample_record(Uuid::new_v4(), "aig-pw-ws-fb02");
+        let env = build_zero_secret_worker_env_with_aifm_public_url(
+            &rec,
+            Some("https://ws-ai-guard.cloud.demo.ovpt.ai"),
+            None,
+        )
+        .expect("zero-secret worker env");
+        assert_eq!(
+            env.get("UNLEASH_AIFM_PUBLIC_URL").map(String::as_str),
+            Some("https://aifm.cloud.demo.ovpt.ai")
+        );
+
+        let pod = build_kubernetes_workspace_pod_with_options(
+            "ai-guard",
+            &rec,
+            "ai-guard-unleash-workspace-worker",
+            "gvisor",
+            Some("unleash-worker-mtls"),
+            "aig-pw-test-hmac",
+            Some("https://ws-ai-guard.cloud.demo.ovpt.ai"),
+            None,
+            true,
+            1000,
+            1000,
+        )
+        .expect("k8s pod with guard-ca.crt");
+        let mtls_sources = pod["spec"]["volumes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["name"] == "worker-mtls")
+            .unwrap()["projected"]["sources"]
+            .as_array()
+            .unwrap();
+        let proxy_items = mtls_sources[1]["secret"]["items"].as_array().unwrap();
+        assert!(
+            proxy_items
+                .iter()
+                .any(|item| item["key"] == "guard-ca.crt" && item["path"] == "guard-ca.crt"),
+            "FB-01: projected worker-mtls volume must mount guard-ca.crt when enabled"
+        );
+
+        // 5. Public CA reader accepts certificates and strictly rejects any PEM with PRIVATE KEY.
+        let dir = tempfile::tempdir().unwrap();
+        let good_ca = dir.path().join("ca.crt");
+        std::fs::write(
+            &good_ca,
+            "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n",
+        )
+        .unwrap();
+        assert!(read_public_ca_pem_file(&good_ca).is_some());
+
+        let bad_key = dir.path().join("leaked.pem");
+        std::fs::write(
+            &bad_key,
+            "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n-----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY-----\n",
+        )
+        .unwrap();
+        assert_eq!(
+            read_public_ca_pem_file(&bad_key),
+            None,
+            "FB-01: PEM containing PRIVATE KEY must NEVER be projected into workspace Secret"
+        );
     }
 }
 

@@ -32,6 +32,7 @@ const EXACT_MESSAGES: Readonly<Record<string, string>> = {
   "The credential has expired.": "Votre jeton d’accès personnel a expiré. Reconnectez-vous.",
   "Permission denied.": "Accès refusé pour ce contexte. Faites vérifier vos permissions.",
   "Access denied.": "Accès refusé pour ce contexte. Faites vérifier vos permissions.",
+  "Workspace quota reached. Open or stop an existing workspace before creating a new one.": "Quota d’ateliers atteint. Ouvrez ou arrêtez un atelier existant avant d’en créer un nouveau.",
 };
 
 const CODE_FALLBACKS: Readonly<Record<string, string>> = {
@@ -57,6 +58,7 @@ const CODE_FALLBACKS: Readonly<Record<string, string>> = {
   secret_rejected: "Secret ou jeton détecté et bloqué (politique zéro-secret). Retirez toute donnée sensible avant de réessayer.",
   request_timeout: "La requête a expiré côté contrôle. Réessayez.",
   payload_too_large: "La requête dépasse la taille maximale autorisée (64 Kio).",
+  quota_exceeded: "Quota d’ateliers atteint. Ouvrez ou arrêtez un atelier existant avant d’en créer un nouveau.",
 };
 
 const RAW_ENGLISH_PREFIX = /^(?:The |Select |Invalid |Permission |Access |Authentication |Concurrent |Live stream |Cursor |Page |This context |A current |No authorized |Persistent )/;
