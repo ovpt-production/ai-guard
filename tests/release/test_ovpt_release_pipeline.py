@@ -1164,7 +1164,7 @@ class TestOvptReleasePipeline(unittest.TestCase):
         wf = RELEASE_WF_PATH.read_text(encoding="utf-8")
         m = re.search(
             r"- name: Sign and verify promoted OCI digests via pinned Cosign \(COMP-041, live release only\)\n"
-            r".*?run: \|\n(.*?)\n      - name: Attest SLSA v1 Build Provenance",
+            r".*?run: \|\n(.*?)\n      - name: Promote :latest on GHCR & Docker Hub",
             wf,
             re.S,
         )
