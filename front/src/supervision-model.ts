@@ -100,9 +100,6 @@ export function workerExitCodeLabel(observation: NonNullable<HumanWorker["last_o
   }
   return observation.exit_code ?? "Non fourni";
 }
-export const activityLabel: Record<WorkerActivity, string> = { open: "Cycle ouvert", uncertain: "Incertain", ended: "Cycle clos" };
-export const associationLabel: Record<HumanWorkerAssociation["status"], string> = { registered: "Association historique", unregistered: "Autorité non enregistrée",
-  authority_unknown: "Autorité inconnue", registry_unavailable: "Registre indisponible" };
 export const brokerStateLabel: Record<HumanBroker["state"], string> = { unseen: "Heartbeat non reçu", current: "Bail courant", stale: "Bail périmé",
   expired: "Autorisation expirée", revoked: "Autorisation révoquée", clock_uncertain: "Horloge incertaine" };
 /** A valid whitespace authority stays distinct from redaction and from an absent value. */
@@ -156,9 +153,6 @@ export interface FleetFilter {
   broker: string; observed: "all" | "observed" | "unknown"; flagged: boolean;
 }
 export const defaultFleetFilter = (): FleetFilter => ({ text: "", activity: "all", runtime: "all", broker: "all", observed: "all", flagged: false });
-export function isDefaultFleetFilter(filter: FleetFilter): boolean {
-  return !filter.text.trim() && filter.activity === "all" && filter.runtime === "all" && filter.broker === "all" && filter.observed === "all" && !filter.flagged;
-}
 const unassociated = ["unregistered", "authority_unknown", "registry_unavailable"];
 export function filterWorkers(workers: HumanWorker[], filter: FleetFilter): HumanWorker[] {
   const terms = searchTerms(filter.text);

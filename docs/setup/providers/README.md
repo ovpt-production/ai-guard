@@ -34,7 +34,7 @@ Create a new private credential input outside the project. The parent below is c
 (
   umask 077
   set -C
-  cat .env.exemple.providers > "$AIGUARD_CONFIG/secrets/providers.env"
+  cat .env.example > "$AIGUARD_CONFIG/secrets/providers.env"
 )
 ```
 

@@ -34,7 +34,7 @@ Créer une nouvelle entrée privée hors du projet. Le parent suivant est créé
 (
   umask 077
   set -C
-  cat .env.exemple.providers > "$AIGUARD_CONFIG/secrets/providers.env"
+  cat .env.example > "$AIGUARD_CONFIG/secrets/providers.env"
 )
 ```
 

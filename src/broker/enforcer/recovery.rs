@@ -1040,14 +1040,6 @@ pub async fn run_internal_recovery_enforcer_with_budget(
     .await
 }
 
-// Closed Full recovery listener target; production wiring pending.
-#[allow(dead_code)]
-pub(super) async fn run_full_listener(
-    ledger: Arc<super::ledger::RetirementLedger>,
-    max_slots: u32,
-) -> EnforcerResult<()> {
-    run_full_listener_with_budget(ledger, max_slots, 0).await
-}
 pub(super) async fn run_full_listener_with_budget(
     ledger: Arc<super::ledger::RetirementLedger>,
     max_slots: u32,
@@ -1098,14 +1090,6 @@ pub(super) fn full_fixture_state(
     Ok(Arc::new(state))
 }
 
-// Closed Full recovery listener target; production wiring pending.
-#[allow(dead_code)]
-pub(super) async fn run_full_existing_listener(
-    root: &Directory,
-    max_slots: u32,
-) -> EnforcerResult<()> {
-    run_full_existing_listener_with_budget(root, max_slots, 0).await
-}
 pub(super) async fn run_full_existing_listener_with_budget(
     root: &Directory,
     max_slots: u32,

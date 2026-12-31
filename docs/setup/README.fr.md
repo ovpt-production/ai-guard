@@ -69,7 +69,7 @@ Ce manuel regroupe tous les guides de configuration, les exemples publics et les
 | `.env.exemple.local-qwen-tls-volumes` + `volumes.env` | Modèle TLS sur volumes neufs après `model-tls provision` (passer les deux options `--env-file` ; voir [guide TLS](local-ai/TLS.fr.md)). |
 | `.env.exemple.local-qwen-tls` | Alternative bind TLS explicite sur filesystem supporté ([guide TLS](local-ai/TLS.fr.md)). |
 | `.env.exemple.local-keycloak-qwen` | Défauts locaux combinés pour les trois projets séparés ci-dessous. |
-| `.env.exemple.providers` | Modèle d’une **nouvelle entrée fournisseur privée `0600`** importée par `providers init`. Ni Compose ni SSO. |
+| `.env.example` | Modèle d’une **nouvelle entrée fournisseur privée `0600`** importée par `providers init`. Ni Compose ni SSO. |
 | `.env.exemple.entreprise` | Transport Compose du socle + override Jev optionnel (identités, tenants et inférence utilisent leurs JSON typés). |
 | `<config-dir>/providers.json` | Sélection fournisseur Rust créée/inspectée via `providers init/status` (`--providers-file`). |
 | JSON OIDC privé ([exemples](sso/README.fr.md#préparer-le-json-privé-du-gateway)) | Gateway `--oidc-config` (JSON versionné, sans interpolation d’environnement). |
