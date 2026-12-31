@@ -103,7 +103,7 @@ import { InspectionDrawer } from "../ui/InspectionDrawer.tsx";
 import { PersistentSessionWizardModal } from "../components/PersistentSessionWizardModal.tsx";
 import { useToast } from "../ui/Toast.tsx";
 import { cn } from "../ui/cn.ts";
-import { getLocaleDefinition, pickLocalizedValue, translateMessage } from "../i18n/locales/index.ts";
+import { getLocaleDefinition, pickLocalizedValue, translateMessage, type Locale } from "../i18n/locales/index.ts";
 
 const CONVERSATION_STAGES = [
   "queued",
@@ -132,16 +132,8 @@ function persistentWorkspaceStateTone(state: PersistentWorkspaceRecordV1["state"
   return "amber";
 }
 
-function persistentWorkspaceStateLabel(state: PersistentWorkspaceRecordV1["state"], locale: "fr" | "en"): string {
-  const labels: Record<PersistentWorkspaceRecordV1["state"], { fr: string; en: string }> = {
-    PROVISIONING: { fr: "Préparation", en: "Provisioning" },
-    RUNNING: { fr: "Actif", en: "Running" },
-    PAUSED: { fr: "En veille", en: "Paused" },
-    STOPPED: { fr: "Arrêté", en: "Stopped" },
-    KILLED: { fr: "Révoqué (arrêt d’urgence)", en: "Emergency stopped" },
-    ERROR: { fr: "Erreur", en: "Error" },
-  };
-  return labels[state][locale];
+function persistentWorkspaceStateLabel(state: PersistentWorkspaceRecordV1["state"], locale: Locale): string {
+  return translateMessage(locale, `sessions.persistentWorkspace.state.${state}`);
 }
 
 function workerTone(state: HumanWorker["state"]): BadgeTone {
@@ -154,7 +146,7 @@ function workerTone(state: HumanWorker["state"]): BadgeTone {
 
 const UNSPECIFIED_DATA_WORKSPACE_FILTER = "__unassigned__";
 
-function formatSessionVcpu(cpuMillis: number, locale: "fr" | "en"): string {
+function formatSessionVcpu(cpuMillis: number, locale: Locale): string {
   const vcpu = cpuMillis / 1000;
   return `${vcpu.toLocaleString(getLocaleDefinition(locale).intlTag, { maximumFractionDigits: 3 })} vCPU`;
 }

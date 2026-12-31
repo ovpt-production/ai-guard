@@ -31,7 +31,7 @@ import { ConfirmDialog } from "../ui/Dialog.tsx";
 import { InspectionDrawer } from "../ui/InspectionDrawer.tsx";
 import { RelativeTime } from "../ui/RelativeTime.tsx";
 import { cn } from "../ui/cn.ts";
-import { translateMessage } from "../i18n/locales/index.ts";
+import { translateMessage, type Locale } from "../i18n/locales/index.ts";
 
 type EphemeralFilter = "all" | "active" | "awaiting" | "destroyed";
 
@@ -51,28 +51,12 @@ function statusTone(status: EphemeralSandboxDisplayStatusV1): BadgeTone {
   }
 }
 
-function statusLabel(status: EphemeralSandboxDisplayStatusV1, locale: "fr" | "en"): string {
-  const labels: Record<EphemeralSandboxDisplayStatusV1, { fr: string; en: string }> = {
-    PROVISIONING: { fr: "Préparation", en: "Provisioning" },
-    RUNNING: { fr: "En cours", en: "Running" },
-    AWAITING_APPROVAL: { fr: "En attente de validation", en: "Awaiting approval" },
-    RESUMING: { fr: "Reprise isolée", en: "Isolated resume" },
-    DESTROYING: { fr: "Destruction", en: "Destroying" },
-    DESTROYED: { fr: "Détruite", en: "Destroyed" },
-  };
-  return labels[status][locale];
+function statusLabel(status: EphemeralSandboxDisplayStatusV1, locale: Locale): string {
+  return translateMessage(locale, `ephemeralSandboxes.status.${status}`);
 }
 
-function stageShortLabel(stage: EphemeralSandboxDisplayStatusV1, locale: "fr" | "en"): string {
-  const labels: Record<EphemeralSandboxDisplayStatusV1, { fr: string; en: string }> = {
-    PROVISIONING: { fr: "Prép.", en: "Prov." },
-    RUNNING: { fr: "Active", en: "Run" },
-    AWAITING_APPROVAL: { fr: "Valid.", en: "Appr." },
-    RESUMING: { fr: "Reprise", en: "Resume" },
-    DESTROYING: { fr: "Arrêt", en: "Stop" },
-    DESTROYED: { fr: "Détruite", en: "Done" },
-  };
-  return labels[stage][locale];
+function stageShortLabel(stage: EphemeralSandboxDisplayStatusV1, locale: Locale): string {
+  return translateMessage(locale, `ephemeralSandboxes.stageShort.${stage}`);
 }
 
 // Pure Tailwind transform scaleX classes (CSP style-src 'self': zero inline styles, GPU-composited).
