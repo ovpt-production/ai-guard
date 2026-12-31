@@ -3,7 +3,9 @@ import {
   AlertTriangle,
   Bot,
   CheckCircle2,
+  ChevronDown,
   Cpu,
+  History,
   Play,
   ShieldAlert,
   ShieldCheck,
@@ -488,34 +490,77 @@ export function PolicySimulatorWorkspace({
     }
   };
 
-  const formContent = (
-    <div className="space-y-4">
+  const shortVerdictLabel = (verdict: PolicySimulationResultV1["verdict"]) =>
+    verdict === "allow"
+      ? t("m322.simulator.verdictAllowShort")
+      : verdict === "require_approval"
+        ? t("m322.simulator.verdictApprovalShort")
+        : t("m322.simulator.verdictDenyShort");
+
+  const selectedActionLabel = selectedActionDef
+    ? pickLocalizedValue(locale, { fr: selectedActionDef.label_fr, en: selectedActionDef.label_en })
+    : actionKind;
+
+  const triggeredCheck = useMemo(() => {
+    if (!result || result.checks.length === 0) return null;
+    if (result.verdict === "deny") {
+      return result.checks.find((c) => c.outcome === "deny") ?? result.checks[0];
+    }
+    if (result.verdict === "require_approval") {
+      return (
+        result.checks.find((c) => c.outcome === "require_approval" || c.outcome === "warn") ??
+        result.checks[0]
+      );
+    }
+    return result.checks[0];
+  }, [result]);
+
+  const builderForm = (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        void handleSimulate();
+      }}
+      className="space-y-5"
+    >
       {/* M321 (LEV-12 / UC-AIG-017): Replayable scenario presets */}
-      <div className="space-y-1.5" data-testid="m321-simulator-presets">
-        <span className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
+      <div className="space-y-2" data-testid="m321-simulator-presets">
+        <span className="block text-xs font-medium text-[var(--ovpt-text-secondary)]">
           {t("m321.simulator.presetsTitle")}
         </span>
-        <div className="flex flex-wrap gap-1.5">
-          {SIMULATOR_SCENARIO_PRESETS.map((preset) => (
-            <button
-              key={preset.id}
-              type="button"
-              data-testid={`m321-sim-preset-${preset.id}`}
-              onClick={() => {
-                setActionKind(preset.actionKind);
-                setTarget(preset.target);
-                setIsolationMode(preset.isolationMode);
-                invalidateFormState();
-              }}
-              className="rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface-elevated)] px-2.5 py-1.5 text-xs font-medium text-[var(--ovpt-text-primary)] hover:border-[var(--ovpt-control-border-hover)] cursor-pointer"
-            >
-              {t(preset.labelKey)}
-            </button>
-          ))}
+        <div className="flex flex-wrap gap-2">
+          {SIMULATOR_SCENARIO_PRESETS.map((preset) => {
+            const active =
+              actionKind === preset.actionKind &&
+              target.trim() === preset.target &&
+              isolationMode === preset.isolationMode;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                aria-pressed={active}
+                data-testid={`m321-sim-preset-${preset.id}`}
+                onClick={() => {
+                  setActionKind(preset.actionKind);
+                  setTarget(preset.target);
+                  setIsolationMode(preset.isolationMode);
+                  invalidateFormState();
+                }}
+                className={cn(
+                  "min-h-[36px] rounded-lg border px-3 py-1.5 text-xs font-medium transition-[background-color,border-color,color] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ovpt-focus)]",
+                  active
+                    ? "border-[var(--ovpt-volt-deep)] bg-[var(--ovpt-volt)] text-[var(--ovpt-volt-ink)] font-semibold shadow-[var(--ovpt-shadow-sm)]"
+                    : "border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface-elevated)] text-[var(--ovpt-text-primary)] hover:border-[var(--ovpt-control-border-hover)] hover:bg-[var(--ovpt-surface)]",
+                )}
+              >
+                {t(preset.labelKey)}
+              </button>
+            );
+          })}
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <div className={cn("grid grid-cols-1 gap-4", !standalone && "sm:grid-cols-2")}>
         <div className="space-y-1.5">
           <label htmlFor="simulator-action-kind-trigger" className="block text-xs font-semibold text-[var(--ovpt-text-primary)]">
             {t("ActionSimulatorModal.action_type_5961de")}
@@ -595,7 +640,7 @@ export function PolicySimulatorWorkspace({
               selectedActionDef?.example_target ??
               (t("ActionSimulatorModal.select_an_action_type_first_3eb2fd"))
             }
-            className="ovpt-input h-11 min-h-[44px] rounded-xl text-sm"
+            className="ovpt-input h-11 min-h-[44px] rounded-xl font-mono text-sm"
           />
         )}
       </div>
@@ -611,15 +656,18 @@ export function PolicySimulatorWorkspace({
       </div>
 
       {standalone ? (
-        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+        <div className="pt-1">
           <Button
+            type="submit"
             variant="primary"
+            size="lg"
             loading={running}
             disabled={unknownAction}
             onClick={() => void handleSimulate()}
             data-testid="simulator-run-btn"
+            className="w-full"
           >
-            <Play className="h-3.5 w-3.5" aria-hidden="true" />
+            <Play className="h-4 w-4" aria-hidden="true" />
             <span>{t("simulateRun")}</span>
           </Button>
         </div>
@@ -635,281 +683,366 @@ export function PolicySimulatorWorkspace({
           <span>{error}</span>
         </div>
       ) : null}
+    </form>
+  );
 
-      {result ? (
-        <div className="space-y-4" data-testid="simulator-result">
-          <div
-            ref={resultSummaryRef}
-            tabIndex={-1}
-            data-testid="simulator-result-summary"
-            className={cn(
-              "rounded-2xl border p-4 space-y-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ovpt-focus)]",
-              result.verdict === "allow"
-                ? "border-[var(--ovpt-ok-border)] bg-[var(--ovpt-ok-bg)] text-[var(--ovpt-ok-ink)]"
-                : result.verdict === "require_approval"
-                  ? "border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] text-[var(--ovpt-warn-ink)]"
-                  : "border-[var(--ovpt-danger-border)] bg-[var(--ovpt-danger-bg)] text-[var(--ovpt-danger-ink)]",
+  const historyPanel =
+    history.length > 0 ? (
+      <div
+        data-testid="m321-simulator-history"
+        className="rounded-2xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] p-4 space-y-2.5 text-xs"
+      >
+        <p className="flex items-center gap-1.5 font-semibold text-[var(--ovpt-text-primary)]">
+          <History className="h-3.5 w-3.5 text-[var(--ovpt-text-secondary)]" aria-hidden="true" />
+          <span>{t("m321.simulator.historyTitle", { count: String(history.length) })}</span>
+        </p>
+        <ul className="divide-y divide-[var(--ovpt-border)]">
+          {history.map((item) => (
+            <li
+              key={item.id}
+              className="flex flex-wrap items-center justify-between gap-2 py-2 first:pt-0 last:pb-0"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <Badge tone={verdictTone(item.verdict)} dot>
+                  {shortVerdictLabel(item.verdict)}
+                </Badge>
+                <span className="font-mono text-[var(--ovpt-text-primary)] truncate">{item.target}</span>
+              </div>
+              <Button
+                size="sm"
+                variant="ghost"
+                data-testid={`m321-sim-replay-${item.id}`}
+                onClick={() => {
+                  setActionKind(item.actionKind);
+                  setTarget(item.target);
+                  setIsolationMode(item.isolationMode);
+                  invalidateFormState();
+                }}
+              >
+                {t("m321.simulator.replay")}
+              </Button>
+            </li>
+          ))}
+        </ul>
+      </div>
+    ) : null;
+
+  const resultPanel = result ? (
+    <div className="space-y-4" data-testid="simulator-result">
+      {/* Prominent visual verdict hero */}
+      <div
+        ref={resultSummaryRef}
+        tabIndex={-1}
+        data-testid="simulator-result-summary"
+        className={cn(
+          "rounded-2xl border border-l-4 p-5 space-y-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ovpt-focus)]",
+          result.verdict === "allow"
+            ? "border-[var(--ovpt-ok-border)] border-l-[var(--ovpt-ok-solid)] bg-[var(--ovpt-ok-bg)] text-[var(--ovpt-ok-ink)]"
+            : result.verdict === "require_approval"
+              ? "border-[var(--ovpt-warn-border)] border-l-[var(--ovpt-warn-solid)] bg-[var(--ovpt-warn-bg)] text-[var(--ovpt-warn-ink)]"
+              : "border-[var(--ovpt-danger-border)] border-l-[var(--ovpt-danger-solid)] bg-[var(--ovpt-danger-bg)] text-[var(--ovpt-danger-ink)]",
+        )}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex items-center gap-2.5 text-base font-semibold">
+            {result.verdict === "allow" ? (
+              <CheckCircle2 className="h-5 w-5 shrink-0" aria-hidden="true" />
+            ) : result.verdict === "require_approval" ? (
+              <ShieldAlert className="h-5 w-5 shrink-0" aria-hidden="true" />
+            ) : (
+              <XCircle className="h-5 w-5 shrink-0" aria-hidden="true" />
             )}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-2 text-sm font-semibold">
-                {result.verdict === "allow" ? (
-                  <CheckCircle2 className="h-5 w-5" aria-hidden="true" />
-                ) : result.verdict === "require_approval" ? (
-                  <ShieldAlert className="h-5 w-5" aria-hidden="true" />
-                ) : (
-                  <XCircle className="h-5 w-5" aria-hidden="true" />
-                )}
-                <span>
-                  {result.verdict === "allow"
-                    ? t("ActionSimulatorModal.action_allowed_4966ce")
-                    : result.verdict === "require_approval"
-                      ? t("requireApproval")
-                      : t("ActionSimulatorModal.action_denied_3739a6")}
+            <span>
+              {result.verdict === "allow"
+                ? t("ActionSimulatorModal.action_allowed_4966ce")
+                : result.verdict === "require_approval"
+                  ? t("requireApproval")
+                  : t("ActionSimulatorModal.action_denied_3739a6")}
+            </span>
+          </div>
+          <Badge tone={verdictTone(result.verdict)}>
+            {t("ActionSimulatorModal.dry_run_no_effect_d361ba")}
+          </Badge>
+        </div>
+
+        <p className="text-sm leading-relaxed">
+          {pickLocalizedValue(locale, { fr: result.summary_fr, en: result.summary_en })}
+        </p>
+
+        {evaluatedSnapshot ? (
+          <div className="flex flex-wrap items-center gap-2 pt-1 text-xs opacity-90">
+            <span className="rounded-md bg-[var(--ovpt-surface)]/80 px-2 py-0.5 font-mono text-[var(--ovpt-text-primary)] border border-[var(--ovpt-border)]">
+              {evaluatedSnapshot.target}
+            </span>
+            <span className="rounded-md bg-[var(--ovpt-surface)]/80 px-2 py-0.5 text-[var(--ovpt-text-secondary)] border border-[var(--ovpt-border)]">
+              {selectedActionLabel}
+            </span>
+            <span className="rounded-md bg-[var(--ovpt-surface)]/80 px-2 py-0.5 text-[var(--ovpt-text-secondary)] border border-[var(--ovpt-border)]">
+              {evaluatedSnapshot.isolationMode === "strict"
+                ? t("m322.simulator.modeStrictShort")
+                : t("m322.simulator.modeStandardShort")}
+            </span>
+          </div>
+        ) : null}
+      </div>
+
+      {/* Triggered rule callout */}
+      {triggeredCheck ? (
+        <div
+          data-testid="simulator-triggered-rule"
+          className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] p-4 space-y-2 text-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-[var(--ovpt-text-primary)]">
+              {t("m322.simulator.triggeredRuleLabel")} · {humanSimulationLayerLabel(triggeredCheck.layer, locale)}
+            </span>
+            <div className="flex items-center gap-2">
+              {result.reason_code ? (
+                <span className="rounded-md border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-2 py-0.5 font-mono text-[11px] text-[var(--ovpt-text-secondary)]">
+                  {result.reason_code}
                 </span>
-              </span>
-              <Badge tone={verdictTone(result.verdict)}>
-                {t("ActionSimulatorModal.dry_run_no_effect_d361ba")}
+              ) : null}
+              <Badge tone={checkTone(triggeredCheck.outcome)}>
+                {triggeredCheck.outcome === "pass"
+                  ? "OK"
+                  : triggeredCheck.outcome === "deny"
+                    ? t("verdictDenySingle")
+                    : triggeredCheck.outcome === "require_approval"
+                      ? t("requireApproval")
+                      : triggeredCheck.outcome === "warn"
+                        ? t("ActionSimulatorModal.warning_6c5b89")
+                        : "—"}
               </Badge>
             </div>
-            <p className="text-xs leading-relaxed">
-              {pickLocalizedValue(locale, { fr: result.summary_fr, en: result.summary_en })}
-            </p>
+          </div>
+          <p className="text-[var(--ovpt-text-secondary)] leading-relaxed">
+            {pickLocalizedValue(locale, {
+              fr: triggeredCheck.message_fr,
+              en: triggeredCheck.message_en,
+            })}
+          </p>
+        </div>
+      ) : null}
+
+      {/* Remediation & opt-in AI explanation */}
+      {result.verdict !== "allow" ? (
+        <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="space-y-0.5">
+              <p className="text-xs font-semibold text-[var(--ovpt-text-primary)]">
+                {t("m322.simulator.remediationTitle")}
+              </p>
+              <p className="text-xs text-[var(--ovpt-text-secondary)]">
+                {t("ActionSimulatorModal.need_help_understanding_this_213e50")}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {isNetworkAction && onOpenEgressWithHosts && (() => {
+                const parsed = parseNetworkTargetForEgress(evaluatedSnapshot?.target ?? target);
+                return parsed ? (
+                  <Button
+                    variant="accent"
+                    size="sm"
+                    data-testid="m321-simulator-allow-host-btn"
+                    onClick={() => {
+                      onAfterApply?.();
+                      onOpenEgressWithHosts([parsed]);
+                    }}
+                  >
+                    <span>{t("m321.bridge.allowHostInEgress")}</span>
+                  </Button>
+                ) : null;
+              })()}
+              <Button
+                variant="secondary"
+                size="sm"
+                loading={explaining}
+                onClick={() => void handleOptInExplain()}
+                data-testid="simulator-ai-explain-btn"
+              >
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t("aiExplainCta")}</span>
+              </Button>
+            </div>
           </div>
 
-          {result.checks.length > 0 ? (
-            <div className="space-y-2">
-              <p className="text-xs font-semibold text-[var(--ovpt-text-secondary)]">
-                {t("ActionSimulatorModal.evaluated_controls_c0eb53")}
-              </p>
-              <ul className="divide-y divide-[var(--ovpt-border)] rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)]">
-                {result.checks.map((chk, idx) => (
-                  <li key={`${chk.layer}-${idx}`} className="flex items-start justify-between gap-3 px-3.5 py-2.5 text-xs">
-                    <div className="min-w-0">
-                      <p className="font-semibold text-[var(--ovpt-text-primary)]">
-                        {humanSimulationLayerLabel(chk.layer, locale)}
-                      </p>
-                      <p className="text-[var(--ovpt-text-secondary)]">
-                        {pickLocalizedValue(locale, { fr: chk.message_fr, en: chk.message_en })}
-                      </p>
-                    </div>
-                    <Badge tone={checkTone(chk.outcome)} className="shrink-0">
-                      {chk.outcome === "pass"
-                        ? "OK"
-                        : chk.outcome === "deny"
-                          ? t("verdictDenySingle")
-                          : chk.outcome === "require_approval"
-                            ? t("requireApproval")
-                            : chk.outcome === "warn"
-                              ? t("ActionSimulatorModal.warning_6c5b89")
-                              : "—"}
-                    </Badge>
-                  </li>
-                ))}
-              </ul>
-            </div>
+          {explainError ? (
+            <p role="alert" className="text-xs text-[var(--ovpt-danger-ink)]">
+              {explainError}
+            </p>
           ) : null}
 
-          {result.verdict !== "allow" ? (
-            <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3.5 space-y-3">
+          {explanation ? (
+            <div
+              data-testid="simulator-ai-result"
+              className="rounded-xl border border-[var(--ovpt-border-strong)] bg-[var(--ovpt-surface)] p-4 space-y-3 text-xs"
+            >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-medium text-[var(--ovpt-text-secondary)]">
-                  {t("ActionSimulatorModal.need_help_understanding_this_213e50")}
-                </span>
-                <div className="flex flex-wrap items-center gap-2">
-                  {isNetworkAction && onOpenEgressWithHosts && (() => {
-                    const parsed = parseNetworkTargetForEgress(evaluatedSnapshot?.target ?? target);
-                    return parsed ? (
-                      <Button
-                        variant="accent"
-                        size="sm"
-                        data-testid="m321-simulator-allow-host-btn"
-                        onClick={() => {
-                          onAfterApply?.();
-                          onOpenEgressWithHosts([parsed]);
-                        }}
-                      >
-                        <span>{t("m321.bridge.allowHostInEgress")}</span>
-                      </Button>
-                    ) : null;
-                  })()}
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    loading={explaining}
-                    onClick={() => void handleOptInExplain()}
-                    data-testid="simulator-ai-explain-btn"
-                  >
-                    <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>{t("aiExplainCta")}</span>
-                  </Button>
-                </div>
+                <Badge tone={explanation.source === "ai_assistant" ? "indigo" : "neutral"}>
+                  {explanation.source === "ai_assistant" ? (
+                    <Bot className="h-3 w-3" aria-hidden="true" />
+                  ) : (
+                    <Cpu className="h-3 w-3" aria-hidden="true" />
+                  )}
+                  <span>
+                    {explanation.source === "ai_assistant"
+                      ? `${t("aiSourceAssistant")}${explanation.provider_label ? ` · ${explanation.provider_label}` : ""}`
+                      : t("aiSourceDeterministic")}
+                  </span>
+                </Badge>
+                <Badge tone={explanation.server_validation.valid ? "emerald" : "amber"} dot>
+                  <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                  <span>
+                    {explanation.server_validation.valid ? t("aiServerValidated") : t("aiServerInvalid")}
+                  </span>
+                </Badge>
               </div>
 
-              {explainError ? (
-                <p role="alert" className="text-xs text-[var(--ovpt-danger-ink)]">
-                  {explainError}
-                </p>
+              <p className="text-[var(--ovpt-text-primary)] leading-relaxed">
+                {pickLocalizedValue(locale, { fr: explanation.explanation_fr, en: explanation.explanation_en })}
+              </p>
+
+              {explanation.root_causes.length > 0 ? (
+                <ul className="list-disc pl-4 space-y-1 text-[var(--ovpt-text-secondary)]">
+                  {explanation.root_causes.map((rc, i) => (
+                    <li key={`${rc.code}-${i}`}>{pickLocalizedValue(locale, { fr: rc.message_fr, en: rc.message_en })}</li>
+                  ))}
+                </ul>
               ) : null}
 
-              {explanation ? (
+              {explanation.server_validation.errors.length > 0 ? (
                 <div
-                  data-testid="simulator-ai-result"
-                  className="rounded-xl border border-[var(--ovpt-border-strong)] bg-[var(--ovpt-surface)] p-4 space-y-3 text-xs"
+                  role="alert"
+                  data-testid="simulator-validation-errors"
+                  className="rounded-lg border border-[var(--ovpt-danger-border)] bg-[var(--ovpt-danger-bg)] p-3 space-y-1 text-[var(--ovpt-danger-ink)]"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <Badge tone={explanation.source === "ai_assistant" ? "indigo" : "neutral"}>
-                      {explanation.source === "ai_assistant" ? (
-                        <Bot className="h-3 w-3" aria-hidden="true" />
-                      ) : (
-                        <Cpu className="h-3 w-3" aria-hidden="true" />
-                      )}
-                      <span>
-                        {explanation.source === "ai_assistant"
-                          ? `${t("aiSourceAssistant")}${explanation.provider_label ? ` · ${explanation.provider_label}` : ""}`
-                          : t("aiSourceDeterministic")}
-                      </span>
-                    </Badge>
-                    <Badge tone={explanation.server_validation.valid ? "emerald" : "amber"} dot>
-                      <ShieldCheck className="h-3 w-3" aria-hidden="true" />
-                      <span>
-                        {explanation.server_validation.valid ? t("aiServerValidated") : t("aiServerInvalid")}
-                      </span>
-                    </Badge>
-                  </div>
-
-                  <p className="text-[var(--ovpt-text-primary)] leading-relaxed">
-                    {pickLocalizedValue(locale, { fr: explanation.explanation_fr, en: explanation.explanation_en })}
+                  <p className="font-semibold">
+                    {t("ActionSimulatorModal.validation_errors_5c081d")}
                   </p>
-
-                  {explanation.root_causes.length > 0 ? (
-                    <ul className="list-disc pl-4 space-y-1 text-[var(--ovpt-text-secondary)]">
-                      {explanation.root_causes.map((rc, i) => (
-                        <li key={`${rc.code}-${i}`}>{pickLocalizedValue(locale, { fr: rc.message_fr, en: rc.message_en })}</li>
-                      ))}
-                    </ul>
-                  ) : null}
-
-                  {explanation.server_validation.errors.length > 0 ? (
-                    <div
-                      role="alert"
-                      data-testid="simulator-validation-errors"
-                      className="rounded-lg border border-[var(--ovpt-danger-border)] bg-[var(--ovpt-danger-bg)] p-3 space-y-1 text-[var(--ovpt-danger-ink)]"
-                    >
-                      <p className="font-semibold">
-                        {t("ActionSimulatorModal.validation_errors_5c081d")}
-                      </p>
-                      <ul className="list-disc pl-4 space-y-1">
-                        {explanation.server_validation.errors.map((ve, i) => (
-                          <li key={`${ve.code}-${ve.field}-${i}`}>
-                            {ve.field ? <span className="font-mono font-semibold">{ve.field}: </span> : null}
-                            <span>{pickLocalizedValue(locale, { fr: ve.message_fr, en: ve.message_en })}</span>
-                            {ve.suggested_fix ? (
-                              <span className="block opacity-90">
-                                {t("ActionSimulatorModal.suggested_fix_f8e1de")}
-                                {ve.suggested_fix}
-                              </span>
-                            ) : null}
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  ) : null}
-
-                  {explanation.server_validation.warnings.length > 0 ? (
-                    <div
-                      role="status"
-                      data-testid="simulator-validation-warnings"
-                      className="rounded-lg border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] p-3 space-y-1 text-[var(--ovpt-warn-ink)]"
-                    >
-                      <p className="font-semibold">
-                        {t("ActionSimulatorModal.validation_warnings_9a19df")}
-                      </p>
-                      <ul className="list-disc pl-4 space-y-1">
-                        {explanation.server_validation.warnings.map((vw, i) => (
-                          <li key={`${vw.code}-${vw.field}-${i}`}>
-                            {vw.field ? <span className="font-mono font-semibold">{vw.field}: </span> : null}
-                            <span>{pickLocalizedValue(locale, { fr: vw.message_fr, en: vw.message_en })}</span>
-                            {vw.suggested_fix ? (
-                              <span className="block opacity-90">
-                                {t("ActionSimulatorModal.suggestion_b55ec0")}
-                                {vw.suggested_fix}
-                              </span>
-                            ) : null}
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  ) : null}
-
-                  {explanation.proposed_destinations.length > 0 &&
-                  explanation.server_validation.valid &&
-                  onOpenEgressWithHosts ? (
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--ovpt-border)] pt-3">
-                      <span className="text-[11px] text-[var(--ovpt-text-secondary)]">{t("aiNoAutoApplyNote")}</span>
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        data-testid="simulator-apply-to-egress-btn"
-                        onClick={() => {
-                          onAfterApply?.();
-                          onOpenEgressWithHosts(explanation.proposed_destinations);
-                        }}
-                      >
-                        {t("aiApplyProposal")}
-                      </Button>
-                    </div>
-                  ) : (
-                    <p className="text-[11px] text-[var(--ovpt-text-secondary)]">{t("aiNoAutoApplyNote")}</p>
-                  )}
+                  <ul className="list-disc pl-4 space-y-1">
+                    {explanation.server_validation.errors.map((ve, i) => (
+                      <li key={`${ve.code}-${ve.field}-${i}`}>
+                        {ve.field ? <span className="font-mono font-semibold">{ve.field}: </span> : null}
+                        <span>{pickLocalizedValue(locale, { fr: ve.message_fr, en: ve.message_en })}</span>
+                        {ve.suggested_fix ? (
+                          <span className="block opacity-90">
+                            {t("ActionSimulatorModal.suggested_fix_f8e1de")}
+                            {ve.suggested_fix}
+                          </span>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               ) : null}
+
+              {explanation.server_validation.warnings.length > 0 ? (
+                <div
+                  role="status"
+                  data-testid="simulator-validation-warnings"
+                  className="rounded-lg border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] p-3 space-y-1 text-[var(--ovpt-warn-ink)]"
+                >
+                  <p className="font-semibold">
+                    {t("ActionSimulatorModal.validation_warnings_9a19df")}
+                  </p>
+                  <ul className="list-disc pl-4 space-y-1">
+                    {explanation.server_validation.warnings.map((vw, i) => (
+                      <li key={`${vw.code}-${vw.field}-${i}`}>
+                        {vw.field ? <span className="font-mono font-semibold">{vw.field}: </span> : null}
+                        <span>{pickLocalizedValue(locale, { fr: vw.message_fr, en: vw.message_en })}</span>
+                        {vw.suggested_fix ? (
+                          <span className="block opacity-90">
+                            {t("ActionSimulatorModal.suggestion_b55ec0")}
+                            {vw.suggested_fix}
+                          </span>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+
+              {explanation.proposed_destinations.length > 0 &&
+              explanation.server_validation.valid &&
+              onOpenEgressWithHosts ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--ovpt-border)] pt-3">
+                  <span className="text-[11px] text-[var(--ovpt-text-secondary)]">{t("aiNoAutoApplyNote")}</span>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    data-testid="simulator-apply-to-egress-btn"
+                    onClick={() => {
+                      onAfterApply?.();
+                      onOpenEgressWithHosts(explanation.proposed_destinations);
+                    }}
+                  >
+                    {t("aiApplyProposal")}
+                  </Button>
+                </div>
+              ) : (
+                <p className="text-[11px] text-[var(--ovpt-text-secondary)]">{t("aiNoAutoApplyNote")}</p>
+              )}
             </div>
           ) : null}
         </div>
       ) : null}
 
-      {history.length > 0 ? (
-        <div
-          data-testid="m321-simulator-history"
-          className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-3 space-y-2 text-xs"
+      {/* Collapsible layer-by-layer trace */}
+      {result.checks.length > 0 ? (
+        <details
+          data-testid="simulator-trace-details"
+          className="group rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] overflow-hidden"
         >
-          <p className="font-semibold text-[var(--ovpt-text-secondary)]">
-            {t("m321.simulator.historyTitle", { count: String(history.length) })}
-          </p>
-          <ul className="space-y-1.5">
-            {history.map((item) => (
-              <li
-                key={item.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] px-2.5 py-1.5"
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  <Badge tone={verdictTone(item.verdict)}>{item.verdict}</Badge>
-                  <span className="font-mono text-[var(--ovpt-text-primary)] truncate">{item.target}</span>
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 text-xs font-semibold text-[var(--ovpt-text-primary)] hover:bg-[var(--ovpt-surface-elevated)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--ovpt-focus)]">
+            <span className="flex items-center gap-2">
+              <span>{t("m322.simulator.traceSummary", { count: String(result.checks.length) })}</span>
+              <span className="font-normal text-[var(--ovpt-text-secondary)]">
+                · {t("m322.simulator.traceHint")}
+              </span>
+            </span>
+            <ChevronDown
+              className="h-4 w-4 shrink-0 text-[var(--ovpt-text-secondary)] transition-transform group-open:rotate-180"
+              aria-hidden="true"
+            />
+          </summary>
+          <ul className="divide-y divide-[var(--ovpt-border)] border-t border-[var(--ovpt-border)]">
+            {result.checks.map((chk, idx) => (
+              <li key={`${chk.layer}-${idx}`} className="flex items-start justify-between gap-3 px-4 py-3 text-xs">
+                <div className="min-w-0">
+                  <p className="font-semibold text-[var(--ovpt-text-primary)]">
+                    {humanSimulationLayerLabel(chk.layer, locale)}
+                  </p>
+                  <p className="mt-0.5 text-[var(--ovpt-text-secondary)] leading-relaxed">
+                    {pickLocalizedValue(locale, { fr: chk.message_fr, en: chk.message_en })}
+                  </p>
                 </div>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  data-testid={`m321-sim-replay-${item.id}`}
-                  onClick={() => {
-                    setActionKind(item.actionKind);
-                    setTarget(item.target);
-                    setIsolationMode(item.isolationMode);
-                    invalidateFormState();
-                  }}
-                >
-                  {t("m321.simulator.replay")}
-                </Button>
+                <Badge tone={checkTone(chk.outcome)} className="shrink-0">
+                  {chk.outcome === "pass"
+                    ? "OK"
+                    : chk.outcome === "deny"
+                      ? t("verdictDenySingle")
+                      : chk.outcome === "require_approval"
+                        ? t("requireApproval")
+                        : chk.outcome === "warn"
+                          ? t("ActionSimulatorModal.warning_6c5b89")
+                          : "—"}
+                </Badge>
               </li>
             ))}
           </ul>
-        </div>
+        </details>
       ) : null}
     </div>
-  );
+  ) : null;
 
   if (!standalone) {
-    return formContent;
+    return (
+      <div className="space-y-4">
+        {builderForm}
+        {resultPanel}
+        {historyPanel}
+      </div>
+    );
   }
 
   return (
@@ -920,7 +1053,69 @@ export function PolicySimulatorWorkspace({
         </h1>
         <p className="text-sm text-[var(--ovpt-text-secondary)]">{t("simulateActionSub")}</p>
       </div>
-      <Card className="w-full p-5 sm:p-6">{formContent}</Card>
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
+        <div className="lg:col-span-5 lg:col-start-1">
+          <Card className="w-full p-5 sm:p-6 space-y-5">
+            <div className="space-y-1">
+              <h2 className="text-sm font-semibold text-[var(--ovpt-text-primary)]">
+                {t("m322.simulator.builderTitle")}
+              </h2>
+              <p className="text-xs text-[var(--ovpt-text-secondary)]">
+                {t("m322.simulator.builderHint")}
+              </p>
+            </div>
+            {builderForm}
+          </Card>
+        </div>
+
+        <div className="lg:col-span-7 lg:col-start-6 lg:row-start-1 lg:row-span-2 space-y-4">
+          {resultPanel ?? (
+            <Card
+              data-testid="simulator-empty-result"
+              className="w-full p-6 sm:p-8 flex flex-col justify-between gap-6 border-dashed"
+            >
+              <div className="space-y-2">
+                <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] text-[var(--ovpt-text-primary)]">
+                  <ShieldCheck className="h-5 w-5" aria-hidden="true" />
+                </span>
+                <h2 className="text-base font-semibold text-[var(--ovpt-text-primary)]">
+                  {t("m322.simulator.emptyTitle")}
+                </h2>
+                <p className="text-sm text-[var(--ovpt-text-secondary)] max-w-prose leading-relaxed">
+                  {t("m322.simulator.emptyDesc")}
+                </p>
+              </div>
+              <dl className="grid grid-cols-1 gap-3 sm:grid-cols-3 border-t border-[var(--ovpt-border)] pt-4 text-xs">
+                <div className="min-w-0">
+                  <dt className="text-[var(--ovpt-text-secondary)]">{t("m322.simulator.previewAction")}</dt>
+                  <dd className="mt-1 font-medium text-[var(--ovpt-text-primary)] truncate">
+                    {selectedActionLabel}
+                  </dd>
+                </div>
+                <div className="min-w-0">
+                  <dt className="text-[var(--ovpt-text-secondary)]">{t("m322.simulator.previewTarget")}</dt>
+                  <dd className="mt-1 font-mono font-medium text-[var(--ovpt-text-primary)] truncate">
+                    {target.trim() || "—"}
+                  </dd>
+                </div>
+                <div className="min-w-0">
+                  <dt className="text-[var(--ovpt-text-secondary)]">{t("m322.simulator.previewMode")}</dt>
+                  <dd className="mt-1 font-medium text-[var(--ovpt-text-primary)]">
+                    {isolationMode === "strict"
+                      ? t("m322.simulator.modeStrictShort")
+                      : t("m322.simulator.modeStandardShort")}
+                  </dd>
+                </div>
+              </dl>
+            </Card>
+          )}
+        </div>
+
+        {historyPanel ? (
+          <div className="lg:col-span-5 lg:col-start-1">{historyPanel}</div>
+        ) : null}
+      </div>
     </div>
   );
 }

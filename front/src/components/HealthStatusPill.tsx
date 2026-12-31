@@ -176,6 +176,7 @@ export function HealthStatusPill({
         onClose={() => setOpen(false)}
         title={t("serviceVersions")}
         subtitle={`${modeLabel} · ${summary.message}`}
+        className="max-w-2xl"
         dataTestId="health-diagnostic-dialog"
         footer={
           <div className="flex flex-wrap items-center gap-2">
@@ -209,80 +210,95 @@ export function HealthStatusPill({
           </div>
         }
       >
-        <div className="space-y-4">
+        <div className="space-y-5">
+          {/* Unified concordance & release identity bar */}
           <div
+            data-testid="health-identity-summary"
             className={cn(
-              "flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs",
-              versionsMatch
-                ? "border-[var(--ovpt-ok-border)] bg-[var(--ovpt-ok-bg)] text-[var(--ovpt-ok-ink)]"
-                : "border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] text-[var(--ovpt-warn-ink)]",
+              "flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3.5",
+              loading
+                ? "border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)]"
+                : versionsMatch
+                  ? "border-[var(--ovpt-ok-border)] bg-[var(--ovpt-ok-bg)]"
+                  : "border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)]",
             )}
           >
-            <span className="flex items-center gap-2 font-semibold">
-              {versionsMatch ? (
-                <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-              ) : (
-                <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
-              )}
-              <span>{result}</span>
-            </span>
-            <Badge tone={versionsMatch ? "emerald" : "amber"}>{modeLabel}</Badge>
-          </div>
-
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 text-xs">
-            <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] p-3">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
-                {t("HealthStatusPill.authentication_5ceba9")}
-              </p>
-              <p className="mt-1 font-semibold text-[var(--ovpt-text-primary)]">
-                {authMethod === "oidc"
-                  ? t("HealthStatusPill.organization_sso_f3d6b3")
-                  : t("HealthStatusPill.local_personal_token_cba724")}
-              </p>
-            </div>
-            <div className="rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] p-3">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
-                {t("HealthStatusPill.decision_engine_b8b360")}
-              </p>
-              <p className="mt-1 font-semibold text-[var(--ovpt-text-primary)]">
-                {capabilities?.decision_engine.label ?? t("unavailable")}
-              </p>
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3.5 py-2 text-xs">
-              <div className="min-w-0">
-                <p className="font-semibold text-[var(--ovpt-text-primary)]">OVPT · AI-Guard · {displayRelease}</p>
-                {revTag ? (
-                  <p className="font-mono text-[11px] text-[var(--ovpt-text-secondary)]">{revTag}</p>
-                ) : null}
-              </div>
-              <Button
-                variant="secondary"
-                size="sm"
-                data-testid="health-identity-copy-btn"
-                onClick={() => void handleCopyIdentity()}
+            <div className="flex items-start gap-3 min-w-0">
+              <span
+                className={cn(
+                  "mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border",
+                  loading
+                    ? "border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] text-[var(--ovpt-text-secondary)]"
+                    : versionsMatch
+                      ? "border-[var(--ovpt-ok-border)] bg-[var(--ovpt-surface)] text-[var(--ovpt-ok-ink)]"
+                      : "border-[var(--ovpt-warn-border)] bg-[var(--ovpt-surface)] text-[var(--ovpt-warn-ink)]",
+                )}
               >
-                {copied ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
-                <span>
-                  {copied
-                    ? t("BuildIdentityPill.copied_4d474c")
-                    : t("copyValue")}
-                </span>
-              </Button>
+                {versionsMatch ? (
+                  <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+                )}
+              </span>
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <p
+                    className={cn(
+                      "text-sm font-semibold",
+                      loading
+                        ? "text-[var(--ovpt-text-primary)]"
+                        : versionsMatch
+                          ? "text-[var(--ovpt-ok-ink)]"
+                          : "text-[var(--ovpt-warn-ink)]",
+                    )}
+                  >
+                    {result}
+                  </p>
+                  <Badge tone={versionsMatch ? "emerald" : "amber"}>{modeLabel}</Badge>
+                </div>
+                <p className="text-xs text-[var(--ovpt-text-secondary)] tabular-nums">
+                  <span className="font-medium text-[var(--ovpt-text-primary)]">
+                    OVPT · AI-Guard · {displayRelease}
+                  </span>
+                  {revTag ? (
+                    <>
+                      {" · "}
+                      <span className="font-mono" title={rawRevision ?? undefined}>
+                        {revTag}
+                      </span>
+                    </>
+                  ) : null}
+                </p>
+              </div>
             </div>
+            <Button
+              variant="secondary"
+              size="sm"
+              data-testid="health-identity-copy-btn"
+              onClick={() => void handleCopyIdentity()}
+            >
+              {copied ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
+              <span>
+                {copied
+                  ? t("BuildIdentityPill.copied_4d474c")
+                  : t("copyValue")}
+              </span>
+            </Button>
+          </div>
+
+          {/* Aligned service versions table */}
+          <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ovpt-text-secondary)]">
-                <Server className="h-3.5 w-3.5" aria-hidden="true" />
+              <h2 className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ovpt-text-primary)]">
+                <Server className="h-3.5 w-3.5 text-[var(--ovpt-text-secondary)]" aria-hidden="true" />
                 <span>{t("HealthStatusPill.observed_services_51b1b1")}</span>
-              </p>
+              </h2>
               {loading ? (
-                <span className="text-[11px] text-[var(--ovpt-text-secondary)]">
+                <span className="text-xs text-[var(--ovpt-text-secondary)]">
                   {t("healthChecking")}
                 </span>
               ) : versionsCheckedAt ? (
-                <time dateTime={versionsCheckedAt} className="text-[11px] text-[var(--ovpt-text-secondary)] tabular-nums">
+                <time dateTime={versionsCheckedAt} className="text-xs text-[var(--ovpt-text-secondary)] tabular-nums">
                   {t("BuildIdentityPill.last_checked_0c52d0")}
                   {new Intl.DateTimeFormat(getLocaleDefinition(locale).intlTag, {
                     day: "2-digit",
@@ -294,71 +310,152 @@ export function HealthStatusPill({
                 </time>
               ) : null}
             </div>
-            {rows.map((row) => {
-              const ok = row.version !== null;
-              const divergent = identityRowDiverges(effectiveFrontend, rows, row);
-              return (
-                <div
-                  key={row.component}
-                  data-component={row.component}
-                  data-divergent={divergent ? "true" : "false"}
-                  className={cn(
-                    "flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between rounded-xl border px-3.5 py-2.5 text-xs",
-                    divergent
-                      ? "border-[var(--rose-border)] bg-[var(--rose-bg)]"
-                      : "border-[var(--ovpt-border)] bg-[var(--ovpt-surface)]",
-                  )}
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <p className="font-semibold text-[var(--ovpt-text-primary)]">{row.label}</p>
-                      {divergent ? (
-                        <Badge tone="rose">{t("BuildIdentityPill.divergent_b9e726")}</Badge>
-                      ) : null}
-                    </div>
-                    <p className="text-[var(--ovpt-text-secondary)]">{row.message}</p>
-                    {ok ? (
-                      <p className="mt-1 text-[11px] font-mono text-[var(--ovpt-text-secondary)] break-all">
-                        {t("BuildIdentityPill.revision_b73c31")}
-                        {row.build?.revision ?? (t("BuildIdentityPill.unavailable_427da6"))}
-                      </p>
-                    ) : null}
-                  </div>
-                  <div className="min-w-0 sm:max-w-[45%] sm:text-right space-y-1">
-                    <Badge tone={divergent ? "rose" : ok ? "emerald" : "amber"} dot>
-                      {ok ? (row.release ?? row.version) : t("unavailable")}
-                    </Badge>
-                    {row.build?.id ? (
-                      <p className="text-[11px] font-mono text-[var(--ovpt-text-secondary)] break-all">{row.build.id}</p>
-                    ) : null}
-                  </div>
-                </div>
-              );
-            })}
+
+            <div className="overflow-x-auto rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)]">
+              <table
+                data-testid="service-versions-table"
+                className="w-full border-collapse text-left text-xs"
+              >
+                <thead className="hidden sm:table-header-group border-b border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] text-[var(--ovpt-text-secondary)]">
+                  <tr>
+                    <th scope="col" className="px-4 py-2.5 font-medium">
+                      {t("m322.versions.colService")}
+                    </th>
+                    <th scope="col" className="px-3 py-2.5 font-medium">
+                      {t("m322.versions.colVersion")}
+                    </th>
+                    <th scope="col" className="px-3 py-2.5 font-medium">
+                      {t("m322.versions.colRevision")}
+                    </th>
+                    <th scope="col" className="px-4 py-2.5 text-right font-medium">
+                      {t("m322.versions.colStatus")}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--ovpt-border)]">
+                  {rows.map((row) => {
+                    const ok = row.version !== null;
+                    const divergent = identityRowDiverges(effectiveFrontend, rows, row);
+                    const rowShortRev = shortRevisionTag(row.build?.revision);
+                    const showDistinctBuildId = Boolean(row.build?.id && row.build.id !== rowShortRev);
+                    return (
+                      <tr
+                        key={row.component}
+                        data-component={row.component}
+                        data-divergent={divergent ? "true" : "false"}
+                        className={cn(
+                          "block sm:table-row px-4 py-3 sm:p-0 transition-colors",
+                          divergent ? "bg-[var(--rose-bg)]" : "hover:bg-[var(--ovpt-surface-elevated)]/60",
+                        )}
+                      >
+                        <th
+                          scope="row"
+                          className="block sm:table-cell sm:px-4 sm:py-3 font-normal align-top"
+                        >
+                          <p className="font-semibold text-[var(--ovpt-text-primary)]">{row.label}</p>
+                          <p className="mt-0.5 text-[11px] text-[var(--ovpt-text-secondary)] leading-snug">
+                            {row.message}
+                          </p>
+                        </th>
+                        <td className="mt-2 sm:mt-0 inline-block sm:table-cell sm:px-3 sm:py-3 align-top tabular-nums">
+                          <span className="sm:hidden mr-1.5 text-[11px] text-[var(--ovpt-text-secondary)]">
+                            {t("m322.versions.colVersion")}:
+                          </span>
+                          <span className="font-mono font-semibold text-[var(--ovpt-text-primary)]">
+                            {ok ? (row.release ?? row.version) : "—"}
+                          </span>
+                        </td>
+                        <td className="mt-1 sm:mt-0 block sm:table-cell sm:px-3 sm:py-3 align-top tabular-nums">
+                          {ok ? (
+                            <div className="space-y-0.5">
+                              <span
+                                className={cn(
+                                  "font-mono text-[11px] text-[var(--ovpt-text-primary)]",
+                                  rowShortRev ? "whitespace-nowrap" : "break-all",
+                                )}
+                                title={row.build?.revision ?? undefined}
+                              >
+                                {rowShortRev ?? row.build?.revision ?? t("BuildIdentityPill.unavailable_427da6")}
+                                {row.build?.revision && rowShortRev ? (
+                                  <span className="sr-only"> ({row.build.revision})</span>
+                                ) : null}
+                              </span>
+                              {showDistinctBuildId && row.build?.id ? (
+                                <p className="font-mono text-[11px] text-[var(--ovpt-text-secondary)] break-all">
+                                  {row.build.id}
+                                </p>
+                              ) : null}
+                            </div>
+                          ) : (
+                            <span className="text-[var(--ovpt-text-secondary)]">—</span>
+                          )}
+                        </td>
+                        <td className="mt-2 sm:mt-0 block sm:table-cell sm:px-4 sm:py-3 sm:text-right align-top">
+                          <Badge tone={divergent ? "rose" : ok ? "emerald" : "amber"} dot>
+                            {divergent
+                              ? t("BuildIdentityPill.divergent_b9e726")
+                              : ok
+                                ? t("m322.versions.statusAligned")
+                                : loading
+                                  ? t("m322.versions.statusChecking")
+                                  : t("unavailable")}
+                          </Badge>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </div>
 
-          {capabilities ? (
-            <div className="space-y-1 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-3.5 py-2.5 text-xs text-[var(--ovpt-text-secondary)]">
-              <div className="flex flex-wrap items-center gap-2">
-                <ShieldCheck className="h-3.5 w-3.5 text-[var(--ovpt-ok-solid)] shrink-0" aria-hidden="true" />
-                <span>
-                  {capabilities.features.ai_assistant_enabled
-                    ? t("HealthStatusPill.decision_explanations_55ffff", { v0: t("aiSourceAssistant"), v1: capabilities.features.ai_assistant_provider_label ?? t("active") })
-                    : t("HealthStatusPill.decision_explanations_057751", { v0: t("aiSourceDeterministic") })}
-                </span>
-                {capabilities.features.persistent_sessions_enabled ? (
-                  <span className="inline-flex items-center gap-1">
-                    · <Activity className="h-3 w-3" aria-hidden="true" /> {t("persistentSessionsTitle")}
+          {/* Quiet environment metadata strip */}
+          <dl className="grid grid-cols-1 gap-x-6 gap-y-3 border-t border-[var(--ovpt-border)] pt-4 sm:grid-cols-2 text-xs">
+            <div>
+              <dt className="text-[var(--ovpt-text-secondary)]">
+                {t("HealthStatusPill.authentication_5ceba9")}
+              </dt>
+              <dd className="mt-0.5 font-medium text-[var(--ovpt-text-primary)]">
+                {authMethod === "oidc"
+                  ? t("HealthStatusPill.organization_sso_f3d6b3")
+                  : t("HealthStatusPill.local_personal_token_cba724")}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-[var(--ovpt-text-secondary)]">
+                {t("HealthStatusPill.decision_engine_b8b360")}
+              </dt>
+              <dd className="mt-0.5 font-medium text-[var(--ovpt-text-primary)]">
+                {capabilities?.decision_engine.label ?? t("unavailable")}
+              </dd>
+            </div>
+            {capabilities ? (
+              <div className="sm:col-span-2 space-y-1">
+                <dt className="text-[var(--ovpt-text-secondary)]">
+                  {t("m322.versions.explanationsLabel")}
+                </dt>
+                <dd className="flex flex-wrap items-center gap-2 font-medium text-[var(--ovpt-text-primary)]">
+                  <ShieldCheck className="h-3.5 w-3.5 text-[var(--ovpt-ok-solid)] shrink-0" aria-hidden="true" />
+                  <span>
+                    {capabilities.features.ai_assistant_enabled
+                      ? t("HealthStatusPill.decision_explanations_55ffff", { v0: t("aiSourceAssistant"), v1: capabilities.features.ai_assistant_provider_label ?? t("active") })
+                      : t("HealthStatusPill.decision_explanations_057751", { v0: t("aiSourceDeterministic") })}
                   </span>
+                  {capabilities.features.persistent_sessions_enabled ? (
+                    <Badge tone="neutral">
+                      <Activity className="h-3 w-3" aria-hidden="true" />
+                      <span>{t("persistentSessionsTitle")}</span>
+                    </Badge>
+                  ) : null}
+                </dd>
+                {!onRefreshCapabilities ? (
+                  <p className="text-[11px] text-[var(--ovpt-text-secondary)]" data-testid="health-capabilities-scope-note">
+                    {t("HealthStatusPill.mode_decision_engine_and_fea_4138c8")}
+                  </p>
                 ) : null}
               </div>
-              {!onRefreshCapabilities ? (
-                <p className="text-[11px] text-[var(--ovpt-text-secondary)]" data-testid="health-capabilities-scope-note">
-                  {t("HealthStatusPill.mode_decision_engine_and_fea_4138c8")}
-                </p>
-              ) : null}
-            </div>
-          ) : null}
+            ) : null}
+          </dl>
         </div>
       </NativeDialog>
     </>

@@ -1328,11 +1328,16 @@ fn authenticate_guard_request(
                 }
             };
         let tenant_id_str = ws_auth.tenant_id.to_string();
-        let Some(tenant_index) = state
+        let tenant_index = state
             .tenants
             .iter()
             .position(|t| t.tenant_id == tenant_id_str)
-        else {
+            .or_else(|| {
+                aifm.human_tenant_ids_for_uuid(ws_auth.tenant_id)
+                    .into_iter()
+                    .find_map(|slug| state.tenants.iter().position(|t| t.tenant_id == slug))
+            });
+        let Some(tenant_index) = tenant_index else {
             return Err(error_box(
                 StatusCode::UNAUTHORIZED,
                 GuardErrorCodeV1::Unauthorized,

@@ -310,6 +310,10 @@ fn map_aifm_error(err: crate::aifm::AifmServiceError) -> (StatusCode, Json<Value
             "conflict",
             "This workspace cannot transition from its current state.",
         ),
+        StatusCode::TOO_MANY_REQUESTS => (
+            "quota_exceeded",
+            "Workspace quota reached. Open or stop an existing workspace before creating a new one.",
+        ),
         StatusCode::BAD_REQUEST => ("invalid_request", "Check the workspace request fields."),
         _ => (
             "service_unavailable",
@@ -2063,5 +2067,22 @@ mod m311_personal_workspace_and_bootstrap_tests {
         assert_eq!(st, StatusCode::CREATED, "{ws}");
         assert_eq!(ws["tenant_id"], tenant_a.to_string());
         let _ = tx.send(());
+    }
+
+    #[test]
+    fn fb05_map_aifm_error_maps_429_quota_exceeded_explicitly() {
+        let (status, Json(body)) = map_aifm_error(crate::aifm::AifmServiceError::new(
+            crate::aifm::AifmErrorCodeV1::QuotaExceeded,
+        ));
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(body["error"]["code"], "quota_exceeded");
+        assert!(
+            body["error"]["message"]
+                .as_str()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .contains("quota"),
+            "FB-05: 429 message must clearly mention workspace quota: {body}"
+        );
     }
 }
