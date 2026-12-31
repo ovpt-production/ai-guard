@@ -100,7 +100,7 @@ pub fn is_transport_failure(error: &anyhow::Error) -> bool {
     )
 }
 
-fn driver_error(error: mysql_async::Error) -> MysqlProbeError {
+pub(crate) fn driver_error(error: mysql_async::Error) -> MysqlProbeError {
     match error {
         mysql_async::Error::Server(error) => MysqlProbeError::ServerRefused(error.code),
         _ => MysqlProbeError::TransportUnavailable,
@@ -111,7 +111,7 @@ fn valid_pem_size(bytes: &[u8], maximum: usize) -> bool {
     !bytes.is_empty() && bytes.len() <= maximum && bytes.is_ascii()
 }
 
-fn connect_options(
+pub(crate) fn connect_options(
     endpoint: &MysqlEndpoint<'_>,
     credentials: MysqlCredentials<'_>,
 ) -> Result<(OptsBuilder, MysqlAuthentication), MysqlProbeError> {
@@ -184,7 +184,7 @@ pub async fn probe(
     .map_err(|_| MysqlProbeError::TimedOut)?
 }
 
-async fn open_verified(
+pub(crate) async fn open_verified(
     options: Opts,
     database: &str,
     username: &str,

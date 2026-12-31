@@ -13,7 +13,7 @@ coordinator**, and **single-writer warm-recovery** tiers, with zero unverified c
 | `ingress` | `HA-Stateless` | `replicas: 2`, `topologySpreadConstraints` (`maxSkew: 1`, `DoNotSchedule`), `PodDisruptionBudget` (`minAvailable: 1`), `RollingUpdate` (`maxUnavailable: 0`, `maxSurge: 1`), `preStop: sleep 5`, `SIGTERM` drain, `terminationGracePeriodSeconds: 30`, `.pool_max_idle_per_host(0)` | `replicas: 1` | **0 5xx / 0 connection drops** on single-Pod kill |
 | `warm-pool-controller` | `HA-Coordinator` | `replicas: 2` active-passive via native `coordination.k8s.io/v1` `Lease` (`ai-guard-warm-pool-leader`, `leaseDurationSeconds: 15`, `renew: 5s`), `PDB` (`minAvailable: 1`), `topologySpreadConstraints`, `preStop: sleep 5`, `readinessProbe` (`/tmp/warm-pool-controller.ready`), graceful `SIGTERM` step-down | Opt-in component | **< 15 s** leader failover (~2 s on graceful `SIGTERM`), **0 duplicate virgin Pods** |
 | `gateway` (SQLite RWO default) | `HA-Warm-Recovery` | `replicas: 1`, `strategy: Recreate`, PVC RWO, durable hash-chained SQLite audit (explicit `HA-Warm-Recovery` exemption in `verify-k8s-ha.py`) | `replicas: 1`, `Recreate` | **0 audit loss**, ~10–15 s restart window |
-| `gateway` (MySQL 8.4 TLS + `ha-gateway-mysql`) | `HA-Warm-Recovery` (1 schema) / Sharded `HA-Active` (disjoint tenant schemas) | Opt-in [`components/durable-mysql-storage`](../../../deploy/kubernetes/homelab/components/durable-mysql-storage/kustomization.yaml) + [`components/ha-gateway-mysql`](../../../deploy/kubernetes/homelab/components/ha-gateway-mysql/README.md) (`replicas: 1`, `strategy: Recreate`, `startupProbe`, `preStop`, `emptyDir` — no RWO attach/detach, no single-replica PDB) | Opt-in component | Fast warm recovery (~3–5 s); see §3 below |
+| `gateway` (MySQL 8.4.13 TLS + `ha-gateway-mysql`) | `HA-Coordinator` (Active-Standby `2/2`) | Opt-in [`components/durable-mysql-storage`](../../../deploy/kubernetes/homelab/components/durable-mysql-storage/kustomization.yaml) + [`components/ha-gateway-mysql`](../../../deploy/kubernetes/homelab/components/ha-gateway-mysql/README.md) (`replicas: 2`, `RollingUpdate maxUnavailable: 0 maxSurge: 1`, `PDB minAvailable: 1`, `topologySpreadConstraints maxSkew: 1`, `readinessProbe /readyz`, `preStop: sleep 5`) | Opt-in component | **0 5xx / 0 connection drops** on Leader kill, automatic failover `< 2 s` (graceful `SIGTERM`, RPO=0) / `<= 6 s` (`SIGKILL`); see §3 below |
 
 ## 2. Active-Passive `warm-pool-controller` Leader Election (`Lease`)
 
@@ -64,23 +64,24 @@ The controller clears the marker on startup. Both probes require a marker update
   loss; service interruption during Pod restart is bounded by PVC re-attach + startup
   (~10–15 s).
 
-### Mode B — Durable MySQL 8.4 TLS (`components/durable-mysql-storage` + `components/ha-gateway-mysql`)
+### Mode B — Active-Standby HA Coordinator on Durable MySQL 8.4.13 Strict TLS (`components/durable-mysql-storage` + `components/ha-gateway-mysql`, `GAP-AIG-HA-01`)
 
-- Replaces the SQLite RWO PVC with durable MySQL 8.4 TLS storage (`emptyDir` on `gateway`,
-  no RWO volume re-attach delay).
-- **Important architectural invariant (`src/mysql_storage/owned_origin.rs`)**: each owned
-  MySQL tenant schema acquires an exclusive advisory lock
-  (`SELECT GET_LOCK(sha256(server_uuid, schema), 0)`) to protect monotonic audit chaining.
-  In addition, `HumanAccessState::contexts`, `OidcGateway` volatile admission slots, Mode 2
-  `aifm_control.sqlite` (`workspace_starts`, `workspace_ui_revocations`), and Mode 3
-  `guard_v1_revocation_debt.sqlite` / `KillSwitchCoordinator` are currently process-local.
-- **Operational consequence**:
-  - Do **not** point two active `gateway` Pods at the **same** owned MySQL tenant schema
-    (the second Pod will fail-closed with `"MySQL owned audit target is already held"`).
-  - For **single-tenant** MySQL installations, run `replicas: 1` (`strategy: Recreate`) for
-    fast warm recovery (~3–5 s without RWO attach/detach) backed by HA MySQL.
-  - For **multi-tenant** active-active scaling, shard disjoint tenant sets across separate
-    gateway Deployments behind the `replicas: 2` stateless `ingress` and `dashboard` facades.
+- Runs `gateway` in **`replicas: 2`** (`RollingUpdate maxUnavailable: 0 maxSurge: 1`,
+  `PodDisruptionBudget minAvailable: 1`, `topologySpreadConstraints maxSkew: 1`) using the
+  **Vault / OpenBao Active-Standby HA model** (`src/ha_mysql.rs`, opt-in `--ha-mysql-config`,
+  zero impact on local SQLite Quick Start when omitted):
+  1. **Double-fenced leader election (`ai_guard_ha_lease`)**: combines MySQL server-clock InnoDB
+     row locking (`SELECT ... FOR UPDATE` + `UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3)) * 1000`) with a
+     dedicated session advisory lock (`GET_LOCK`) and strictly monotonic `fencing_epoch`. Preserves
+     100% of single-writer audit hash-chain invariants (`HYP-GRD-007`) and zero clock-skew split-brain.
+  2. **Fenced durable state (`ai_guard_ha_state`)**: transactionally consistent SQLite Online Backup
+     snapshots (`aifm_control.sqlite`, `authentication.sqlite`, per-tenant `audit.sqlite`,
+     `guard_v1_revocation_debt.sqlite`), SHA-256 verified and guarded by `fencing_epoch` CAS, synced
+     periodically and flushed with RPO=0 before lease release on graceful `SIGTERM`.
+  3. **Transparent Standby forwarding**: Standby answers `/healthz`, `/readyz` (verifying MySQL TLS
+     + Leader health, fail-closed `503`), and `/version` locally, relays HTTP/SSE/WebSocket traffic
+     on `8787`/`8788` to the active Leader, and performs **pure L4 TCP passthrough on `8443`**
+     (zero TLS/mTLS termination on Standby; client X.509 mTLS is verified end-to-end by the Leader).
 - **Per-replica rate-limit & fairness ceilings (`OPUS-164`)**: `ingress` concurrency/fairness
   caps (`StreamFairness`, `MAX_CONCURRENT`, `MAX_UPLOADS*`, `MAX_SSE_EXCHANGES`,
   `MAX_STREAMS_PER_KEY`) and `gateway` L7 rate limits (`l7_rate_limit_middleware`) are
