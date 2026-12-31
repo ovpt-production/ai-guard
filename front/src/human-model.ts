@@ -71,7 +71,18 @@ export interface HumanEventPage extends HumanPage<HumanEvent> {
   /** The store archived its closed prefix offline through this sequence. */
   archived_through_seq?: number;
 }
-export interface HumanSelection { view: HumanView; resource?: ResourceRef; cursor?: string | null; limit?: number }
+export interface HumanSelection {
+  view: HumanView;
+  resource?: ResourceRef;
+  cursor?: string | null;
+  limit?: number;
+  q?: string;
+  decision?: "allow" | "deny" | "review" | "none";
+  from_ts?: string;
+  to_ts?: string;
+  trace?: string;
+  ws?: string;
+}
 export interface HumanBroker {
   broker_id: string; incarnation_id: string; grant_revision: string; heartbeat_revision: string;
   state: "unseen" | "current" | "stale" | "expired" | "revoked" | "clock_uncertain";
@@ -303,6 +314,14 @@ export function humanUrl(endpoint: "resources" | "events" | "export" | "stream",
     query.set("resource_kind", ref.kind); query.set("resource_id", ref.resource_id);
   }
   if (selection?.cursor != null) { requireContract(opaque(selection.cursor)); query.set("cursor", selection.cursor); }
+  if (endpoint === "events" || endpoint === "export") {
+    if (selection?.q?.trim()) query.set("q", selection.q.trim());
+    if (selection?.decision) query.set("decision", selection.decision);
+    if (selection?.from_ts?.trim()) query.set("from_ts", selection.from_ts.trim());
+    if (selection?.to_ts?.trim()) query.set("to_ts", selection.to_ts.trim());
+    if (selection?.trace?.trim()) query.set("trace", selection.trace.trim());
+    if (selection?.ws?.trim()) query.set("ws", selection.ws.trim());
+  }
   return `/api/v1/human/${endpoint}?${query}`;
 }
 

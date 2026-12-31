@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Search, Shield, UserCheck, Users } from "lucide-react";
+import { AlertTriangle, ExternalLink, KeyRound, Search, Shield, UserCheck, UserX, Users } from "lucide-react";
 import type { HumanApiClient } from "../human-api.ts";
 import { HumanApiError, HumanSuperseded } from "../human-api.ts";
 import { type HumanContext, validRegistryQuery } from "../human-model.ts";
@@ -32,6 +32,8 @@ import { TechDetailsButton } from "../ui/TechDetailsDrawer.tsx";
 import { useToast } from "../ui/Toast.tsx";
 import { cn } from "../ui/cn.ts";
 import { pickLocalizedValue, translateMessage } from "../i18n/locales/index.ts";
+import { ADMIN_ROLE_PROFILE_PRESETS, type IdpMappingPreviewResponseV1 } from "../m321-suite-model.ts";
+import type { Capability } from "../human-model.ts";
 
 const CHOICE_REASON_EN: Readonly<Record<"control_only" | "not_held", string>> = {
   control_only: "Reserved to the control plane: it can be kept or removed, never added or reactivated here.",
@@ -203,11 +205,15 @@ export function UsersView({
   context,
   refreshSignal,
   onContextChanged,
+  onNavigate,
+  onOpenEmergencyRevoke,
 }: {
   api: HumanApiClient;
   context: HumanContext;
   refreshSignal: number;
   onContextChanged: () => void;
+  onNavigate?: (view: string) => void;
+  onOpenEmergencyRevoke?: (subject?: string) => void;
 }) {
   const { t, locale } = useI18n();
   const toast = useToast();
@@ -244,6 +250,9 @@ export function UsersView({
   const uncertainOpRef = useRef(uncertainOp);
   uncertainOpRef.current = uncertainOp;
   const [contextRefreshNotice, setContextRefreshNotice] = useState<string | null>(null);
+  const [idpGroupInput, setIdpGroupInput] = useState("/ovpt/ws/finance/admin");
+  const [idpPreview, setIdpPreview] = useState<IdpMappingPreviewResponseV1 | null>(null);
+  const [idpPreviewLoading, setIdpPreviewLoading] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -533,6 +542,12 @@ export function UsersView({
                       setPosition({ query: "", cursors: [null] });
                     }
                   }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && searchQueryValid && !loading) {
+                      e.preventDefault();
+                      setPosition({ query: trimmedSearch, cursors: [null] });
+                    }
+                  }}
                   data-testid="users-search-input"
                   aria-invalid={showInvalidQueryHint || undefined}
                   aria-describedby={showInvalidQueryHint ? "users-search-hint users-search-constraints" : "users-search-constraints"}
@@ -693,11 +708,97 @@ export function UsersView({
           <div
             role="status"
             data-testid="users-context-refresh-notice"
-            className="rounded-xl border border-[var(--indigo-border)] bg-[var(--indigo-bg)] px-4 py-3 text-xs text-[var(--indigo-ink)]"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--indigo-border)] bg-[var(--indigo-bg)] px-4 py-3 text-xs text-[var(--indigo-ink)]"
           >
-            {contextRefreshNotice}
+            <span>{contextRefreshNotice}</span>
+            {onNavigate ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                data-testid="m321-users-open-journal-btn"
+                onClick={() => onNavigate("journal")}
+              >
+                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t("m321.bridge.openInJournal")}</span>
+              </Button>
+            ) : null}
           </div>
         ) : null}
+
+        {/* M321 (LEV-18): IdP Group -> Suite Role Mapping Preview & Multi-App Emergency Revocation */}
+        <Card className="p-4 space-y-3" data-testid="m321-users-idp-preview">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="space-y-0.5">
+              <h2 className="text-sm font-semibold text-[var(--ovpt-text-primary)] inline-flex items-center gap-1.5">
+                <KeyRound className="h-4 w-4 text-[var(--ovpt-accent)]" aria-hidden="true" />
+                <span>{t("m321.lev18.idpPreviewTitle")}</span>
+              </h2>
+              <p className="text-xs text-[var(--ovpt-text-secondary)]">
+                {t("m321.lev18.idpPreviewSource")}
+              </p>
+            </div>
+            {onOpenEmergencyRevoke ? (
+              <Button
+                variant="danger"
+                size="sm"
+                data-testid="m321-users-emergency-revoke-btn"
+                onClick={() => onOpenEmergencyRevoke()}
+              >
+                <UserX className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t("m321.lev18.revokeButton")}</span>
+              </Button>
+            ) : null}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={idpGroupInput}
+              onChange={(e) => setIdpGroupInput(e.target.value)}
+              placeholder={t("m321.lev18.idpPreviewGroupPlaceholder")}
+              data-testid="m321-idp-group-input"
+              className="min-h-[38px] flex-1 min-w-[220px] rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-3 font-mono text-xs text-[var(--ovpt-text-primary)]"
+            />
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={idpPreviewLoading}
+              data-testid="m321-idp-preview-btn"
+              onClick={async () => {
+                if (typeof api.suiteIdpMappingPreview !== "function") return;
+                setIdpPreviewLoading(true);
+                try {
+                  const res = await api.suiteIdpMappingPreview({ group: idpGroupInput.trim() });
+                  setIdpPreview(res);
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : t("unavailable"));
+                } finally {
+                  setIdpPreviewLoading(false);
+                }
+              }}
+            >
+              {t("m321.lev18.idpPreviewButton")}
+            </Button>
+          </div>
+          {idpPreview ? (
+            <div
+              data-testid="m321-idp-preview-result"
+              className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 text-xs"
+            >
+              {idpPreview.suite_projections.map((proj) => (
+                <div
+                  key={proj.app}
+                  className="rounded-lg border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-2.5 space-y-1"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold uppercase text-[var(--ovpt-text-primary)]">{proj.app}</span>
+                    <Badge tone="indigo">{proj.effective_role}</Badge>
+                  </div>
+                  <p className="text-[11px] font-mono text-[var(--ovpt-text-secondary)] truncate">{proj.scope}</p>
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </Card>
 
         {cursorExpired ? (
           <div
@@ -1220,6 +1321,44 @@ export function UsersView({
                 }}
                 aria-label={t("active")}
               />
+            </div>
+
+            {/* M321 (LEV-12 / UC-AIG-035): Ready-to-use Admin Role Profiles */}
+            <div className="space-y-1.5" data-testid="m321-users-role-profiles">
+              <span className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--ovpt-text-secondary)]">
+                {t("m321.users.profilesTitle")}
+              </span>
+              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                {ADMIN_ROLE_PROFILE_PRESETS.map((profile) => (
+                  <button
+                    key={profile.id}
+                    type="button"
+                    disabled={saving || confirmingRemoveAll}
+                    data-testid={`m321-role-profile-${profile.id}`}
+                    onClick={() => {
+                      const choices = capabilityChoices(context, editing.member);
+                      const allowedCaps = new Set(
+                        choices
+                          .filter((c) => c.addable || c.current)
+                          .map((c) => c.capability),
+                      );
+                      const nextCaps = canonical(
+                        profile.capabilities.filter((cap): cap is Capability =>
+                          allowedCaps.has(cap as Capability),
+                        ),
+                      );
+                      setConfirmRemoveAll(false);
+                      setEditing((prev) =>
+                        prev ? { ...prev, draft: { ...prev.draft, capabilities: nextCaps } } : null,
+                      );
+                    }}
+                    className="rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] p-2 text-left hover:bg-[var(--ovpt-surface-elevated)] cursor-pointer disabled:opacity-50"
+                  >
+                    <p className="text-xs font-semibold text-[var(--ovpt-text-primary)]">{t(profile.labelKey)}</p>
+                    <p className="text-[11px] text-[var(--ovpt-text-secondary)]">{t(profile.descKey)}</p>
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div className="max-h-[48vh] overflow-y-auto space-y-2 pr-1">

@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CheckCircle2, Clock, Eye, RefreshCw, ShieldAlert, ShieldCheck, User, XCircle } from "lucide-react";
+import { CheckCircle2, Clock, ExternalLink, Eye, GlobeLock, Inbox, RefreshCw, Search, ShieldAlert, ShieldCheck, User, XCircle } from "lucide-react";
 import type { HumanApiClient } from "../human-api.ts";
 import { HumanApiError, HumanSuperseded } from "../human-api.ts";
 import type { HumanContext } from "../human-model.ts";
 import { can } from "../access-model.ts";
 import type { PendingApprovalItem } from "../guard-telemetry-model.ts";
+import type { EgressAttemptItemV1 } from "../egress-model.ts";
+import type { SuiteApprovalsFeedResponseV1, SuitePendingItemV1 } from "../m321-suite-model.ts";
+import { buildSuiteDeepLink, resolveOvptSuiteContext } from "../components/suite/ovptSuiteContext.ts";
 import {
   collectDataWorkspaceOptions,
   formatDataWorkspaceLabel,
@@ -71,18 +74,24 @@ function statusTone(status: PendingApprovalItem["status"]): BadgeTone {
   return "neutral";
 }
 
-function readApprovalsUrlParams(): { workspace: string; inspectId: string | null } {
+type ApprovalsUnifiedTab = "critical" | "egress" | "suite";
+
+function readApprovalsUrlParams(): { workspace: string; inspectId: string | null; tab: ApprovalsUnifiedTab } {
   if (typeof window === "undefined" || window.location.protocol === "about:") {
-    return { workspace: "all", inspectId: null };
+    return { workspace: "all", inspectId: null, tab: "critical" };
   }
   const params = new URLSearchParams(window.location.search);
+  const rawTab = params.get("tab");
+  const tab: ApprovalsUnifiedTab =
+    rawTab === "egress" || rawTab === "suite" ? rawTab : "critical";
   return {
     workspace: params.get("workspace") || "all",
     inspectId: params.get("inspect") || null,
+    tab,
   };
 }
 
-function writeApprovalsUrlParams(workspace: string, inspectId: string | null): void {
+function writeApprovalsUrlParams(workspace: string, inspectId: string | null, tab: ApprovalsUnifiedTab): void {
   if (typeof window === "undefined" || window.location.protocol === "about:") return;
   try {
     const params = new URLSearchParams(window.location.search);
@@ -90,6 +99,8 @@ function writeApprovalsUrlParams(workspace: string, inspectId: string | null): v
     else params.delete("workspace");
     if (inspectId) params.set("inspect", inspectId);
     else params.delete("inspect");
+    if (tab !== "critical") params.set("tab", tab);
+    else params.delete("tab");
     const qs = params.toString();
     window.history.replaceState(window.history.state, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
   } catch {
@@ -105,6 +116,7 @@ export function ApprovalsView({
   onApprovalsStateChange,
   onOpenSimulator,
   onNavigate,
+  onSuiteResolved,
 }: {
   api: HumanApiClient;
   context?: HumanContext | null;
@@ -113,6 +125,7 @@ export function ApprovalsView({
   onApprovalsStateChange?: (state: { count: number | null; malformedCount: number; error?: boolean }) => void;
   onOpenSimulator?: () => void;
   onNavigate?: (view: string) => void;
+  onSuiteResolved?: (reason: string, ref?: string) => void;
 }) {
   const { t, locale } = useI18n();
   const toast = useToast();
@@ -162,6 +175,19 @@ export function ApprovalsView({
   const onApprovalsStateChangeRef = useRef(onApprovalsStateChange);
   onApprovalsStateChangeRef.current = onApprovalsStateChange;
   const [workspaceFilter, setWorkspaceFilter] = useState<string>(initialUrl.workspace);
+  const [activeTab, setActiveTab] = useState<ApprovalsUnifiedTab>(initialUrl.tab);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [urgentOnly, setUrgentOnly] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [batchReason, setBatchReason] = useState("");
+  const [batchTtlMinutes, setBatchTtlMinutes] = useState<number>(60);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [egressPending, setEgressPending] = useState<EgressAttemptItemV1[]>([]);
+  const [egressLoading, setEgressLoading] = useState(false);
+  const [suiteFeed, setSuiteFeed] = useState<SuiteApprovalsFeedResponseV1 | null>(null);
+  const [suiteLoading, setSuiteLoading] = useState(false);
+  const [suiteActiveIdx, setSuiteActiveIdx] = useState(0);
+  const [suiteBusyId, setSuiteBusyId] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const reconcileAbortRef = useRef<AbortController | null>(null);
 
@@ -187,8 +213,164 @@ export function ApprovalsView({
       (inspectLookupState === "loading" || inspectLookupState === "missing" || inspectLookupState === "error"
         ? requestedInspectId
         : null);
-    writeApprovalsUrlParams(workspaceFilter, urlInspectId);
-  }, [workspaceFilter, inspectItem, inspectLookupState, requestedInspectId]);
+    writeApprovalsUrlParams(workspaceFilter, urlInspectId, activeTab);
+  }, [workspaceFilter, inspectItem, inspectLookupState, requestedInspectId, activeTab]);
+
+  // M321 (LEV-04): Load pending egress requests & consolidated Suite Approvals Feed in parallel when permitted.
+  const loadUnifiedQueues = useCallback(async () => {
+    if (canReadEgress && typeof api.egressAttempts === "function") {
+      setEgressLoading(true);
+      try {
+        const res = await api.egressAttempts({ outcome: "review", limit: 50 });
+        if (mountedRef.current) setEgressPending(res.items);
+      } catch {
+        // Optional queue; fail silently without disturbing critical approvals
+      } finally {
+        if (mountedRef.current) setEgressLoading(false);
+      }
+    }
+    if (typeof api.suiteApprovalsFeed === "function") {
+      setSuiteLoading(true);
+      try {
+        const feed = await api.suiteApprovalsFeed();
+        if (mountedRef.current) setSuiteFeed(feed);
+      } catch {
+        // Graceful degradation when suite feed unavailable
+      } finally {
+        if (mountedRef.current) setSuiteLoading(false);
+      }
+    }
+  }, [api, canReadEgress]);
+
+  useEffect(() => {
+    void loadUnifiedQueues();
+  }, [loadUnifiedQueues, refreshSignal]);
+
+  const toggleSelection = useCallback((id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else if (next.size < 50) next.add(id);
+      return next;
+    });
+  }, []);
+
+  const loadRef = useRef<(force?: boolean) => Promise<void>>(async () => {});
+
+  const handleBatchDecide = useCallback(
+    async (decision: "approve" | "reject", explicitIds?: string[], explicitReason?: string, explicitTtl?: number) => {
+      const ids = explicitIds ?? Array.from(selectedIds);
+      const cleanReason = (explicitReason ?? batchReason).trim();
+      if (ids.length === 0) return;
+      if (cleanReason.length < 3) {
+        toast.error(t("m321.approvals.batchReasonTooShort"));
+        return;
+      }
+      setBatchBusy(true);
+      try {
+        const itemKinds: Record<string, string> = {};
+        for (const id of ids) {
+          if (egressPending.some((e) => e.attempt_id === id)) {
+            itemKinds[id] = "egress_request";
+          }
+        }
+        const res = await api.approvalsBatchDecide({
+          ids,
+          decision,
+          reason: cleanReason,
+          ttl_minutes: explicitTtl ?? (Object.keys(itemKinds).length > 0 ? batchTtlMinutes : undefined),
+          item_kinds: Object.keys(itemKinds).length > 0 ? itemKinds : undefined,
+        });
+        toast.success(
+          t("m321.approvals.batchSuccess", {
+            ok: String(res.succeeded.length),
+            failed: String(res.failed.length),
+            auditId: res.batch_audit_event_id,
+          }),
+        );
+        setSelectedIds(new Set());
+        if (!explicitReason) setBatchReason("");
+        onSuiteResolved?.("approval_batch_decided", res.batch_id);
+        await Promise.all([loadRef.current(true), loadUnifiedQueues()]);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : t("unavailable"));
+      } finally {
+        setBatchBusy(false);
+      }
+    },
+    [api, batchReason, batchTtlMinutes, egressPending, loadUnifiedQueues, onSuiteResolved, selectedIds, t, toast],
+  );
+
+  const handleQuickTempAllowEgress = useCallback(
+    async (attempt: EgressAttemptItemV1, ttlMinutes: number) => {
+      if (batchBusy) return;
+      setBatchBusy(true);
+      try {
+        const res = await api.approvalsBatchDecide({
+          ids: [attempt.attempt_id],
+          decision: "approve",
+          reason: `Quick temporary grant (${ttlMinutes}m) for ${attempt.destination}`,
+          ttl_minutes: ttlMinutes,
+          item_kinds: { [attempt.attempt_id]: "egress_request" },
+        });
+        toast.success(
+          t("m321.approvals.quickTempSuccess", {
+            host: attempt.destination,
+            ttl: `${ttlMinutes}m`,
+            auditId: res.batch_audit_event_id,
+          }),
+        );
+        onSuiteResolved?.("egress_allowed", attempt.attempt_id);
+        await loadUnifiedQueues();
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : t("unavailable"));
+      } finally {
+        setBatchBusy(false);
+      }
+    },
+    [api, batchBusy, loadUnifiedQueues, onSuiteResolved, t, toast],
+  );
+
+  const handleQuickKeepDenied = useCallback(
+    async (attempt: EgressAttemptItemV1) => {
+      if (batchBusy || typeof api.keepEgressAttemptDenied !== "function") return;
+      setBatchBusy(true);
+      try {
+        await api.keepEgressAttemptDenied(attempt.attempt_id, crypto.randomUUID(), "Kept blocked from unified approvals queue");
+        await loadUnifiedQueues();
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : t("unavailable"));
+      } finally {
+        setBatchBusy(false);
+      }
+    },
+    [api, batchBusy, loadUnifiedQueues, toast],
+  );
+
+  const handleSuiteDecideAndNext = useCallback(
+    async (item: SuitePendingItemV1, decision: "approve" | "reject") => {
+      if (suiteBusyId) return;
+      setSuiteBusyId(item.id);
+      try {
+        await api.approvalsBatchDecide({
+          ids: [item.id],
+          decision,
+          reason: `Suite Inbox ${decision} (${item.kind})`,
+          ttl_minutes: item.kind.includes("egress") ? 60 : undefined,
+          item_kinds: { [item.id]: item.kind },
+        });
+        toast.success(t("approvalRecorded"));
+        onSuiteResolved?.("suite_approval_decided", item.id);
+        await Promise.all([loadRef.current(true), loadUnifiedQueues()]);
+        setSuiteActiveIdx((idx) => Math.max(0, idx));
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : t("unavailable"));
+      } finally {
+        setSuiteBusyId(null);
+      }
+    },
+    [api, loadUnifiedQueues, onSuiteResolved, suiteBusyId, t, toast],
+  );
 
   const openDecisionDialog = useCallback((item: PendingApprovalItem, decision: "approve" | "deny") => {
     const nextGen = ++dialogGenerationRef.current;
@@ -359,6 +541,7 @@ export function ApprovalsView({
     },
     [api, resolveTargetedInspect, t],
   );
+  loadRef.current = load;
 
   const loadMoreApprovals = useCallback(async () => {
     if (!nextPageCursor || loadingMore || loading) return;
@@ -516,6 +699,7 @@ export function ApprovalsView({
         malformedCount: malformedCountRef.current,
       });
       toast.success(t("approvalRecorded"));
+      onSuiteResolved?.("approval_decided", targetId);
       closeDecisionDialog();
       setReason("");
       await load(true);
@@ -559,15 +743,44 @@ export function ApprovalsView({
     }
   }, [endpointPending, error, hasLoaded, loading, workspaceFilter, workspaceFilterExists]);
 
-  const visibleItems = useMemo(
-    () =>
+  const visibleItems = useMemo(() => {
+    let base =
       effectiveWorkspaceFilter === "all"
         ? items
-        : items.filter((i) => i.data_workspace_id === effectiveWorkspaceFilter),
-    [items, effectiveWorkspaceFilter],
-  );
-  const pendingItems = visibleItems.filter((i) => i.status === "pending");
+        : items.filter((i) => i.data_workspace_id === effectiveWorkspaceFilter);
+    const q = searchQuery.trim().toLowerCase();
+    if (q) {
+      base = base.filter(
+        (i) =>
+          i.action_label.toLowerCase().includes(q) ||
+          i.action_summary.toLowerCase().includes(q) ||
+          i.requester_display_name.toLowerCase().includes(q) ||
+          i.target_scope_label.toLowerCase().includes(q) ||
+          (i.data_workspace_slug ?? "").toLowerCase().includes(q),
+      );
+    }
+    return base;
+  }, [items, effectiveWorkspaceFilter, searchQuery]);
+  const nowMs = Date.now();
+  const allPendingItems = visibleItems.filter((i) => i.status === "pending");
+  const urgentPendingCount = allPendingItems.filter(
+    (i) => i.expires_at && Date.parse(i.expires_at) - nowMs <= 30 * 60 * 1000,
+  ).length;
+  const pendingItems = urgentOnly
+    ? allPendingItems.filter((i) => i.expires_at && Date.parse(i.expires_at) - nowMs <= 30 * 60 * 1000)
+    : allPendingItems;
   const historyItems = visibleItems.filter((i) => i.status !== "pending");
+  const filteredEgressPending = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return egressPending;
+    return egressPending.filter(
+      (a) =>
+        a.destination.toLowerCase().includes(q) ||
+        a.session_label.toLowerCase().includes(q) ||
+        a.reason.toLowerCase().includes(q),
+    );
+  }, [egressPending, searchQuery]);
+  const suiteCtx = useMemo(() => resolveOvptSuiteContext({ currentApp: "ai-guard" }), []);
 
   const badgeTone: BadgeTone =
     loading && !hasLoaded
@@ -619,6 +832,340 @@ export function ApprovalsView({
           {badgeLabel}
         </Badge>
       </div>
+
+      {/* M321 (LEV-04): Unified Approvals Tabs — Critical Actions · Network Requests · Suite Inbox */}
+      <div className="flex flex-wrap items-center justify-between gap-3" data-testid="m321-approvals-tabs">
+        <div role="tablist" className="inline-flex flex-wrap items-center gap-1.5 rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-1">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "critical"}
+            data-testid="m321-approvals-tab-critical"
+            onClick={() => setActiveTab("critical")}
+            className={`min-h-[36px] rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer transition-colors ${
+              activeTab === "critical"
+                ? "bg-[var(--ovpt-volt)] text-[var(--ovpt-volt-ink)]"
+                : "text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]"
+            }`}
+          >
+            {t("m321.approvals.tabCritical", { count: String(allPendingItems.length) })}
+          </button>
+          {canReadEgress ? (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "egress"}
+              data-testid="m321-approvals-tab-egress"
+              onClick={() => setActiveTab("egress")}
+              className={`min-h-[36px] inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer transition-colors ${
+                activeTab === "egress"
+                  ? "bg-[var(--ovpt-volt)] text-[var(--ovpt-volt-ink)]"
+                  : "text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]"
+              }`}
+            >
+              <GlobeLock className="h-3.5 w-3.5" aria-hidden="true" />
+              {t("m321.approvals.tabEgress", { count: String(egressPending.length) })}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "suite"}
+            data-testid="m321-approvals-tab-suite"
+            onClick={() => setActiveTab("suite")}
+            className={`min-h-[36px] inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer transition-colors ${
+              activeTab === "suite"
+                ? "bg-[var(--ovpt-volt)] text-[var(--ovpt-volt-ink)]"
+                : "text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]"
+            }`}
+          >
+            <Inbox className="h-3.5 w-3.5" aria-hidden="true" />
+            {t("m321.approvals.tabSuite", { count: String(suiteFeed?.total_pending ?? allPendingItems.length + egressPending.length) })}
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ovpt-text-secondary)]" aria-hidden="true" />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={t("m321.approvals.searchPlaceholder")}
+              data-testid="m321-approvals-search"
+              className="min-h-[38px] w-60 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] pl-8 pr-3 text-xs text-[var(--ovpt-text-primary)]"
+            />
+          </div>
+          {activeTab === "critical" ? (
+            <button
+              type="button"
+              aria-pressed={urgentOnly}
+              data-testid="m321-approvals-urgent-filter"
+              onClick={() => setUrgentOnly((v) => !v)}
+              className={`min-h-[38px] rounded-lg border px-3 text-xs font-medium cursor-pointer transition-colors ${
+                urgentOnly
+                  ? "border-[var(--amber-border)] bg-[var(--amber-bg)] text-[var(--amber-ink)]"
+                  : "border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] text-[var(--ovpt-text-secondary)]"
+              }`}
+            >
+              {t("m321.approvals.filterUrgent", { count: String(urgentPendingCount) })}
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      {/* M321 (LEV-04): Audited Batch Decision Bar (when >= 1 item selected) */}
+      {selectedIds.size > 0 ? (
+        <Card
+          data-testid="m321-approvals-batch-bar"
+          className="border-[var(--ovpt-volt-deep)] bg-[var(--ovpt-surface-elevated)] p-4 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Badge tone="accent">
+              {t("m321.approvals.selectedCount", { count: String(selectedIds.size) })}
+            </Badge>
+            <Button variant="ghost" size="sm" onClick={() => setSelectedIds(new Set())}>
+              {t("m321.approvals.clearSelection")}
+            </Button>
+          </div>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+            <input
+              type="text"
+              value={batchReason}
+              onChange={(e) => setBatchReason(e.target.value)}
+              placeholder={t("m321.approvals.batchReasonPlaceholder")}
+              aria-label={t("m321.approvals.batchReasonLabel")}
+              data-testid="m321-approvals-batch-reason"
+              className="sm:col-span-6 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-3 py-2 text-xs text-[var(--ovpt-text-primary)]"
+            />
+            <select
+              value={batchTtlMinutes}
+              onChange={(e) => setBatchTtlMinutes(Number(e.target.value))}
+              aria-label={t("m321.approvals.batchTtlLabel")}
+              data-testid="m321-approvals-batch-ttl"
+              className="sm:col-span-2 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2.5 py-2 text-xs text-[var(--ovpt-text-primary)]"
+            >
+              <option value={15}>15 min</option>
+              <option value={60}>1 h</option>
+              <option value={240}>4 h</option>
+              <option value={1440}>24 h</option>
+            </select>
+            <div className="sm:col-span-4 flex flex-wrap items-center justify-end gap-2">
+              <Button
+                variant="danger"
+                size="sm"
+                loading={batchBusy}
+                disabled={batchReason.trim().length < 3}
+                data-testid="m321-approvals-batch-reject"
+                onClick={() => void handleBatchDecide("reject")}
+              >
+                {t("m321.approvals.batchReject", { count: String(selectedIds.size) })}
+              </Button>
+              <Button
+                variant="accent"
+                size="sm"
+                loading={batchBusy}
+                disabled={batchReason.trim().length < 3}
+                data-testid="m321-approvals-batch-approve"
+                onClick={() => void handleBatchDecide("approve")}
+              >
+                {t("m321.approvals.batchApprove", { count: String(selectedIds.size) })}
+              </Button>
+            </div>
+          </div>
+        </Card>
+      ) : null}
+
+      {/* M321 (LEV-04): Tab 2 — Network Requests with 1-click temporary TTL authorization */}
+      {activeTab === "egress" ? (
+        <section className="space-y-3" data-testid="m321-approvals-egress-panel">
+          {egressLoading && egressPending.length === 0 ? (
+            <TableSkeleton rows={3} />
+          ) : filteredEgressPending.length === 0 ? (
+            <EmptyState
+              icon={<GlobeLock className="h-6 w-6 text-[var(--emerald-solid)]" />}
+              title={t("m321.approvals.tabEgress", { count: "0" })}
+              description={t("noApprovalsDesc")}
+            />
+          ) : (
+            <div className="space-y-3">
+              {filteredEgressPending.map((attempt) => (
+                <Card key={attempt.attempt_id} data-testid="m321-egress-request-card" className="p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-start gap-3 min-w-0 flex-1">
+                    <input
+                      type="checkbox"
+                      checked={selectedIds.has(attempt.attempt_id)}
+                      onChange={() => toggleSelection(attempt.attempt_id)}
+                      className="mt-1 h-4 w-4 rounded"
+                    />
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-sm font-semibold text-[var(--ink)]">{attempt.destination}</span>
+                        <Badge tone="neutral">{attempt.protocol.toUpperCase()}</Badge>
+                        <Badge tone="amber">{attempt.reason}</Badge>
+                      </div>
+                      <p className="text-xs text-[var(--ink-secondary)]">
+                        {attempt.session_label} · <RelativeTime iso={attempt.observed_at} />
+                      </p>
+                    </div>
+                  </div>
+                  {canConfigureEgress ? (
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <Button
+                        size="sm"
+                        variant="accent"
+                        disabled={batchBusy}
+                        data-testid={`m321-egress-quick-allow-15m-${attempt.attempt_id}`}
+                        onClick={() => void handleQuickTempAllowEgress(attempt, 15)}
+                      >
+                        {t("m321.approvals.quickTempAllow", { ttl: "15m" })}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={batchBusy}
+                        data-testid={`m321-egress-quick-allow-1h-${attempt.attempt_id}`}
+                        onClick={() => void handleQuickTempAllowEgress(attempt, 60)}
+                      >
+                        {t("m321.approvals.quickTempAllow", { ttl: "1h" })}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={batchBusy}
+                        onClick={() => void handleQuickTempAllowEgress(attempt, 240)}
+                      >
+                        {t("m321.approvals.quickTempAllow", { ttl: "4h" })}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={batchBusy}
+                        onClick={() => void handleQuickKeepDenied(attempt)}
+                      >
+                        {t("m321.approvals.quickKeepDenied")}
+                      </Button>
+                    </div>
+                  ) : null}
+                </Card>
+              ))}
+            </div>
+          )}
+        </section>
+      ) : null}
+
+      {/* M321 (LEV-04): Tab 3 — Consolidated OVPT Suite Approvals Inbox with "Approve & next" chaining */}
+      {activeTab === "suite" ? (
+        <section className="space-y-4" data-testid="m321-suite-inbox-panel">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] p-4">
+            <div className="space-y-1">
+              <h2 className="text-sm font-semibold text-[var(--ink)]">{t("m321.approvals.suiteTitle")}</h2>
+              <p className="text-xs text-[var(--ink-secondary)]">{t("m321.approvals.suiteSubtitle")}</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {suiteFeed?.sources.map((src) => (
+                <Badge
+                  key={src.app}
+                  tone={src.status === "ok" ? "emerald" : src.status === "airgap_isolated" ? "neutral" : "amber"}
+                >
+                  {src.app}: {src.status === "ok" ? `${src.total_pending} · ${t("m321.approvals.suiteSourceOk")}` : src.status === "airgap_isolated" ? t("m321.approvals.suiteSourceAirgap") : t("m321.approvals.suiteSourceDegraded")}
+                </Badge>
+              ))}
+              <Button size="sm" variant="secondary" loading={suiteLoading} onClick={() => void loadUnifiedQueues()}>
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                {t("m321.approvals.suiteRefresh")}
+              </Button>
+            </div>
+          </div>
+
+          {suiteLoading && !suiteFeed ? (
+            <TableSkeleton rows={3} />
+          ) : !suiteFeed || suiteFeed.items.length === 0 ? (
+            <EmptyState
+              icon={<Inbox className="h-6 w-6 text-[var(--emerald-solid)]" />}
+              title={t("m321.approvals.suiteEmpty")}
+              description={t("noApprovalsDesc")}
+            />
+          ) : (
+            <div className="space-y-3">
+              {suiteFeed.items.map((sItem, idx) => {
+                const isLocal = !sItem.app || sItem.app === "ai-guard";
+                const appId = sItem.app === "hector" || sItem.app === "unleash" ? sItem.app : null;
+                const peerHref = appId
+                  ? buildSuiteDeepLink(suiteCtx, appId, sItem.target_path || "/", {
+                      from: "ai-guard",
+                      inspect: sItem.id,
+                      ws: sItem.workspace,
+                      return: typeof window !== "undefined" ? window.location.href : undefined,
+                    })
+                  : null;
+                const isFocused = idx === Math.min(suiteActiveIdx, suiteFeed.items.length - 1);
+                return (
+                  <Card
+                    key={`${sItem.app ?? "ai-guard"}-${sItem.id}`}
+                    data-testid={`m321-suite-inbox-item-${sItem.id}`}
+                    className={`p-4 flex flex-wrap items-center justify-between gap-3 ${
+                      isFocused ? "border-[var(--ovpt-volt-deep)] ring-1 ring-[var(--ovpt-volt-ring)]" : ""
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge tone={sItem.priority === "high" ? "rose" : sItem.priority === "normal" ? "amber" : "neutral"}>
+                          {sItem.priority === "high"
+                            ? t("m321.approvals.suitePriorityHigh")
+                            : sItem.priority === "normal"
+                              ? t("m321.approvals.suitePriorityNormal")
+                              : t("m321.approvals.suitePriorityLow")}
+                        </Badge>
+                        <Badge tone="indigo">{(sItem.app ?? "ai-guard").toUpperCase()}</Badge>
+                        {sItem.workspace ? <Badge tone="neutral">{sItem.workspace}</Badge> : null}
+                        <span className="text-sm font-semibold text-[var(--ink)]">{sItem.title}</span>
+                      </div>
+                      <p className="text-xs text-[var(--ink-secondary)]">
+                        {sItem.actor ? `${sItem.actor} · ` : ""}
+                        <RelativeTime iso={sItem.created_at} />
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {isLocal ? (
+                        <>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            loading={suiteBusyId === sItem.id}
+                            data-testid={`m321-suite-reject-next-${sItem.id}`}
+                            onClick={() => void handleSuiteDecideAndNext(sItem, "reject")}
+                          >
+                            {t("m321.approvals.suiteRejectAndNext")}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="accent"
+                            loading={suiteBusyId === sItem.id}
+                            data-testid={`m321-suite-approve-next-${sItem.id}`}
+                            onClick={() => void handleSuiteDecideAndNext(sItem, "approve")}
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            {t("m321.approvals.suiteApproveAndNext")}
+                          </Button>
+                        </>
+                      ) : peerHref ? (
+                        <a
+                          href={peerHref}
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-3 text-xs font-semibold text-[var(--ovpt-text-primary)] hover:bg-[var(--ovpt-surface-elevated)]"
+                        >
+                          <span>{t("m321.approvals.suiteOpenInApp", { app: sItem.app ?? "OVPT" })}</span>
+                          <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                        </a>
+                      ) : null}
+                    </div>
+                  </Card>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      ) : null}
 
       {requestedInspectId && inspectLookupState !== "idle" && inspectLookupState !== "found" ? (
         <div
@@ -736,7 +1283,7 @@ export function ApprovalsView({
         </div>
       ) : null}
 
-      {!blockingLoad && hasLoaded && !endpointPending && !error && items.length === 0 && malformedCount === 0 ? (
+      {activeTab === "critical" && !blockingLoad && hasLoaded && !endpointPending && !error && items.length === 0 && malformedCount === 0 ? (
         <div className="space-y-6">
           <EmptyState
             icon={<ShieldCheck className="h-6 w-6 text-[var(--emerald-solid)]" />}
@@ -863,11 +1410,27 @@ export function ApprovalsView({
         </div>
       ) : null}
 
-      {!blockingLoad && pendingItems.length > 0 ? (
+      {activeTab === "critical" && !blockingLoad && pendingItems.length > 0 ? (
         <section className="space-y-3" aria-label={pendingQueueHeading}>
-          <h2 className="text-sm font-semibold text-[var(--ink-secondary)]" data-testid="approvals-pending-heading">
-            {pendingQueueHeading}
-          </h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-[var(--ink-secondary)]" data-testid="approvals-pending-heading">
+              {pendingQueueHeading}
+            </h2>
+            {pendingItems.some((i) => i.can_decide) ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                data-testid="m321-approvals-select-all"
+                onClick={() => {
+                  const decidable = pendingItems.filter((i) => i.can_decide).slice(0, 50);
+                  const allChecked = decidable.every((i) => selectedIds.has(i.approval_id));
+                  setSelectedIds(allChecked ? new Set() : new Set(decidable.map((i) => i.approval_id)));
+                }}
+              >
+                {t("m321.approvals.selectAll", { count: String(pendingItems.filter((i) => i.can_decide).length) })}
+              </Button>
+            ) : null}
+          </div>
           <div className="space-y-4">
           {pendingItems.map((item) => {
             const actionLabel = humanApprovalActionLabel(item.action_label, locale);
@@ -885,6 +1448,16 @@ export function ApprovalsView({
                 <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
                   <div className="space-y-2 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
+                      {item.can_decide ? (
+                        <input
+                          type="checkbox"
+                          checked={selectedIds.has(item.approval_id)}
+                          onChange={() => toggleSelection(item.approval_id)}
+                          aria-label={actionLabel}
+                          data-testid="m321-approval-select-checkbox"
+                          className="h-4 w-4 rounded"
+                        />
+                      ) : null}
                       <Badge tone="amber" dot>
                         {humanApprovalStatus(item.status, locale)}
                       </Badge>
@@ -969,7 +1542,7 @@ export function ApprovalsView({
         </section>
       ) : null}
 
-      {!blockingLoad && historyItems.length > 0 ? (
+      {activeTab === "critical" && !blockingLoad && historyItems.length > 0 ? (
         <section className="space-y-3" aria-label={t("decisionHistory")}>
           <h2 className="text-sm font-semibold text-[var(--ink-secondary)]">{t("decisionHistory")}</h2>
           <Card className="overflow-hidden">
@@ -1177,7 +1750,23 @@ export function ApprovalsView({
             : []
         }
         rawJson={inspectItem ?? undefined}
-      />
+      >
+        {inspectItem && onNavigate ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant="secondary"
+              data-testid="m321-approval-open-journal"
+              onClick={() => {
+                setInspectItem(null);
+                onNavigate("journal");
+              }}
+            >
+              {t("m321.bridge.openInJournal")}
+            </Button>
+          </div>
+        ) : null}
+      </InspectionDrawer>
 
       <ConfirmDialog
         open={dialog !== null}

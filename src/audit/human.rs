@@ -4,6 +4,7 @@ use crate::identity::*;
 use rusqlite::named_params;
 pub(crate) mod enterprise_governance;
 pub(crate) mod guard_telemetry;
+pub(crate) mod m321_suite;
 pub(crate) mod policy_tools;
 mod recent;
 pub(crate) mod trends;
@@ -103,7 +104,7 @@ const EVENT_RESOURCE_MATCH: &str = "r.resource_kind=CASE WHEN json_extract(e.pay
 /// Tenant-level GuardPort v1.1 operational audit kinds that are scoped to the
 /// tenant store itself (and carry optional `data_workspace_id/slug`) even when
 /// the external agent/project has no `identity_resources` row.
-pub(super) const GUARD_V1_ADMIN_JOURNAL_KINDS_SQL: &str = "e.kind IN ('control.guard_v1.evaluate','control.guard_v1.revocation','control.guard_v1.approval_decision')";
+pub(super) const GUARD_V1_ADMIN_JOURNAL_KINDS_SQL: &str = "e.kind IN ('control.guard_v1.evaluate','control.guard_v1.revocation','control.guard_v1.approval_decision','m321.approvals.batch_decided','m321.egress.temp_grant','m321.personal.egress_request','m321.emergency.contain','m321.suite.workspace_provisioned','m321.suite.emergency_revoke','m321.auth.mfa_step_up')";
 
 pub(super) fn admin_reads_unregistered_guard_v1(
     scope: &AuthorizedScopeV1,

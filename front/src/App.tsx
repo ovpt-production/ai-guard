@@ -16,6 +16,7 @@ import {
 import {
   Activity,
   AlertTriangle,
+  ArrowLeftRight,
   Check,
   CheckSquare,
   ChevronDown,
@@ -32,16 +33,19 @@ import {
   LogOut,
   Menu,
   Moon,
+  OctagonX,
   Play,
   Plus,
   RefreshCw,
   Search,
   Settings,
   Shield,
+  ShieldAlert,
   Sliders,
   Sun,
   Terminal,
   Users,
+  UserX,
 } from "lucide-react";
 import { HumanApiClient, HumanApiError, HumanSuperseded } from "./human-api.ts";
 import { HumanContractError, type HumanContext, type HumanIdentity } from "./human-model.ts";
@@ -87,6 +91,18 @@ import { BuildIdentityPill } from "./components/BuildIdentityPill.tsx";
 import { HealthStatusPill } from "./components/HealthStatusPill.tsx";
 import { LanguageSelector } from "./components/LanguageSelector.tsx";
 import { OvptAppSwitcher } from "./components/suite/OvptAppSwitcher.tsx";
+import {
+  OVPT_ALLOWED_APP_IDS,
+  parseSuiteInboundContext,
+  resolveOvptSuiteContext,
+  type OvptAppId,
+  type SuiteInboundContext,
+} from "./components/suite/ovptSuiteContext.ts";
+import { SuiteReturnBanner, type SuiteResolutionState } from "./components/SuiteReturnBanner.tsx";
+import { EmergencyContainDrawer } from "./components/EmergencyContainDrawer.tsx";
+import { SuiteProvisionWizardModal } from "./components/SuiteProvisionWizardModal.tsx";
+import { SuiteEmergencyRevokeModal } from "./components/SuiteEmergencyRevokeModal.tsx";
+import type { EmergencyContainInputV1 } from "./m321-suite-model.ts";
 import { OvptGuidedTour } from "./components/tour/OvptGuidedTour.tsx";
 import { AI_GUARD_TOUR_PRODUCT_KEY, buildAiGuardTourSteps } from "./components/tour/ai-guard-tour-steps.ts";
 import { shouldAutoStartTour } from "./components/tour/tour-types.ts";
@@ -761,6 +777,27 @@ function WorkspaceApp() {
   const [attentionTarget, setAttentionTarget] = useState<AttentionTarget | undefined>();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [fleetFilter, setFleetFilter] = useState<{ id: string; term: string } | null>(null);
+  // M321 cross-app & emergency states
+  const suiteCtx = useMemo(() => resolveOvptSuiteContext({ currentApp: "ai-guard" }), []);
+  const [inboundSuiteCtx, setInboundSuiteCtx] = useState<SuiteInboundContext | null>(() =>
+    typeof window !== "undefined" ? parseSuiteInboundContext(window.location.search, suiteCtx) : null,
+  );
+  const [suiteResolution, setSuiteResolution] = useState<SuiteResolutionState | null>(null);
+  const [suitePending, setSuitePending] = useState<{
+    total: number;
+    byApp: Partial<Record<OvptAppId, number>>;
+  }>({ total: 0, byApp: {} });
+  const [simulatorTarget, setSimulatorTarget] = useState<string | null>(null);
+  const [journalInboundQuery, setJournalInboundQuery] = useState<string | null>(null);
+  const [emergencyContainOpen, setEmergencyContainOpen] = useState(false);
+  const [emergencyContainTarget, setEmergencyContainTarget] = useState<{
+    kind: EmergencyContainInputV1["target_kind"];
+    id: string;
+  }>({ kind: "workspace", id: "" });
+  const [provisionWizardOpen, setProvisionWizardOpen] = useState(false);
+  const [emergencyRevokeOpen, setEmergencyRevokeOpen] = useState(false);
+  const [emergencyRevokeSubject, setEmergencyRevokeSubject] = useState("");
+  const handledKillDeepLinkRef = useRef<string | null>(null);
 
   useEffect(() => {
     identityRef.current = identity;
@@ -806,6 +843,70 @@ function WorkspaceApp() {
   useEffect(() => {
     setFleetFilter((prev) => (prev && prev.id === context?.id ? prev : null));
   }, [context?.id]);
+
+  // M321 LEV-09/LEV-16: Refresh inbound suite context whenever route query carries suite handoff parameters.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const parsed = parseSuiteInboundContext(window.location.search, suiteCtx);
+    if (parsed) {
+      setInboundSuiteCtx(parsed);
+      setSuiteResolution(null);
+    }
+  }, [route.pathname, route.query, suiteCtx]);
+
+  // M321 LEV-09: Consume `/overview?action=kill&inspect=...` deep-link to pre-open the Atomic Emergency Center.
+  useEffect(() => {
+    if (!context || !isAdminContext || view !== "overview") return;
+    if (route.query.action !== "kill") return;
+    const key = `${context.id}:${route.query.inspect ?? ""}:${route.query.ws ?? ""}`;
+    if (handledKillDeepLinkRef.current === key) return;
+    handledKillDeepLinkRef.current = key;
+    const targetId = route.query.inspect || route.query.ws || "";
+    setEmergencyContainTarget({ kind: "workspace", id: targetId });
+    setEmergencyContainOpen(true);
+  }, [context, isAdminContext, route.query.action, route.query.inspect, route.query.ws, view]);
+
+  // M321 LEV-04: Best-effort aggregated pending count for OvptAppSwitcher badge (fails silently if absent).
+  useEffect(() => {
+    const api = apiRef.current;
+    if (!api || !context || !isAdminContext) {
+      setSuitePending({ total: 0, byApp: {} });
+      return;
+    }
+    const controller = new AbortController();
+    const loadPending = async () => {
+      try {
+        if (typeof api.suiteApprovalsFeed === "function") {
+          const feed = await api.suiteApprovalsFeed(controller.signal);
+          if (controller.signal.aborted) return;
+          const byApp: Partial<Record<OvptAppId, number>> = {};
+          for (const src of feed.sources ?? []) {
+            if (OVPT_ALLOWED_APP_IDS.has(src.app as OvptAppId)) {
+              byApp[src.app as OvptAppId] = src.total_pending;
+            }
+          }
+          setSuitePending({ total: feed.total_pending ?? 0, byApp });
+          return;
+        }
+        if (typeof api.suitePendingSummary === "function") {
+          const summary = await api.suitePendingSummary(controller.signal);
+          if (controller.signal.aborted) return;
+          setSuitePending({
+            total: summary.total_pending ?? 0,
+            byApp: { "ai-guard": summary.total_pending ?? 0 },
+          });
+        }
+      } catch {
+        // Non-blocking best-effort indicator
+      }
+    };
+    void loadPending();
+    return () => controller.abort();
+  }, [context, isAdminContext, refreshSignal]);
+
+  const handleSuiteResolved = useCallback((reason: string, ref?: string) => {
+    setSuiteResolution({ reason, ref });
+  }, []);
 
   // Canonicalize legacy hash/query routes (#view=overview&lang=en -> /overview?lang=en) cleanly on boot.
   useEffect(() => {
@@ -956,6 +1057,9 @@ function WorkspaceApp() {
     setPaletteOpen(false);
     setSimulatorOpen(false);
     setHealthOpen(false);
+    setEmergencyContainOpen(false);
+    setProvisionWizardOpen(false);
+    setEmergencyRevokeOpen(false);
     if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return;
     const openDialogs = document.querySelectorAll<HTMLDialogElement>("dialog[open]");
     for (const dialog of openDialogs) {
@@ -1017,6 +1121,10 @@ function WorkspaceApp() {
       setPaletteOpen(false);
       setSimulatorOpen(false);
       setHealthOpen(false);
+      setEmergencyContainOpen(false);
+      setProvisionWizardOpen(false);
+      setEmergencyRevokeOpen(false);
+      setSuitePending({ total: 0, byApp: {} });
       setMobileMenuOpen(false);
       setDismissedOnboardingKeys(new Set());
       setEgressAutoDraft(null);
@@ -1152,6 +1260,10 @@ function WorkspaceApp() {
       setPaletteOpen(false);
       setSimulatorOpen(false);
       setHealthOpen(false);
+      setEmergencyContainOpen(false);
+      setProvisionWizardOpen(false);
+      setEmergencyRevokeOpen(false);
+      setSuitePending({ total: 0, byApp: {} });
       setMobileMenuOpen(false);
       setUsageNavigation(INITIAL_USAGE_NAVIGATION);
 
@@ -1547,6 +1659,10 @@ function WorkspaceApp() {
     setSimulatorOpen(false);
     setPaletteOpen(false);
     setHealthOpen(false);
+    setEmergencyContainOpen(false);
+    setProvisionWizardOpen(false);
+    setEmergencyRevokeOpen(false);
+    setSuitePending({ total: 0, byApp: {} });
     setDismissedOnboardingKeys(new Set());
     setUsageNavigation(INITIAL_USAGE_NAVIGATION);
     navigateRoute("login", { pushHistory: false });
@@ -1580,6 +1696,9 @@ function WorkspaceApp() {
       setApprovalsBadge(null);
       setSimulatorOpen(false);
       setHealthOpen(false);
+      setEmergencyContainOpen(false);
+      setProvisionWizardOpen(false);
+      setEmergencyRevokeOpen(false);
       setInterruptedSession(null);
       setUsageNavigation(INITIAL_USAGE_NAVIGATION);
       resolveLandingForContext(selected, true);
@@ -1587,6 +1706,77 @@ function WorkspaceApp() {
       toast.error(errorMessage(err, locale));
     }
   };
+
+  // M321 LEV-21: 1-click Perso <-> Admin toggle preserving current route when compatible.
+  const pairedModeContext = useMemo(() => {
+    if (!identity || !context) return null;
+    const targetMode = context.mode === "administration" ? "personal" : "administration";
+    return (
+      identity.contexts.find((c) => c.mode === targetMode && c.tenant_id === context.tenant_id) ??
+      identity.contexts.find((c) => c.mode === targetMode) ??
+      null
+    );
+  }, [context, identity]);
+
+  const handleQuickToggleMode = useCallback(() => {
+    const api = apiRef.current;
+    if (!api || !pairedModeContext || ssoRenewing) return;
+    try {
+      const currentRoute = routeRef.current;
+      const currentSearch =
+        typeof window !== "undefined" && window.location.search ? window.location.search : "";
+      const selected = api.selectContext(pairedModeContext.id);
+      renewalConfirmationRequiredRef.current = false;
+      if (identityRef.current) {
+        saveSelectedContextId(identityRef.current.principal, selected.id);
+      }
+      toast.clear();
+      contextRef.current = selected;
+      setContext(selected);
+      setRuntimeCaps(null);
+      setApprovalsBadge(null);
+      setSimulatorOpen(false);
+      setHealthOpen(false);
+      setEmergencyContainOpen(false);
+      setProvisionWizardOpen(false);
+      setEmergencyRevokeOpen(false);
+      setInterruptedSession(null);
+      setUsageNavigation(INITIAL_USAGE_NAVIGATION);
+      if (
+        currentRoute.view !== "contexts" &&
+        currentRoute.view !== "root" &&
+        isContextCompatibleWithRoute(selected, currentRoute)
+      ) {
+        navigateRoute(currentRoute.view, {
+          pushHistory: true,
+          workspaceId: currentRoute.workspaceId,
+          eventId: currentRoute.eventId,
+          search: currentSearch,
+        });
+      } else {
+        const dest = defaultViewForContext(selected, false);
+        navigateRoute(dest ? navDestinationToView(dest) : "contexts", { pushHistory: true });
+      }
+    } catch (err) {
+      toast.error(errorMessage(err, locale));
+    }
+  }, [locale, navigateRoute, pairedModeContext, ssoRenewing, toast]);
+
+  const handleOpenFullSimulator = useCallback(
+    (target?: string) => {
+      setSimulatorTarget(target?.trim() || null);
+      navigateRoute("simulator", { pushHistory: true });
+    },
+    [navigateRoute],
+  );
+
+  const handleOpenJournalWithQuery = useCallback(
+    (query?: string) => {
+      setJournalInboundQuery(query?.trim() || null);
+      navigateRoute("journal", { pushHistory: true });
+    },
+    [navigateRoute],
+  );
 
   // M311 Chantier E: 1-click direct Unleash handoff from a personal context card.
   const handleOpenUnleashDirect = useCallback(
@@ -1978,6 +2168,108 @@ function WorkspaceApp() {
         });
       }
 
+      // M321 LEV-12 / LEV-21 / LEV-18: Deep Command Palette commands (Admin-only RBAC gated)
+      list.push({
+        id: "m321-emergency-center",
+        label: t("m321.cmd.emergencyCenter"),
+        group: t("m321.cmd.groupM321"),
+        keywords: "urgence kill switch containment arrêt couper mfa",
+        icon: <OctagonX className="h-4 w-4" aria-hidden="true" />,
+        onSelect: () => {
+          setEmergencyContainTarget({ kind: "workspace", id: "" });
+          setEmergencyContainOpen(true);
+        },
+      });
+      if (can(context, "launch_approve")) {
+        list.push({
+          id: "m321-suite-inbox",
+          label: t("m321.cmd.suiteInbox"),
+          group: t("m321.cmd.groupM321"),
+          keywords: "approvals suite validations boite hector unleash",
+          icon: <CheckSquare className="h-4 w-4" aria-hidden="true" />,
+          onSelect: () => navigateByName("/approvals?tab=suite"),
+        });
+      }
+      if (can(context, "events_read_metadata")) {
+        list.push({
+          id: "m321-verify-integrity",
+          label: t("m321.cmd.verifyIntegrity"),
+          group: t("m321.cmd.groupM321"),
+          keywords: "intégrité hash audit journal verify sha256",
+          icon: <ShieldAlert className="h-4 w-4" aria-hidden="true" />,
+          onSelect: () => {
+            navigateRoute("journal");
+            const client = apiRef.current;
+            if (client && typeof client.adminIntegrity === "function") {
+              void client
+                .adminIntegrity()
+                .then((res) => {
+                  if (res.valid) toast.success(t("m321.journal.integrityOk"));
+                  else toast.error(t("m321.journal.integrityFail"));
+                })
+                .catch((err) => toast.error(errorMessage(err, localeRef.current)));
+            }
+          },
+        });
+      }
+      if (can(context, "egress_policies_read") || can(context, "egress_attempts_read")) {
+        list.push(
+          {
+            id: "m321-egress-pending",
+            label: t("m321.cmd.egressPending"),
+            group: t("m321.cmd.groupM321"),
+            keywords: "egress réseau demandes attente pending",
+            icon: <GlobeLock className="h-4 w-4" aria-hidden="true" />,
+            onSelect: () => navigateByName("/egress?tab=pending"),
+          },
+          {
+            id: "m321-egress-denied",
+            label: t("m321.cmd.egressDenied"),
+            group: t("m321.cmd.groupM321"),
+            keywords: "egress réseau blocages refus denied",
+            icon: <GlobeLock className="h-4 w-4" aria-hidden="true" />,
+            onSelect: () => navigateByName("/egress?tab=denied"),
+          },
+          {
+            id: "m321-egress-grants",
+            label: t("m321.cmd.egressGrants"),
+            group: t("m321.cmd.groupM321"),
+            keywords: "egress réseau autorisations grants temporaires",
+            icon: <GlobeLock className="h-4 w-4" aria-hidden="true" />,
+            onSelect: () => navigateByName("/egress?tab=grants"),
+          },
+          {
+            id: "m321-egress-coverage",
+            label: t("m321.cmd.egressCoverage"),
+            group: t("m321.cmd.groupM321"),
+            keywords: "egress réseau couverture capteurs coverage",
+            icon: <GlobeLock className="h-4 w-4" aria-hidden="true" />,
+            onSelect: () => navigateByName("/egress?tab=coverage"),
+          },
+        );
+      }
+      list.push(
+        {
+          id: "m321-provision-workspace",
+          label: t("m321.cmd.provisionWorkspace"),
+          group: t("m321.cmd.groupM321"),
+          keywords: "espace workspace ovpt provision creer",
+          icon: <Plus className="h-4 w-4" aria-hidden="true" />,
+          onSelect: () => setProvisionWizardOpen(true),
+        },
+        {
+          id: "m321-emergency-revoke",
+          label: t("m321.cmd.emergencyRevoke"),
+          group: t("m321.cmd.groupM321"),
+          keywords: "révocation urgence utilisateur revoke offboarding mfa",
+          icon: <UserX className="h-4 w-4" aria-hidden="true" />,
+          onSelect: () => {
+            setEmergencyRevokeSubject("");
+            setEmergencyRevokeOpen(true);
+          },
+        },
+      );
+
       list.push({
         id: "open-health",
         label: t("serviceVersions"),
@@ -1985,6 +2277,17 @@ function WorkspaceApp() {
         keywords: "santé status gateway version mode",
         icon: <Activity className="h-4 w-4" aria-hidden="true" />,
         onSelect: () => setHealthOpen(true),
+      });
+    }
+
+    if (pairedModeContext) {
+      list.push({
+        id: "m321-quick-toggle-mode",
+        label: isAdminContext ? t("m321.shell.switchToPersonal") : t("m321.shell.switchToAdmin"),
+        group: t("App.workspaces_e153b5"),
+        keywords: "mode personnel admin bascule switch",
+        icon: <ArrowLeftRight className="h-4 w-4" aria-hidden="true" />,
+        onSelect: handleQuickToggleMode,
       });
     }
 
@@ -2021,7 +2324,7 @@ function WorkspaceApp() {
       onSelect: toggleLocale,
     });
     return list;
-  }, [allNavItems, context, dark, handleToggleTheme, identity, isAdminContext, locale, navigateRoute, runtimeCaps, t, toggleLocale]);
+  }, [allNavItems, context, dark, handleQuickToggleMode, handleToggleTheme, identity, isAdminContext, locale, navigateByName, navigateRoute, pairedModeContext, runtimeCaps, t, toast, toggleLocale]);
 
   // UX-29 & WCAG 2.4.2: Canonical browser tab title `^OVPT · .+`
   useEffect(() => {
@@ -2319,7 +2622,30 @@ function WorkspaceApp() {
                 openExternal={healthOpen}
                 onOpenExternalChange={setHealthOpen}
                 onVersionsChecked={setVersionsMatched}
+                onOpenConfiguration={
+                  allNavItems.some((item) => item.id === "configuration")
+                    ? () => navigateRoute("configuration")
+                    : undefined
+                }
               />
+            ) : null}
+
+            {/* M321 LEV-21: 1-click Perso <-> Admin mode toggle preserving route when dual contexts exist */}
+            {pairedModeContext ? (
+              <button
+                type="button"
+                disabled={ssoRenewing}
+                onClick={handleQuickToggleMode}
+                data-testid="quick-mode-switch-btn"
+                aria-label={t("m321.shell.switchModeAria")}
+                title={isAdminContext ? t("m321.shell.switchToPersonal") : t("m321.shell.switchToAdmin")}
+                className="hidden xl:inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface-elevated)] px-2 text-xs font-medium text-[var(--ovpt-text-primary)] hover:border-[var(--ovpt-control-border-hover)] cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <ArrowLeftRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span className="hidden 2xl:inline whitespace-nowrap">
+                  {isAdminContext ? t("m321.shell.switchToPersonal") : t("m321.shell.switchToAdmin")}
+                </span>
+              </button>
             ) : null}
 
             {/* AIG-B02: Quiet grouped operational actions (Refresh + ⌘K) */}
@@ -2370,6 +2696,13 @@ function WorkspaceApp() {
                 currentApp="ai-guard"
                 t={t}
                 className="hidden sm:inline-flex shrink-0"
+                pendingTotal={isAdminContext ? suitePending.total : 0}
+                pendingByApp={isAdminContext ? suitePending.byApp : undefined}
+                onOpenSuiteInbox={
+                  context && isAdminContext && can(context, "launch_approve")
+                    ? () => navigateByName("/approvals?tab=suite")
+                    : undefined
+                }
               />
 
               <Button
@@ -2807,6 +3140,18 @@ function WorkspaceApp() {
           className={cn(ssoRenewing && "pointer-events-none opacity-60")}
           inert={ssoRenewing}
         >
+        {inboundSuiteCtx ? (
+          <div className="mb-4">
+            <SuiteReturnBanner
+              inbound={inboundSuiteCtx}
+              resolution={suiteResolution}
+              onDismiss={() => {
+                setInboundSuiteCtx(null);
+                setSuiteResolution(null);
+              }}
+            />
+          </div>
+        ) : null}
         <ViewErrorBoundary
           resetKey={`${view}:${context?.id ?? ""}`}
           locale={locale}
@@ -2946,11 +3291,13 @@ function WorkspaceApp() {
               refreshSignal={refreshSignal}
               selectedWorkspaceId={view === "workspace_detail" ? route.workspaceId : undefined}
               autoOpenWizard={sessionAutoWizard}
+              inboundInspect={route.query.inspect ?? inboundSuiteCtx?.inspect ?? null}
               onClearAutoOpenWizard={() => setSessionAutoWizard(false)}
               onSwitchContexts={identity.contexts.length > 1 ? () => navigateRoute("contexts") : undefined}
               onOpenWorkspaceLaunch={(id) => navigateRoute("workspace_launch", { workspaceId: id })}
               onOpenWorkspaceDetail={(id) => navigateRoute("workspace_detail", { workspaceId: id })}
               onBackToWorkspaces={() => navigateRoute("workspaces")}
+              onOpenProvisionWizard={isAdminContext ? () => setProvisionWizardOpen(true) : undefined}
               onNavigate={(v) => navigateByName(v)}
             />
           ) : view === "overview" && isAdminContext ? (
@@ -2972,9 +3319,13 @@ function WorkspaceApp() {
                   return next;
                 });
               }}
-              onOpenSimulator={() => navigateRoute("simulator")}
+              onOpenSimulator={() => handleOpenFullSimulator()}
               onOpenHealth={() => setHealthOpen(true)}
               onStartTour={() => setTourOpen(true)}
+              onOpenEmergencyContain={() => {
+                setEmergencyContainTarget({ kind: "workspace", id: "" });
+                setEmergencyContainOpen(true);
+              }}
               onOpenEgressWizard={() => {
                 if (can(context, "egress_grant_approve")) {
                   setEgressAutoDraft({ selector: "tenant", destinations: [], ttlHours: 24 });
@@ -3000,6 +3351,7 @@ function WorkspaceApp() {
               capabilities={runtimeCaps}
               syncUrl
               standalone
+              initialTarget={simulatorTarget ?? route.query.domain ?? inboundSuiteCtx?.domain ?? null}
               onSimulated={() =>
                 setSimulatedContextIds((prev) => {
                   const next = new Set(prev);
@@ -3020,12 +3372,14 @@ function WorkspaceApp() {
             <ApprovalsView
               key={JSON.stringify([context.id, context.authorization_version])}
               api={api}
+              context={context}
               refreshSignal={refreshSignal}
               onApprovalsStateChange={({ count, malformedCount, error }: { count: number | null; malformedCount: number; error?: boolean }) =>
                 updateApprovalsBadge(context.id, count, malformedCount, error)
               }
-              onOpenSimulator={() => navigateRoute("simulator")}
+              onOpenSimulator={() => handleOpenFullSimulator()}
               onNavigate={(v) => navigateByName(v)}
+              onSuiteResolved={handleSuiteResolved}
             />
           ) : (view === "egress" || view === "egress_new") && isAdminContext ? (
             <EgressView
@@ -3036,6 +3390,7 @@ function WorkspaceApp() {
               refreshSignal={refreshSignal}
               autoOpenDraft={egressAutoDraft}
               autoOpenNew={view === "egress_new" && can(context, "egress_grant_approve")}
+              inboundDomain={route.query.domain ?? inboundSuiteCtx?.domain ?? null}
               onClearAutoOpenDraft={() => {
                 setEgressAutoDraft(null);
               }}
@@ -3043,12 +3398,17 @@ function WorkspaceApp() {
                 setEgressAutoDraft(null);
                 if (view === "egress_new") navigateRoute("egress", { pushHistory: false });
               }}
+              onOpenFullSimulator={handleOpenFullSimulator}
+              onOpenJournal={handleOpenJournalWithQuery}
+              onSuiteResolved={handleSuiteResolved}
             />
           ) : view === "providers" && isAdminContext ? (
             <ProvidersAdminView
               key={JSON.stringify([context.id, context.authorization_version])}
               api={api}
               refreshSignal={refreshSignal}
+              inboundQuery={route.query.q ?? inboundSuiteCtx?.q ?? null}
+              onSuiteResolved={handleSuiteResolved}
             />
           ) : view === "policies" && isAdminContext ? (
             <PoliciesAdminView
@@ -3075,6 +3435,9 @@ function WorkspaceApp() {
               api={api}
               context={context}
               refreshSignal={refreshSignal}
+              inboundQuery={journalInboundQuery}
+              onOpenSimulator={handleOpenFullSimulator}
+              onNavigate={(v) => navigateByName(v)}
             />
           ) : view === "memberships" && isAdminContext ? (
             <UsersView
@@ -3083,6 +3446,11 @@ function WorkspaceApp() {
               context={context}
               refreshSignal={refreshSignal}
               onContextChanged={() => void refreshIdentity()}
+              onNavigate={(v) => navigateByName(v)}
+              onOpenEmergencyRevoke={(subject) => {
+                setEmergencyRevokeSubject(subject ?? "");
+                setEmergencyRevokeOpen(true);
+              }}
             />
           ) : view === "usage" && isAdminContext ? (
             <UsageView
@@ -3092,6 +3460,8 @@ function WorkspaceApp() {
               refreshSignal={refreshSignal}
               navigation={usageNavigation}
               onNavigationChange={setUsageNavigation}
+              inboundWs={route.query.ws ?? inboundSuiteCtx?.ws ?? null}
+              onNavigate={(v) => navigateByName(v)}
             />
           ) : view === "configuration" && isAdminContext ? (
             <ConfigurationView
@@ -3113,6 +3483,38 @@ function WorkspaceApp() {
           <span className="text-xs text-[var(--ovpt-text-secondary)]">OVPT · AI-Guard</span>
         </div>
       </footer>
+
+      {context && isAdminContext ? (
+        <>
+          <EmergencyContainDrawer
+            open={emergencyContainOpen}
+            onClose={() => setEmergencyContainOpen(false)}
+            api={api}
+            initialTargetKind={emergencyContainTarget.kind}
+            initialTargetId={emergencyContainTarget.id}
+            onContained={(receipt) => {
+              handleSuiteResolved("emergency_contained", receipt.containment_id);
+              setRefreshSignal((n) => n + 1);
+            }}
+          />
+          <SuiteProvisionWizardModal
+            open={provisionWizardOpen}
+            onClose={() => setProvisionWizardOpen(false)}
+            api={api}
+            onProvisioned={() => setRefreshSignal((n) => n + 1)}
+          />
+          <SuiteEmergencyRevokeModal
+            open={emergencyRevokeOpen}
+            onClose={() => setEmergencyRevokeOpen(false)}
+            api={api}
+            initialSubject={emergencyRevokeSubject}
+            onRevoked={(receipt) => {
+              handleSuiteResolved("emergency_revoked", receipt.revocation_receipt_id);
+              setRefreshSignal((n) => n + 1);
+            }}
+          />
+        </>
+      ) : null}
 
       {paletteOpen ? (
         <ViewErrorBoundary

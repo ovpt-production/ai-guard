@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { CheckCircle2, Play, ShieldAlert, ShieldCheck, XCircle } from "lucide-react";
+import { CheckCircle2, Play, Plus, ShieldAlert, ShieldCheck, XCircle } from "lucide-react";
 import type { HumanApiClient } from "../../human-api.ts";
 import { HumanSuperseded } from "../../human-api.ts";
 import type { EgressSimulateResultV1 } from "../../egress-model.ts";
@@ -91,6 +91,7 @@ export function EgressSimulatorCard({
   onRetrySessions,
   result,
   onResult,
+  onAllowSimulatedHost,
 }: {
   api: HumanApiClient;
   sessions: { id: string; label: string }[];
@@ -103,6 +104,12 @@ export function EgressSimulatorCard({
   onRetrySessions?: () => void;
   result: EgressSimulateResultV1 | null;
   onResult: (next: EgressSimulateResultV1 | null) => void;
+  onAllowSimulatedHost?: (target: {
+    host: string;
+    port: number;
+    protocol: "https" | "http" | "tcp";
+    sessionId: string | null;
+  }) => void;
 }) {
   const { t, locale } = useI18n();
   const initialSim = useMemo(readSimUrlDefaults, []);
@@ -582,7 +589,28 @@ export function EgressSimulatorCard({
             </p>
           </div>
 
-          <div className="shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {result.verdict !== "allow" && !result.ssrf_blocked && onAllowSimulatedHost ? (
+              <Button
+                variant="accent"
+                size="sm"
+                data-testid="m321-egress-sim-allow-host-btn"
+                onClick={() =>
+                  onAllowSimulatedHost({
+                    host: result.host,
+                    port: result.port,
+                    protocol:
+                      result.protocol === "http" || result.protocol === "tcp"
+                        ? result.protocol
+                        : "https",
+                    sessionId: result.session_id ?? null,
+                  })
+                }
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t("m321.bridge.allowHostInEgress")}</span>
+              </Button>
+            ) : null}
             <TechDetailsButton
               label={t("techDetailsShort")}
               title={

@@ -222,7 +222,7 @@ impl KubernetesRuntime {
                     .transport
                     .post_json(&path, &manifest)
                     .await
-                    .map_err(|_| WarmPoolReconciliationError::EffectUncertain)?;
+                    .map_err(map_mutation_transport_error)?;
                 if status != 201
                     || !virgin_pod(config, &template, &accepted)
                     || accepted["metadata"]["name"] != name
@@ -236,7 +236,7 @@ impl KubernetesRuntime {
                         MissionRequestPurpose::Observation,
                     )
                     .await
-                    .map_err(|_| WarmPoolReconciliationError::EffectUncertain)?;
+                    .map_err(map_mutation_transport_error)?;
                 if status != 200
                     || !virgin_pod(config, &template, &observed)
                     || observed["metadata"]["uid"] != accepted["metadata"]["uid"]
@@ -276,10 +276,17 @@ impl KubernetesRuntime {
             .as_str()
             .ok_or(KubernetesError::InvalidResponse)?;
         let path = format!("{path}/{name}");
-        let status = self.transport.delete_json_with_body(&path, &json!({
-            "apiVersion": "v1", "kind": "DeleteOptions",
-            "preconditions": {"uid": pod["metadata"]["uid"], "resourceVersion": pod["metadata"]["resourceVersion"]}
-        })).await.map_err(|_| WarmPoolReconciliationError::EffectUncertain)?;
+        let status = self
+            .transport
+            .delete_json_with_body(
+                &path,
+                &json!({
+                    "apiVersion": "v1", "kind": "DeleteOptions",
+                    "preconditions": {"uid": pod["metadata"]["uid"], "resourceVersion": pod["metadata"]["resourceVersion"]}
+                }),
+            )
+            .await
+            .map_err(map_mutation_transport_error)?;
         if !matches!(status, 200 | 202 | 404) {
             return Err(WarmPoolReconciliationError::EffectUncertain);
         }
@@ -287,8 +294,21 @@ impl KubernetesRuntime {
             .transport
             .get_json(&path, MissionRequestPurpose::Observation)
             .await
-            .map_err(|_| WarmPoolReconciliationError::EffectUncertain)?;
+            .map_err(map_mutation_transport_error)?;
         deletion_confirmed(status, pod, &observed)
+    }
+}
+
+fn map_mutation_transport_error(error: KubernetesError) -> WarmPoolReconciliationError {
+    match error {
+        // CLDB-184: Pre-request local token rotation (`InvalidCredentials` when atomic file swap
+        // updates the projected token inode mid-reconcile) or explicit auth rejection (`401`) must
+        // remain distinguishable from uncertain mutations so `--watch` can reload the rotated
+        // token cleanly while one-shot / non-rotated invocations still fail closed.
+        KubernetesError::ApiRejected(401) | KubernetesError::InvalidCredentials => {
+            WarmPoolReconciliationError::Inspection(error)
+        }
+        _ => WarmPoolReconciliationError::EffectUncertain,
     }
 }
 
@@ -313,6 +333,30 @@ pub(super) fn deletion_confirmed(
         return Ok(false);
     }
     Err(WarmPoolReconciliationError::EffectUncertain)
+}
+
+#[test]
+fn map_mutation_transport_error_preserves_token_rotation_auth_errors_only() {
+    assert_eq!(
+        map_mutation_transport_error(KubernetesError::ApiRejected(401)),
+        WarmPoolReconciliationError::Inspection(KubernetesError::ApiRejected(401))
+    );
+    assert_eq!(
+        map_mutation_transport_error(KubernetesError::InvalidCredentials),
+        WarmPoolReconciliationError::Inspection(KubernetesError::InvalidCredentials)
+    );
+    for uncertain in [
+        KubernetesError::ApiRejected(500),
+        KubernetesError::ApiRejected(409),
+        KubernetesError::Timeout,
+        KubernetesError::TransportUnavailable,
+        KubernetesError::InvalidResponse,
+    ] {
+        assert_eq!(
+            map_mutation_transport_error(uncertain),
+            WarmPoolReconciliationError::EffectUncertain
+        );
+    }
 }
 
 #[test]

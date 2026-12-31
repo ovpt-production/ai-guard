@@ -182,6 +182,7 @@ export function EphemeralSandboxesPanel({
   onKill,
   onKillDataWorkspace,
   onNavigateApprovals,
+  onInlineApprove,
 }: {
   data: EphemeralSandboxListResponseV1 | null;
   loading: boolean;
@@ -194,6 +195,7 @@ export function EphemeralSandboxesPanel({
   onKill: (sandbox: EphemeralSandboxViewV1, reason: string) => Promise<boolean | string>;
   onKillDataWorkspace?: (workspace: DataWorkspaceOption) => void;
   onNavigateApprovals?: (target?: { approvalRequestId?: string; dataWorkspaceId?: string }) => void;
+  onInlineApprove?: (approvalRequestId: string) => Promise<void>;
 }) {
   const initialUrl = useMemo(readEphemeralUrlState, []);
   const pendingInspectRef = useRef<string | null>(initialUrl.inspectId);
@@ -205,6 +207,7 @@ export function EphemeralSandboxesPanel({
   const [killReason, setKillReason] = useState("");
   const [killSubmittedReason, setKillSubmittedReason] = useState<string | null>(null);
   const [killInlineError, setKillInlineError] = useState<string | null>(null);
+  const [inlineApprovingId, setInlineApprovingId] = useState<string | null>(null);
 
   const items = useMemo(() => data?.items ?? [], [data]);
   const rawWorkspaceOptions = useMemo(() => collectDataWorkspaceOptions(items, locale), [items, locale]);
@@ -767,10 +770,34 @@ export function EphemeralSandboxesPanel({
                       <span>{translateMessage(locale, "EphemeralSandboxesPanel.inspect_proof_f6bbb6")}</span>
                     </Button>
 
+                    {isAwaiting && canApprove && sb.approval_checkpoint?.approval_request_id && onInlineApprove ? (
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        loading={inlineApprovingId === sb.approval_checkpoint.approval_request_id}
+                        disabled={inlineApprovingId !== null}
+                        data-testid="m321-sandbox-inline-approve"
+                        title={translateMessage(locale, "m321.approvals.sandboxApproveHint")}
+                        onClick={async () => {
+                          const reqId = sb.approval_checkpoint?.approval_request_id;
+                          if (!reqId) return;
+                          setInlineApprovingId(reqId);
+                          try {
+                            await onInlineApprove(reqId);
+                          } finally {
+                            setInlineApprovingId(null);
+                          }
+                        }}
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{translateMessage(locale, "m321.approvals.sandboxApproveInline")}</span>
+                      </Button>
+                    ) : null}
+
                     {isAwaiting && onNavigateApprovals ? (
                       <Button
                         size="sm"
-                        variant={canApprove ? "primary" : "secondary"}
+                        variant={canApprove && !onInlineApprove ? "primary" : "secondary"}
                         data-testid="ephemeral-sandbox-approve-btn"
                         onClick={() =>
                           onNavigateApprovals({
