@@ -51,7 +51,7 @@ test.describe("M52 Extended Live Suite — Multi-Tenant Concurrent Tabs, 0ms Dou
       await pageA.getByTestId("egress-wizard-host-combobox").click();
       await pageA.getByTestId("egress-wizard-host-combobox-search").fill(canaryHost);
       const exactOpt = pageA.getByTestId(`egress-wizard-host-combobox-option-${canaryHost}`);
-      if (await exactOpt.isVisible().catch(() => false)) {
+      if ((await exactOpt.count()) > 0 && (await exactOpt.isVisible())) {
         await exactOpt.click();
       } else {
         await pageA.getByTestId("egress-wizard-host-combobox-custom").click();

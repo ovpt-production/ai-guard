@@ -43,7 +43,7 @@ test.describe("M86 Live E2E — RES-011/012 Usage Pagination, Distinct Read Time
 
       const openUsage = async () => {
         const direct = page.getByTestId("nav-usage");
-        if (await direct.isVisible().catch(() => false)) {
+        if ((await direct.count()) > 0 && (await direct.isVisible())) {
           await direct.click();
         } else {
           await page.getByTestId("nav-admin-menu").click();

@@ -993,7 +993,7 @@ export function SupervisionView({
             {t("supervisionTitle")}
           </h1>
           <p className="mt-1 text-sm text-[var(--ink-secondary)]">{t("supervisionSub")}</p>
-          <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</span>
+          <span data-testid="supervision-status" className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -1160,7 +1160,7 @@ export function SupervisionView({
           </Button>
         </div>
       ) : (errorEntries.length > 0 || retryingError) ? (
-        <div
+        <div data-testid="supervision-alert-loading"
           role={loading ? "group" : "alert"}
           aria-busy={loading}
           className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-5 py-4 text-sm text-[var(--rose-ink)]"
@@ -1191,7 +1191,7 @@ export function SupervisionView({
       ) : null}
 
       {activeStatus && activeStatus !== true ? (
-        <p
+        <p data-testid="supervision-alert-unavailable"
           role="alert"
           className="rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-4 py-3 text-xs font-medium text-[var(--rose-ink)]"
         >
@@ -1240,9 +1240,9 @@ export function SupervisionView({
 
         {/* Workers Tab */}
         {canWorkers ? (
-          <Tabs.Content aria-busy={loading} value="workers">
+          <Tabs.Content data-testid="supervision-tabpanel-workers" aria-busy={loading} value="workers">
             {!showSource("workers") ? (
-              <TableSkeleton rows={4} />
+              <TableSkeleton data-testid="supervision-loading" rows={4} />
             ) : workers === null ? (
               <p className="rounded-2xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] px-5 py-6 text-center text-sm text-[var(--ovpt-text-secondary)]">
                 {t("unavailable")}
@@ -1253,7 +1253,7 @@ export function SupervisionView({
               </p>
             ) : filteredWorkers.length === 0 && pages.workers?.next_cursor ? null : filteredWorkers.length === 0 ? (
               <div className="space-y-4">
-                <EmptyState
+                <EmptyState data-testid="supervision-empty-no-workers-title"
                   icon={<Cpu className="h-6 w-6" />}
                   title={t("noWorkersTitle")}
                   description={t("noWorkersDesc")}
@@ -1322,11 +1322,11 @@ export function SupervisionView({
                             {label}
                           </td>
                           <td data-label={t("status")}>
-                            <Badge tone={workerTone(item.state)} dot>
+                            <Badge data-testid={`supervision-badge-item-${item.worker_id}`} tone={workerTone(item.state)} dot>
                               {stateLabel}
                             </Badge>
-                            {allocation && <Badge tone="amber">{allocation}</Badge>}
-                            {memory && <Badge tone="rose">{memory}</Badge>}
+                            {allocation && <Badge data-testid={`supervision-badge-item-2-${item.worker_id}`} tone="amber">{allocation}</Badge>}
+                            {memory && <Badge data-testid={`supervision-badge-item-3-${item.worker_id}`} tone="rose">{memory}</Badge>}
                           </td>
                           <td data-label={t("SupervisionView.runtime_e7f3b8")}>{humanRuntimeLabel(item.runtime_kind)}</td>
                           <td
@@ -1340,7 +1340,7 @@ export function SupervisionView({
                             <RelativeTime iso={item.last_observation?.observed_at ?? null} className="text-xs text-[var(--ink-muted)]" />
                           </td>
                           <td data-label={t("actions")} className="text-right">
-                            <Button variant="ghost" size="sm" onClick={() => openDetail({ kind: "worker", item, index })}>
+                            <Button data-testid={`supervision-btn-inspect-item-${item.worker_id}`} variant="ghost" size="sm" onClick={() => openDetail({ kind: "worker", item, index })}>
                               {t("inspect")}
                             </Button>
                           </td>
@@ -1358,9 +1358,9 @@ export function SupervisionView({
 
         {/* Brokers Tab */}
         {canBrokers ? (
-          <Tabs.Content aria-busy={loading} value="brokers">
+          <Tabs.Content data-testid="supervision-tabpanel-brokers" aria-busy={loading} value="brokers">
             {!showSource("brokers") ? (
-              <TableSkeleton rows={4} />
+              <TableSkeleton data-testid="supervision-loading-2" rows={4} />
             ) : brokers === null ? (
               <p className="rounded-2xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] px-5 py-6 text-center text-sm text-[var(--ovpt-text-secondary)]">
                 {t("unavailable")}
@@ -1370,7 +1370,7 @@ export function SupervisionView({
                 {noMatch}
               </p>
             ) : filteredBrokers.length === 0 ? (
-              <EmptyState
+              <EmptyState data-testid="supervision-empty-no-brokers-title"
                 icon={<Server className="h-6 w-6" />}
                 title={t("noBrokersTitle")}
                 description={
@@ -1382,7 +1382,7 @@ export function SupervisionView({
                 }
                 action={
                   !term && onNavigate && canConfiguration ? (
-                    <Button variant="secondary" size="sm" onClick={() => onNavigate("configuration")}>
+                    <Button data-testid="supervision-btn-view-configuration" variant="secondary" size="sm" onClick={() => onNavigate("configuration")}>
                       <span>{t("SupervisionView.view_configuration_aa0e26")}</span>
                       <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                     </Button>
@@ -1410,14 +1410,14 @@ export function SupervisionView({
                             {label}
                           </td>
                           <td data-label={t("status")}>
-                            <Badge tone={brokerTone(item.state)} dot>
+                            <Badge data-testid={`supervision-badge-item-4-${item.broker_id}`} tone={brokerTone(item.state)} dot>
                               {stateLabel}
                             </Badge>
                           </td>
                           <td data-label={t("SupervisionView.runtimes_682ce3")}>
                             <div className="flex flex-wrap gap-1">
                               {item.authorities.map((a, i) => (
-                                <Badge key={i} tone="neutral">
+                                <Badge data-testid={`supervision-badge-item-5-${i}`} key={i} tone="neutral">
                                   {humanRuntimeLabel(a.runtime_kind)}
                                 </Badge>
                               ))}
@@ -1431,7 +1431,7 @@ export function SupervisionView({
                             <RelativeTime iso={item.not_after} className="text-xs text-[var(--ink-muted)]" />
                           </td>
                           <td data-label={t("actions")} className="text-right">
-                            <Button variant="ghost" size="sm" onClick={() => openDetail({ kind: "broker", item, index })}>
+                            <Button data-testid={`supervision-btn-inspect-item-2-${item.broker_id}`} variant="ghost" size="sm" onClick={() => openDetail({ kind: "broker", item, index })}>
                               {t("inspect")}
                             </Button>
                           </td>
@@ -1457,9 +1457,9 @@ export function SupervisionView({
 
         {/* Resources Tab */}
         {canResources ? (
-          <Tabs.Content aria-busy={loading} value="resources">
+          <Tabs.Content data-testid="supervision-tabpanel-resources" aria-busy={loading} value="resources">
             {!showSource("resources") ? (
-              <TableSkeleton rows={4} />
+              <TableSkeleton data-testid="supervision-loading-3" rows={4} />
             ) : resources === null ? (
               <p className="rounded-2xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] px-5 py-6 text-center text-sm text-[var(--ovpt-text-secondary)]">
                 {t("unavailable")}
@@ -1469,7 +1469,7 @@ export function SupervisionView({
                 {noMatch}
               </p>
             ) : filteredResources.length === 0 && pages.resources?.next_cursor ? null : filteredResources.length === 0 ? (
-              <EmptyState icon={<Box className="h-6 w-6" />} title={t("noResourcesTitle")} description={t("noResourcesDesc")} />
+              <EmptyState data-testid="supervision-empty-no-resources-title" icon={<Box className="h-6 w-6" />} title={t("noResourcesTitle")} description={t("noResourcesDesc")} />
             ) : (
               <Card className="overflow-hidden">
                 <div className="ag-table-wrap" tabIndex={0} role="region" aria-label={t("resources")}>
@@ -1484,24 +1484,24 @@ export function SupervisionView({
                       </tr>
                     </thead>
                     <tbody>
-                      {filteredResources.map(({ item, index, label, kindLabel, ownerName }) => (
+                      {filteredResources.map(({ item, index, label, kindLabel, ownerName }, itemIdx) => (
                         <tr key={`${item.resource.kind}:${item.resource.resource_id}`}>
                           <td data-label={t("resourceColumn")} className="font-medium text-[var(--ink)]">
                             {label}
                           </td>
                           <td data-label="Type">
-                            <Badge tone="neutral">{kindLabel}</Badge>
+                            <Badge data-testid={`supervision-badge-item-6-${itemIdx}`} tone="neutral">{kindLabel}</Badge>
                           </td>
                           <td data-label={t("ownerColumn")}>{ownerName}</td>
                           <td data-label={t("permissionsColumn")}>
                             <div className="flex flex-wrap gap-1">
-                              {item.permissions.metadata ? <Badge tone="emerald">{t("permMetadata")}</Badge> : null}
-                              {item.permissions.content ? <Badge tone="indigo">{t("permContent")}</Badge> : null}
-                              {item.permissions.export ? <Badge tone="neutral">{t("permExport")}</Badge> : null}
+                              {item.permissions.metadata ? <Badge data-testid={`supervision-badge-perm-metadata-item-${itemIdx}`} tone="emerald">{t("permMetadata")}</Badge> : null}
+                              {item.permissions.content ? <Badge data-testid={`supervision-badge-perm-content-item-${itemIdx}`} tone="indigo">{t("permContent")}</Badge> : null}
+                              {item.permissions.export ? <Badge data-testid={`supervision-badge-perm-export-item-${itemIdx}`} tone="neutral">{t("permExport")}</Badge> : null}
                             </div>
                           </td>
                           <td data-label={t("actions")} className="text-right">
-                            <Button variant="ghost" size="sm" onClick={() => openDetail({ kind: "resource", item, index })}>
+                            <Button data-testid={`supervision-btn-inspect-item-3-${itemIdx}`} variant="ghost" size="sm" onClick={() => openDetail({ kind: "resource", item, index })}>
                               {t("inspect")}
                             </Button>
                           </td>

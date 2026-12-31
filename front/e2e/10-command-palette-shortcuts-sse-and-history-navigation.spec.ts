@@ -26,7 +26,7 @@ test.describe("M54 Extended Live Suite — Command Palette Shortcuts, History Na
       await expect(palette).toBeVisible();
       const searchInput = page.getByTestId("palette-search-input");
       await searchInput.fill("Accès réseau");
-      await palette.getByRole("button", { name: /Accès réseau|Network Access/i }).first().click();
+      await palette.getByTestId("palette-action-egress").click();
       await expect(palette).toBeHidden();
       await expect(page.getByTestId("egress-view")).toBeVisible({ timeout: 15_000 });
       await expect(page.getByTestId("egress-open-wizard")).toBeVisible({ timeout: 15_000 });
@@ -37,7 +37,7 @@ test.describe("M54 Extended Live Suite — Command Palette Shortcuts, History Na
       await page.keyboard.press("ControlOrMeta+k");
       await expect(palette).toBeVisible();
       await searchInput.fill("Journal");
-      await palette.getByRole("button", { name: /Journal|Activity Log/i }).first().click();
+      await palette.getByTestId("palette-action-journal").click();
       await expect(palette).toBeHidden();
       await expect(page.getByTestId("journal-view")).toBeVisible({ timeout: 15_000 });
 

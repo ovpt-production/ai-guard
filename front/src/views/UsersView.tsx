@@ -627,7 +627,7 @@ export function UsersView({
       </div>
 
       <div className="space-y-2">
-        <nav
+        <nav data-testid="users-title-view"
           className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] px-4 py-2.5"
           aria-label={t("usersTitle")}
         >
@@ -637,7 +637,7 @@ export function UsersView({
                 <Badge tone="indigo" data-testid="users-active-server-query">
                   {t("UsersView.full_registry_search_e1e366", { v0: position.query })}
                 </Badge>
-                <Button
+                <Button data-testid="users-btn-clear-search"
                   size="sm"
                   variant="ghost"
                   disabled={loading}
@@ -784,14 +784,14 @@ export function UsersView({
               data-testid="m321-idp-preview-result"
               className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 text-xs"
             >
-              {idpPreview.suite_projections.map((proj) => (
+              {idpPreview.suite_projections.map((proj, itemIdx) => (
                 <div
                   key={proj.app}
                   className="rounded-lg border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] p-2.5 space-y-1"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold uppercase text-[var(--ovpt-text-primary)]">{proj.app}</span>
-                    <Badge tone="indigo">{proj.effective_role}</Badge>
+                    <Badge data-testid={`users-badge-item-${itemIdx}`} tone="indigo">{proj.effective_role}</Badge>
                   </div>
                   <p className="text-[11px] font-mono text-[var(--ovpt-text-secondary)] truncate">{proj.scope}</p>
                 </div>
@@ -879,19 +879,19 @@ export function UsersView({
       </div>
 
       {loading ? (
-        <TableSkeleton rows={4} />
+        <TableSkeleton data-testid="users-loading" rows={4} />
       ) : error ? (
-        <div
+        <div data-testid="users-alert-retry"
           role="alert"
           className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-5 py-4 text-sm text-[var(--rose-ink)]"
         >
           <span>{error}</span>
-          <Button variant="secondary" size="sm" onClick={() => void load()}>
+          <Button data-testid="users-btn-retry" variant="secondary" size="sm" onClick={() => void load()}>
             {t("retry")}
           </Button>
         </div>
       ) : filtered.length === 0 && (nextCursor || position.cursors.length > 1) ? (
-        <EmptyState
+        <EmptyState data-testid="users-empty-no-match-on-this-page"
           icon={<Users className="h-6 w-6" />}
           title={t("UsersView.no_match_on_this_page_a70d8c")}
           description={
@@ -900,7 +900,7 @@ export function UsersView({
           action={
             <div className="flex flex-wrap items-center justify-center gap-2">
               {search || statusFilter !== "all" ? (
-                <Button
+                <Button data-testid="users-btn-reset-filters"
                   variant="secondary"
                   size="sm"
                   onClick={() => {
@@ -913,7 +913,7 @@ export function UsersView({
                 </Button>
               ) : null}
               {position.cursors.length > 1 ? (
-                <Button
+                <Button data-testid="users-btn-usage-first-page"
                   variant="secondary"
                   size="sm"
                   onClick={() => setPosition({ ...position, cursors: [null] })}
@@ -925,7 +925,7 @@ export function UsersView({
           }
         />
       ) : filtered.length === 0 ? (
-        <EmptyState icon={<Users className="h-6 w-6" />} title={t("noUsersTitle")} description={t("noUsersDesc")} />
+        <EmptyState data-testid="users-empty-no-users-title" icon={<Users className="h-6 w-6" />} title={t("noUsersTitle")} description={t("noUsersDesc")} />
       ) : (
         <Card className="overflow-hidden">
           <div className="ag-table-wrap" tabIndex={0} role="region" aria-label={t("usersTitle")}>
@@ -996,7 +996,7 @@ export function UsersView({
                               >
                                 {member.display_name}
                               </span>
-                              {member.own ? <Badge tone="indigo">{t("youBadge")}</Badge> : null}
+                              {member.own ? <Badge data-testid={`users-badge-you-badge-item-${member.membership_id}`} tone="indigo">{t("youBadge")}</Badge> : null}
                             </div>
                             <p className="text-xs text-[var(--ink-muted)] break-words" data-testid="users-account-status">
                               {humanPrincipalAuthBadge(member.principal, locale)}
@@ -1019,7 +1019,7 @@ export function UsersView({
                           });
                           return (
                             <details className="group" data-testid="users-caps-details">
-                              <summary
+                              <summary data-testid={`users-disclosure-item-${member.membership_id}`}
                                 aria-label={t(
                                   member.capabilities.length === 1
                                     ? "UsersView.inspectCapsOne"
@@ -1028,7 +1028,7 @@ export function UsersView({
                                 )}
                                 className="inline-flex min-h-[36px] sm:min-h-8 items-center gap-1.5 cursor-pointer list-none select-none rounded-lg focus-visible:outline-2 focus-visible:outline-[var(--ovpt-focus)]"
                               >
-                                <Badge tone="neutral">
+                                <Badge data-testid={`users-badge-item-2-${member.membership_id}`} tone="neutral">
                                   <Shield className="h-3 w-3" aria-hidden="true" />
                                   <span>{capCountLabel}</span>
                                 </Badge>
@@ -1054,7 +1054,7 @@ export function UsersView({
                       </td>
                       <td data-label={t("actions")}>
                         <div className="flex flex-wrap items-center justify-end gap-2 min-w-0">
-                          <TechDetailsButton
+                          <TechDetailsButton data-testid={`users-btn-tech-details-short-item-${member.membership_id}`}
                             title={member.display_name}
                             label={t("techDetailsShort")}
                             entries={techEntries}
@@ -1087,7 +1087,7 @@ export function UsersView({
       )}
 
       {/* Edit Delegated Membership Dialog */}
-      <NativeDialog
+      <NativeDialog dataTestId="users-dialog-edit-membership"
         open={editing !== null}
         onClose={() => closeEditor(true)}
         title={editing ? `${t("editMembership")} · ${editing.member.display_name}` : ""}
@@ -1114,10 +1114,10 @@ export function UsersView({
             </>
           ) : (
             <>
-              <Button variant="secondary" onClick={() => closeEditor(true)} disabled={saving}>
+              <Button data-testid="users-btn-cancel" variant="secondary" onClick={() => closeEditor(true)} disabled={saving}>
                 {t("cancel")}
               </Button>
-              <Button
+              <Button data-testid="users-btn-save-changes"
                 variant="primary"
                 loading={saving}
                 disabled={!editing || editingProblems.length > 0 || editorConflict !== null}
@@ -1311,7 +1311,7 @@ export function UsersView({
 
             <div className="flex items-center justify-between rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)] px-4 py-3">
               <span className="text-sm font-medium text-[var(--ovpt-text-primary)]">{t("active")}</span>
-              <ToggleSwitch
+              <ToggleSwitch data-testid="users-switch-active"
                 checked={editing.draft.active}
                 disabled={saving || confirmingRemoveAll}
                 onCheckedChange={(checked) => {
@@ -1365,7 +1365,7 @@ export function UsersView({
               {(() => {
                 const selectedSet = new Set(editing.draft.capabilities);
                 const reactivating = !editing.member.active && editing.draft.active;
-                return capabilityChoices(context, editing.member).map((choice) => {
+                return capabilityChoices(context, editing.member).map((choice, itemIdx) => {
                   const checked = selectedSet.has(choice.capability);
                   const canRestoreCurrent = choice.current && !reactivating;
                   const ruleDisabled = !checked && !choice.addable && !canRestoreCurrent;
@@ -1417,7 +1417,7 @@ export function UsersView({
                           </span>
                         ) : null}
                       </span>
-                      <input
+                      <input data-testid={`users-input-checkbox-item-${itemIdx}`}
                         type="checkbox"
                         checked={checked}
                         disabled={disabled}

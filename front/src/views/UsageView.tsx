@@ -512,7 +512,7 @@ export function UsageView({
     });
     return (
       <th className="ag-measure-sort" aria-sort={active ? (sort.descending ? "descending" : "ascending") : undefined}>
-        <button
+        <button data-testid="usage-btn-button"
           type="button"
           title={scopeHint}
           aria-label={scopeHint}
@@ -654,11 +654,11 @@ export function UsageView({
               {t("loading")}
             </Badge>
           ) : null}
-          <Badge tone="neutral">{t("notBillable")}</Badge>
+          <Badge data-testid="usage-badge-not-billable" tone="neutral">{t("notBillable")}</Badge>
         </div>
       </div>
 
-      {loading && !hasConfirmedViewData ? <TableSkeleton rows={3} /> : null}
+      {loading && !hasConfirmedViewData ? <TableSkeleton data-testid="usage-loading" rows={3} /> : null}
 
       {error !== null ? (
         <div
@@ -706,7 +706,7 @@ export function UsageView({
             subtitle={`${t("maxTimeoutLabel")} : ${formatDurationSeconds(Number(quota.max_timeout_seconds), locale)}`}
             icon={<Gauge className="h-4 w-4" />}
             action={
-              <TechDetailsButton
+              <TechDetailsButton data-testid="usage-btn-tech-details-short"
                 detached
                 subtitle={quotaReading}
                 label={t("techDetailsShort")}
@@ -831,7 +831,7 @@ export function UsageView({
           </div>
 
           {showPage && allocations !== null && allocations.length === 0 ? (
-            <EmptyState
+            <EmptyState data-testid="usage-empty-no-allocations-title"
               icon={<Layers className="h-6 w-6" />}
               title={t("noAllocationsTitle")}
               description={t("noAllocationsDesc")}
@@ -924,7 +924,7 @@ export function UsageView({
           ) : null}
 
           {showPage && displayedUsage?.page.read_receipt ? (
-            <TechDetailsButton
+            <TechDetailsButton data-testid="usage-btn-allocation-read-receipt"
               subtitle={reading}
               label={t("UsageView.allocation_read_receipt_814ac4")}
               entries={[
@@ -978,7 +978,7 @@ export function UsageView({
                               {t("UsageView.run_1d06d9", { v0: rowNumber })}
                             </td>
                             <td data-label={t("EphemeralSandboxesPanel.runtime_cdd9de")}>
-                              <Badge tone="neutral">{humanRuntimeLabel(alloc.source.runtime_kind)}</Badge>
+                              <Badge data-testid={`usage-badge-item-${alloc.attempt_id}`} tone="neutral">{humanRuntimeLabel(alloc.source.runtime_kind)}</Badge>
                             </td>
                             <td data-label={t("durationColumn")} className="tabular-nums text-xs">
                               {formatPerSecond(alloc.duration_ns, locale)} s
@@ -1034,7 +1034,7 @@ export function UsageView({
                                     </Button>
                                   </>
                                 ) : null}
-                                <TechDetailsButton
+                                <TechDetailsButton data-testid={`usage-btn-tech-details-short-item-${alloc.attempt_id}`}
                                   detached
                                   subtitle={reading}
                                   label={t("techDetailsShort")}

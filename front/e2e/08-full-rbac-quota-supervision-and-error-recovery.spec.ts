@@ -21,7 +21,7 @@ test.describe("M53 Extended Live Suite — Full Admin Governance (Supervision, U
 
       const openAdminSubView = async (id: "supervision" | "memberships" | "usage" | "configuration") => {
         const direct = page.getByTestId(`nav-${id}`);
-        if (await direct.isVisible().catch(() => false)) {
+        if ((await direct.count()) > 0 && (await direct.isVisible())) {
           await direct.click();
         } else {
           await page.getByTestId("nav-admin-menu").click();
@@ -35,26 +35,23 @@ test.describe("M53 Extended Live Suite — Full Admin Governance (Supervision, U
       await assertNoHorizontalOverflow(page);
       for (const tab of ["supervision-tab-workers", "supervision-tab-brokers", "supervision-tab-resources"] as const) {
         const btn = page.getByTestId(tab);
-        if (await btn.isVisible().catch(() => false)) {
-          await btn.click();
-          await page.waitForTimeout(200);
-        }
+        await expect(btn).toBeVisible();
+        await btn.click();
+        await page.waitForTimeout(200);
       }
       const supSearch = page.getByTestId("supervision-search-input");
-      if (await supSearch.isVisible().catch(() => false)) {
-        await supSearch.fill("broker");
-        await supSearch.fill("");
-      }
+      await expect(supSearch).toBeVisible();
+      await supSearch.fill("broker");
+      await supSearch.fill("");
 
       // 2. UsersView: search & filter controls
       await openAdminSubView("memberships");
       await expect(page.getByTestId("users-view")).toBeVisible({ timeout: 15_000 });
       await assertNoHorizontalOverflow(page);
       const userSearch = page.getByTestId("users-search-input");
-      if (await userSearch.isVisible().catch(() => false)) {
-        await userSearch.fill("admin");
-        await userSearch.fill("");
-      }
+      await expect(userSearch).toBeVisible();
+      await userSearch.fill("admin");
+      await userSearch.fill("");
 
       // 3. UsageView (Quotas): verify honest non-billable metering display
       await openAdminSubView("usage");
@@ -66,10 +63,9 @@ test.describe("M53 Extended Live Suite — Full Admin Governance (Supervision, U
       await expect(page.getByTestId("config-view")).toBeVisible({ timeout: 15_000 });
       await assertNoHorizontalOverflow(page);
       const verifyBtn = page.getByTestId("config-verify-integrity-btn");
-      if (await verifyBtn.isVisible({ timeout: 3_000 }).catch(() => false)) {
-        await verifyBtn.click();
-        await expect(page.getByTestId("config-integrity-result")).toBeVisible({ timeout: 15_000 });
-      }
+      await expect(verifyBtn).toBeVisible();
+      await verifyBtn.click();
+      await expect(page.getByTestId("config-integrity-result")).toBeVisible({ timeout: 15_000 });
 
       // 5. Header Health Diagnostic Dialog
       await page.getByTestId("header-health-pill").click();

@@ -145,7 +145,7 @@ export function ContextsView({
               {t("ContextsView.checking_your_current_worksp_3338c4")}
             </p>
           </div>
-          <TableSkeleton rows={2} />
+          <TableSkeleton data-testid="contexts-loading-2" rows={2} />
         </div>
       );
     }
@@ -191,7 +191,7 @@ export function ContextsView({
                 <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--ovpt-volt)] text-[var(--ovpt-volt-ink)] border border-[var(--ovpt-volt-deep)]">
                   <Sparkles className="h-5 w-5" aria-hidden="true" />
                 </span>
-                <Badge tone="accent">
+                <Badge data-testid="contexts-badge-confined-personal" tone="accent">
                   {t("ContextsView.confined_personal_onboarding_3bd468")}
                 </Badge>
               </div>
@@ -299,7 +299,7 @@ export function ContextsView({
   }
 
   return (
-    <div className="space-y-6">
+    <div data-testid="contexts-view" className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1
@@ -326,7 +326,7 @@ export function ContextsView({
           className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--ovpt-danger-border)] bg-[var(--ovpt-danger-bg)] px-4 py-3 text-xs text-[var(--ovpt-danger-ink)]"
         >
           <span>{error}</span>
-          <Button variant="secondary" size="sm" onClick={onRefreshIdentity}>
+          <Button data-testid="contexts-btn-retry" variant="secondary" size="sm" onClick={onRefreshIdentity}>
             {t("retry")}
           </Button>
         </div>
@@ -383,13 +383,13 @@ export function ContextsView({
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                    <Badge tone={isAdmin ? "accent" : "neutral"}>
+                    <Badge data-testid={`contexts-badge-recommended-item-${ctx.id}`} tone={isAdmin ? "accent" : "neutral"}>
                       {isAdmin && identity.contexts.length > 1
                         ? t("ContextsView.recommended_9af61b", { v0: modeLabel })
                         : modeLabel}
                     </Badge>
-                    {expired ? <Badge tone="rose">{t("expired")}</Badge> : null}
-                    {isActive ? <Badge tone="emerald">{t("activeWorkspace")}</Badge> : null}
+                    {expired ? <Badge data-testid={`contexts-badge-expired-item-${ctx.id}`} tone="rose">{t("expired")}</Badge> : null}
+                    {isActive ? <Badge data-testid={`contexts-badge-active-workspace-item-${ctx.id}`} tone="emerald">{t("activeWorkspace")}</Badge> : null}
                   </div>
                 </div>
                 <p className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--ovpt-text-secondary)]">
@@ -405,7 +405,7 @@ export function ContextsView({
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--ovpt-border)]">
-                <TechDetailsButton
+                <TechDetailsButton data-testid={`contexts-btn-tech-details-short-item-${ctx.id}`}
                   label={t("techDetailsShort")}
                   ariaLabel={`${t("techDetailsShort")} — ${cardTitle}`}
                   entries={[

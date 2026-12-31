@@ -516,7 +516,7 @@ export function PolicySimulatorWorkspace({
   }, [result]);
 
   const builderForm = (
-    <form
+    <form data-testid="action-simulator-form-presets-title"
       onSubmit={(e) => {
         e.preventDefault();
         void handleSimulate();
@@ -703,7 +703,7 @@ export function PolicySimulatorWorkspace({
               className="flex flex-wrap items-center justify-between gap-2 py-2 first:pt-0 last:pb-0"
             >
               <div className="flex items-center gap-2 min-w-0">
-                <Badge tone={verdictTone(item.verdict)} dot>
+                <Badge data-testid={`action-simulator-badge-item-${item.id}`} tone={verdictTone(item.verdict)} dot>
                   {shortVerdictLabel(item.verdict)}
                 </Badge>
                 <span className="font-mono text-[var(--ovpt-text-primary)] truncate">{item.target}</span>
@@ -760,7 +760,7 @@ export function PolicySimulatorWorkspace({
                   : t("ActionSimulatorModal.action_denied_3739a6")}
             </span>
           </div>
-          <Badge tone={verdictTone(result.verdict)}>
+          <Badge data-testid="action-simulator-badge-dry-run-no-effect" tone={verdictTone(result.verdict)}>
             {t("ActionSimulatorModal.dry_run_no_effect_d361ba")}
           </Badge>
         </div>
@@ -802,7 +802,7 @@ export function PolicySimulatorWorkspace({
                   {result.reason_code}
                 </span>
               ) : null}
-              <Badge tone={checkTone(triggeredCheck.outcome)}>
+              <Badge data-testid="action-simulator-badge-verdict-deny-single" tone={checkTone(triggeredCheck.outcome)}>
                 {triggeredCheck.outcome === "pass"
                   ? "OK"
                   : triggeredCheck.outcome === "deny"
@@ -867,7 +867,7 @@ export function PolicySimulatorWorkspace({
           </div>
 
           {explainError ? (
-            <p role="alert" className="text-xs text-[var(--ovpt-danger-ink)]">
+            <p data-testid="action-simulator-alert" role="alert" className="text-xs text-[var(--ovpt-danger-ink)]">
               {explainError}
             </p>
           ) : null}
@@ -878,7 +878,7 @@ export function PolicySimulatorWorkspace({
               className="rounded-xl border border-[var(--ovpt-border-strong)] bg-[var(--ovpt-surface)] p-4 space-y-3 text-xs"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <Badge tone={explanation.source === "ai_assistant" ? "indigo" : "neutral"}>
+                <Badge data-testid="action-simulator-badge-ai-source-assistant" tone={explanation.source === "ai_assistant" ? "indigo" : "neutral"}>
                   {explanation.source === "ai_assistant" ? (
                     <Bot className="h-3 w-3" aria-hidden="true" />
                   ) : (
@@ -890,7 +890,7 @@ export function PolicySimulatorWorkspace({
                       : t("aiSourceDeterministic")}
                   </span>
                 </Badge>
-                <Badge tone={explanation.server_validation.valid ? "emerald" : "amber"} dot>
+                <Badge data-testid="action-simulator-badge-ai-server-validated" tone={explanation.server_validation.valid ? "emerald" : "amber"} dot>
                   <ShieldCheck className="h-3 w-3" aria-hidden="true" />
                   <span>
                     {explanation.server_validation.valid ? t("aiServerValidated") : t("aiServerInvalid")}
@@ -993,7 +993,7 @@ export function PolicySimulatorWorkspace({
           data-testid="simulator-trace-details"
           className="group rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] overflow-hidden"
         >
-          <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 text-xs font-semibold text-[var(--ovpt-text-primary)] hover:bg-[var(--ovpt-surface-elevated)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--ovpt-focus)]">
+          <summary data-testid="action-simulator-disclosure-trace-summary" className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 text-xs font-semibold text-[var(--ovpt-text-primary)] hover:bg-[var(--ovpt-surface-elevated)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--ovpt-focus)]">
             <span className="flex items-center gap-2">
               <span>{t("m322.simulator.traceSummary", { count: String(result.checks.length) })}</span>
               <span className="font-normal text-[var(--ovpt-text-secondary)]">
@@ -1016,7 +1016,7 @@ export function PolicySimulatorWorkspace({
                     {pickLocalizedValue(locale, { fr: chk.message_fr, en: chk.message_en })}
                   </p>
                 </div>
-                <Badge tone={checkTone(chk.outcome)} className="shrink-0">
+                <Badge data-testid={`action-simulator-badge-verdict-deny-single-item-${idx}`} tone={checkTone(chk.outcome)} className="shrink-0">
                   {chk.outcome === "pass"
                     ? "OK"
                     : chk.outcome === "deny"
@@ -1163,7 +1163,7 @@ export function ActionSimulatorModal({
       dataTestId="action-simulator-modal"
       footer={
         <>
-          <Button variant="secondary" onClick={onClose} disabled={running}>
+          <Button data-testid="action-simulator-btn-close" variant="secondary" onClick={onClose} disabled={running}>
             {t("close")}
           </Button>
           <Button

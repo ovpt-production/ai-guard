@@ -48,7 +48,7 @@ test.describe("M80 Live E2E — All 7 Egress Browser Views, Live Simulator, Hone
       await page.getByTestId("egress-wizard-host-combobox").click();
       await page.getByTestId("egress-wizard-host-combobox-search").fill("api.github.com");
       const knownOpt = page.getByTestId("egress-wizard-host-combobox-option-api.github.com");
-      if (await knownOpt.isVisible().catch(() => false)) {
+      if ((await knownOpt.count()) > 0 && (await knownOpt.isVisible())) {
         await knownOpt.click();
       } else {
         await page.getByTestId("egress-wizard-host-combobox-custom").click();

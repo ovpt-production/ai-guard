@@ -320,15 +320,15 @@ export const JournalEventRow = memo(function JournalEventRow({
         {resLabel}
       </td>
       <td data-label={provenanceLabel}>
-        <Badge tone="neutral">{provenanceDisplay}</Badge>
+        <Badge data-testid="journal-badge" tone="neutral">{provenanceDisplay}</Badge>
       </td>
       <td data-label={coverageLabel}>
-        <Badge tone={ev.metadata.coverage === "partial" ? "amber" : "neutral"}>
+        <Badge data-testid="journal-badge-2" tone={ev.metadata.coverage === "partial" ? "amber" : "neutral"}>
           {resolvedCoverageDisplay}
         </Badge>
       </td>
       <td data-label={decisionColumnLabel}>
-        <Badge tone={decisionTone(ev.metadata.decision)} dot>
+        <Badge data-testid="journal-badge-3" tone={decisionTone(ev.metadata.decision)} dot>
           {decisionDisplay}
         </Badge>
       </td>
@@ -1399,7 +1399,7 @@ export function JournalView({
           ) : null}
         </div>
 
-        <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</span>
+        <span data-testid="journal-status" className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</span>
         <span className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="journal-live-announcement">
           {liveAnnouncement}
         </span>
@@ -1419,7 +1419,7 @@ export function JournalView({
               </Button>
             </DropdownMenu.Trigger>
             <DropdownMenu.Portal>
-              <DropdownMenu.Content
+              <DropdownMenu.Content data-testid="journal-menu-item-export-scope"
                 align="end"
                 sideOffset={6}
                 className="z-50 min-w-[240px] max-w-[320px] rounded-xl border border-[var(--border-strong)] bg-[var(--surface-raised)] p-1.5 shadow-[var(--shadow-md)]"
@@ -1524,12 +1524,12 @@ export function JournalView({
       ) : null}
 
       {error ? (
-        <div
+        <div data-testid="journal-alert-loading"
           role={loading ? "status" : "alert"}
           className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-5 py-4 text-sm text-[var(--rose-ink)]"
         >
           <span>{loading ? t("loading") : error}</span>
-          <Button ref={retryList} variant="secondary" size="sm" loading={loading} onClick={() => {
+          <Button data-testid="journal-btn-retry" ref={retryList} variant="secondary" size="sm" loading={loading} onClick={() => {
             if (!readingList.current) void openJournal();
           }}>
             {t("retry")}
@@ -1609,7 +1609,7 @@ export function JournalView({
                 ·{" "}
                 {t("JournalView.snapshot_independent_of_live_c5f881")}
               </span>
-              <TechDetailsButton
+              <TechDetailsButton data-testid="journal-btn-integrity-proof"
                 label={t("JournalView.integrity_proof_ac8ca3")}
                 entries={[
                   {
@@ -1626,13 +1626,13 @@ export function JournalView({
           ) : null}
           <div ref={trendRegionRef} tabIndex={-1} role="group" aria-label={t("activityOnlyTitle")} className="px-5 pb-5">
             {showTrendRetry ? (
-              <div
+              <div data-testid="journal-alert-activity-only-title"
                 role={trendsLoading ? "status" : "alert"}
                 aria-label={t("activityOnlyTitle")}
                 className="flex flex-wrap items-center justify-center gap-3 py-8"
               >
                 <span className="text-sm text-[var(--ink-secondary)]">{t(trendsLoading ? "loading" : "unavailable")}</span>
-                <Button
+                <Button data-testid="journal-btn-retry-2"
                   ref={trendRetryRef}
                   variant="secondary"
                   size="sm"
@@ -1705,7 +1705,7 @@ export function JournalView({
       <div className="flex flex-wrap items-center gap-3 text-sm">
         <label className="inline-flex items-center gap-2 text-xs font-medium text-[var(--ink-secondary)]">
           <span>{t("provenance")}</span>
-          <select
+          <select data-testid="journal-select-all"
             value={origin}
             onChange={(e) => setOrigin(e.target.value as Origin | "all")}
             className="ovpt-select h-9 rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2.5 py-1 text-xs font-medium leading-tight text-[var(--ovpt-text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
@@ -1720,7 +1720,7 @@ export function JournalView({
         </label>
         <label className="inline-flex items-center gap-2 text-xs font-medium text-[var(--ink-secondary)]">
           <span>{t("resourceColumn")}</span>
-          <select
+          <select data-testid="journal-select-all-2"
             value={kind}
             onChange={(e) => setKind(e.target.value as Kind | "all")}
             className="ovpt-select h-9 rounded-xl border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2.5 py-1 text-xs font-medium leading-tight text-[var(--ovpt-text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
@@ -1879,7 +1879,7 @@ export function JournalView({
             <span>{t("m321.journal.applyServerFilter")}</span>
           </Button>
           {serverSearchResults !== null ? (
-            <Button
+            <Button data-testid="journal-btn-reset-server-filter"
               size="sm"
               variant="ghost"
               onClick={() => {
@@ -1940,18 +1940,18 @@ export function JournalView({
         {serverSearchResults !== null ? (
           <div className="space-y-2 border-t border-[var(--ovpt-border)] pt-2" data-testid="m321-journal-server-results">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <Badge tone="indigo">
+              <Badge data-testid="journal-badge-apply-server-filter" tone="indigo">
                 {serverSearchResults.length} · {t("m321.journal.applyServerFilter")}
               </Badge>
               {liveStatus === "live" ? (
-                <Badge tone="emerald" dot>
+                <Badge data-testid="journal-badge-live-stream-preserved" tone="emerald" dot>
                   {t("m321.journal.liveStreamPreserved")}
                 </Badge>
               ) : null}
             </div>
             {serverSearchResults.length > 0 ? (
               <ul className="divide-y divide-[var(--ovpt-border)] rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)]">
-                {serverSearchResults.slice(0, 15).map((ev) => (
+                {serverSearchResults.slice(0, 15).map((ev, itemIdx) => (
                   <li key={ev.metadata.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
                     <div className="min-w-0">
                       <span className="font-semibold text-[var(--ovpt-text-primary)]">
@@ -1961,7 +1961,7 @@ export function JournalView({
                         {ev.metadata.resource.resource_id}
                       </span>
                     </div>
-                    <Button
+                    <Button data-testid={`journal-btn-inspect-item-${itemIdx}`}
                       size="sm"
                       variant="ghost"
                       onClick={() => setSelectedEvent({ event: ev, index: 0 })}
@@ -2020,7 +2020,7 @@ export function JournalView({
             {t("EphemeralSandboxesPanel.all_a2dc89", { v0: events.length })}
           </button>
           {missingWorkspace && (
-            <span role="status" className="text-xs text-[var(--ink-secondary)]">
+            <span data-testid="journal-status-no-loaded-rows-for-this" role="status" className="text-xs text-[var(--ink-secondary)]">
               {t("JournalView.no_loaded_rows_for_this_work_35ad94")}
             </span>
           )}
@@ -2046,9 +2046,9 @@ export function JournalView({
 
       {/* Events Table */}
       {error ? null : loading ? (
-        <TableSkeleton rows={5} />
+        <TableSkeleton data-testid="journal-loading" rows={5} />
       ) : filtered.length === 0 ? (
-        <EmptyState
+        <EmptyState data-testid="journal-empty-no-events-title"
           icon={<FileText className="h-6 w-6" />}
           title={t("noEventsTitle")}
           description={
@@ -2100,7 +2100,7 @@ export function JournalView({
                 </Button>
               )}
               {nextCursor ? (
-                <Button
+                <Button data-testid="journal-btn-load-older"
                   variant="secondary"
                   size="sm"
                   loading={loadingOlder}
@@ -2164,7 +2164,7 @@ export function JournalView({
 
       {(history || cursorExpired) ? (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-4 py-3 text-xs text-[var(--amber-ink)]">
-          <span role="status" className="font-medium">
+          <span data-testid="journal-status-page-unavailable-start" role="status" className="font-medium">
             {cursorExpired
               ? t("JournalView.page_unavailable_start_again_d769f1")
               : t("JournalView.history_f11edc")}
@@ -2178,7 +2178,7 @@ export function JournalView({
       ) : null}
       {trimmed && !history && !loading && !error ? (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--indigo-border)] bg-[var(--indigo-bg)] px-4 py-3 text-xs text-[var(--indigo-ink)]">
-          <span role="status" className="font-medium">
+          <span data-testid="journal-status-partial-window-older-rows" role="status" className="font-medium">
             {t("JournalView.partial_window_older_rows_ha_2d2ffd")}
           </span>
           {!nextCursor && !cursorExpired ? (
@@ -2202,7 +2202,7 @@ export function JournalView({
           <time dateTime={lastPageReceipt.received_at}>
             {rowTimes.exact.format(new Date(lastPageReceipt.received_at))}
           </time>
-          <TechDetailsButton
+          <TechDetailsButton data-testid="journal-btn-integrity-proof-2"
             label={t("JournalView.integrity_proof_ac8ca3")}
             entries={[
               {

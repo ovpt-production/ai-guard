@@ -239,7 +239,7 @@ export function EgressAttemptsPanel({
   const renderEmptyState = () => {
     if (hasActiveFilters) {
       return (
-        <EmptyState
+        <EmptyState data-testid="egress-attempts-empty-no-results-match-the"
           className="[&_p]:text-balance"
           icon={<Search className="h-6 w-6" />}
           title={
@@ -282,7 +282,7 @@ export function EgressAttemptsPanel({
 
     if (hasMore) {
       return (
-        <EmptyState
+        <EmptyState data-testid="egress-attempts-empty-no-matching-entries-on"
           className="[&_p]:text-balance"
           icon={<AlertTriangle className="h-6 w-6 text-[var(--amber-solid)]" />}
           title={
@@ -313,7 +313,7 @@ export function EgressAttemptsPanel({
 
     if (mode === "pending") {
       return (
-        <EmptyState
+        <EmptyState data-testid="egress-attempts-empty-egress-pending-empty-title"
           className="[&_p]:text-balance"
           icon={<CheckCircle2 className="h-6 w-6 text-[var(--emerald-solid)]" />}
           title={t("egressPendingEmptyTitle")}
@@ -323,7 +323,7 @@ export function EgressAttemptsPanel({
     }
 
     return (
-      <EmptyState
+      <EmptyState data-testid="egress-attempts-empty-egress-denied-empty-title"
         className="[&_p]:text-balance"
         icon={
           mode === "denied" ? (
@@ -399,13 +399,13 @@ export function EgressAttemptsPanel({
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                     <div className="space-y-1 min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
-                        <Badge tone="amber" dot>
+                        <Badge data-testid={`egress-attempts-badge-item-${item.attempt_id}`} tone="amber" dot>
                           {humanEgressOutcome(item.outcome, locale)}
                         </Badge>
                         <span className="text-sm font-semibold text-[var(--ovpt-text-primary)] break-all">
                           {item.destination}
                         </span>
-                        <Badge tone="neutral">{item.protocol.toUpperCase()}</Badge>
+                        <Badge data-testid={`egress-attempts-badge-item-2-${item.attempt_id}`} tone="neutral">{item.protocol.toUpperCase()}</Badge>
                       </div>
                       <p className="text-xs text-[var(--ovpt-text-secondary)]">
                         {humanEgressReason(item.reason, locale)}
@@ -620,7 +620,7 @@ export function EgressAttemptsPanel({
                               ? t("egress.EgressAttemptsPanel.direct_unmediated_attempt_624606")
                               : item.destination}
                           </span>
-                          <Badge tone="neutral">{item.protocol.toUpperCase()}</Badge>
+                          <Badge data-testid={`egress-attempts-badge-item-3-${item.attempt_id}`} tone="neutral">{item.protocol.toUpperCase()}</Badge>
                         </div>
                         {mode === "journal" ? (
                           <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
@@ -637,7 +637,7 @@ export function EgressAttemptsPanel({
                       </td>
 
                       <td data-label={t("decisionLabel")}>
-                        <Badge tone={outcomeTone(item.outcome)} dot>
+                        <Badge data-testid={`egress-attempts-badge-item-4-${item.attempt_id}`} tone={outcomeTone(item.outcome)} dot>
                           {humanEgressOutcome(item.outcome, locale)}
                         </Badge>
                       </td>
@@ -661,7 +661,7 @@ export function EgressAttemptsPanel({
                           </div>
                         ) : (
                           <div className="space-y-1">
-                            <Badge tone={connectionTone(item.connection_status)}>
+                            <Badge data-testid={`egress-attempts-badge-item-5-${item.attempt_id}`} tone={connectionTone(item.connection_status)}>
                               {humanEgressConnectionStatus(item.connection_status, locale)}
                             </Badge>
                             {item.bytes_up !== null && item.bytes_down !== null ? (

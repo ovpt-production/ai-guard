@@ -861,7 +861,7 @@ export function WorkspacesView({
       className="border-[var(--ovpt-danger-border)] bg-[var(--ovpt-danger-bg)] p-5"
       data-testid="workspace-not-found-banner"
     >
-      <div className="flex flex-wrap items-start justify-between gap-4" role="alert">
+      <div data-testid="workspaces-alert-workspace-not-found" className="flex flex-wrap items-start justify-between gap-4" role="alert">
         <div className="flex items-start gap-3 min-w-0">
           <AlertTriangle
             className="h-5 w-5 shrink-0 text-[var(--ovpt-danger-ink)] mt-0.5"
@@ -914,7 +914,7 @@ export function WorkspacesView({
           ) : null}
         </p>
       </div>
-      <Button variant="secondary" size="sm" onClick={() => void loadWorkspaces()} loading={loading}>
+      <Button data-testid="workspaces-btn-retry" variant="secondary" size="sm" onClick={() => void loadWorkspaces()} loading={loading}>
         {t("retry")}
       </Button>
     </div>
@@ -932,7 +932,7 @@ export function WorkspacesView({
         </p>
         <p className="text-xs">{errorMessage}</p>
       </div>
-      <Button variant="secondary" size="sm" onClick={() => void loadWorkspaces()} loading={loading}>
+      <Button data-testid="workspaces-btn-retry-2" variant="secondary" size="sm" onClick={() => void loadWorkspaces()} loading={loading}>
         {t("retry")}
       </Button>
     </div>
@@ -977,7 +977,7 @@ export function WorkspacesView({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-1">
             {selectedWorkspaceId && !showPersonalSessionsTab ? (
-              <Button variant="ghost" size="sm" onClick={onBackToWorkspaces} className="mb-1 -ml-2">
+              <Button data-testid="workspaces-btn-back-to-my-spaces" variant="ghost" size="sm" onClick={onBackToWorkspaces} className="mb-1 -ml-2">
                 <ArrowLeft className="h-4 w-4" aria-hidden="true" />
                 <span>{t("WorkspacesView.back_to_my_spaces_3ae8c6")}</span>
               </Button>
@@ -1061,7 +1061,7 @@ export function WorkspacesView({
             </div>
 
             {!showPersonalSessionsTab && !showPersonalBlocksTab && (primaryWs || loading) ? (
-              <Button variant="secondary" size="sm" onClick={() => void loadWorkspaces()} loading={loading}>
+              <Button data-testid="workspaces-btn-refresh" variant="secondary" size="sm" onClick={() => void loadWorkspaces()} loading={loading}>
                 <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{t("refresh")}</span>
               </Button>
@@ -1073,7 +1073,7 @@ export function WorkspacesView({
           <PersonalBlocksPanel api={api} onNotify={(msg) => toast.success(msg)} />
         ) : showPersonalSessionsTab ? (
           <div data-testid="personal-sessions-panel">
-            <Suspense fallback={<TableSkeleton rows={4} />}>
+            <Suspense fallback={<TableSkeleton data-testid="workspaces-loading" rows={4} />}>
               <LazySessionsView
                 api={api}
                 context={context}
@@ -1108,7 +1108,7 @@ export function WorkspacesView({
             {notFoundBanner}
 
             {loading && !hasLoaded ? (
-              <TableSkeleton rows={2} />
+              <TableSkeleton data-testid="workspaces-loading-2" rows={2} />
             ) : initialLoadError || selectedWorkspaceMissing ? null : primaryWs ? (
               (() => {
                 const primaryBusyAction = busyActionById[primaryWs.workspace_id];
@@ -1137,7 +1137,7 @@ export function WorkspacesView({
                         <div className="flex flex-wrap items-start justify-between gap-4">
                           <div className="space-y-2 min-w-0">
                             <div className="flex flex-wrap items-center gap-2">
-                              <Badge tone={badge.tone} dot={badge.dot} pulse={badge.pulse}>
+                              <Badge data-testid="workspaces-badge" tone={badge.tone} dot={badge.dot} pulse={badge.pulse}>
                                 {badge.label}
                               </Badge>
                               <Badge
@@ -1253,7 +1253,7 @@ export function WorkspacesView({
                           ) : null}
 
                           {!selectedWorkspaceId ? (
-                            <Button
+                            <Button data-testid="workspaces-btn-view-details"
                               variant="ghost"
                               size="sm"
                               onClick={() => onOpenWorkspaceDetail(primaryWs.workspace_id)}
@@ -1330,7 +1330,7 @@ export function WorkspacesView({
                     </div>
                     {personalSessions.hasAnySessionAccess ? (
                       <div className="flex flex-wrap items-center gap-3">
-                        <Button
+                        <Button data-testid="workspaces-btn-open-my-ai-sessions"
                           variant="primary"
                           size="md"
                           onClick={() => {
@@ -1403,7 +1403,7 @@ export function WorkspacesView({
                           {t("WorkspacesView.open_my_secure_workspace_2b911a")}
                         </span>
                       </Button>
-                      <Button
+                      <Button data-testid="workspaces-btn-refresh-2"
                         variant="secondary"
                         size="lg"
                         disabled={creatingPersonal}
@@ -1494,7 +1494,7 @@ export function WorkspacesView({
                               >
                                 {safeLabel}
                               </span>
-                              <Badge tone={st.tone} dot={st.dot} pulse={st.pulse}>
+                              <Badge data-testid={`workspaces-badge-item-${idx}`} tone={st.tone} dot={st.dot} pulse={st.pulse}>
                                 {st.label}
                               </Badge>
                             </div>
@@ -1503,7 +1503,7 @@ export function WorkspacesView({
                             </p>
                           </div>
                           <div className="flex flex-wrap items-center gap-2">
-                            <Button
+                            <Button data-testid={`workspaces-btn-on-open-workspace-launch-item-${idx}`}
                               variant="primary"
                               size="sm"
                               disabled={openInfo.disabled}
@@ -1514,7 +1514,7 @@ export function WorkspacesView({
                               <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
                               <span>{openInfo.label}</span>
                             </Button>
-                            <Button
+                            <Button data-testid={`workspaces-btn-details-item-${idx}`}
                               variant="ghost"
                               size="sm"
                               aria-label={
@@ -1597,7 +1597,7 @@ export function WorkspacesView({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-1">
           {selectedWorkspaceId ? (
-            <Button variant="ghost" size="sm" onClick={onBackToWorkspaces} className="mb-1 -ml-2">
+            <Button data-testid="workspaces-btn-back-to-workspaces-fleet" variant="ghost" size="sm" onClick={onBackToWorkspaces} className="mb-1 -ml-2">
               <ArrowLeft className="h-4 w-4" aria-hidden="true" />
               <span>
                 {t("WorkspacesView.back_to_workspaces_fleet_4e6c1d")}
@@ -1634,7 +1634,7 @@ export function WorkspacesView({
           >
             <FolderKanban className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{t("navSessions")}</span>
-            <Badge tone="neutral">{workspaces.length}</Badge>
+            <Badge data-testid="workspaces-badge-2" tone="neutral">{workspaces.length}</Badge>
           </button>
           <button
             type="button"
@@ -1658,7 +1658,7 @@ export function WorkspacesView({
       </div>
 
       {adminTab === "sessions" ? (
-        <Suspense fallback={<TableSkeleton rows={4} />}>
+        <Suspense fallback={<TableSkeleton data-testid="workspaces-loading-3" rows={4} />}>
           <LazySessionsView
             api={api}
             context={context}
@@ -1700,7 +1700,7 @@ export function WorkspacesView({
                         <h2 className="text-lg font-semibold text-[var(--ovpt-text-primary)]">
                           {safeDetailName}
                         </h2>
-                        <Badge
+                        <Badge data-testid="workspaces-badge-3"
                           tone={detailBadge.tone}
                           dot={detailBadge.dot}
                           pulse={detailBadge.pulse}
@@ -1902,7 +1902,7 @@ export function WorkspacesView({
                   <span>{t("m321.lev18.provisionButton")}</span>
                 </Button>
               ) : null}
-              <Button
+              <Button data-testid="workspaces-btn-refresh-3"
                 variant="secondary"
                 size="sm"
                 onClick={() => void loadWorkspaces()}
@@ -1979,11 +1979,11 @@ export function WorkspacesView({
           {staleBanner}
 
           {loading && !hasLoaded ? (
-            <TableSkeleton rows={3} />
+            <TableSkeleton data-testid="workspaces-loading-4" rows={3} />
           ) : initialLoadError ? null : workspaces.length === 0 ? (
             effectiveAifmMode2Enabled === false ? (
               <div data-testid="workspace-service-unavailable">
-                <EmptyState
+                <EmptyState data-testid="workspaces-empty-unleash-workspaces"
                   icon={<Info className="h-6 w-6" aria-hidden="true" />}
                   title={
                     t("WorkspacesView.unleash_workspaces_service_u_78c57d")
@@ -1992,7 +1992,7 @@ export function WorkspacesView({
                     t("WorkspacesView.persistent_workspaces_are_no_e0f607")
                   }
                   action={
-                    <Button
+                    <Button data-testid="workspaces-btn-view-cli-sessions"
                       variant="secondary"
                       size="sm"
                       onClick={() => {
@@ -2010,7 +2010,7 @@ export function WorkspacesView({
               </div>
             ) : (
               <div data-testid="admin-workspaces-empty">
-                <EmptyState
+                <EmptyState data-testid="workspaces-empty-no-unleash-workspaces"
                   icon={<FolderKanban className="h-6 w-6" aria-hidden="true" />}
                   title={
                     effectiveAifmMode2Enabled === undefined
@@ -2053,7 +2053,7 @@ export function WorkspacesView({
             )
           ) : filteredWorkspaces.length === 0 ? (
             <div data-testid="workspaces-filter-empty">
-              <EmptyState
+              <EmptyState data-testid="workspaces-empty-no-workspace-matches"
                 icon={<Search className="h-6 w-6" aria-hidden="true" />}
                 title={
                   t("WorkspacesView.no_workspace_matches_54dd4a", { v0: stripBidiControls(search.trim()) })
@@ -2133,7 +2133,7 @@ export function WorkspacesView({
                                 className="mt-1 h-4 w-4 rounded"
                               />
                               <div>
-                                <button
+                                <button data-testid={`workspaces-btn-button-item-${ws.workspace_id}`}
                                   type="button"
                                   onClick={() => onOpenWorkspaceDetail(ws.workspace_id)}
                                   className="font-semibold text-[var(--ovpt-text-primary)] hover:text-[var(--ovpt-accent)] text-left cursor-pointer"
@@ -2153,7 +2153,7 @@ export function WorkspacesView({
                             {stripBidiControls(ws.owner_display_name)}
                           </td>
                           <td data-label={t("status")}>
-                            <Badge tone={st.tone} dot={st.dot} pulse={st.pulse}>
+                            <Badge data-testid={`workspaces-badge-item-2-${ws.workspace_id}`} tone={st.tone} dot={st.dot} pulse={st.pulse}>
                               {st.label}
                             </Badge>
                           </td>

@@ -873,7 +873,7 @@ export function OverviewView({
   }, [locale, missingTelemetryCategories, telemetrySectionsUnavailable, trends, verdictData, verdictsObserved]);
 
   return (
-    <div className="space-y-6">
+    <div data-testid="overview-view" className="space-y-6">
       {/* Page Header with merged compact collapsible Freshness + Telemetry pill (R2-VIS-B-009) */}
       <div className="space-y-3">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
@@ -886,7 +886,7 @@ export function OverviewView({
               >
                 {isAdmin ? t("overviewAdminTitle") : t("overviewPersonalTitle")}
               </h1>
-              <Badge tone={isAdmin ? "accent" : "neutral"}>{tenantLabel}</Badge>
+              <Badge data-testid="overview-badge" tone={isAdmin ? "accent" : "neutral"}>{tenantLabel}</Badge>
               {summary ? (
                 <div data-testid="overview-freshness-strip" className="inline-flex items-center">
                   <button
@@ -896,7 +896,7 @@ export function OverviewView({
                     onClick={() => setFreshnessExpanded((prev) => !prev)}
                     className="inline-flex flex-wrap items-center gap-1.5 rounded-full border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] px-2.5 py-1 text-xs text-[var(--ovpt-text-secondary)] hover:border-[var(--ovpt-control-border-hover)] hover:text-[var(--ovpt-text-primary)] cursor-pointer transition-colors"
                   >
-                    <Badge tone={error || unavailableSections.length > 0 ? "amber" : "emerald"} dot>
+                    <Badge data-testid="overview-badge-stale-warning" tone={error || unavailableSections.length > 0 ? "amber" : "emerald"} dot>
                       {error
                         ? t("staleWarning")
                         : unavailableSections.length > 0
@@ -981,7 +981,7 @@ export function OverviewView({
               ))}
             </div>
 
-            <RadixSelect
+            <RadixSelect dataTestId="overview-select-refresh-interval"
               value={String(cadenceMs)}
               onValueChange={(v) => setCadenceMs(Number(v))}
               ariaLabel={`${t("OverviewView.refresh_interval_e0e182")} · ${cadenceLabel ?? t("autoRefresh")}`}
@@ -1015,7 +1015,7 @@ export function OverviewView({
                   </>
                 ) : null}
               </div>
-              <TechDetailsButton
+              <TechDetailsButton data-testid="overview-btn-tech-details-short"
                 label={t("techDetailsShort")}
                 entries={[
                   { label: t("ContextsView.tenant_id_b534ed"), value: context.tenant_id },
@@ -1039,7 +1039,7 @@ export function OverviewView({
               </p>
             ) : null}
             {telemetryUnavailable && !telemetry && trends ? (
-              <p role="status" className="text-xs text-[var(--ovpt-warn-ink)]">
+              <p data-testid="overview-status-telemetry-unavailable-the" role="status" className="text-xs text-[var(--ovpt-warn-ink)]">
                 {t("OverviewView.telemetry_unavailable_the_ch_a3a4c6")}
               </p>
             ) : null}
@@ -1105,7 +1105,7 @@ export function OverviewView({
           data-testid="overview-error-fallback"
           className="border-[var(--ovpt-danger-border)] bg-[var(--ovpt-surface)] p-6"
         >
-          <div role="alert" className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div data-testid="overview-load-timed-out-alert" role="alert" className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
             <div className="flex items-start gap-3 min-w-0">
               <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--ovpt-danger-border)] bg-[var(--ovpt-danger-bg)] text-[var(--ovpt-danger-ink)]">
                 <AlertTriangle className="h-5 w-5" aria-hidden="true" />
@@ -1136,7 +1136,7 @@ export function OverviewView({
 
       {/* R2-VIS-B-009: Smart KPI Row placed IMMEDIATELY below the page header for above-the-fold clarity */}
       {loading && !summary && !error && !timedOut ? (
-        <KpiGridSkeleton count={4} />
+        <KpiGridSkeleton data-testid="overview-loading" count={4} />
       ) : !summary && (error || timedOut) ? null : (
         (() => {
             const numTag = getLocaleDefinition(locale).intlTag;
@@ -1175,7 +1175,7 @@ export function OverviewView({
                 );
               }
               cards.push(
-                <KpiCard
+                <KpiCard data-testid="overview-btn-decisions-total"
                   key="decisions"
                   label={t("decisionsTotal")}
                   value={
@@ -1209,7 +1209,7 @@ export function OverviewView({
                   ? `p50 ${telemetry.latency_ms.p50.toLocaleString(numTag, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} ms · `
                   : "";
               cards.push(
-                <KpiCard
+                <KpiCard data-testid="overview-btn-latency-p95"
                   key="latency"
                   label={`${t("latencyP95")} · ${windowLabel(telemetry.window)}`}
                   value={formatLatencyThresholdValue(p95, locale)}
@@ -1223,7 +1223,7 @@ export function OverviewView({
             if (canApprovals && pendingCount !== null) {
               const hasMalformed = pendingMalformedCount > 0;
               cards.push(
-                <KpiCard
+                <KpiCard data-testid="overview-btn-pending-approvals"
                   key="approvals"
                   label={t("pendingApprovals")}
                   value={hasMalformed ? `${pendingCount.toLocaleString(numTag)}+` : pendingCount.toLocaleString(numTag)}
@@ -1267,7 +1267,7 @@ export function OverviewView({
                 );
               }
               cards.push(
-                <KpiCard
+                <KpiCard data-testid="overview-btn-egress-blocked"
                   key="egress"
                   label={`${t("egressBlocked")} · ${windowLabel(telemetry.window)}`}
                   value={
@@ -1305,7 +1305,7 @@ export function OverviewView({
               ).join(", ");
               cards.push(
                 <div key="workers" className="flex flex-col gap-1">
-                  <KpiCard
+                  <KpiCard data-testid="overview-btn-registry-workers"
                     key="workers-kpi"
                     label={t("OverviewView.registry_workers_095cc4")}
                     value={formatGroupedInteger(activeWorkersCount.toString(), locale)}
@@ -1317,7 +1317,7 @@ export function OverviewView({
                     data-testid="overview-workers-scope-details"
                     className="px-2 text-[11px] text-[var(--ovpt-text-secondary)]"
                   >
-                    <summary className="cursor-pointer font-medium hover:text-[var(--ovpt-text-primary)]">
+                    <summary data-testid="overview-disclosure-registry-scope-details" className="cursor-pointer font-medium hover:text-[var(--ovpt-text-primary)]">
                       {t("OverviewView.registry_scope_details_478174")}
                     </summary>
                     <p className="mt-1 leading-relaxed">
@@ -1338,7 +1338,7 @@ export function OverviewView({
               const activeUsers = BigInt(membershipsSec.by_state.active ?? "0") - disabled;
               const inactiveUsers = BigInt(membershipsSec.by_state.inactive ?? "0") + disabled;
               cards.push(
-                <KpiCard
+                <KpiCard data-testid="overview-btn-users-active"
                   key="users"
                   label={t("usersActive")}
                   value={formatGroupedInteger(activeUsers.toString(), locale)}
@@ -1354,7 +1354,7 @@ export function OverviewView({
             if (cards.length < 4 && resourcesSec && totalResources !== null) {
               const canOpenTarget = context.mode === "personal" || canSupervision;
               cards.push(
-                <KpiCard
+                <KpiCard data-testid="overview-btn-sessions-and-resources"
                   key="resources"
                   label={t("sessionsAndResources")}
                   value={formatGroupedInteger(totalResources.toString(), locale)}
@@ -1422,7 +1422,7 @@ export function OverviewView({
               ))}
             </ul>
           </div>
-          <Button variant="secondary" size="sm" onClick={() => void handleOperatorRetry()}>
+          <Button data-testid="overview-btn-retry" variant="secondary" size="sm" onClick={() => void handleOperatorRetry()}>
             {t("retry")}
           </Button>
         </div>
@@ -1460,7 +1460,7 @@ export function OverviewView({
               <span className="text-sm font-semibold text-[var(--ovpt-text-primary)]">
                 {t("OverviewView.fleet_by_launch_group_681c0e")}
               </span>
-              <Badge tone="neutral">
+              <Badge data-testid="overview-badge-2" tone="neutral">
                 {formatCount(workersSec.groups.length, locale, {
                   fr: ["groupe", "groupes"],
                   en: ["group", "groups"],
@@ -1486,7 +1486,7 @@ export function OverviewView({
               {renderWorkerCounts(workersSec.by_state, workersSec.quota_held)}
             </p>
             {!workersSec.groups_complete ? (
-              <p
+              <p data-testid="overview-status-partial-list-of-groups"
                 role="status"
                 className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-3.5 py-2 text-xs text-[var(--amber-ink)]"
               >
@@ -1580,7 +1580,7 @@ export function OverviewView({
               )}
             </div>
             {can(context, "usage_read") ? (
-              <Button variant="ghost" size="sm" onClick={() => onNavigate("usage")}>
+              <Button data-testid="overview-btn-quotas-allocations-details" variant="ghost" size="sm" onClick={() => onNavigate("usage")}>
                 <span>{t("OverviewView.quotas_allocations_details_79aa17")}</span>
                 <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
               </Button>
@@ -1617,7 +1617,7 @@ export function OverviewView({
           <div className="px-5 pb-5 flex-1 flex items-center">
             {loading && !verdictData ? (
               summary ? (
-                <p role="status" className="py-8 text-center text-sm">{t("loading")}</p>
+                <p data-testid="overview-status-loading" role="status" className="py-8 text-center text-sm">{t("loading")}</p>
               ) : (
                 <Skeleton className="h-44 w-full" />
               )
@@ -1626,7 +1626,7 @@ export function OverviewView({
                 {verdictData ? (
                   <VerdictDistributionChart data={verdictData} />
                 ) : partialSummary ? (
-                  <div className="p-3 text-sm" role="status">
+                  <div data-testid="overview-status-partial-journal-counts" className="p-3 text-sm" role="status">
                     <p>{t("OverviewView.partial_journal_counts_a7c93f")}</p>
                     {partialSummary.oldest_counted_at ? (
                       <p>
@@ -1674,7 +1674,7 @@ export function OverviewView({
                   timeStyle: "long",
                 }).format(new Date(trends.evaluated_at))}
               </time>
-              <TechDetailsButton
+              <TechDetailsButton data-testid="overview-btn-integrity-proof"
                 label={t("JournalView.integrity_proof_ac8ca3")}
                 entries={[
                   {
@@ -1695,7 +1695,7 @@ export function OverviewView({
             ) : activityPoints.length > 0 ? (
               <>
                 {latencyCoverage ? (
-                  <p className="pb-2 text-xs text-[var(--ink-muted)]" role="status">{latencyCoverage}</p>
+                  <p data-testid="overview-status" className="pb-2 text-xs text-[var(--ink-muted)]" role="status">{latencyCoverage}</p>
                 ) : null}
                 <ActivityLatencyChart points={activityPoints} showLatency={activityTelemetry !== null} />
               </>
@@ -1718,7 +1718,7 @@ export function OverviewView({
               title={t("quotasTitle")}
               subtitle={t("quotasSub")}
               icon={<Gauge className="h-4 w-4" />}
-              action={<Badge tone="neutral">{t("notBillable")}</Badge>}
+              action={<Badge data-testid="overview-badge-not-billable" tone="neutral">{t("notBillable")}</Badge>}
             />
             <div className="px-5 pb-5">
               <QuotaGaugeChart quota={quotaSec} />
@@ -1783,7 +1783,7 @@ export function OverviewView({
               title={t("attentionTitle")}
               icon={<AlertTriangle className="h-4 w-4" />}
               action={
-                <Badge tone={attentionTotal > 0n ? "amber" : "emerald"}>
+                <Badge data-testid="overview-badge-3" tone={attentionTotal > 0n ? "amber" : "emerald"}>
                   {formatGroupedInteger(attentionTotal.toString(), locale)}
                 </Badge>
               }
@@ -1799,7 +1799,7 @@ export function OverviewView({
                     {t("OverviewView.partial_selection_received_i_3e268c", { v0: formatNumberForLocale(attentionSec.items.length, locale), v1: formatGroupedInteger(attentionTotal.toString(), locale) })}
                   </span>
                   {canSupervision ? (
-                    <Button variant="ghost" size="sm" onClick={() => onNavigate("supervision")}>
+                    <Button data-testid="overview-btn-nav-supervision" variant="ghost" size="sm" onClick={() => onNavigate("supervision")}>
                       <span>{t("navSupervision")}</span>
                       <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
                     </Button>
@@ -1807,7 +1807,7 @@ export function OverviewView({
                 </div>
               ) : null}
               {attentionSec.items.length > 6 ? (
-                <Button
+                <Button data-testid="overview-btn-button"
                   type="button"
                   variant="ghost"
                   size="sm"
@@ -1839,7 +1839,7 @@ export function OverviewView({
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
                         <RelativeTime iso={item.at} className="text-[var(--ink-muted)]" />
-                        <Button
+                        <Button data-testid={`overview-btn-inspect-item-${i}`}
                           variant="ghost"
                           size="sm"
                           onClick={() => onNavigate("supervision", { kind: item.subject_kind, id: item.subject_id })}

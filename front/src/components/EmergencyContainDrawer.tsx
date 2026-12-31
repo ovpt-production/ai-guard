@@ -112,7 +112,7 @@ export function EmergencyContainDrawer({
       dataTestId="m321-emergency-contain-drawer"
       footer={
         <div className="flex flex-wrap items-center justify-end gap-2">
-          <Button variant="secondary" onClick={onClose} disabled={busy}>
+          <Button data-testid="emergency-contain-btn-cancel" variant="secondary" onClick={onClose} disabled={busy}>
             {t("cancel")}
           </Button>
           {mfaRequired ? (
@@ -164,7 +164,7 @@ export function EmergencyContainDrawer({
         ) : null}
 
         {error ? (
-          <div
+          <div data-testid="emergency-contain-alert"
             role="alert"
             className="rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] p-3 text-xs text-[var(--rose-ink)]"
           >
@@ -268,7 +268,7 @@ export function EmergencyContainDrawer({
                 <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
                 {t("m321.emergency.mfaRequiredTitle")}
               </span>
-              <Badge tone="amber">MFA</Badge>
+              <Badge data-testid="emergency-contain-badge-mfa" tone="amber">MFA</Badge>
             </div>
             <p>{t("m321.emergency.mfaRequiredDesc")}</p>
             <label className="block space-y-1">

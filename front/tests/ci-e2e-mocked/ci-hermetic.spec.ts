@@ -43,7 +43,7 @@ test("@ci-hermetic full web journey: login fail-closed, contexts, overview, appr
   await expect(page.getByTestId("login-token-input")).toBeVisible();
   await page.getByTestId("login-token-input").fill("invalid-local-token");
   await page.getByTestId("login-token-submit").click();
-  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.getByTestId("ovpt-auth-gate-notice")).toBeVisible();
 
   // Valid login -> ContextsView (2 contexts: administration + personal)
   await page.getByTestId("login-token-input").fill(server.validToken);
@@ -75,7 +75,7 @@ test("@ci-hermetic full web journey: login fail-closed, contexts, overview, appr
   await page.getByTestId("approval-approve-btn").first().click();
   await expect(page.getByTestId("approval-confirm-dialog")).toBeVisible();
   await page.getByTestId("approval-reason-input").fill("Validated in CI hermetic suite");
-  await page.getByTestId("approval-confirm-dialog").getByRole("button").last().click();
+  await page.getByTestId("approval-confirm-dialog-confirm").click();
   await expect(page.getByTestId("approval-pending-card")).toHaveCount(0);
   expect(server.state.decisionRequests).toBe(1);
   expect(server.state.approvals[0]?.status).toBe("approved");
@@ -83,7 +83,7 @@ test("@ci-hermetic full web journey: login fail-closed, contexts, overview, appr
   // 4. EgressView: client-side hostile BiDi rejection + SSRF block + allowed destination
   await page.getByTestId("nav-egress").click();
   // R2-VIS-B-012: quick inline simulator is collapsed behind disclosure by default on /policies
-  await page.getByTestId("egress-inline-simulator-disclosure").locator("summary").click();
+  await page.getByTestId("egress-disclosure-test-a-network").click();
   await expect(page.getByTestId("egress-sim-host-input")).toBeVisible();
   // Hostile Trojan-Source BiDi override must be rejected client-side before sending
   await page.getByTestId("egress-sim-host-input").fill("api.\u202egithub.com");
@@ -133,3 +133,79 @@ test("@ci-hermetic full web journey: login fail-closed, contexts, overview, appr
   const unexpectedConsole = consoleErrors.filter((e) => !e.includes("401"));
   expect(unexpectedConsole, "Zero unexpected console errors").toEqual([]);
 });
+
+for (const locale of ["fr", "en"] as const) {
+  test(`@ci-hermetic M328 language-independent data-testid journey (${locale.toUpperCase()})`, async ({ page }) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    const serverErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(String(err)));
+    page.on("response", (res) => {
+      if (res.status() >= 500) serverErrors.push(`${res.status()} ${res.url()}`);
+    });
+
+    await page.goto(`${server.baseUrl}/?lang=${locale}`, { waitUntil: "domcontentloaded" });
+    await expect(page.locator("html")).toHaveAttribute("lang", locale);
+    await expect(page.getByTestId("login-view")).toBeVisible();
+    await expect(page.getByTestId("ovpt-auth-gate")).toBeVisible();
+    await page.getByTestId("login-token-input").fill(server.validToken);
+    await page.getByTestId("login-token-submit").click();
+
+    // ContextsView -> Administration -> OverviewView
+    await expect(page.getByTestId("contexts-view")).toBeVisible();
+    await page.getByTestId("context-enter-administration").click();
+    await expect(page.getByTestId("app-header")).toBeVisible();
+    await expect(page.getByTestId("app-main")).toBeVisible();
+    await expect(page.getByTestId("overview-view")).toBeVisible();
+
+    // Language selector menu via data-testid (zero text selector)
+    await page.getByTestId("header-lang-toggle").click();
+    await expect(page.getByTestId("header-lang-toggle-menu")).toBeVisible();
+    await expect(page.getByTestId(`header-lang-toggle-option-${locale}`)).toHaveAttribute("aria-current", "true");
+    await page.keyboard.press("Escape");
+
+    // Navigate all primary & admin views strictly via data-testid
+    await page.getByTestId("nav-approvals").click();
+    await expect(page.getByTestId("approvals-view")).toBeVisible();
+
+    await page.getByTestId("nav-egress").click();
+    await expect(page.getByTestId("egress-view")).toBeVisible();
+    await page.getByTestId("egress-pole-coverage").click();
+    await page.getByTestId("egress-tab-coverage").click();
+    await expect(page.getByTestId("egress-tabpanel-coverage")).toBeVisible();
+
+    await page.getByTestId("nav-sessions").click();
+    await expect(page.getByTestId("admin-workspaces-view")).toBeVisible();
+
+    await page.getByTestId("nav-journal").click();
+    await expect(page.getByTestId("journal-view")).toBeVisible();
+
+    for (const [adminId, viewTestId] of [
+      ["supervision", "supervision-view"],
+      ["memberships", "users-view"],
+      ["usage", "usage-view"],
+      ["configuration", "config-view"],
+    ] as const) {
+      await page.getByTestId("nav-admin-menu").click();
+      await page.getByTestId(`nav-admin-${adminId}`).click();
+      await expect(page.getByTestId(viewTestId)).toBeVisible();
+    }
+
+    // Modal open & close via canonical dialog-close testid
+    await page.getByTestId("header-health-pill").click();
+    await expect(page.getByTestId("health-diagnostic-dialog")).toBeVisible();
+    await page.getByTestId("health-diagnostic-dialog-close").click();
+    await expect(page.getByTestId("health-diagnostic-dialog")).toBeHidden();
+
+    // Sign out
+    await page.getByTestId("header-signout-btn").click();
+    await expect(page.getByTestId("login-view")).toBeVisible();
+
+    expect(pageErrors, `Zero page errors in ${locale}`).toEqual([]);
+    expect(serverErrors, `Zero 5xx responses in ${locale}`).toEqual([]);
+    expect(consoleErrors, `Zero console errors in ${locale}`).toEqual([]);
+  });
+}

@@ -21,22 +21,21 @@ test.describe("14 — Deep Navigation, Technical Drawers, Keyboard Escape/Cmd+K 
       // 1. Cycle through all 4 Overview time windows cleanly
       for (const win of ["1h", "24h", "7d", "30d"]) {
         const btn = page.getByTestId(`overview-period-${win}`);
-        if (await btn.isVisible().catch(() => false)) {
-          await btn.click();
-          await expect(btn).toBeVisible();
-        }
+        await expect(btn).toBeVisible();
+        await btn.click();
+        await expect(btn).toBeVisible();
       }
 
       // 2. Open Technical Proof drawer on Overview and close via Escape
-      const techBtn = page.getByRole("button", { name: /Preuve technique|Technical proof/i }).first();
-      if (await techBtn.isVisible().catch(() => false)) {
+      const techBtn = page.locator('[data-testid^="overview-btn-tech-details"]').first();
+      if ((await techBtn.count()) > 0 && (await techBtn.isVisible())) {
         await techBtn.click();
         await page.waitForTimeout(300);
         await page.keyboard.press("Escape");
       }
 
       // 3. Open Build Identity pill in footer -> verify version 0.0.1 -> close cleanly
-      const buildPill = page.getByRole("button", { name: /ai-guard 0\.0\.1/i }).first();
+      const buildPill = page.getByTestId("build-identity-pill");
       await expect(buildPill).toBeVisible({ timeout: 10_000 });
       await buildPill.click();
       await page.waitForTimeout(300);
@@ -60,17 +59,15 @@ test.describe("14 — Deep Navigation, Technical Drawers, Keyboard Escape/Cmd+K 
         "supervision-tab-resources",
       ]) {
         const tab = page.getByTestId(tabId);
-        if (await tab.isVisible().catch(() => false)) {
-          await tab.click();
-          await page.waitForTimeout(200);
-        }
+        await expect(tab).toBeVisible();
+        await tab.click();
+        await page.waitForTimeout(200);
       }
       const supSearch = page.getByTestId("supervision-search-input");
-      if (await supSearch.isVisible().catch(() => false)) {
-        await supSearch.fill("nonexistent-probe-m56");
-        await page.waitForTimeout(200);
-        await supSearch.fill("");
-      }
+      await expect(supSearch).toBeVisible();
+      await supSearch.fill("nonexistent-probe-m56");
+      await page.waitForTimeout(200);
+      await supSearch.fill("");
 
       // 6. Command Palette keyboard shortcut navigation -> open & Escape cleanly
       await page.getByTestId("header-palette-btn").click();

@@ -286,7 +286,7 @@ export function EgressSimulatorCard({
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-base font-semibold text-[var(--ink)]">{t("egressSimTitle")}</h2>
-            <Badge tone="neutral">{t("readOnly")}</Badge>
+            <Badge data-testid="egress-simulator-badge-read-only" tone="neutral">{t("readOnly")}</Badge>
           </div>
           <p className="mt-0.5 text-xs text-[var(--ink-muted)]">{t("egressSimSub")}</p>
         </div>
@@ -569,7 +569,7 @@ export function EgressSimulatorCard({
               <span className="text-sm font-semibold text-[var(--ink)] break-all">
                 {result.host}:{result.port}
               </span>
-              <Badge tone="neutral">{result.protocol.toUpperCase()}</Badge>
+              <Badge data-testid="egress-simulator-badge" tone="neutral">{result.protocol.toUpperCase()}</Badge>
               <Badge tone="indigo" data-testid="egress-sim-evaluated-scope">
                 {resultScopeDisplay}
               </Badge>
@@ -611,7 +611,7 @@ export function EgressSimulatorCard({
                 <span>{t("m321.bridge.allowHostInEgress")}</span>
               </Button>
             ) : null}
-            <TechDetailsButton
+            <TechDetailsButton data-testid="egress-simulator-btn-technical-proof-network"
               label={t("techDetailsShort")}
               title={
                 t("egress.EgressSimulatorCard.technical_proof_network_simu_7df44c")

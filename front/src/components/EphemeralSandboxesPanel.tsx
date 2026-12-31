@@ -308,7 +308,7 @@ export function EphemeralSandboxesPanel({
         className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-4 py-3 text-xs text-[var(--rose-ink)]"
       >
         <span>{translateMessage(locale, "EphemeralSandboxesPanel.could_not_load_ephemeral_san_f093d3")}</span>
-        <Button size="sm" variant="secondary" onClick={onRefresh}>
+        <Button data-testid="ephemeral-sandboxes-btn-on-refresh" size="sm" variant="secondary" onClick={onRefresh}>
           {translateMessage(locale, "retry")}
         </Button>
       </div>
@@ -379,7 +379,7 @@ export function EphemeralSandboxesPanel({
           </div>
         ) : null}
         {items.length >= 100 && (
-          <p role="status" className="text-xs text-[var(--ink-secondary)]">
+          <p data-testid="ephemeral-sandboxes-status" role="status" className="text-xs text-[var(--ink-secondary)]">
             {translateMessage(locale, "EphemeralSandboxesPanel.counts_and_filters_cover_the_cb93ca")}
           </p>
         )}
@@ -564,7 +564,7 @@ export function EphemeralSandboxesPanel({
           </div>
         ) : (
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-3.5">
-            {filtered.map((sb) => {
+            {filtered.map((sb, itemIdx) => {
               const title = humanEphemeralWorkflowTitle(sb.workflow, locale);
               const workspaceLabel =
                 (sb.data_workspace_id ? workspaceLabelById.get(sb.data_workspace_id) : undefined) ??
@@ -588,7 +588,7 @@ export function EphemeralSandboxesPanel({
                         <h3 className="text-sm font-semibold text-[var(--ovpt-text-primary)] truncate" title={title}>
                           {title}
                         </h3>
-                        <Badge tone={statusTone(sb.display_status)} dot={!isDestroyed}>
+                        <Badge data-testid={`ephemeral-sandboxes-badge-item-${itemIdx}`} tone={statusTone(sb.display_status)} dot={!isDestroyed}>
                           {statusLabel(sb.display_status, locale)}
                         </Badge>
                         {workspaceLabel ? (
@@ -616,7 +616,7 @@ export function EphemeralSandboxesPanel({
                       </span>
                       <span className="tabular-nums">{stageProgress.percent}%</span>
                     </div>
-                    <div
+                    <div data-testid={`ephemeral-sandboxes-status-item-${itemIdx}`}
                       className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--ovpt-surface-elevated)] border border-[var(--ovpt-border)]"
                       role="progressbar"
                       aria-valuenow={stageProgress.currentStepNumber}

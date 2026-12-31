@@ -1128,7 +1128,7 @@ export function ProvidersAdminView({
           className="flex items-center justify-between gap-2 rounded-xl border border-[var(--amber-border)] bg-[var(--amber-bg)] px-4 py-2.5 text-xs text-[var(--amber-ink)]"
         >
           <span>{deepLinkNotice}</span>
-          <Button variant="ghost" size="sm" onClick={() => setDeepLinkNotice(null)}>
+          <Button data-testid="providers-admin-btn-close" variant="ghost" size="sm" onClick={() => setDeepLinkNotice(null)}>
             {t("close")}
           </Button>
         </div>
@@ -1156,7 +1156,7 @@ export function ProvidersAdminView({
           action={
             <div className="flex flex-wrap items-center gap-2">
               {modelsData ? (
-                <Badge tone="indigo">
+                <Badge data-testid="providers-admin-badge-default" tone="indigo">
                   {t("ProvidersAdminView.default_9a2681")}
                   {modelsData.default_model_id}
                 </Badge>
@@ -1187,7 +1187,7 @@ export function ProvidersAdminView({
                 <RelativeTime iso={modelsData.fetched_at} />
                 {`) : ${modelsErrorText}`}
               </span>
-              <Button
+              <Button data-testid="providers-admin-btn-retry"
                 variant="secondary"
                 size="sm"
                 onClick={() => void loadModels()}
@@ -1232,7 +1232,7 @@ export function ProvidersAdminView({
           ) : null}
 
           {modelsLoading && !modelsData ? (
-            <TableSkeleton rows={2} />
+            <TableSkeleton data-testid="providers-admin-loading" rows={2} />
           ) : !modelsData ? (
             <div
               role="alert"
@@ -1293,7 +1293,7 @@ export function ProvidersAdminView({
                             {model.display_name}
                           </h3>
                           {model.is_default ? (
-                            <Badge tone="accent">
+                            <Badge data-testid={`providers-admin-badge-default-model-item-${model.id}`} tone="accent">
                               {t("ProvidersAdminView.default_model_a87811")}
                             </Badge>
                           ) : null}
@@ -1359,12 +1359,12 @@ export function ProvidersAdminView({
                           {t("ProvidersAdminView.capabilities_not_declared_by_3edd7a")}
                         </Badge>
                       ) : model.capabilities.length === 0 ? (
-                        <Badge tone="neutral">
+                        <Badge data-testid={`providers-admin-badge-no-capabilities-declared-item-${model.id}`} tone="neutral">
                           {t("ProvidersAdminView.no_capabilities_declared_5bbe3f")}
                         </Badge>
                       ) : (
                         model.capabilities.map((cap) => (
-                          <Badge key={cap} tone="neutral">
+                          <Badge data-testid={`providers-admin-badge-item-${cap}`} key={cap} tone="neutral">
                             {capabilityLabel(cap, locale)}
                           </Badge>
                         ))
@@ -1454,7 +1454,7 @@ export function ProvidersAdminView({
                 <RelativeTime iso={providersData.evaluated_at} />
                 {`) : ${providersErrorText}`}
               </span>
-              <Button
+              <Button data-testid="providers-admin-btn-retry-2"
                 variant="secondary"
                 size="sm"
                 onClick={() => void loadProviders()}
@@ -1466,7 +1466,7 @@ export function ProvidersAdminView({
           ) : null}
 
           {providersLoading && !providersData ? (
-            <TableSkeleton rows={2} />
+            <TableSkeleton data-testid="providers-admin-loading-2" rows={2} />
           ) : !providersData ? (
             <div
               role="alert"
@@ -1548,11 +1548,11 @@ export function ProvidersAdminView({
                           </div>
                         </td>
                         <td data-label={t("ProvidersAdminView.placement_859208")}>
-                          <Badge tone="neutral">{placementLabel(rec.placement_class, locale)}</Badge>
+                          <Badge data-testid={`providers-admin-badge-item-2-${rec.id}`} tone="neutral">{placementLabel(rec.placement_class, locale)}</Badge>
                         </td>
                         <td data-label={t("ProvidersAdminView.secret_vault_2e116b")}>
                           <div className="flex flex-col items-end sm:items-start gap-1 min-w-0 flex-1 max-w-full text-right sm:text-left">
-                            <Badge
+                            <Badge data-testid={`providers-admin-badge-configured-in-vault-item-${rec.id}`}
                               tone={rec.secret_status === "configured_in_vault" ? "emerald" : "amber"}
                               dot
                             >
@@ -1600,7 +1600,7 @@ export function ProvidersAdminView({
                                   {t("ProvidersAdminView.updating_2ed5d6")}
                                 </Badge>
                               ) : null}
-                              <ToggleSwitch
+                              <ToggleSwitch data-testid={`providers-admin-switch-organization-wide-item-${rec.id}`}
                                 checked={rec.enabled}
                                 disabled={mutationBusy}
                                 onCheckedChange={() => handleRequestToggleEnabled(rec)}
@@ -1681,7 +1681,7 @@ export function ProvidersAdminView({
           </>
         }
       >
-        <form
+        <form data-testid="providers-admin-form-provider-editor-form"
           id="provider-editor-form"
           onSubmit={(e) => void handleSave(e)}
           className="space-y-4"
@@ -1752,7 +1752,7 @@ export function ProvidersAdminView({
                   </span>
                 ) : null}
               </div>
-              <input
+              <input data-testid="providers-admin-input-provider-id-input"
                 ref={idInputRef}
                 id="provider-id-input"
                 type="text"
@@ -1799,7 +1799,7 @@ export function ProvidersAdminView({
                   {t("ProvidersAdminView.bytes_8ca129", { v0: nameByteLength, v1: PROVIDER_NAME_MAX_BYTES })}
                 </span>
               </div>
-              <input
+              <input data-testid="providers-admin-input-provider-name-input"
                 ref={nameInputRef}
                 id="provider-name-input"
                 type="text"
@@ -1837,7 +1837,7 @@ export function ProvidersAdminView({
               <label htmlFor="provider-kind-select" className="ovpt-label">
                 {t("ProvidersAdminView.provider_protocol_b00308")}
               </label>
-              <RadixSelect
+              <RadixSelect dataTestId="providers-admin-select-provider-kind-select"
                 id="provider-kind-select"
                 value={formValues.kind}
                 disabled={saving}
@@ -1862,7 +1862,7 @@ export function ProvidersAdminView({
               <label htmlFor="provider-placement-select" className="ovpt-label">
                 {t("ProvidersAdminView.placement_class_342843")}
               </label>
-              <RadixSelect
+              <RadixSelect dataTestId="providers-admin-select-provider-placement-select"
                 id="provider-placement-select"
                 value={formValues.placement}
                 disabled={saving}
@@ -1886,7 +1886,7 @@ export function ProvidersAdminView({
             <label htmlFor="provider-endpoint-input" className="ovpt-label">
               {t("ProvidersAdminView.secure_endpoint_url_683b76")}
             </label>
-            <input
+            <input data-testid="providers-admin-input-provider-endpoint-input"
               ref={endpointInputRef}
               id="provider-endpoint-input"
               type="url"
@@ -1920,7 +1920,7 @@ export function ProvidersAdminView({
               <label htmlFor="provider-source-select" className="ovpt-label">
                 {t("ProvidersAdminView.secret_source_a4d17c")}
               </label>
-              <RadixSelect
+              <RadixSelect dataTestId="providers-admin-select-provider-source-select"
                 id="provider-source-select"
                 value={formValues.source}
                 disabled={saving}
@@ -1945,7 +1945,7 @@ export function ProvidersAdminView({
               <label htmlFor="provider-secret-ref-input" className="ovpt-label">
                 {t("ProvidersAdminView.vault_reference_optional_92f3bc")}
               </label>
-              <input
+              <input data-testid="providers-admin-input-provider-secret-ref-input"
                 ref={secretRefInputRef}
                 id="provider-secret-ref-input"
                 type="text"
@@ -1982,7 +1982,7 @@ export function ProvidersAdminView({
                 {t("ProvidersAdminView.api_key_write_only_never_rea_b0577b")}
               </span>
             </label>
-            <input
+            <input data-testid="providers-admin-input-provider-api-key-input"
               ref={apiKeyInputRef}
               id="provider-api-key-input"
               type="password"
@@ -2024,7 +2024,7 @@ export function ProvidersAdminView({
             <span className="text-xs font-medium text-[var(--ovpt-text-primary)]">
               {t("ProvidersAdminView.provider_enabled_for_the_ent_d610a4")}
             </span>
-            <ToggleSwitch
+            <ToggleSwitch data-testid="providers-admin-switch-enable-provider"
               checked={formValues.enabled}
               disabled={mutationBusy}
               onCheckedChange={(checked) => updateField("enabled", checked)}

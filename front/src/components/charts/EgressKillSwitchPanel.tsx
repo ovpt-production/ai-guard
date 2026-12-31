@@ -311,7 +311,7 @@ export const EgressKillSwitchPanel = memo(function EgressKillSwitchPanel({
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <Badge tone={rev.active ? "rose" : "neutral"}>{rev.active ? t("active") : t("closed")}</Badge>
+                    <Badge data-testid={`egress-kill-switch-badge-active-item-${rev.revocation_id}`} tone={rev.active ? "rose" : "neutral"}>{rev.active ? t("active") : t("closed")}</Badge>
                     <RelativeTime iso={rev.revoked_at} className="text-[var(--ovpt-text-secondary)]" />
                   </div>
                 </li>
