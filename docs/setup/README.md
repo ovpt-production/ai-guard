@@ -61,16 +61,16 @@ This manual indexes every configuration guide, public example, and multi-stack r
 
 | File | Consumer & purpose |
 |---|---|
-| `.env.exemple.local` | Compose `--env-file`: base Docker or Podman stack. |
-| `.env.exemple.local-rules` | Base stack + `deploy/docker/compose.jev-rules.example.yaml` (deterministic Rust rules, no model service). |
-| `.env.exemple.local-keycloak` | Base Compose + separate Keycloak project. |
-| [`.env.exemple.local-keycloak-sso`](../../.env.exemple.local-keycloak-sso) | Standalone `deploy/{docker,podman}/compose.sso.yaml` + Keycloak project; fill the inspected external identity network and run `setup prepare` once. |
-| `.env.exemple.local-qwen` | Base Compose + separate local-AI (`Qwen2.5-0.5B`) project. |
-| `.env.exemple.local-qwen-tls-volumes` + `volumes.env` | Fresh-volume TLS model stack after `model-tls provision` (pass both `--env-file` flags; see [TLS guide](local-ai/TLS.md)). |
-| `.env.exemple.local-qwen-tls` | Explicit bind-mount TLS alternative on supported filesystems ([TLS guide](local-ai/TLS.md)). |
-| `.env.exemple.local-keycloak-qwen` | Combined local defaults for the three separate projects below. |
-| `.env.exemple.providers` | Template for a **new private `0600` provider input** imported via `providers init`. Not for Compose or SSO. |
-| `.env.exemple.entreprise` | Base Compose transport + optional Jev override (identities, tenants and inference use separate typed JSON configs). |
+| `examples/env/local-sqlite.env.example` | Compose `--env-file`: base Docker or Podman stack. |
+| `examples/env/local-sqlite.env.example` | Base stack + `deploy/docker/compose.jev-rules.example.yaml` (deterministic Rust rules, no model service). |
+| `examples/env/keycloak-sso.env.example` | Base Compose + separate Keycloak project. |
+| [`examples/env/keycloak-sso.env.example`](../../examples/env/keycloak-sso.env.example) | Standalone `deploy/{docker,podman}/compose.sso.yaml` + Keycloak project; fill the inspected external identity network and run `setup prepare` once. |
+| `examples/env/local-ai-qwen.env.example` | Base Compose + separate local-AI (`Qwen2.5-0.5B`) project. |
+| `examples/env/local-ai-qwen.env.example` + `volumes.env` | Fresh-volume TLS model stack after `model-tls provision` (pass both `--env-file` flags; see [TLS guide](local-ai/TLS.md)). |
+| `examples/env/local-ai-qwen.env.example` | Explicit bind-mount TLS alternative on supported filesystems ([TLS guide](local-ai/TLS.md)). |
+| `examples/env/local-ai-qwen.env.example` | Combined local defaults for the three separate projects below. |
+| `examples/env/providers.env.example` | Template for a **new private `0600` provider input** imported via `providers init`. Not for Compose or SSO. |
+| `examples/env/enterprise-tls.env.example` | Base Compose transport + optional Jev override (identities, tenants and inference use separate typed JSON configs). |
 | `<config-dir>/providers.json` | Rust provider selection created/inspected via `providers init/status` (`--providers-file`). |
 | Private OIDC JSON ([examples](sso/README.md#prepare-the-private-gateway-json)) | Gateway `--oidc-config` (versioned JSON, no env interpolation). |
 | Private operator, broker & Jev credential files | Explicit `0600` paths under a `0700` parent, never worker env (legacy `runner`/`viewer` tokens removed in V1). |
@@ -86,9 +86,9 @@ First initialize the base stack (`agentsandbox`) once via `agentsandbox init` an
 Once initialized, you can run the base stack alongside the separate Keycloak and local-AI projects from the repository root (keep explicit `-p` project names so data and networks stay separate):
 
 ```sh
-docker compose --env-file .env.exemple.local-keycloak-qwen -p agentsandbox -f deploy/docker/compose.yaml up -d
-docker compose --env-file .env.exemple.local-keycloak-qwen -p ai-guard-keycloak -f deploy/keycloak-demo/compose.yaml --profile keycloak-demo-http up --build -d
-docker compose --env-file .env.exemple.local-keycloak-qwen -p ai-guard-local-ai -f deploy/local-ai/compose.yaml up --build -d
+docker compose --env-file examples/env/local-ai-qwen.env.example -p agentsandbox -f deploy/docker/compose.yaml up -d
+docker compose --env-file examples/env/local-ai-qwen.env.example -p ai-guard-keycloak -f deploy/keycloak-demo/compose.yaml --profile keycloak-demo-http up --build -d
+docker compose --env-file examples/env/local-ai-qwen.env.example -p ai-guard-local-ai -f deploy/local-ai/compose.yaml up --build -d
 ```
 
 > These three standalone projects do not automatically wire OIDC SSO or attach the gateway to Keycloak’s identity network. For a full local OIDC DEMO, follow [Prepare a fresh local DEMO](sso/README.md#prepare-a-fresh-local-demo) (or run `make docker-local-sso ALLOW_ROOTFUL=1`).

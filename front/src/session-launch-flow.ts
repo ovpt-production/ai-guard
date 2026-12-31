@@ -30,16 +30,6 @@ export function launchContextLost(error: unknown): boolean {
     ["context_required", "context_invalid", "context_expired", "context_revoked"].includes(error.code);
 }
 export const LAUNCH_OUTCOME_UNKNOWN = "Le résultat du premier envoi reste inconnu : réessayer reprend la même opération.";
-export const SESSION_PHASE_TEXT: Readonly<Record<Exclude<LaunchPhase, "editing" | "launched">, string>> = {
-  preparing: "En attente de la réponse du contrôle…",
-  prepared: "Préparation retenue : ne lance rien et n’engage aucune réservation.",
-  launching: "Lancement de l’intention préparée exacte…",
-  refused: "Refusé par le contrôle : droits à vérifier. Rien n’a été lancé.",
-  conflict: "Conflit : intention divergente, préparation consommée ou révision obsolète.",
-  invalid: "Demande invalide : hors contrat. Rien n’a été lancé.",
-  not_found: "Cible ou préparation introuvable dans ce périmètre.",
-  unknown: LAUNCH_OUTCOME_UNKNOWN,
-};
 
 interface Pending { key: string; id: string }
 /**

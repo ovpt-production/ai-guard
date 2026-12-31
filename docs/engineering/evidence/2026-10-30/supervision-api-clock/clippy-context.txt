@@ -1,3 +1,0 @@
-workspace=/home/operator/Documents/ai-guard/.worktrees/broker-supervision
-command=cargo clippy --locked --all-targets -- -D warnings
-exit_code=0

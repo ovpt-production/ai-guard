@@ -67,8 +67,7 @@ pub(super) fn oidc_configuration(preparation: &Preparation) -> Result<serde_json
         "authentication_audit":{"path":preparation.final_path.join("authentication.sqlite"),"installation_id":preparation.installation_id,"policy":preparation.manifest.authentication_policy},
         "ca_bundle_file":preparation.manifest.ca_bundle_pem.as_ref().map(|_| preparation.final_path.join("ca-bundle.pem"))
     });
-    if let Some(plan) = &preparation.manifest.capacity_plan {
-        oidc["authentication_audit"]["capacity_plan"] = serde_json::to_value(plan)?;
-    }
+    oidc["authentication_audit"]["capacity_plan"] =
+        serde_json::to_value(&preparation.manifest.capacity_plan)?;
     Ok(oidc)
 }

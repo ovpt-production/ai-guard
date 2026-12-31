@@ -1,2 +1,0 @@
-FROM ai-guard-supervision-bootstrap-prepared:qa-20261030
-COPY bootstrap-probe /usr/local/bin/bootstrap-probe

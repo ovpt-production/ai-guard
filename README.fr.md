@@ -51,26 +51,23 @@ Le total des décisions utilise la télémétrie de la période choisie ou le jo
 - Un point de latence représente une mesure, y compris à zéro. La courbe s’interrompt lorsque la mesure manque.
 </details>
 
-| Vue d’ensemble locale | Assistant Egress & simulation anti-SSRF | Simulateur d’actions |
-|---|---|---|
-| ![Vue d’ensemble locale](docs/evidence/v2-ux-2026-12-09/01-local-compose-overview-desktop.png) | ![Assistant Egress & simulation](docs/evidence/v2-ux-2026-12-09/02-egress-wizard-simulate-ai-desktop.png) | ![Simulateur d’actions](docs/evidence/v2-ux-2026-12-09/03-action-simulator-modal-desktop.png) |
-
 ---
 
 ## Quel mode choisir ?
 
 Tapez `make help` à tout moment pour voir la liste complète en 1 écran. Sur macOS Docker Desktop, `ALLOW_ROOTFUL=1` et le cache local `CARGO_TARGET_DIR` (sur volume SMB) sont auto-détectés.
 
-| Votre besoin | Commande | Ce que cela démarre |
-|---|---|---|
-| **Essayer seul en < 5 min** | `make quickstart` (ou `make up-native`) | Mode 1 local SQLite + Dashboard `http://127.0.0.1:4000` + smoke test |
-| **Pile conteneurisée recommandée** | `make up` | Docker SQLite Store15 + Gateway + Dashboard (`make help-advanced` pour Podman) |
-| **Équipe avec SSO OIDC** | `make up-sso` | Auto-détecte Keycloak `ovtp-ops`, sinon démarre Keycloak DEMO local (PKCE `S256`) |
-| **Exécuter des agents confinés (Codex / Claude)** | `make up-broker` | Broker `owned_execution` + workers `network=none` + Egress médié P1/G05 |
-| **Piloter Unleash (GuardPort v1.1 mTLS)** | `make up-guardport` | Mode 3 GuardPort v1.1 + TLS 1.3 / mTLS + HMAC RFC 8785 JCS |
-| **Intégrer AIFM-023** | `make up-aifm` | Mode 2 `/api/v1/installations/*` + Dashboard |
-| **Base SQL entreprise MySQL 8.4** | `make up-mysql` (`MYSQL_MODE=tls\|mtls`) | Démarre la fixture MySQL 8.4 durcie TLSv1.3 / mTLS (préparation owned & ouverture gateway : [guide MySQL](tests/e2e/mysql/README.fr.md)) |
-| **Déployer & qualifier sur Kubernetes** | `make up-k8s` | Recette Kubernetes locale (`docker-desktop`) + `kubernetes doctor --check-permissions` |
+| Votre besoin | Commande | Profil d’environnement (`examples/env/`) | Ce que cela démarre |
+|---|---|---|---|
+| **Essayer seul en < 5 min** | `make quickstart` (ou `make up-native`) | [`.env.example`](.env.example) · [`local-sqlite.env.example`](examples/env/local-sqlite.env.example) | Mode 1 local SQLite + Dashboard `http://127.0.0.1:4000` + smoke test |
+| **Pile conteneurisée recommandée** | `make up` | [`local-sqlite.env.example`](examples/env/local-sqlite.env.example) | Docker SQLite Store15 + Gateway + Dashboard (`make help-advanced` pour Podman) |
+| **Équipe avec SSO OIDC** | `make up-sso` | [`keycloak-sso.env.example`](examples/env/keycloak-sso.env.example) | Auto-détecte Keycloak `ovtp-ops`, sinon démarre Keycloak DEMO local (PKCE `S256`) |
+| **Exécuter des agents confinés (Codex / Claude)** | `make up-broker` | [`providers.env.example`](examples/env/providers.env.example) | Broker `owned_execution` + workers `network=none` + Egress médié P1/G05 |
+| **Juge IA local (Qwen2.5-0.5B)** | `make help-advanced` (`docker-local-ai-up`) | [`local-ai-qwen.env.example`](examples/env/local-ai-qwen.env.example) | Conteneur local Qwen2.5-0.5B + surcharges TLS/volumes optionnelles |
+| **Piloter Unleash (GuardPort v1.1 mTLS)** | `make up-guardport` | [`.env.example`](.env.example) | Mode 3 GuardPort v1.1 + TLS 1.3 / mTLS + HMAC RFC 8785 JCS |
+| **Intégrer AIFM-023** | `make up-aifm` | [`.env.example`](.env.example) | Mode 2 `/api/v1/installations/*` + Dashboard |
+| **Base SQL entreprise MySQL 8.4** | `make up-mysql` (`MYSQL_MODE=tls\|mtls`) | [`local-mysql.env.example`](examples/env/local-mysql.env.example) · [`enterprise-tls.env.example`](examples/env/enterprise-tls.env.example) | Démarre la fixture MySQL 8.4 durcie TLSv1.3 / mTLS (préparation owned & ouverture gateway : [guide MySQL](tests/e2e/mysql/README.fr.md)) |
+| **Déployer & qualifier sur Kubernetes** | `make up-k8s` | [`enterprise-tls.env.example`](examples/env/enterprise-tls.env.example) | Recette Kubernetes locale (`docker-desktop`) + `kubernetes doctor --check-permissions` |
 
 En mode 2, après échange du ticket, ouvrez [l’interface de l’espace](docs/engineering/PERSISTENT_WORKSPACES_V1.md) à l’adresse `ui_base_path` reçue. Le gateway ajoute une barre oblique finale lors de la navigation HTML pour que les ressources relatives restent dans l’espace.
 
@@ -98,7 +95,7 @@ flowchart LR
 
 - **[Démarrage pas-à-pas en 5 minutes](docs/quickstart.md)** ([EN](docs/quickstart.en.md)) — Du `git clone` au premier audit vérifié + Top 10 des problèmes fréquents.
 - **[Choisir son déploiement](docs/guides/choosing-your-deployment.md)** — Comparatif clair : natif vs Docker vs Podman vs MySQL vs Kubernetes.
-- **[Comprendre les profils `.env.exemple.*`](docs/guides/env-profiles-explained.md)** — Quel fichier copier selon votre cas (et pourquoi ne jamais le sourcer dans le shell).
+- **[Comprendre les profils `examples/env/*.env.example`](docs/guides/env-profiles-explained.md)** — Quel fichier copier selon votre cas (et pourquoi ne jamais le sourcer dans le shell).
 - **[Dépannage (FAQ symptômes)](docs/guides/troubleshooting.md)** — Port occupé, macOS `ALLOW_ROOTFUL`, LibreSSL vs OpenSSL 3, SMB, CA navigateur, `verify-audit`.
 - **[Glossaire simple](docs/guides/glossary.md)** — Gateway, Broker, GuardPort, Egress P1/G05, Store15/16, Modes 1/2/3, Session persistante, Kill-switch.
 

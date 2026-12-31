@@ -205,10 +205,6 @@ interface SharedOidcCallback {
 }
 let activeOidcCallback: SharedOidcCallback | null = null;
 
-export function __resetSharedOidcCallbackForTests(): void {
-  activeOidcCallback = null;
-}
-
 // R2-V1-AUI-1560: Shared approvals badge formatter distinguishing unavailable/error ("!") from real 0.
 export function formatApprovalsBadge(
   state: { count: number | null; malformedCount: number; error?: boolean } | null | undefined,

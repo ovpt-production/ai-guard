@@ -3691,16 +3691,6 @@ fn valid_uuid(value: &str) -> bool {
         .is_ok_and(|value_id| !value_id.is_nil() && value_id.hyphenated().to_string() == value)
 }
 
-// Closed enforcer recovery helper; production wiring pending.
-#[allow(dead_code)]
-pub(super) fn spawn_recovery_helper(
-    root: &Directory,
-    executable: &Path,
-    max_slots: u32,
-) -> EnforcerResult<()> {
-    spawn_recovery_helper_with_budget(root, executable, max_slots, 0)
-}
-
 pub(super) fn spawn_recovery_helper_with_budget(
     root: &Directory,
     executable: &Path,

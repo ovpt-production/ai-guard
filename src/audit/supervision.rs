@@ -1703,15 +1703,6 @@ impl Store {
     ) -> anyhow::Result<MutationReceiptV1> {
         self.bind_legacy_intent_with_access(None, request)
     }
-    // Scoped authorization variant; production wiring pending.
-    #[allow(dead_code)]
-    pub(crate) fn bind_legacy_intent_scoped(
-        &self,
-        access: &HumanSourceAccess<'_>,
-        request: &BindLegacyIntentV1,
-    ) -> anyhow::Result<MutationReceiptV1> {
-        self.bind_legacy_intent_with_access(Some(access), request)
-    }
     fn bind_legacy_intent_with_access(
         &self,
         access: Option<&HumanSourceAccess<'_>>,
@@ -2226,15 +2217,6 @@ impl Store {
     ) -> anyhow::Result<MutationReceiptV1> {
         self.record_helper_cleanup_with_access(None, request)
     }
-    // Scoped authorization variant; production wiring pending.
-    #[allow(dead_code)]
-    pub(crate) fn record_helper_cleanup_scoped(
-        &self,
-        access: &HumanSourceAccess<'_>,
-        request: &HelperCleanupV1,
-    ) -> anyhow::Result<MutationReceiptV1> {
-        self.record_helper_cleanup_with_access(Some(access), request)
-    }
     fn record_helper_cleanup_with_access(
         &self,
         access: Option<&HumanSourceAccess<'_>>,
@@ -2249,15 +2231,6 @@ impl Store {
     }
     pub fn request_export(&self, request: &ExportRequestV1) -> anyhow::Result<MutationReceiptV1> {
         self.request_export_with_access(None, request)
-    }
-    // Scoped authorization variant; production wiring pending.
-    #[allow(dead_code)]
-    pub(crate) fn request_export_scoped(
-        &self,
-        access: &HumanSourceAccess<'_>,
-        request: &ExportRequestV1,
-    ) -> anyhow::Result<MutationReceiptV1> {
-        self.request_export_with_access(Some(access), request)
     }
     fn request_export_with_access(
         &self,

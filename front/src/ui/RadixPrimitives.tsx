@@ -12,45 +12,6 @@ export function TooltipProvider({ children }: { children: ReactNode }) {
   return <Tooltip.Provider delayDuration={250}>{children}</Tooltip.Provider>;
 }
 
-export function InfoTooltip({
-  content,
-  children,
-  container,
-}: {
-  content: ReactNode;
-  children: ReactNode;
-  container?: HTMLElement | null;
-}) {
-  const anchorRef = useRef<HTMLSpanElement>(null);
-  const [dialogContainer, setDialogContainer] = useState<HTMLElement | null>(null);
-
-  useEffect(() => {
-    if (container !== undefined) return;
-    const hostDialog = anchorRef.current?.closest?.("dialog");
-    if (hostDialog instanceof HTMLElement) {
-      setDialogContainer(hostDialog);
-    }
-  }, [container]);
-
-  const portalContainer = container ?? dialogContainer ?? undefined;
-
-  return (
-    <span ref={anchorRef} className="inline-flex items-center">
-      <Tooltip.Root>
-        <Tooltip.Trigger asChild>{children}</Tooltip.Trigger>
-        <Tooltip.Portal container={portalContainer}>
-          <Tooltip.Content
-            sideOffset={6}
-            className="z-50 max-w-xs rounded-lg border border-[var(--ovpt-border-strong)] bg-[var(--ovpt-popover)] px-2.5 py-1.5 text-xs text-[var(--ovpt-text-primary)] shadow-[var(--ovpt-shadow-md)]"
-          >
-            {content}
-          </Tooltip.Content>
-        </Tooltip.Portal>
-      </Tooltip.Root>
-    </span>
-  );
-}
-
 export function ToggleSwitch({
   checked,
   onCheckedChange,

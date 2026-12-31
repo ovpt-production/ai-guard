@@ -73,11 +73,6 @@ export function messageContentProblem(content: string): ContentProblem | null {
   if (forbiddenControl(content)) return "control";
   return null;
 }
-export const CONTENT_PROBLEM_TEXT: Readonly<Record<ContentProblem, string>> = {
-  empty: "La consigne ne peut pas être vide.",
-  too_long: "La consigne dépasse 8192 octets : raccourcissez-la. Le contrôle refuse un corps trop long avant tout envoi.",
-  control: "La consigne contient un caractère de contrôle interdit. Seuls le saut de ligne et la tabulation sont admis.",
-};
 
 /** The closed body of one send, checked against its bounds before any request. The body is tenant business data. */
 export function sessionMessageBody(request: SessionMessageRequest): string {
@@ -227,8 +222,4 @@ export const MESSAGE_STATUS_TEXT: Readonly<Record<SessionMessageStatus, string>>
   acknowledged: "Acquittée par le client (acknowledged) · réponse corrélée.",
   unknown: "Livraison incertaine (unknown) · aucun renvoi automatique.",
 };
-export const MESSAGE_STATUS_BADGE: Readonly<Record<SessionMessageStatus, string>> = {
-  queued: "neutral", transmitted: "blue", acknowledged: "teal", unknown: "amber",
-};
-export const MESSAGE_NOT_EXECUTED = "Aucun de ces états ne signifie que la consigne a été exécutée (livraison ≠ exécution observée).";
 export const MESSAGE_UNKNOWN_WARNING = "Émission possible sans accusé réconciliable : la consigne n’est jamais renvoyée automatiquement. Rédigez une nouvelle consigne sur un canal actif si nécessaire.";

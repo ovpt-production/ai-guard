@@ -28,7 +28,7 @@ Build the release CLI and images as in the [local guide](../local/README.md), in
 
 Provision a private configuration directory owned by the trusted control account. The parent must already be suitable for that account; do not solve ownership errors by running all control operations as root.
 
-For the containerized Docker/Podman Compose base stack (`deploy/docker/compose.yaml`), first initialize the private configuration directory and create the project's `audit_data:/data/installation` Store15 volume and `mounted-secrets/native-binding` secret through `agentsandbox up --initialize-new` (a direct `docker compose up` on an uninitialized directory/volume fails closed because `native-binding` and `/data/installation` do not exist yet). Copy the [enterprise example](../../../.env.exemple.entreprise) to a private file with the same project name (`COMPOSE_PROJECT_NAME=ai-guard-enterprise`):
+For the containerized Docker/Podman Compose base stack (`deploy/docker/compose.yaml`), first initialize the private configuration directory and create the project's `audit_data:/data/installation` Store15 volume and `mounted-secrets/native-binding` secret through `agentsandbox up --initialize-new` (a direct `docker compose up` on an uninitialized directory/volume fails closed because `native-binding` and `/data/installation` do not exist yet). Copy the [enterprise example](../../../examples/env/enterprise-tls.env.example) to a private file with the same project name (`COMPOSE_PROJECT_NAME=ai-guard-enterprise`):
 
 ```sh
 AIGUARD_BIN="$PWD/target/release/agentsandbox"
@@ -41,7 +41,7 @@ AIGUARD_CONFIG="/srv/ai-guard/config"
 (
   umask 077
   set -C
-  cat .env.exemple.entreprise > "$AIGUARD_CONFIG/enterprise.env"
+  cat examples/env/enterprise-tls.env.example > "$AIGUARD_CONFIG/enterprise.env"
 )
 ```
 
@@ -57,7 +57,7 @@ For a host-path native Store15 installation (running the `gateway` and `dashboar
 
 The MySQL guide below covers remote database preparation.
 
-Edit `$AIGUARD_CONFIG/enterprise.env` to match the actual `AGENTSANDBOX_CONFIG_DIR`, image, project name (`ai-guard-enterprise`) and host ports. The [enterprise example](../../../.env.exemple.entreprise) is **Compose transport configuration**, with optional non-secret Jev URL/model settings. It does not create users, membership, OIDC policy or internal-model routing. Those belong to separately validated identity, tenant and inference configuration. Do not add imagined environment variables and assume that the CLI consumes them.
+Edit `$AIGUARD_CONFIG/enterprise.env` to match the actual `AGENTSANDBOX_CONFIG_DIR`, image, project name (`ai-guard-enterprise`) and host ports. The [enterprise example](../../../examples/env/enterprise-tls.env.example) is **Compose transport configuration**, with optional non-secret Jev URL/model settings. It does not create users, membership, OIDC policy or internal-model routing. Those belong to separately validated identity, tenant and inference configuration. Do not add imagined environment variables and assume that the CLI consumes them.
 
 Once initialized by `agentsandbox up --initialize-new`, manage or reopen the base services (gateway and dashboard both running in native `--human-source-mode owned_sources`, with `--shared-tenants` on the dashboard) behind your chosen trusted ingress:
 

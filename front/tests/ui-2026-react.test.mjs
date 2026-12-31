@@ -215,10 +215,7 @@ test("le registre E2E interactive-coverage.json est synchronisé avec les specs 
 
   for (const rel of [
     "playwright.config.ts",
-    "playwright.demos.config.ts",
     "e2e/04-user-isolation-and-clumsy-user.spec.ts",
-    "e2e/demos/helpers/demo-kit.ts",
-    "e2e/demos/level-3-complet-enterprise-multi-tenant-persistent.spec.ts",
   ]) {
     const playwrightSource = readFileSync(join(frontRoot, rel), "utf8");
     assert.doesNotMatch(playwrightSource, /\bignoreHTTPSErrors\s*:\s*true\b/, `${rel} ne doit jamais contourner la validation TLS`);
