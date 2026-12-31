@@ -2010,3 +2010,71 @@ fn m310_06_homelab_traefik_manifests_enforce_hsts_cloud_and_airgap() {
         );
     }
 }
+
+/// M316 (PASS_TLS_NO_HSTS_ON_ROOT): Every `ws-ai-guard*` and `*.ws.ai-guard*` workspace origin
+/// MUST attach a priority-1 catch-all route with `ai-guard-hsts` + `ai-guard-ws-root-deny`
+/// (`replacePath: /ui-proxy/workspaces/`) so HTTPS probes on `/` receive HSTS without ever
+/// exposing `/api/*`, `/auth/oidc/*`, or `/healthz` from `gateway:8787` (OPUS-033).
+#[test]
+fn m316_ws_ai_guard_root_catchall_enforces_hsts_without_exposing_gateway_api() {
+    let base_ingress = read_manifest("deploy/kubernetes/homelab/base/traefik-ingress.yaml");
+    for required in [
+        "name: ai-guard-ws-root-deny",
+        "replacePath:",
+        "path: /ui-proxy/workspaces/",
+    ] {
+        assert!(
+            base_ingress.contains(required),
+            "M316: base/traefik-ingress.yaml missing `{required}`"
+        );
+    }
+
+    for (rel, expected_match) in [
+        (
+            "deploy/kubernetes/homelab/components/persistent-unleash-workspaces/ingress.yaml",
+            "HostRegexp(`^.+\\.ws\\.ai-guard\\.dev\\.k8s\\.home\\.arpa$`)",
+        ),
+        (
+            "deploy/kubernetes/homelab/overlays/qa/workspace-ui-ingress-patch.yaml",
+            "HostRegexp(`^.+\\.ws\\.ai-guard\\.qa\\.k8s\\.home\\.arpa$`)",
+        ),
+        (
+            "deploy/kubernetes/homelab/overlays/homelab-dev-airgap/persistent-workspaces-patch.yaml",
+            "HostRegexp(`^.+\\.ws\\.ai-guard-airgap\\.dev\\.k8s\\.home\\.arpa$`)",
+        ),
+        (
+            "deploy/kubernetes/homelab/overlays/homelab-qa-airgap/persistent-workspaces-patch.yaml",
+            "HostRegexp(`^.+\\.ws\\.ai-guard-airgap\\.qa\\.k8s\\.home\\.arpa$`)",
+        ),
+        (
+            "deploy/kubernetes/homelab/overlays/homelab-dev-airgap/ui-proxy.yaml",
+            "match: Host(`ws-ai-guard-airgap.dev.k8s.home.arpa`)\n",
+        ),
+        (
+            "deploy/kubernetes/homelab/overlays/homelab-qa-airgap/ui-proxy.yaml",
+            "match: Host(`ws-ai-guard-airgap.qa.k8s.home.arpa`)\n",
+        ),
+        (
+            "deploy/kubernetes/homelab/overlays/qa-demo/demo-routing.yaml",
+            "match: Host(`ws-ai-guard.cloud.demo.ovpt.ai`)\n",
+        ),
+        (
+            "deploy/kubernetes/homelab/overlays/homelab-qa-airgap-demo/demo-routing.yaml",
+            "match: Host(`ws-ai-guard.airgap.demo.ovpt.ai`)\n",
+        ),
+    ] {
+        let raw = read_manifest(rel);
+        assert!(
+            raw.contains(expected_match),
+            "M316: {rel} missing root catch-all matcher `{expected_match}`"
+        );
+        assert!(
+            raw.contains("priority: 1"),
+            "M316: {rel} root catch-all must have priority: 1"
+        );
+        assert!(
+            raw.contains("- name: ai-guard-hsts") && raw.contains("- name: ai-guard-ws-root-deny"),
+            "M316: {rel} root catch-all must attach both ai-guard-hsts and ai-guard-ws-root-deny"
+        );
+    }
+}

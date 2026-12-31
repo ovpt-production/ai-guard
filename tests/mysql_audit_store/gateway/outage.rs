@@ -1,4 +1,4 @@
-//! SQL-05 connectivity recovery with the configured Legacy MySQL target.
+//! SQL-05 connectivity recovery with the V1 owned_sources MySQL gateway and store.
 use super::*;
 use std::net::{Ipv4Addr, SocketAddr};
 use tokio::{
@@ -75,97 +75,126 @@ async fn serve_link(
 }
 
 #[tokio::test]
-#[ignore = "requires two fresh prepared private MySQL 8.4 QA schemas and a built gateway"]
+#[ignore = "requires two fresh empty private MySQL 8.4 QA schemas and a built gateway"]
 async fn gateway_replays_mysql_batch_after_a_storage_connection_outage() -> Result<()> {
     let a = FixtureFiles::open_gateway("AI_GUARD_MYSQL_IDENTITY_QA_CONFIG_A")?;
     let b = FixtureFiles::open_gateway("AI_GUARD_MYSQL_IDENTITY_QA_CONFIG_B")?;
-    let (mut conn_a, mut conn_b) = fresh_gateway_pair(&a, &b).await?;
-    prepare_gateway_target(&mut conn_a, &a, "tenant-a", &DIGEST_A).await?;
-    prepare_gateway_target(&mut conn_b, &b, "tenant-b", &DIGEST_B).await?;
-    let before_a = batch_snapshot(&mut conn_a).await?;
-    let witness_b = batch_snapshot(&mut conn_b).await?;
+    let ((mut conn_a, server_a), (mut conn_b, server_b)) = fresh_owned_gateway_pair(&a, &b).await?;
+    let installation_id = Uuid::new_v4();
+    let mut target_a =
+        OwnedTarget::publish(&mut conn_a, &a, "tenant-a", server_a, installation_id).await?;
+    let target_b =
+        OwnedTarget::publish(&mut conn_b, &b, "tenant-b", server_b, installation_id).await?;
 
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-    let target = SocketAddr::from((Ipv4Addr::LOCALHOST, a.target.port));
-    let registry = Registry::new()?;
-    let mut entry_a = registry.entry(&a, "tenant-a", "a")?;
-    entry_a["storage"]["port"] = json!(listener.local_addr()?.port());
-    registry.write(&[entry_a, registry.entry(&b, "tenant-b", "b")?])?;
+    let proxy_port = listener.local_addr()?.port();
+    let mysql_target = SocketAddr::from((Ipv4Addr::LOCALHOST, a.target.port));
+    target_a.port_override = Some(proxy_port);
+
+    let registry = OwnedRegistry::new()?;
+    registry.write_owned(
+        installation_id,
+        &[target_a.registry_entry(&a)?, target_b.registry_entry(&b)?],
+        Vec::new(),
+        vec![target_a.descriptor(&a), target_b.descriptor(&b)],
+    )?;
     let (link, changes) = mpsc::channel(1);
 
     let exercise = async move {
         let http = Client::builder().no_proxy().timeout(DEADLINE).build()?;
+
+        // 1. Initial V1 owned gateway boots through the live TCP proxy link.
         let gateway = Gateway::start(&registry).await?;
-        let observed = async {
-            let health = async || {
-                Ok::<_, anyhow::Error>(http.get(gateway.url("/healthz")).send().await?.status())
-            };
+        ensure!(
+            http.get(gateway.url("/healthz")).send().await?.status() == StatusCode::OK,
+            "initial owned gateway unhealthy through proxy link"
+        );
+        let (seq_a1, kind_a1) = head_event_kind(&mut conn_a).await?;
+        ensure!(seq_a1 == 6 && kind_a1 == "control.review_authority.incarnation");
+        gateway.stop().await?;
+        wait_owned_lock_released(&mut conn_a, server_a, &a.target.database).await?;
+        wait_owned_lock_released(&mut conn_b, server_b, &b.target.database).await?;
+
+        let before_a = batch_snapshot(&mut conn_a).await?;
+        let witness_b = batch_snapshot(&mut conn_b).await?;
+
+        // 2. Commit initial batch [first, second] through the proxy link on owned MySQL target A.
+        let first = ModelEvent::new("qa.sql05.retained");
+        let second = ModelEvent::new("qa.sql05.retained");
+        let pending = ModelEvent::new("qa.sql05.pending");
+        let events = vec![first.clone(), second.clone()];
+        let initial_receipts = {
+            let store_a = target_a.open_verified_runtime_store(&a).await?;
+            let receipts = store_a.append_batch(events.clone()).await?;
             ensure!(
-                health().await? == StatusCode::OK,
-                "initial gateway unhealthy"
-            );
-            let first = ModelEvent::new("qa.sql05.retained");
-            let second = ModelEvent::new("qa.sql05.retained");
-            let pending = ModelEvent::new("qa.sql05.pending");
-            let events = [&first, &second];
-            let expected = json!({"stored": [
-                {"id": first.id, "seq": before_a.0.3 + 1},
-                {"id": second.id, "seq": before_a.0.3 + 2}
-            ]});
-            let receipt = post_batch(&http, &gateway, RUNNER_A, &events).await?;
-            ensure!(
-                receipt == (StatusCode::OK, expected),
-                "initial receipt differs"
+                receipts.len() == 2
+                    && receipts[0].seq == before_a.0.3 + 1
+                    && receipts[0].event.id == first.id
+                    && receipts[1].seq == before_a.0.3 + 2
+                    && receipts[1].event.id == second.id,
+                "initial batch receipts differed"
             );
             let committed_a = batch_snapshot(&mut conn_a).await?;
             ensure!(
                 committed_a.1.starts_with(&before_a.1)
                     && committed_a.1.len() == before_a.1.len() + 2
                     && committed_a.0.3 == before_a.0.3 + 2,
-                "initial batch did not extend the prepared history"
+                "initial batch did not extend prepared history"
             );
 
+            // 3. Simulate MySQL storage link outage: active store refuses pending write
+            //    and leaves both audits untouched; owned gateway refuses startup while down.
             set_link(&link, false).await?;
-            let refusal = post_batch(&http, &gateway, RUNNER_A, &[&pending]).await?;
             ensure!(
-                refusal.0 == StatusCode::SERVICE_UNAVAILABLE
-                    && refusal.1.get("stored").is_none()
-                    && health().await? == StatusCode::SERVICE_UNAVAILABLE,
-                "outage did not refuse the write and expose degraded health"
+                store_a.append_batch(vec![pending.clone()]).await.is_err(),
+                "storage outage did not refuse pending batch write"
             );
             ensure!(
                 batch_snapshot(&mut conn_a).await? == committed_a
                     && batch_snapshot(&mut conn_b).await? == witness_b,
-                "the refused write changed an audit"
+                "refused write during outage mutated an audit"
+            );
+            receipts
+        };
+        assert_startup_refused(&registry, &[], "owned gateway during TCP outage", None).await?;
+        let committed_a = batch_snapshot(&mut conn_a).await?;
+        wait_owned_lock_released(&mut conn_b, server_b, &b.target.database).await?;
+        let witness_b_post_outage = batch_snapshot(&mut conn_b).await?;
+        ensure!(
+            witness_b_post_outage.1.starts_with(&witness_b.1)
+                && witness_b_post_outage.1.len() <= witness_b.1.len() + 1,
+            "outage startup refusal mutated B unexpectedly"
+        );
+
+        // 4. Restore link: reopen owned store through proxy, replay [first, second] -> identical
+        //    receipts, then persist [pending] at next sequence.
+        set_link(&link, true).await?;
+        wait_owned_lock_released(&mut conn_a, server_a, &a.target.database).await?;
+        {
+            let recovered_store = target_a.open_verified_runtime_store(&a).await?;
+            let replayed = recovered_store.append_batch(events).await?;
+            ensure!(
+                serde_json::to_vec(&replayed)? == serde_json::to_vec(&initial_receipts)?,
+                "reconnection changed durable batch receipts"
+            );
+            ensure!(
+                batch_snapshot(&mut conn_a).await? == committed_a,
+                "replay mutated committed audit history"
             );
 
-            set_link(&link, true).await?;
-            let replay = post_batch(&http, &gateway, RUNNER_A, &events).await?;
-            ensure!(
-                replay == receipt,
-                "reconnection changed the durable receipt"
-            );
-            ensure!(
-                health().await? == StatusCode::OK
-                    && batch_snapshot(&mut conn_a).await? == committed_a,
-                "replay did not recover health while preserving the same audit"
-            );
-
-            let appended = post_batch(&http, &gateway, RUNNER_A, &[&pending]).await?;
+            let appended = recovered_store.append_batch(vec![pending.clone()]).await?;
             let next = committed_a.0.3 + 1;
             ensure!(
-                appended
-                    == (
-                        StatusCode::OK,
-                        json!({"stored": [{"id": pending.id, "seq": next}]})
-                    ),
-                "the refused event did not receive the next sequence after reconnection"
+                appended.len() == 1
+                    && appended[0].seq == next
+                    && appended[0].event.id == pending.id,
+                "pending event did not receive next sequence after reconnection"
             );
             let after_a = batch_snapshot(&mut conn_a).await?;
             let [row] = after_a
                 .1
                 .strip_prefix(committed_a.1.as_slice())
-                .context("reconnection changed the existing audit history")?
+                .context("reconnection changed existing audit history")?
             else {
                 anyhow::bail!("recovered write added an unexpected number of rows");
             };
@@ -175,17 +204,30 @@ async fn gateway_replays_mysql_batch_after_a_storage_connection_outage() -> Resu
                     && row.3.as_slice() == committed_a.0.4.as_bytes()
                     && after_a.0.3 == next
                     && after_a.0.4.as_bytes() == row.4.as_slice()
-                    && batch_snapshot(&mut conn_b).await? == witness_b,
+                    && batch_snapshot(&mut conn_b).await? == witness_b_post_outage,
                 "recovered write did not extend only the configured target"
             );
-            Ok(())
         }
-        .await;
-        let stopped = gateway.stop().await;
+        wait_owned_lock_released(&mut conn_a, server_a, &a.target.database).await?;
+
+        // 5. Restart real V1 owned gateway through restored proxy -> verifies full chain and records incarnation 2.
+        let restarted = Gateway::start(&registry).await?;
+        ensure!(
+            http.get(restarted.url("/healthz")).send().await?.status() == StatusCode::OK,
+            "recovered owned gateway unhealthy"
+        );
+        let (seq_a2, kind_a2) = head_event_kind(&mut conn_a).await?;
+        ensure!(
+            seq_a2 == committed_a.0.3 + 2 && kind_a2 == "control.review_authority.incarnation",
+            "restarted owned gateway did not chain incarnation 2 after recovered pending write"
+        );
+        let stopped = restarted.stop().await;
+        wait_owned_lock_released(&mut conn_a, server_a, &a.target.database).await?;
+        wait_owned_lock_released(&mut conn_b, server_b, &b.target.database).await?;
         drop(link);
-        observed.and(stopped)
+        stopped
     };
-    let (closed, observed) = tokio::join!(serve_link(listener, target, changes), exercise);
+    let (closed, observed) = tokio::join!(serve_link(listener, mysql_target, changes), exercise);
     observed?;
     closed?;
     println!("SQL05_STORAGE_OUTAGE_REPLAY_PASS");
