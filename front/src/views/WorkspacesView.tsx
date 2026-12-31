@@ -11,11 +11,13 @@ import {
   GlobeLock,
   HardDrive,
   Info,
+  Layers,
   Lock,
   OctagonX,
   Pause,
   RefreshCw,
   Search,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Terminal,
@@ -50,6 +52,8 @@ import { TableSkeleton } from "../ui/Skeleton.tsx";
 import { useToast } from "../ui/Toast.tsx";
 import { cn } from "../ui/cn.ts";
 import { formatNumberForLocale, getLocaleDefinition, translateMessage } from "../i18n/locales/index.ts";
+import { PersonalBlocksPanel } from "../components/PersonalBlocksPanel.tsx";
+import { buildSuiteDeepLink, resolveOvptSuiteContext } from "../components/suite/ovptSuiteContext.ts";
 
 const LazySessionsView = lazy(() =>
   import("./SessionsView.tsx").then((m) => ({ default: m.SessionsView })),
@@ -120,14 +124,19 @@ function formatUsedBytes(bytes: number, locale: "fr" | "en"): string {
 }
 
 function readRouteSnapshot(routeQuery?: Record<string, string>): {
-  tab: "primary" | "sessions";
+  tab: "primary" | "sessions" | "blocks";
   q: string;
   key: string;
 } {
   if (routeQuery !== undefined) {
     const entries = Object.entries(routeQuery).sort(([a], [b]) => a.localeCompare(b));
     return {
-      tab: routeQuery.tab === "sessions" ? "sessions" : "primary",
+      tab:
+        routeQuery.tab === "sessions"
+          ? "sessions"
+          : routeQuery.tab === "blocks"
+            ? "blocks"
+            : "primary",
       q: routeQuery.q ?? "",
       key: new URLSearchParams(entries).toString(),
     };
@@ -137,8 +146,9 @@ function readRouteSnapshot(routeQuery?: Record<string, string>): {
   }
   const rawSearch = window.location.search ?? "";
   const params = new URLSearchParams(rawSearch);
+  const rawTab = params.get("tab");
   return {
-    tab: params.get("tab") === "sessions" ? "sessions" : "primary",
+    tab: rawTab === "sessions" ? "sessions" : rawTab === "blocks" ? "blocks" : "primary",
     q: params.get("q") ?? "",
     key: rawSearch,
   };
@@ -277,6 +287,8 @@ export function WorkspacesView({
   onOpenWorkspaceDetail,
   onBackToWorkspaces,
   onNavigate,
+  onOpenProvisionWizard,
+  inboundInspect = null,
 }: {
   api: HumanApiClient;
   context: HumanContext;
@@ -293,6 +305,8 @@ export function WorkspacesView({
   onOpenWorkspaceDetail: (workspaceId: string) => void;
   onBackToWorkspaces: () => void;
   onNavigate?: (view: string) => void;
+  onOpenProvisionWizard?: () => void;
+  inboundInspect?: string | null;
 }) {
   const { locale, t } = useI18n();
   const toast = useToast();
@@ -305,12 +319,17 @@ export function WorkspacesView({
   const routeSnapshot = readRouteSnapshot(routeQuery);
   const lastSyncedUrlKeyRef = useRef<string>(routeSnapshot.key);
 
-  const [activeTab, setActiveTab] = useState<"primary" | "sessions">(() => {
+  const [activeTab, setActiveTab] = useState<"primary" | "sessions" | "blocks">(() => {
     if (autoOpenWizard && (isAdmin || personalSessions.canLaunch)) return "sessions";
     if (routeSnapshot.tab === "sessions" && canUseSessionsTab) return "sessions";
+    if (routeSnapshot.tab === "blocks" && !isAdmin) return "blocks";
     return "primary";
   });
   const [search, setSearch] = useState<string>(routeSnapshot.q);
+  const [statusFilter, setStatusFilter] = useState<"all" | "active" | "paused" | "other">("all");
+  const [selectedWsIds, setSelectedWsIds] = useState<Set<string>>(() => new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const suiteCtx = useMemo(() => resolveOvptSuiteContext({ currentApp: "ai-guard" }), []);
   const [fleetPage, setFleetPage] = useState<number>(1);
   const [otherVisibleCount, setOtherVisibleCount] = useState<number>(
     PERSONAL_OTHER_WORKSPACES_PAGE_SIZE,
@@ -512,13 +531,66 @@ export function WorkspacesView({
 
   const filteredWorkspaces = useMemo(() => {
     const term = search.trim().toLowerCase();
-    if (!term) return workspaces;
-    return workspaces.filter((ws) =>
-      `${ws.label} ${ws.owner_display_name} ${ws.state} ${ws.data_workspace_slug ?? ""}`
+    return workspaces.filter((ws) => {
+      if (statusFilter === "active" && ws.state !== "RUNNING" && ws.state !== "PROVISIONING") return false;
+      if (statusFilter === "paused" && ws.state !== "PAUSED") return false;
+      if (statusFilter === "other" && ws.state !== "STOPPED" && ws.state !== "KILLED" && ws.state !== "ERROR") {
+        return false;
+      }
+      if (!term) return true;
+      return `${ws.label} ${ws.owner_display_name} ${ws.state} ${ws.data_workspace_slug ?? ""}`
         .toLowerCase()
-        .includes(term),
+        .includes(term);
+    });
+  }, [workspaces, search, statusFilter]);
+
+  const wsStatusCounts = useMemo(
+    () => ({
+      all: workspaces.length,
+      active: workspaces.filter((w) => w.state === "RUNNING" || w.state === "PROVISIONING").length,
+      paused: workspaces.filter((w) => w.state === "PAUSED").length,
+      other: workspaces.filter((w) => w.state === "STOPPED" || w.state === "KILLED" || w.state === "ERROR").length,
+    }),
+    [workspaces],
+  );
+
+  // M321 (LEV-09): Consume inbound `?inspect=` deep-link by opening the workspace inspection drawer.
+  const inboundInspectConsumedRef = useRef<string | null>(null);
+  useEffect(() => {
+    const target = inboundInspect?.trim();
+    if (!target || !hasLoaded || inboundInspectConsumedRef.current === target) return;
+    const hit = workspaces.find(
+      (w) => w.workspace_id === target || w.data_workspace_slug === target || w.label === target,
     );
-  }, [workspaces, search]);
+    if (hit) {
+      inboundInspectConsumedRef.current = target;
+      setInspectTarget(hit);
+    }
+  }, [hasLoaded, inboundInspect, workspaces]);
+
+  const handleBulkAction = async (kind: "sync" | "pause") => {
+    if (bulkBusy || selectedWsIds.size === 0) return;
+    setBulkBusy(true);
+    let ok = 0;
+    let failed = 0;
+    const chosen = workspaces.filter((w) => selectedWsIds.has(w.workspace_id));
+    for (const ws of chosen) {
+      try {
+        if (kind === "sync") {
+          await api.syncPersistentWorkspaceSkills(ws.workspace_id, "bulk_aifm_sync");
+        } else if (ws.state === "RUNNING") {
+          await api.pausePersistentWorkspace(ws.workspace_id, "bulk_pause");
+        }
+        ok += 1;
+      } catch {
+        failed += 1;
+      }
+    }
+    setBulkBusy(false);
+    setSelectedWsIds(new Set());
+    toast.success(t("m321.gov.bulkDone", { ok: String(ok), failed: String(failed) }));
+    await loadWorkspaces();
+  };
 
   const totalFleetPages = Math.max(1, Math.ceil(filteredWorkspaces.length / WORKSPACES_PAGE_SIZE));
   const safeFleetPage = Math.min(fleetPage, totalFleetPages);
@@ -756,7 +828,29 @@ export function WorkspacesView({
             : []
         }
         rawJson={inspectTarget ?? undefined}
-      />
+      >
+        {inspectTarget ? (
+          <div className="flex flex-wrap items-center gap-2">
+            {(() => {
+              const unleashHref = buildSuiteDeepLink(suiteCtx, "unleash", "/", {
+                from: "ai-guard",
+                ws: inspectTarget.data_workspace_slug ?? inspectTarget.workspace_id,
+                return: typeof window !== "undefined" ? window.location.href : undefined,
+              });
+              return unleashHref ? (
+                <a
+                  href={unleashHref}
+                  data-testid="m321-ws-drawer-open-unleash"
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[var(--ovpt-volt-deep)] bg-[var(--ovpt-volt)] px-3 text-xs font-semibold text-[var(--ovpt-volt-ink)] hover:bg-[var(--ovpt-volt-hover)]"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t("m321.bridge.openUnleashStudio")}</span>
+                </a>
+              ) : null;
+            })()}
+          </div>
+        ) : null}
+      </InspectionDrawer>
     </>
   );
 
@@ -856,6 +950,7 @@ export function WorkspacesView({
       : workspaces.filter((w) => w.workspace_id !== primaryWs?.workspace_id);
     const visibleOtherWorkspaces = otherWorkspaces.slice(0, otherVisibleCount);
     const showPersonalSessionsTab = personalSessions.hasAnySessionAccess && activeTab === "sessions";
+    const showPersonalBlocksTab = activeTab === "blocks";
     const hasOpenableWorkspace = Boolean(
       primaryWs && primaryWs.state !== "KILLED" && !isPersistentWorkspaceExpired(primaryWs),
     );
@@ -900,29 +995,29 @@ export function WorkspacesView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {personalSessions.hasAnySessionAccess ? (
-              <div
-                className="inline-flex rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] p-1 gap-1"
-                data-testid="personal-workspaces-tabs"
+            <div
+              className="inline-flex rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] p-1 gap-1"
+              data-testid="personal-workspaces-tabs"
+            >
+              <button
+                type="button"
+                data-testid="personal-tab-workspace"
+                aria-pressed={!showPersonalSessionsTab && !showPersonalBlocksTab}
+                onClick={() => {
+                  setActiveTab("primary");
+                  updateUrlParam("tab", null);
+                }}
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer",
+                  !showPersonalSessionsTab && !showPersonalBlocksTab
+                    ? "bg-[var(--ovpt-accent-subtle)] text-[var(--ovpt-accent-subtle-ink)]"
+                    : "text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]",
+                )}
               >
-                <button
-                  type="button"
-                  data-testid="personal-tab-workspace"
-                  aria-pressed={!showPersonalSessionsTab}
-                  onClick={() => {
-                    setActiveTab("primary");
-                    updateUrlParam("tab", null);
-                  }}
-                  className={cn(
-                    "inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer",
-                    !showPersonalSessionsTab
-                      ? "bg-[var(--ovpt-accent-subtle)] text-[var(--ovpt-accent-subtle-ink)]"
-                      : "text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]",
-                  )}
-                >
-                  <FolderKanban className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{t("WorkspacesView.secure_workspace_59c38d")}</span>
-                </button>
+                <FolderKanban className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t("WorkspacesView.secure_workspace_59c38d")}</span>
+              </button>
+              {personalSessions.hasAnySessionAccess ? (
                 <button
                   type="button"
                   data-testid="personal-tab-sessions"
@@ -942,10 +1037,28 @@ export function WorkspacesView({
                   <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{t("WorkspacesView.my_ai_sessions_a8b6d8")}</span>
                 </button>
-              </div>
-            ) : null}
+              ) : null}
+              <button
+                type="button"
+                data-testid="m321-personal-tab-blocks"
+                aria-pressed={showPersonalBlocksTab}
+                onClick={() => {
+                  setActiveTab("blocks");
+                  updateUrlParam("tab", "blocks");
+                }}
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer",
+                  showPersonalBlocksTab
+                    ? "bg-[var(--ovpt-accent-subtle)] text-[var(--ovpt-accent-subtle-ink)]"
+                    : "text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]",
+                )}
+              >
+                <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t("m321.personal.tabBlocks")}</span>
+              </button>
+            </div>
 
-            {!showPersonalSessionsTab && (primaryWs || loading) ? (
+            {!showPersonalSessionsTab && !showPersonalBlocksTab && (primaryWs || loading) ? (
               <Button variant="secondary" size="sm" onClick={() => void loadWorkspaces()} loading={loading}>
                 <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{t("refresh")}</span>
@@ -954,7 +1067,9 @@ export function WorkspacesView({
           </div>
         </div>
 
-        {showPersonalSessionsTab ? (
+        {showPersonalBlocksTab ? (
+          <PersonalBlocksPanel api={api} onNotify={(msg) => toast.success(msg)} />
+        ) : showPersonalSessionsTab ? (
           <div data-testid="personal-sessions-panel">
             <Suspense fallback={<TableSkeleton rows={4} />}>
               <LazySessionsView
@@ -1773,15 +1888,89 @@ export function WorkspacesView({
                 </span>
               ) : null}
             </div>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => void loadWorkspaces()}
-              loading={loading}
-            >
-              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{t("refresh")}</span>
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              {onOpenProvisionWizard ? (
+                <Button
+                  variant="accent"
+                  size="sm"
+                  data-testid="m321-workspaces-provision-btn"
+                  onClick={onOpenProvisionWizard}
+                >
+                  <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t("m321.lev18.provisionButton")}</span>
+                </Button>
+              ) : null}
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => void loadWorkspaces()}
+                loading={loading}
+              >
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t("refresh")}</span>
+              </Button>
+            </div>
+          </div>
+
+          {/* M321 (LEV-09): Status filter pills + bulk actions */}
+          <div className="flex flex-wrap items-center justify-between gap-2" data-testid="m321-ws-status-filters">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: "all", label: t("m321.gov.filterAll", { count: String(wsStatusCounts.all) }) },
+                  { id: "active", label: t("m321.gov.filterActive", { count: String(wsStatusCounts.active) }) },
+                  { id: "paused", label: t("m321.gov.filterPaused", { count: String(wsStatusCounts.paused) }) },
+                  { id: "other", label: t("m321.gov.filterOther", { count: String(wsStatusCounts.other) }) },
+                ] as const
+              ).map((pill) => (
+                <button
+                  key={pill.id}
+                  type="button"
+                  aria-pressed={statusFilter === pill.id}
+                  data-testid={`m321-ws-filter-${pill.id}`}
+                  onClick={() => {
+                    setStatusFilter(pill.id);
+                    setFleetPage(1);
+                  }}
+                  className={cn(
+                    "min-h-[34px] rounded-full border px-3 text-xs font-medium cursor-pointer transition-colors",
+                    statusFilter === pill.id
+                      ? "border-transparent bg-[var(--primary)] text-[var(--primary-ink)]"
+                      : "border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] text-[var(--ovpt-text-secondary)]",
+                  )}
+                >
+                  {pill.label}
+                </button>
+              ))}
+            </div>
+            {selectedWsIds.size > 0 ? (
+              <div className="flex flex-wrap items-center gap-2" data-testid="m321-ws-bulk-bar">
+                {canSyncSkills ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    loading={bulkBusy}
+                    data-testid="m321-ws-bulk-sync"
+                    onClick={() => void handleBulkAction("sync")}
+                  >
+                    <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{t("m321.gov.bulkSyncAifm", { count: String(selectedWsIds.size) })}</span>
+                  </Button>
+                ) : null}
+                {canPause ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    loading={bulkBusy}
+                    data-testid="m321-ws-bulk-pause"
+                    onClick={() => void handleBulkAction("pause")}
+                  >
+                    <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{t("m321.gov.bulkPause", { count: String(selectedWsIds.size) })}</span>
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
           </div>
 
           {initialErrorBanner}
@@ -1925,16 +2114,35 @@ export function WorkspacesView({
                             data-label={t("PoliciesAdminView.space_aeb02f")}
                             className="font-normal text-left"
                           >
-                            <button
-                              type="button"
-                              onClick={() => onOpenWorkspaceDetail(ws.workspace_id)}
-                              className="font-semibold text-[var(--ovpt-text-primary)] hover:text-[var(--ovpt-accent)] text-left cursor-pointer"
-                            >
-                              {safeLabel}
-                            </button>
-                            <p className="text-xs text-[var(--ovpt-text-secondary)] font-mono">
-                              /workspace/work
-                            </p>
+                            <div className="flex items-start gap-2.5">
+                              <input
+                                type="checkbox"
+                                checked={selectedWsIds.has(ws.workspace_id)}
+                                onChange={() =>
+                                  setSelectedWsIds((prev) => {
+                                    const next = new Set(prev);
+                                    if (next.has(ws.workspace_id)) next.delete(ws.workspace_id);
+                                    else next.add(ws.workspace_id);
+                                    return next;
+                                  })
+                                }
+                                aria-label={safeLabel}
+                                data-testid={`m321-ws-select-${ws.workspace_id}`}
+                                className="mt-1 h-4 w-4 rounded"
+                              />
+                              <div>
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenWorkspaceDetail(ws.workspace_id)}
+                                  className="font-semibold text-[var(--ovpt-text-primary)] hover:text-[var(--ovpt-accent)] text-left cursor-pointer"
+                                >
+                                  {safeLabel}
+                                </button>
+                                <p className="text-xs text-[var(--ovpt-text-secondary)] font-mono">
+                                  /workspace/work
+                                </p>
+                              </div>
+                            </div>
                           </th>
                           <td
                             data-label={t("ownerColumn")}

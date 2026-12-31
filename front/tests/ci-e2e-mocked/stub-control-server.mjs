@@ -820,6 +820,93 @@ export async function startStubControlServer(options = {}) {
         });
       }
 
+      // M321 Suite & Personal endpoints (canonical contracts)
+      const pendingApprovals = state.approvals.filter((a) => a.status === "pending");
+      const localPendingItems = isPersonal
+        ? []
+        : pendingApprovals.map((a) => ({
+            id: a.approval_id,
+            kind: "approval",
+            title: a.action_summary || a.action_label,
+            workspace: a.target_scope_label,
+            priority: "normal",
+            created_at: a.requested_at,
+            expires_at: a.expires_at,
+            target_path: `/approvals?inspect=${encodeURIComponent(a.approval_id)}`,
+            actor: a.requester_display_name,
+            app: "ai-guard",
+          }));
+
+      if (path === "/api/v1/human/suite/pending-summary" && method === "GET") {
+        return sendJson(res, 200, {
+          app: "ai-guard",
+          total_pending: localPendingItems.length,
+          urgent_count: 0,
+          buckets: isPersonal
+            ? [{ kind: "egress_request", count: 0, target_path: "/workspaces?tab=blocks" }]
+            : [
+                { kind: "approval", count: localPendingItems.length, target_path: "/approvals?filter=pending" },
+                { kind: "egress_request", count: 0, target_path: "/approvals?tab=egress" },
+              ],
+          items: localPendingItems,
+          generated_at: evaluatedAt,
+        });
+      }
+
+      if (path === "/api/v1/human/suite/approvals-feed" && method === "GET") {
+        return sendJson(res, 200, {
+          version: 1,
+          lane: "cloud",
+          total_pending: localPendingItems.length,
+          urgent_count: 0,
+          sources: [
+            {
+              app: "ai-guard",
+              status: "ok",
+              total_pending: localPendingItems.length,
+              urgent_count: 0,
+            },
+          ],
+          items: localPendingItems,
+          generated_at: evaluatedAt,
+        });
+      }
+
+      if (path === "/api/v1/human/me/requests-and-blocks" && method === "GET") {
+        return sendJson(res, 200, {
+          version: 1,
+          principal_id: `local:${UUID_1}:${UUID_2}`,
+          blocks: [],
+          requests: [],
+          summary: {
+            blocked_count: 0,
+            pending_requests_count: 0,
+            resolved_count: 0,
+          },
+          evaluated_at: evaluatedAt,
+          read_receipt: receipt(),
+        });
+      }
+
+      if (path === "/api/v1/human/suite/idp-mapping-preview" && method === "GET") {
+        if (isPersonal) return sendJson(res, 403, { error: { code: "permission_denied", message: "Permission denied.", retry_action: "none" } });
+        const group = urlObj.searchParams.get("group") || "ovpt-ws-finance";
+        const role = urlObj.searchParams.get("role") || "user";
+        const slug = group.replace(/^ovpt-ws-/, "");
+        return sendJson(res, 200, {
+          version: 1,
+          idp_groups_only: true,
+          group_prefix: "ovpt-ws-",
+          evaluated_group: group,
+          evaluated_role: role,
+          resolved_workspace_slug: slug || null,
+          aiguard_capabilities: ["read_metadata"],
+          suite_projections: [
+            { app: "ai-guard", effective_role: role, scope: slug || "organization", capabilities: ["read_metadata"] },
+          ],
+        });
+      }
+
       return sendJson(res, 404, { error: { code: "not_found", message: `Unhandled stub route: ${path}`, retry_action: "none" } });
     }
 

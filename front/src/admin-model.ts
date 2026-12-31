@@ -251,9 +251,27 @@ export function grantChangeBody(change: GrantChange, owner?: Principal): string 
 export const adminUrls = {
   memberships: (cursor: string | null) => `/api/v1/human/admin/memberships?${new URLSearchParams({ limit: "50", ...(cursor ? { cursor } : {}) })}`,
   quota: () => "/api/v1/human/admin/quota",
-  usage: (cursor: string | null, limit: UsagePageSize = 50) => {
+  usage: (
+    cursor: string | null,
+    limit: UsagePageSize = 50,
+    filter?: {
+      period?: "7d" | "30d" | "90d" | "custom";
+      from_ts?: string;
+      to_ts?: string;
+      ws?: string;
+      trace?: string;
+      sort?: string;
+    },
+  ) => {
     require(USAGE_PAGE_SIZES.includes(limit));
-    return `/api/v1/human/admin/usage?${new URLSearchParams({ limit: String(limit), ...(cursor ? { cursor } : {}) })}`;
+    const params = new URLSearchParams({ limit: String(limit), ...(cursor ? { cursor } : {}) });
+    if (filter?.period) params.set("period", filter.period);
+    if (filter?.from_ts?.trim()) params.set("from_ts", filter.from_ts.trim());
+    if (filter?.to_ts?.trim()) params.set("to_ts", filter.to_ts.trim());
+    if (filter?.ws?.trim()) params.set("ws", filter.ws.trim());
+    if (filter?.trace?.trim()) params.set("trace", filter.trace.trim());
+    if (filter?.sort?.trim()) params.set("sort", filter.sort.trim());
+    return `/api/v1/human/admin/usage?${params}`;
   },
   configuration: () => "/api/v1/human/admin/configuration",
   integrity: () => "/api/v1/human/admin/integrity",

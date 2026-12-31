@@ -201,15 +201,28 @@ export function PersistentSessionWizardModal({
             </Button>
           ) : null}
           {step === 1 ? (
-            <Button
-              variant="primary"
-              disabled={imageProblem !== null}
-              onClick={() => setStep(2)}
-              data-testid="ps-wizard-next-btn"
-            >
-              <span>{t("next")}</span>
-              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-            </Button>
+            <>
+              <Button
+                variant="secondary"
+                loading={launching}
+                disabled={imageProblem !== null || launching}
+                onClick={() => void handleLaunch()}
+                data-testid="m321-ps-wizard-quick-launch"
+                title={t("m321.quick.sessionFastLaunchHint")}
+              >
+                <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t("m321.quick.sessionFastLaunch")}</span>
+              </Button>
+              <Button
+                variant="primary"
+                disabled={imageProblem !== null || launching}
+                onClick={() => setStep(2)}
+                data-testid="ps-wizard-next-btn"
+              >
+                <span>{t("next")}</span>
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+            </>
           ) : step === 2 && !created ? (
             <Button
               variant="primary"

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, CheckCircle2, Clock, Eye, Globe, Plus, RefreshCw, ShieldOff, Trash2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Clock, Eye, Globe, Plus, RefreshCw, Search, ShieldOff, Trash2 } from "lucide-react";
 import type { EgressGrantItemV1, EgressGrantStatus } from "../../egress-model.ts";
 import {
   formatCount,
@@ -118,6 +118,7 @@ export function EgressGrantsPanel({
   onRefresh,
   onOpenWizard,
   onRevokeGrant,
+  onRevokeParentPolicy,
   onInspectGrant,
 }: {
   mode: "grants" | "revocations";
@@ -132,9 +133,11 @@ export function EgressGrantsPanel({
   onRefresh?: () => void;
   onOpenWizard: () => void;
   onRevokeGrant: (grant: EgressGrantItemV1) => void;
+  onRevokeParentPolicy?: (grant: EgressGrantItemV1) => void;
   onInspectGrant: (grant: EgressGrantItemV1) => void;
 }) {
   const { t, locale } = useI18n();
+  const [searchQuery, setSearchQuery] = useState("");
   const [uncontrolledStatus, setUncontrolledStatus] = useState<"all" | EgressGrantStatus>(() =>
     readGrantStatusFromUrl(mode),
   );
@@ -163,9 +166,18 @@ export function EgressGrantsPanel({
   );
 
   const visibleGrants = useMemo(() => {
-    if (statusFilter === "all") return baseGrants;
-    return baseGrants.filter((g) => g.status === statusFilter);
-  }, [baseGrants, statusFilter]);
+    const byStatus =
+      statusFilter === "all" ? baseGrants : baseGrants.filter((g) => g.status === statusFilter);
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return byStatus;
+    return byStatus.filter(
+      (g) =>
+        g.grant_id.toLowerCase().includes(q) ||
+        g.session_label.toLowerCase().includes(q) ||
+        g.approver_display_name.toLowerCase().includes(q) ||
+        g.destinations.some((d) => d.host.toLowerCase().includes(q)),
+    );
+  }, [baseGrants, searchQuery, statusFilter]);
 
   const filterChoices: readonly ("all" | EgressGrantStatus)[] =
     mode === "revocations"
@@ -218,6 +230,20 @@ export function EgressGrantsPanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <div className="relative">
+            <Search
+              className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ovpt-text-secondary)]"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={t("m321.bridge.searchGrantsPlaceholder")}
+              data-testid="m321-egress-grants-search"
+              className="min-h-[44px] w-56 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] pl-8 pr-3 text-xs text-[var(--ovpt-text-primary)]"
+            />
+          </div>
           {mode === "grants" && !canApprove ? (
             <div
               data-testid="egress-grants-readonly-notice"
@@ -446,6 +472,16 @@ export function EgressGrantsPanel({
                       >
                         <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>{t("egressRevokeNowBtn")}</span>
+                      </Button>
+                    ) : tempGrantUnitaryUnavailable && onRevokeParentPolicy ? (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        data-testid="m321-egress-revoke-parent-btn"
+                        onClick={() => onRevokeParentPolicy(grant)}
+                      >
+                        <ShieldOff className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{t("m321.bridge.revokeParentPolicy")}</span>
                       </Button>
                     ) : null}
                   </div>

@@ -357,8 +357,12 @@ export function EgressView({
   refreshSignal,
   autoOpenDraft,
   autoOpenNew = false,
+  inboundDomain = null,
   onClearAutoOpenDraft,
   onWizardClose,
+  onOpenFullSimulator,
+  onOpenJournal,
+  onSuiteResolved,
 }: {
   api: HumanApiClient;
   context: HumanContext;
@@ -366,8 +370,12 @@ export function EgressView({
   refreshSignal: number;
   autoOpenDraft?: EgressWizardInitialDraft | null;
   autoOpenNew?: boolean;
+  inboundDomain?: string | null;
   onClearAutoOpenDraft?: () => void;
   onWizardClose?: () => void;
+  onOpenFullSimulator?: (target?: string) => void;
+  onOpenJournal?: (query?: string) => void;
+  onSuiteResolved?: (reason: string, ref?: string) => void;
 }) {
   const { t, locale } = useI18n();
   const toast = useToast();
@@ -464,6 +472,7 @@ export function EgressView({
   // AUI-5158: Ensure `autoOpenNew` opens a clean draft only once per navigation cycle and each `autoOpenDraft` is consumed once.
   const autoOpenConsumedRef = useRef(initialUrl.openNew && canApproveEgress);
   const lastConsumedAutoDraftRef = useRef<EgressWizardInitialDraft | null>(null);
+  const lastConsumedInboundDomainRef = useRef<string | null>(null);
   // AUI-1782: Context-scoped in-memory draft preservation on accidental close (cleared on context switch / 403 / commit).
   const [savedWizardDraft, setSavedWizardDraft] = useState<EgressWizardInitialDraft | null>(null);
   const [destSearch, setDestSearch] = useState(initialUrl.q);
@@ -649,6 +658,24 @@ export function EgressView({
     }
     onWizardClose?.();
   }, [onWizardClose]);
+
+  // M321 (LEV-09): Consume inbound Unleash `?domain=` deep-link by pre-opening the Egress wizard cleanly.
+  useEffect(() => {
+    const clean = inboundDomain?.trim() || null;
+    if (!clean || !canApproveEgress || lastConsumedInboundDomainRef.current === clean) return;
+    lastConsumedInboundDomainRef.current = clean;
+    const [rawHost, rawPort] = clean.split(":");
+    const parsedPort = rawPort && /^\d+$/.test(rawPort) ? Number(rawPort) : 443;
+    openWizardModal(
+      {
+        selector: "tenant",
+        destinations: [{ host: rawHost || clean, port: parsedPort, protocol: parsedPort === 80 ? "http" : "https" }],
+        ttlHours: 24,
+        intent: "policy_rule",
+      },
+      "external",
+    );
+  }, [canApproveEgress, inboundDomain, openWizardModal]);
 
   // AUI-1747: Browser Back / Forward (`popstate`) restores tab, filters, detail drawer, and wizard visibility without replaying mutations.
   useEffect(() => {
@@ -2327,7 +2354,13 @@ export function EgressView({
                       <a
                         href="/simulator"
                         data-testid="egress-open-full-simulator"
-                        onClick={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (onOpenFullSimulator && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                            e.preventDefault();
+                            onOpenFullSimulator(simResult ? `${simResult.host}:${simResult.port}` : undefined);
+                          }
+                        }}
                         className="text-xs font-medium text-[var(--ovpt-link)] underline underline-offset-2 hover:text-[var(--ovpt-link-hover)]"
                       >
                         {t("EgressView.open_full_simulator_3ee26a")}
@@ -2347,6 +2380,21 @@ export function EgressView({
                       onRetrySessions={() => void loadSessions()}
                       result={simResult}
                       onResult={setSimResult}
+                      onAllowSimulatedHost={
+                        canApproveEgress
+                          ? ({ host, port, protocol, sessionId }) =>
+                              openWizardModal(
+                                {
+                                  selector: sessionId ? "session" : "tenant",
+                                  sessionId: sessionId ?? undefined,
+                                  destinations: [{ host, port, protocol }],
+                                  ttlHours: 24,
+                                  intent: "policy_rule",
+                                },
+                                "external",
+                              )
+                          : undefined
+                      }
                     />
                   </div>
                 </details>
@@ -2736,6 +2784,11 @@ export function EgressView({
                       })
                     }
                     onRevokeGrant={handleRevokeGrant}
+                    onRevokeParentPolicy={(grant) => {
+                      const firstHost = grant.destinations[0]?.host ?? "";
+                      if (firstHost) setDestSearch(firstHost);
+                      selectTab("policies");
+                    }}
                     onInspectGrant={(item) => openInspectDetail({ kind: "grant", item })}
                   />
                 </>
@@ -2783,6 +2836,11 @@ export function EgressView({
                       })
                     }
                     onRevokeGrant={handleRevokeGrant}
+                    onRevokeParentPolicy={(grant) => {
+                      const firstHost = grant.destinations[0]?.host ?? "";
+                      if (firstHost) setDestSearch(firstHost);
+                      selectTab("policies");
+                    }}
                     onInspectGrant={(item) => openInspectDetail({ kind: "grant", item })}
                   />
                 </>
@@ -2869,7 +2927,54 @@ export function EgressView({
         timeline={drawerProps?.timeline}
         techEntries={drawerProps?.techEntries ?? []}
         rawJson={drawerProps?.rawJson}
-      />
+      >
+        {inspectDetail ? (
+          <div className="flex flex-wrap items-center gap-2" data-testid="m321-egress-drawer-bridges">
+            {onOpenFullSimulator ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                data-testid="m321-egress-drawer-replay-sim"
+                onClick={() => {
+                  const targetHost =
+                    inspectDetail.kind === "attempt"
+                      ? inspectDetail.item.destination
+                      : inspectDetail.kind === "grant"
+                        ? inspectDetail.item.destinations[0]
+                          ? `${inspectDetail.item.destinations[0].host}:${inspectDetail.item.destinations[0].port}`
+                          : undefined
+                        : inspectDetail.item.destinations[0]
+                          ? `${inspectDetail.item.destinations[0].host}:${inspectDetail.item.destinations[0].port}`
+                          : undefined;
+                  closeInspectDetail();
+                  onOpenFullSimulator(targetHost);
+                }}
+              >
+                {t("m321.bridge.replayInSimulator")}
+              </Button>
+            ) : null}
+            {onOpenJournal ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                data-testid="m321-egress-drawer-open-journal"
+                onClick={() => {
+                  const queryHint =
+                    inspectDetail.kind === "attempt"
+                      ? inspectDetail.item.destination
+                      : inspectDetail.kind === "grant"
+                        ? inspectDetail.item.grant_id
+                        : inspectDetail.item.policy_id;
+                  closeInspectDetail();
+                  onOpenJournal(queryHint);
+                }}
+              >
+                {t("m321.bridge.openInJournal")}
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+      </InspectionDrawer>
 
       <ConfirmDialog
         open={revokeTarget !== null}
@@ -3021,7 +3126,10 @@ export function EgressView({
         onLoadMoreSessions={() => void handleLoadMoreSessions()}
         onRetrySessions={() => void loadSessions()}
         initialDraft={wizardDraft}
-        onCommitted={reloadAll}
+        onCommitted={() => {
+          void reloadAll();
+          onSuiteResolved?.("egress_allowed", inboundDomain ?? "egress_policy");
+        }}
         onRefreshPolicies={loadCore}
       />
     </div>

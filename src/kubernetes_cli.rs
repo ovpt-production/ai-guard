@@ -436,16 +436,17 @@ async fn warm_pool_controller(args: WarmPoolControllerArgs) -> Result<(), Kubern
                     .await
                 {
                     Ok(obs) => obs,
-                    Err(KubernetesError::ApiRejected(401))
-                        if args.watch
-                            && refresh_connection_if_token_rotated(
-                                &connection_args,
-                                &mut loaded_token,
-                                &mut source,
-                                &mut runtime,
-                                &mut protected,
-                                &mut redactor,
-                            )? =>
+                    Err(
+                        KubernetesError::ApiRejected(401) | KubernetesError::InvalidCredentials,
+                    ) if args.watch
+                        && refresh_connection_if_token_rotated(
+                            &connection_args,
+                            &mut loaded_token,
+                            &mut source,
+                            &mut runtime,
+                            &mut protected,
+                            &mut redactor,
+                        )? =>
                     {
                         runtime
                             .try_acquire_or_renew_lease(lease, chrono::Utc::now())
@@ -499,7 +500,7 @@ async fn warm_pool_controller(args: WarmPoolControllerArgs) -> Result<(), Kubern
             {
                 Err(
                     crate::runtime::kubernetes::runtime_class::RuntimeClassCheckFailure::TransientUnavailable(
-                        KubernetesError::ApiRejected(401),
+                        KubernetesError::ApiRejected(401) | KubernetesError::InvalidCredentials,
                     ),
                 ) if args.watch
                     && refresh_connection_if_token_rotated(
@@ -527,7 +528,7 @@ async fn warm_pool_controller(args: WarmPoolControllerArgs) -> Result<(), Kubern
             {
                 Err(
                     crate::runtime::kubernetes::runtime_class::RuntimeClassCheckFailure::TransientUnavailable(
-                        KubernetesError::ApiRejected(401),
+                        KubernetesError::ApiRejected(401) | KubernetesError::InvalidCredentials,
                     ),
                 ) if args.watch
                     && refresh_connection_if_token_rotated(
@@ -562,7 +563,7 @@ async fn warm_pool_controller(args: WarmPoolControllerArgs) -> Result<(), Kubern
                 Ok(uids) => uids,
                 Err(
                     crate::runtime::kubernetes::warm_pool::WarmPoolReconciliationError::Inspection(
-                        KubernetesError::ApiRejected(401),
+                        KubernetesError::ApiRejected(401) | KubernetesError::InvalidCredentials,
                     ),
                 ) if args.watch
                     && refresh_connection_if_token_rotated(
@@ -798,7 +799,7 @@ async fn warm_pool_controller(args: WarmPoolControllerArgs) -> Result<(), Kubern
                 .await
             {
                 Ok(obs) => obs,
-                Err(KubernetesError::ApiRejected(401))
+                Err(KubernetesError::ApiRejected(401) | KubernetesError::InvalidCredentials)
                     if args.watch
                         && refresh_connection_if_token_rotated(
                             &connection_args,
@@ -862,7 +863,7 @@ async fn warm_pool_controller(args: WarmPoolControllerArgs) -> Result<(), Kubern
         {
             Err(
                 crate::runtime::kubernetes::runtime_class::RuntimeClassCheckFailure::TransientUnavailable(
-                    KubernetesError::ApiRejected(401),
+                    KubernetesError::ApiRejected(401) | KubernetesError::InvalidCredentials,
                 ),
             ) if args.watch
                 && refresh_connection_if_token_rotated(
@@ -970,7 +971,7 @@ async fn warm_pool_controller(args: WarmPoolControllerArgs) -> Result<(), Kubern
             }
             Err(
                 crate::runtime::kubernetes::warm_pool::WarmPoolReconciliationError::Inspection(
-                    KubernetesError::ApiRejected(401),
+                    KubernetesError::ApiRejected(401) | KubernetesError::InvalidCredentials,
                 ),
             ) if args.watch
                 && refresh_connection_if_token_rotated(

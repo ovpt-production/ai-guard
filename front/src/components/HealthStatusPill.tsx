@@ -30,6 +30,7 @@ export function HealthStatusPill({
   onOpenExternalChange,
   onVersionsChecked,
   onRefreshCapabilities,
+  onOpenConfiguration,
   announce = true,
 }: {
   capabilities: HumanCapabilitiesV1 | null;
@@ -38,6 +39,7 @@ export function HealthStatusPill({
   onOpenExternalChange?: (open: boolean) => void;
   onVersionsChecked?: (versionsMatch: boolean) => void;
   onRefreshCapabilities?: () => void | Promise<void>;
+  onOpenConfiguration?: () => void;
   /** Single live-region owner control (AUI-4411). */
   announce?: boolean;
 }) {
@@ -176,19 +178,35 @@ export function HealthStatusPill({
         subtitle={`${modeLabel} · ${summary.message}`}
         dataTestId="health-diagnostic-dialog"
         footer={
-          <Button
-            variant="secondary"
-            size="sm"
-            data-testid="health-refresh-btn"
-            onClick={handleRefresh}
-          >
-            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>
-              {onRefreshCapabilities
-                ? t("refresh")
-                : t("HealthStatusPill.refresh_versions_a14358")}
-            </span>
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            {onOpenConfiguration ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                data-testid="m321-open-config-from-diag"
+                onClick={() => {
+                  setOpen(false);
+                  onOpenConfiguration();
+                }}
+              >
+                <Server className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t("m321.shell.openConfiguration")}</span>
+              </Button>
+            ) : null}
+            <Button
+              variant="secondary"
+              size="sm"
+              data-testid="health-refresh-btn"
+              onClick={handleRefresh}
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>
+                {onRefreshCapabilities
+                  ? t("refresh")
+                  : t("HealthStatusPill.refresh_versions_a14358")}
+              </span>
+            </Button>
+          </div>
         }
       >
         <div className="space-y-4">

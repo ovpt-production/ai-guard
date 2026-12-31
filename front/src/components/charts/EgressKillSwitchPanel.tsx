@@ -1,5 +1,5 @@
 import { memo, useId, useState } from "react";
-import { ChevronDown, ChevronUp, ShieldAlert, ShieldOff, GlobeLock, KeyRound } from "lucide-react";
+import { AlertOctagon, ChevronDown, ChevronUp, ShieldAlert, ShieldOff, GlobeLock, KeyRound } from "lucide-react";
 import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import {
   isTelemetrySectionObserved,
@@ -14,14 +14,17 @@ import {
 import { useI18n } from "../../i18n/index.tsx";
 import { RelativeTime } from "../../ui/RelativeTime.tsx";
 import { Badge } from "../../ui/Badge.tsx";
+import { Button } from "../../ui/Button.tsx";
 import { formatNumberForLocale, getLocaleDefinition } from "../../i18n/locales/index.ts";
 
 const RECENT_PREVIEW_LIMIT = 3;
 
 export const EgressKillSwitchPanel = memo(function EgressKillSwitchPanel({
   telemetry,
+  onOpenEmergencyContain,
 }: {
   telemetry: GuardTelemetry;
+  onOpenEmergencyContain?: () => void;
 }) {
   const { t, locale } = useI18n();
   const [showAllRecent, setShowAllRecent] = useState(false);
@@ -54,6 +57,20 @@ export const EgressKillSwitchPanel = memo(function EgressKillSwitchPanel({
 
   return (
     <div className="@container space-y-4">
+      {onOpenEmergencyContain ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-3.5 py-2.5 text-xs text-[var(--rose-ink)]">
+          <span className="font-semibold">{t("m321.emergency.title")}</span>
+          <Button
+            variant="danger"
+            size="sm"
+            data-testid="m321-overview-emergency-contain-btn"
+            onClick={onOpenEmergencyContain}
+          >
+            <AlertOctagon className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t("m321.shell.openEmergencyCenter")}</span>
+          </Button>
+        </div>
+      ) : null}
       <div
         data-testid="egress-panel-tiles-grid"
         className="grid grid-cols-2 gap-3 @[540px]:grid-cols-4"

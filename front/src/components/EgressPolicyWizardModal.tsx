@@ -1200,6 +1200,158 @@ function compactSessionRef(id: string): string {
     }
   };
 
+  // M321 LEV-12: 1-screen fast mode (validates via live server simulation + revision inspect,
+  // drops to Step 2 on any conflict/error, or commits cleanly in one action when valid).
+  const runQuickFastApply = async () => {
+    if (
+      simulating ||
+      simulatingRef.current ||
+      committing ||
+      committingRef.current ||
+      inspectingStep3 ||
+      inspectingRef.current ||
+      discardPromptOpen ||
+      destinations.length === 0
+    ) {
+      return;
+    }
+    setModalError(null);
+    setHostFieldError(null);
+    setPortFieldError(null);
+    if (targetScope === "session" && (!UUID_RE.test(sessionId.trim()) || sessionId.trim() === NIL_UUID)) {
+      const msg = t("EgressPolicyWizardModal.select_a_valid_target_sessio_5b7804");
+      setSessionFieldError(msg);
+      focusSessionControl();
+      return;
+    }
+    setSessionFieldError(null);
+    if (destinations.length > MAX_DRAFT_DESTINATIONS) {
+      setModalError(
+        t("EgressPolicyWizardModal.the_draft_has_destinations_e_b1e86a", {
+          v0: destinations.length,
+          v1: MAX_DRAFT_DESTINATIONS,
+        }),
+      );
+      return;
+    }
+
+    simulatingRef.current = true;
+    committingRef.current = true;
+    const epoch = openEpochRef.current;
+    const capturedDraftVersion = draftVersionRef.current;
+    const seq = ++simRequestSeqRef.current;
+    activeAbortRef.current?.abort();
+    const controller = new AbortController();
+    activeAbortRef.current = controller;
+
+    setSimulating(true);
+    setCommitting(true);
+    setSimError(null);
+    setRevisionDriftNotice(null);
+    try {
+      const simRes = await api.simulatePolicy(
+        {
+          kind: "egress_policy_preview",
+          selector: targetScope,
+          session_id: targetScope === "session" ? sessionId.trim() : null,
+          ttl_hours: ttlHours,
+          destinations,
+        },
+        controller.signal,
+      );
+      if (
+        controller.signal.aborted ||
+        epoch !== openEpochRef.current ||
+        capturedDraftVersion !== draftVersionRef.current ||
+        seq !== simRequestSeqRef.current
+      ) {
+        return;
+      }
+      setSimulation(simRes);
+      setSimulatedDraftVersion(capturedDraftVersion);
+      const simHasErrors = !simRes.valid || simRes.conflicts.some((c) => c.severity === "error");
+      if (simHasErrors) {
+        setStep(2);
+        return;
+      }
+      const selector: EgressPolicySelectorV1 =
+        targetScope === "tenant" ? { kind: "tenant" } : { kind: "session", session_id: sessionId.trim() };
+      const inspection = await api.inspectEgressPolicy(selector, controller.signal);
+      if (controller.signal.aborted || epoch !== openEpochRef.current) return;
+      setStep3Inspection(inspection);
+
+      let tenantCeiling: { revision: number; epoch: number; digest: string } | null = null;
+      if (selector.kind === "session") {
+        if (inspection.tenant_ceiling.status !== "active") {
+          setModalError(t("EgressPolicyWizardModal.configure_an_active_organiza_b18da8"));
+          setStep(3);
+          return;
+        }
+        tenantCeiling = {
+          revision: inspection.tenant_ceiling.revision,
+          epoch: inspection.tenant_ceiling.epoch,
+          digest: inspection.tenant_ceiling.digest,
+        };
+      }
+
+      const normalized = simRes.normalized_destinations ?? destinations;
+      const uniqueMap = new Map<string, EgressPolicyDestinationInputV1>();
+      for (const d of normalized) {
+        const cleanHost = d.host.trim().toLowerCase();
+        uniqueMap.set(`${cleanHost}:${d.port}`, {
+          name: cleanHost,
+          port: d.port,
+          transport: "connect_tcp_opaque",
+        });
+      }
+      const wireDestinations = Array.from(uniqueMap.values());
+      const nowMs = Date.now();
+      const ttlMs = Math.max(1, ttlHours) * 3_600_000;
+      const expectedRevision = inspection.head.presence === "present" ? inspection.head.revision : 0;
+      const expectedEpoch = inspection.head.presence === "present" ? inspection.head.epoch : 0;
+
+      await api.replaceEgressPolicy({
+        operation_id: crypto.randomUUID(),
+        expected_scope: inspection.scope,
+        selector,
+        expected_revision: expectedRevision,
+        expected_epoch: expectedEpoch,
+        policy: {
+          not_before_ms: nowMs,
+          expires_at_ms: nowMs + ttlMs,
+          destinations: wireDestinations,
+          max_destinations: Math.max(16, wireDestinations.length),
+          max_resolution_ips: 8,
+        },
+        tenant_ceiling: tenantCeiling,
+      });
+      if (epoch !== openEpochRef.current) return;
+
+      toast.success(
+        inspection.head.presence === "present" && inspection.head.state === "active"
+          ? t("EgressPolicyWizardModal.network_access_rule_replaced_40fd27")
+          : t("EgressPolicyWizardModal.network_access_rule_created_30d09f"),
+      );
+      simulatingRef.current = false;
+      committingRef.current = false;
+      setSimulating(false);
+      setCommitting(false);
+      if (!hasDistinctSavedDraft) onDiscardDraft?.();
+      onClose();
+      void Promise.resolve(onCommitted()).catch(() => {});
+    } catch (err) {
+      if (controller.signal.aborted || epoch !== openEpochRef.current || err instanceof HumanSuperseded) return;
+      setModalError(formatControlErrorForLocale(err, locale, t("unavailable")));
+    } finally {
+      if (epoch === openEpochRef.current) {
+        simulatingRef.current = false;
+        committingRef.current = false;
+        setSimulating(false);
+        setCommitting(false);
+      }
+    }
+  };
+
   const hasErrors =
     simError !== null || (simulation !== null && (!simulation.valid || simulation.conflicts.some((c) => c.severity === "error")));
   const simulationFresh = simulation !== null && simulatedDraftVersion === draftVersionRef.current;
@@ -1361,16 +1513,31 @@ function compactSessionRef(id: string): string {
             ) : null}
 
             {step === 1 ? (
-              <Button
-                variant="primary"
-                loading={simulating}
-                disabled={discardPromptOpen || isBusy}
-                onClick={() => void runSimulation()}
-                data-testid="egress-wizard-simulate-btn"
-              >
-                <TestTube2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>{t("simulateRuleBtn")}</span>
-              </Button>
+              <>
+                {destinations.length > 0 ? (
+                  <Button
+                    variant="secondary"
+                    loading={committing}
+                    disabled={discardPromptOpen || isBusy}
+                    onClick={() => void runQuickFastApply()}
+                    data-testid="m321-egress-wizard-fast-apply"
+                    title={t("m321.quick.egressFastMode")}
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>{t("m321.quick.egressFastSubmit")}</span>
+                  </Button>
+                ) : null}
+                <Button
+                  variant="primary"
+                  loading={simulating && !committing}
+                  disabled={discardPromptOpen || isBusy}
+                  onClick={() => void runSimulation()}
+                  data-testid="egress-wizard-simulate-btn"
+                >
+                  <TestTube2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t("simulateRuleBtn")}</span>
+                </Button>
+              </>
             ) : step === 2 ? (
               <Button
                 variant="primary"
@@ -2012,6 +2179,16 @@ function compactSessionRef(id: string): string {
                     onChange={(e) => {
                       setPortPick(e.target.value);
                       if (portFieldError) setPortFieldError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !controlsLocked) {
+                        e.preventDefault();
+                        if (hostPick.trim()) {
+                          addDestination();
+                        } else if (destinations.length > 0) {
+                          void runQuickFastApply();
+                        }
+                      }
                     }}
                     aria-label={t("portLabel")}
                     aria-invalid={portFieldError !== null}

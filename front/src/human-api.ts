@@ -113,6 +113,28 @@ import {
   type PersistentWorkspaceStateV1,
   type PersistentWorkspaceUiTicketResponseV1,
 } from "./persistent-workspaces-model.ts";
+import {
+  M321_URLS,
+  type BatchDecideInputV1,
+  type BatchDecideResponseV1,
+  type EmergencyContainInputV1,
+  type EmergencyContainResponseV1,
+  type IdpMappingPreviewResponseV1,
+  type JournalServerSearchFilterV1,
+  type MfaStepUpResponseV1,
+  type PersonalEgressRequestInputV1,
+  type PersonalEgressRequestResponseV1,
+  type PersonalRequestsAndBlocksResponseV1,
+  type SuiteApprovalsFeedResponseV1,
+  type SuiteEmergencyRevokeInputV1,
+  type SuiteEmergencyRevokeReceiptV1,
+  type SuitePendingSummaryV1,
+  type SuiteProvisionWorkspaceInputV1,
+  type SuiteProvisionWorkspaceReceiptV1,
+  type TogglePolicyModelInputV1,
+  type TogglePolicyModelResponseV1,
+  type UsageServerFilterV1,
+} from "./m321-suite-model.ts";
 
 export interface PersistentWorkspaceReadinessV1 {
   state: PersistentWorkspaceStateV1;
@@ -373,7 +395,8 @@ const codes = new Set(["authentication_required", "credential_invalid", "credent
   // Distinct SendSessionMessage control-plane refusals: unsupported channel, STOP, changed/expired binding, retained
   // delivery uncertainty, and a masking refusal before enqueue. Each stays named, never collapsed into a generic refusal.
   "channel_not_admitted", "session_closed", "binding_changed", "binding_expired", "delivery_unknown", "content_requires_redaction",
-  "storage_capability_unavailable"]);
+  "storage_capability_unavailable",
+  "mfa_step_up_required", "mfa_step_up_invalid", "confirm_subject_mismatch"]);
 const actions = new Set(["authenticate", "select_context", "review_permissions", "reduce_page", "retry", "contact_operator", "close_unused_streams", "reread", "remove_secrets", "none"]);
 
 /** Maps a validated SSE terminal `event: error` payload to its contract HTTP status; malformed frames fail closed to 403. */
@@ -499,6 +522,9 @@ export class HumanApiClient {
       const action = status === 401 ? "authenticate" : status === 403 ? "review_permissions" : "retry";
       return new HumanApiError(status, code, msg, action);
     }
+    if (status === 428) {
+      return new HumanApiError(428, "mfa_step_up_required", "Ré-authentification MFA récente requise pour cette action critique.", "authenticate");
+    }
     // A refusal that does not follow the error contract, as an intermediary may answer, is still a refusal:
     // it is never offered another attempt as an unavailable control is.
     return new HumanApiError(status, status === 401 ? "authentication_required" : status === 403 ? "permission_denied" : "identity_unavailable",
@@ -601,6 +627,7 @@ export class HumanApiClient {
     body?: string,
     methodOverride?: "GET" | "POST" | "PATCH" | "PUT",
     timeoutMs = 15000,
+    extraHeaders?: Record<string, string>,
   ): Promise<Response> {
     this.#assert(snapshot);
     const httpMethod = methodOverride ?? (body === undefined ? "GET" : "POST");
@@ -647,7 +674,17 @@ export class HumanApiClient {
       !/^\/api\/v1\/human\/persistent-sessions$/.test(path) &&
       !(body === undefined && /^\/api\/v1\/human\/persistent-sessions\/pages(?:\?[^#]*)?$/.test(path)) &&
       !(body === undefined && /^\/api\/v1\/human\/persistent-sessions\/[0-9a-f-]{36}$/.test(path)) &&
-      !(body !== undefined && /^\/api\/v1\/human\/persistent-sessions\/[0-9a-f-]{36}\/(?:exec|checkpoint|detach|attach|stop|revoke)$/.test(path))) throw new HumanContractError();
+      !(body !== undefined && /^\/api\/v1\/human\/persistent-sessions\/[0-9a-f-]{36}\/(?:exec|checkpoint|detach|attach|stop|revoke)$/.test(path)) &&
+      !(body !== undefined && httpMethod === "POST" && /^\/api\/v1\/human\/auth\/step-up$/.test(path)) &&
+      !(body !== undefined && httpMethod === "POST" && /^\/api\/v1\/human\/approvals\/batch-decide$/.test(path)) &&
+      !(body === undefined && /^\/api\/v1\/human\/suite\/(?:pending-summary|approvals-feed)$/.test(path)) &&
+      !(body === undefined && /^\/api\/v1\/human\/suite\/idp-mapping-preview(?:\?[^#]*)?$/.test(path)) &&
+      !(body !== undefined && httpMethod === "POST" && /^\/api\/v1\/human\/suite\/(?:provision-workspace|emergency-revoke)$/.test(path)) &&
+      !(body !== undefined && httpMethod === "POST" && /^\/api\/v1\/human\/policies\/models\/toggle$/.test(path)) &&
+      !(body === undefined && /^\/api\/v1\/human\/me\/requests-and-blocks$/.test(path)) &&
+      !(body !== undefined && httpMethod === "POST" && /^\/api\/v1\/human\/me\/egress-request$/.test(path)) &&
+      !(body !== undefined && httpMethod === "POST" && /^\/api\/v1\/human\/emergency\/contain$/.test(path)) &&
+      !(body === undefined && /^\/api\/v1\/human\/admin\/usage\/export(?:\?[^#]*)?$/.test(path))) throw new HumanContractError();
     // The durable read budget bounds reads; a change is not a read and keeps its own refusals.
     if (this.#readBudgetStopped && body === undefined) {
       if (!this.#operatorReadAllowed || stream) throw new HumanApiError(429, "audit_read_budget_exhausted", "Lecture automatique suspendue : budget durable de lecture atteint. Contactez l’opérateur.", "contact_operator");
@@ -679,7 +716,8 @@ export class HumanApiClient {
             throw new HumanApiError(429, "audit_read_budget_exhausted", "Lecture automatique suspendue : budget durable de lecture atteint. Contactez l’opérateur.", "contact_operator");
           }
           const headers: Record<string, string> = { Authorization: `Bearer ${this.#token}`, Accept: "application/json",
-            ...(hasNonEmptyBody ? { "Content-Type": "application/json" } : {}) };
+            ...(hasNonEmptyBody ? { "Content-Type": "application/json" } : {}),
+            ...(extraHeaders ?? {}) };
           if (snapshot.context) headers["X-AiGuard-Context"] = snapshot.context.id;
           response = await fetcher(path, { method: httpMethod, headers, ...(hasNonEmptyBody ? { body } : {}),
             credentials: "same-origin", cache: "no-store", redirect: "error", signal: combinedSignal });
@@ -946,11 +984,11 @@ export class HumanApiClient {
     const body = await this.#json(await this.#request(adminUrls.quota(), snapshot, signal), snapshot, ADMIN_PAGE_BYTES);
     return this.#finishRead(parseHumanQuota(body.value, this.#anchors(snapshot)), snapshot, signal);
   }
-  /** Terminal allocations observed, method 1, never billable. */
-  async usage(cursor: string | null = null, signal?: AbortSignal, limit: UsagePageSize = 50): Promise<UsagePage> {
+  /** Terminal allocations observed, method 1, never billable (M321: optional server filters). */
+  async usage(cursor: string | null = null, signal?: AbortSignal, limit: UsagePageSize = 50, filter?: UsageServerFilterV1): Promise<UsagePage> {
     const snapshot = this.#snapshot(true);
     this.#served(snapshot, "usage_read");
-    const body = await this.#json(await this.#request(adminUrls.usage(cursor, limit), snapshot, signal), snapshot, ADMIN_PAGE_BYTES);
+    const body = await this.#json(await this.#request(adminUrls.usage(cursor, limit, filter), snapshot, signal), snapshot, ADMIN_PAGE_BYTES);
     return this.#finishRead(parseUsagePage(body.value, this.#anchors(snapshot), limit), snapshot, signal);
   }
   /** One resource of the organization with its shares, for the administrator who may change them. */
@@ -1908,7 +1946,7 @@ export class HumanApiClient {
     if (page.view !== view || page.items.length !== 1 || page.has_more || page.items[0]?.metadata.id !== id) throw new HumanContractError();
     return this.#finishRead(page, snapshot, signal);
   }
-  async exportSelection(selection: { view: HumanSelection["view"]; resource: ResourceRef }, signal: AbortSignal,
+  async exportSelection(selection: { view: HumanSelection["view"]; resource: ResourceRef } & JournalServerSearchFilterV1, signal: AbortSignal,
     onProgress: (pages: number, bytes: number) => void): Promise<Blob> {
     const snapshot = this.#snapshot(true);
     const timeout = AbortSignal.timeout(HUMAN_EXPORT_LIMITS.milliseconds);
@@ -1940,6 +1978,226 @@ export class HumanApiClient {
     }
     throw new Error("Export arrêté après 25 pages. Aucune sélection partielle n’a été téléchargée. Choisissez une ressource plus précise.");
   }
+  /** M321 (LEV-21 / LEV-18): Acquire a short-lived server-verified MFA step-up token. */
+  async mfaStepUp(
+    input: { confirm_credential?: string; operation?: string } = {},
+    signal?: AbortSignal,
+  ): Promise<MfaStepUpResponseV1> {
+    const snapshot = this.#snapshot(true);
+    const response = await this.#request(
+      M321_URLS.mfaStepUp(),
+      snapshot,
+      signal,
+      false,
+      JSON.stringify(input),
+      "POST",
+    );
+    const body = await this.#json(response, snapshot, ADMIN_PAGE_BYTES);
+    if (!object(body.value) || typeof body.value.step_up_token !== "string") throw new HumanContractError();
+    return this.#finishRead(body.value as unknown as MfaStepUpResponseV1, snapshot, signal);
+  }
+
+  /** M321 (LEV-04): Audited batch approve/reject up to 50 items with mandatory shared reason and optional TTL. */
+  async approvalsBatchDecide(
+    input: BatchDecideInputV1,
+    signal?: AbortSignal,
+  ): Promise<BatchDecideResponseV1> {
+    const snapshot = this.#snapshot(true);
+    const response = await this.#request(
+      M321_URLS.batchDecide(),
+      snapshot,
+      signal,
+      false,
+      JSON.stringify(input),
+      "POST",
+      30_000,
+    );
+    const body = await this.#json(response, snapshot, ADMIN_PAGE_BYTES);
+    if (!object(body.value) || typeof body.value.batch_id !== "string") throw new HumanContractError();
+    return this.#finishRead(body.value as unknown as BatchDecideResponseV1, snapshot, signal);
+  }
+
+  /** M321 (LEV-04): Canonical SuitePendingSummary for AI-Guard. */
+  async suitePendingSummary(signal?: AbortSignal): Promise<SuitePendingSummaryV1> {
+    const snapshot = this.#snapshot(true);
+    const response = await this.#request(M321_URLS.suitePendingSummary(), snapshot, signal);
+    const body = await this.#json(response, snapshot, ADMIN_PAGE_BYTES);
+    if (!object(body.value) || typeof body.value.total_pending !== "number") throw new HumanContractError();
+    return this.#finishRead(body.value as unknown as SuitePendingSummaryV1, snapshot, signal);
+  }
+
+  /** M321 (LEV-04): BFF-aggregated Suite Approvals Inbox feed across same-lane peers (graceful degradation). */
+  async suiteApprovalsFeed(signal?: AbortSignal): Promise<SuiteApprovalsFeedResponseV1> {
+    const snapshot = this.#snapshot(true);
+    const response = await this.#request(M321_URLS.suiteApprovalsFeed(), snapshot, signal, false, undefined, "GET", 10_000);
+    const body = await this.#json(response, snapshot, ADMIN_PAGE_BYTES);
+    if (!object(body.value) || !Array.isArray(body.value.items)) throw new HumanContractError();
+    return this.#finishRead(body.value as unknown as SuiteApprovalsFeedResponseV1, snapshot, signal);
+  }
+
+  /** M321 (LEV-09 / LEV-18): Inline policy allow/deny/default toggle directly from Providers catalog. */
+  async togglePolicyModel(
+    input: TogglePolicyModelInputV1,
+    signal?: AbortSignal,
+  ): Promise<TogglePolicyModelResponseV1> {
+    const snapshot = this.#snapshot(true);
+    const response = await this.#request(
+      M321_URLS.togglePolicyModel(),
+      snapshot,
+      signal,
+      false,
+      JSON.stringify(input),
+      "POST",
+    );
+    const body = await this.#json(response, snapshot, ADMIN_PAGE_BYTES);
+    if (!object(body.value) || typeof body.value.audit_event_id !== "string") throw new HumanContractError();
+    return this.#finishRead(body.value as unknown as TogglePolicyModelResponseV1, snapshot, signal);
+  }
+
+  /** M321 (LEV-21): Strictly caller-scoped Personal Mode blocks & unlock requests. */
+  async meRequestsAndBlocks(signal?: AbortSignal): Promise<PersonalRequestsAndBlocksResponseV1> {
+    const snapshot = this.#snapshot(true);
+    const response = await this.#request(M321_URLS.meRequestsAndBlocks(), snapshot, signal);
+    const body = await this.#json(response, snapshot, ADMIN_PAGE_BYTES);
+    if (!object(body.value) || !Array.isArray(body.value.blocks) || !Array.isArray(body.value.requests)) {
+      throw new HumanContractError();
+    }
+    return this.#finishRead(body.value as unknown as PersonalRequestsAndBlocksResponseV1, snapshot, signal);
+  }
+
+  /** M321 (LEV-21): 1-click unlock request from Personal Mode (strictly audited & caller-owned). */
+  async createPersonalEgressRequest(
+    input: PersonalEgressRequestInputV1,
+    signal?: AbortSignal,
+  ): Promise<PersonalEgressRequestResponseV1> {
+    const snapshot = this.#snapshot(true);
+    const response = await this.#request(
+      M321_URLS.meEgressRequest(),
+      snapshot,
+      signal,
+      false,
+      JSON.stringify(input),
+      "POST",
+    );
+    const body = await this.#json(response, snapshot, ADMIN_PAGE_BYTES);
+    if (!object(body.value) || typeof body.value.request_id !== "string") throw new HumanContractError();
+    return this.#finishRead(body.value as unknown as PersonalEgressRequestResponseV1, snapshot, signal);
+  }
+
+  /** M321 (LEV-21): Atomic Emergency Containment Center (server-enforced MFA step-up + audit log). */
+  async emergencyContain(
+    input: EmergencyContainInputV1,
+    stepUpToken?: string,
+    signal?: AbortSignal,
+  ): Promise<EmergencyContainResponseV1> {
+    const snapshot = this.#snapshot(true);
+    const extraHeaders: Record<string, string> = {};
+    if (stepUpToken?.trim()) extraHeaders["X-AIGuard-Step-Up"] = stepUpToken.trim();
+    const response = await this.#request(
+      M321_URLS.emergencyContain(),
+      snapshot,
+      signal,
+      false,
+      JSON.stringify(input),
+      "POST",
+      30_000,
+      extraHeaders,
+    );
+    const body = await this.#json(response, snapshot, ADMIN_PAGE_BYTES);
+    if (!object(body.value) || typeof body.value.containment_id !== "string") throw new HumanContractError();
+    return this.#finishRead(body.value as unknown as EmergencyContainResponseV1, snapshot, signal);
+  }
+
+  /** M321 (LEV-18): Idempotent OVPT Suite workspace provisioning wizard + consolidated receipt. */
+  async suiteProvisionWorkspace(
+    input: SuiteProvisionWorkspaceInputV1,
+    signal?: AbortSignal,
+  ): Promise<SuiteProvisionWorkspaceReceiptV1> {
+    const snapshot = this.#snapshot(true);
+    const response = await this.#request(
+      M321_URLS.suiteProvisionWorkspace(),
+      snapshot,
+      signal,
+      false,
+      JSON.stringify(input),
+      "POST",
+      30_000,
+    );
+    const body = await this.#json(response, snapshot, ADMIN_PAGE_BYTES);
+    if (!object(body.value) || typeof body.value.receipt_id !== "string") throw new HumanContractError();
+    return this.#finishRead(body.value as unknown as SuiteProvisionWorkspaceReceiptV1, snapshot, signal);
+  }
+
+  /** M321 (LEV-18): IdP group -> role & cross-suite permissions preview. */
+  async suiteIdpMappingPreview(
+    params?: { group?: string; role?: string },
+    signal?: AbortSignal,
+  ): Promise<IdpMappingPreviewResponseV1> {
+    const snapshot = this.#snapshot(true);
+    const response = await this.#request(M321_URLS.suiteIdpMappingPreview(params), snapshot, signal);
+    const body = await this.#json(response, snapshot, ADMIN_PAGE_BYTES);
+    if (!object(body.value) || !Array.isArray(body.value.suite_projections)) throw new HumanContractError();
+    return this.#finishRead(body.value as unknown as IdpMappingPreviewResponseV1, snapshot, signal);
+  }
+
+  /** M321 (LEV-18): Multi-app emergency revocation (Admin + MFA step-up + exact confirm_subject + audit receipt). */
+  async suiteEmergencyRevoke(
+    input: SuiteEmergencyRevokeInputV1,
+    stepUpToken?: string,
+    signal?: AbortSignal,
+  ): Promise<SuiteEmergencyRevokeReceiptV1> {
+    const snapshot = this.#snapshot(true);
+    const extraHeaders: Record<string, string> = {};
+    if (stepUpToken?.trim()) extraHeaders["X-AIGuard-Step-Up"] = stepUpToken.trim();
+    const response = await this.#request(
+      M321_URLS.suiteEmergencyRevoke(),
+      snapshot,
+      signal,
+      false,
+      JSON.stringify(input),
+      "POST",
+      30_000,
+      extraHeaders,
+    );
+    const body = await this.#json(response, snapshot, ADMIN_PAGE_BYTES);
+    if (!object(body.value) || typeof body.value.revocation_receipt_id !== "string") throw new HumanContractError();
+    return this.#finishRead(body.value as unknown as SuiteEmergencyRevokeReceiptV1, snapshot, signal);
+  }
+
+  /** M321 (LEV-21 / LEV-07): Standardized server-filtered Usage export (JSON or CSV). */
+  async usageExport(
+    params?: {
+      period?: "7d" | "30d" | "90d" | "custom";
+      from_ts?: string;
+      to_ts?: string;
+      ws?: string;
+      trace?: string;
+      format?: "json" | "csv";
+    },
+    signal?: AbortSignal,
+  ): Promise<Blob> {
+    const snapshot = this.#snapshot(true);
+    this.#served(snapshot, "usage_read");
+    const fmt = params?.format ?? "json";
+    const response = await this.#request(
+      M321_URLS.usageExport({ ...params, format: fmt }),
+      snapshot,
+      signal,
+      false,
+      undefined,
+      "GET",
+      30_000,
+      fmt === "csv" ? { Accept: "text/csv, application/json" } : undefined,
+    );
+    const text = await response.text();
+    this.#assert(snapshot);
+    return this.#finishRead(
+      new Blob([text], { type: fmt === "csv" ? "text/csv;charset=utf-8" : "application/json" }),
+      snapshot,
+      signal,
+    );
+  }
+
   /** `onPage` also receives the position after its batch: a caller whose stream was refused for a while can restart exactly there. */
   async listen(selection: HumanSelection, signal: AbortSignal, onPage: (page: HumanEventPage, position: string) => void,
     onStatus: (status: "connecting" | "live" | "retrying" | "closed") => void): Promise<void> {

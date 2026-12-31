@@ -1561,6 +1561,97 @@ impl OwnedHumanGateway {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub(super) fn m321_append_audited_event(
+        &self,
+        index: usize,
+        store: &Store,
+        scope: &AuthorizedScopeV1,
+        auth: crate::audit::human::m321_suite::M321WriteAuth,
+        kind: &str,
+        data: Value,
+        extra_redactor: &Redactor,
+        before_commit: impl FnOnce() -> anyhow::Result<()>,
+    ) -> ApiResult<crate::audit::human::m321_suite::M321AuditWriteReceiptV1> {
+        self.with_guard_store_access(index, store, |access| {
+            store.m321_append_audited_event(
+                Some(access),
+                scope,
+                auth,
+                kind,
+                data,
+                extra_redactor,
+                before_commit,
+            )
+        })
+        .map_err(human::store_failure)
+    }
+
+    pub(super) fn m321_personal_requests_and_blocks(
+        &self,
+        index: usize,
+        store: &Store,
+        scope: &AuthorizedScopeV1,
+        owner_principal_id: &str,
+        owned_ids: &std::collections::HashSet<String>,
+        redactor: &Redactor,
+    ) -> ApiResult<crate::audit::human::m321_suite::PersonalRequestsAndBlocksSnapshotV1> {
+        self.with_guard_store_access(index, store, |access| {
+            store.m321_personal_requests_and_blocks(
+                Some(access),
+                scope,
+                owner_principal_id,
+                owned_ids,
+                redactor,
+            )
+        })
+        .map_err(human::store_failure)
+    }
+
+    pub(super) fn m321_list_personal_pending_requests(
+        &self,
+        index: usize,
+        store: &Store,
+        scope: &AuthorizedScopeV1,
+        owner_principal_id_filter: Option<&str>,
+    ) -> ApiResult<Vec<crate::audit::human::m321_suite::PersonalUnlockRequestItemV1>> {
+        self.with_guard_store_access(index, store, |access| {
+            store.m321_list_personal_pending_requests(
+                Some(access),
+                scope,
+                owner_principal_id_filter,
+            )
+        })
+        .map_err(human::store_failure)
+    }
+
+    pub(super) fn m321_find_provisioned_workspace(
+        &self,
+        index: usize,
+        store: &Store,
+        scope: &AuthorizedScopeV1,
+        idempotency_key: &str,
+        slug: &str,
+    ) -> ApiResult<Option<crate::audit::human::m321_suite::StoredProvisionedWorkspaceReceiptV1>>
+    {
+        self.with_guard_store_access(index, store, |access| {
+            store.m321_find_provisioned_workspace(Some(access), scope, idempotency_key, slug)
+        })
+        .map_err(human::store_failure)
+    }
+
+    pub(super) fn m321_read_workspace_policy_for_toggle(
+        &self,
+        index: usize,
+        store: &Store,
+        scope: &AuthorizedScopeV1,
+    ) -> ApiResult<crate::audit::human::enterprise_governance::EnterpriseWorkspacePolicyV1> {
+        self.with_guard_store_access(index, store, |access| {
+            store.m321_read_workspace_policy_for_toggle(Some(access), scope)
+        })
+        .map_err(human::store_failure)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn human_workers(
         &self,
         index: usize,
@@ -3236,6 +3327,9 @@ pub(super) async fn route_gate(
         return next.run(request).await;
     }
     if human::enterprise_governance::is_enterprise_governance_template(template) {
+        return next.run(request).await;
+    }
+    if human::m321_suite::is_m321_suite_template(template) {
         return next.run(request).await;
     }
     let Some((_, methods)) = REGISTERED_ROUTES.iter().find(|(path, _)| *path == template) else {

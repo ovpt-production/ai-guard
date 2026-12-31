@@ -1371,6 +1371,7 @@ fn install_until_with(
         .mapping
         .resolve_authorized_data_workspaces(access.claims())
         .map_err(|_| credential_invalid())?;
+    let mfa_verified_at = super::extract_mfa_verified_at(access.claims());
     let proof = OidcHumanProof {
         principal,
         authentication_id: session_id.to_string(),
@@ -1382,6 +1383,7 @@ fn install_until_with(
         ceiling,
         mapping_revision: oidc.config.mapping.revision.clone(),
         authorized_data_workspaces,
+        mfa_verified_at,
     };
     registry.sessions.insert(
         session_id.to_string(),
@@ -3397,6 +3399,7 @@ fn install_rotation_with(
     if logout.is_some() {
         session.logout_context = logout;
     }
+    let mfa_verified_at = super::extract_mfa_verified_at(session.access.claims());
     session.proof = OidcHumanProof {
         principal,
         authentication_id: binding.session_id.to_string(),
@@ -3414,6 +3417,7 @@ fn install_rotation_with(
         ceiling,
         mapping_revision: oidc.config.mapping.revision.clone(),
         authorized_data_workspaces,
+        mfa_verified_at,
     };
     drop(registry);
     state.human.retire_oidc_contexts(&previous_proof);

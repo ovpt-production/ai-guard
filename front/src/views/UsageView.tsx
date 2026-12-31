@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Gauge, Layers } from "lucide-react";
+import { Download, ExternalLink, Gauge, Layers, Search } from "lucide-react";
 import type { HumanApiClient } from "../human-api.ts";
 import { HumanApiError, HumanSuperseded } from "../human-api.ts";
 import type { HumanContext } from "../human-model.ts";
@@ -29,6 +29,7 @@ import { RelativeTime } from "../ui/RelativeTime.tsx";
 import { TechDetailsButton } from "../ui/TechDetailsDrawer.tsx";
 import { QuotaGaugeChart } from "../components/charts/QuotaGaugeChart.tsx";
 import { getLocaleDefinition, translateMessage } from "../i18n/locales/index.ts";
+import type { UsageServerFilterV1 } from "../m321-suite-model.ts";
 
 export interface UsageNavigationState {
   limit: UsagePageSize;
@@ -183,12 +184,16 @@ export function UsageView({
   refreshSignal,
   navigation,
   onNavigationChange,
+  onNavigate,
+  inboundWs = null,
 }: {
   api: HumanApiClient;
   context: HumanContext;
   refreshSignal: number;
   navigation?: UsageNavigationState;
   onNavigationChange?: (next: UsageNavigationState) => void;
+  onNavigate?: (view: string) => void;
+  inboundWs?: string | null;
 }) {
   const { t, locale } = useI18n();
   const canUsage = can(context, "usage_read");
@@ -249,6 +254,52 @@ export function UsageView({
   const sortRef = useRef<UsageSortState>(sort);
   sortRef.current = sort;
 
+  // M321 (LEV-21 / LEV-07): Server-side filters & standardized JSON/CSV export
+  const [periodFilter, setPeriodFilter] = useState<"7d" | "30d" | "90d" | "custom">("30d");
+  const [wsFilter, setWsFilter] = useState<string>(() => {
+    if (inboundWs?.trim()) return inboundWs.trim();
+    if (typeof window !== "undefined") return new URLSearchParams(window.location.search).get("ws") ?? "";
+    return "";
+  });
+  const [traceFilter, setTraceFilter] = useState<string>(() => {
+    if (typeof window !== "undefined") return new URLSearchParams(window.location.search).get("trace") ?? "";
+    return "";
+  });
+  const [activeServerFilter, setActiveServerFilter] = useState<UsageServerFilterV1 | undefined>(() => {
+    const wsInit = inboundWs?.trim() || (typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("ws")?.trim() : "") || "";
+    const trInit = (typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("trace")?.trim() : "") || "";
+    return wsInit || trInit ? { period: "30d", ...(wsInit ? { ws: wsInit } : {}), ...(trInit ? { trace: trInit } : {}) } : undefined;
+  });
+  const activeServerFilterRef = useRef<UsageServerFilterV1 | undefined>(activeServerFilter);
+  activeServerFilterRef.current = activeServerFilter;
+  const [exportingFormat, setExportingFormat] = useState<"json" | "csv" | null>(null);
+
+  const handleUsageExport = async (format: "json" | "csv") => {
+    if (exportingFormat || typeof api.usageExport !== "function") return;
+    setExportingFormat(format);
+    try {
+      const blob = await api.usageExport({
+        period: periodFilter,
+        ws: wsFilter.trim() || undefined,
+        trace: traceFilter.trim() || undefined,
+        format,
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `ai-guard-usage-${periodFilter}.${format}`;
+      a.rel = "noopener";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      // Handled by client error surface
+    } finally {
+      setExportingFormat(null);
+    }
+  };
+
   const load = useCallback(
     async (
       to: UsageNavigationState,
@@ -269,7 +320,11 @@ export function UsageView({
       setPageArrived(false);
 
       const quotaRead = api.quota(controller.signal);
-      const pageRead = canUsage ? api.usage(targetCursor, controller.signal, to.limit) : Promise.resolve(null);
+      const pageRead = canUsage
+        ? activeServerFilterRef.current
+          ? api.usage(targetCursor, controller.signal, to.limit, activeServerFilterRef.current)
+          : api.usage(targetCursor, controller.signal, to.limit)
+        : Promise.resolve(null);
       const current = () => !controller.signal.aborted && seq === loadSeqRef.current;
       const snapshot = (page: UsagePage): LastUsageState => ({
         page,
@@ -683,6 +738,98 @@ export function UsageView({
 
       {canUsage ? (
         <div className="space-y-4">
+          {/* M321 (LEV-21 / LEV-07): Server period/workspace/trace filters & standardized JSON/CSV export */}
+          <div
+            data-testid="m321-usage-server-filters"
+            className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-xs"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface-elevated)] p-0.5">
+                {(["7d", "30d", "90d"] as const).map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    data-testid={`m321-usage-period-${p}`}
+                    onClick={() => {
+                      setPeriodFilter(p);
+                      const nextFilter: UsageServerFilterV1 = {
+                        period: p,
+                        ...(wsFilter.trim() ? { ws: wsFilter.trim() } : {}),
+                        ...(traceFilter.trim() ? { trace: traceFilter.trim() } : {}),
+                      };
+                      activeServerFilterRef.current = nextFilter;
+                      setActiveServerFilter(nextFilter);
+                      void load({ limit: activeNav.limit, cursors: [null] }, "navigate", true, false);
+                    }}
+                    className={`rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer ${
+                      periodFilter === p
+                        ? "bg-[var(--primary)] text-[var(--primary-ink)]"
+                        : "text-[var(--ovpt-text-secondary)]"
+                    }`}
+                  >
+                    {t(p === "7d" ? "m321.usage.period7d" : p === "30d" ? "m321.usage.period30d" : "m321.usage.period90d")}
+                  </button>
+                ))}
+              </div>
+              <input
+                type="search"
+                value={wsFilter}
+                onChange={(e) => setWsFilter(e.target.value)}
+                placeholder={t("m321.usage.wsPlaceholder")}
+                data-testid="m321-usage-ws-filter"
+                className="min-h-[36px] w-44 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2.5 text-xs text-[var(--ovpt-text-primary)]"
+              />
+              <input
+                type="search"
+                value={traceFilter}
+                onChange={(e) => setTraceFilter(e.target.value)}
+                placeholder={t("m321.usage.tracePlaceholder")}
+                data-testid="m321-usage-trace-filter"
+                className="min-h-[36px] w-44 rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-2.5 text-xs text-[var(--ovpt-text-primary)]"
+              />
+              <Button
+                size="sm"
+                variant="secondary"
+                data-testid="m321-usage-apply-filters"
+                onClick={() => {
+                  const nextFilter: UsageServerFilterV1 = {
+                    period: periodFilter,
+                    ...(wsFilter.trim() ? { ws: wsFilter.trim() } : {}),
+                    ...(traceFilter.trim() ? { trace: traceFilter.trim() } : {}),
+                  };
+                  activeServerFilterRef.current = nextFilter;
+                  setActiveServerFilter(nextFilter);
+                  void load({ limit: activeNav.limit, cursors: [null] }, "navigate", true, false);
+                }}
+              >
+                <Search className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t("m321.usage.applyFilters")}</span>
+              </Button>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button
+                size="sm"
+                variant="secondary"
+                loading={exportingFormat === "json"}
+                data-testid="m321-usage-export-json"
+                onClick={() => void handleUsageExport("json")}
+              >
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t("m321.usage.exportJson")}</span>
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                loading={exportingFormat === "csv"}
+                data-testid="m321-usage-export-csv"
+                onClick={() => void handleUsageExport("csv")}
+              >
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t("m321.usage.exportCsv")}</span>
+              </Button>
+            </div>
+          </div>
+
           {showPage && allocations !== null && allocations.length === 0 ? (
             <EmptyState
               icon={<Layers className="h-6 w-6" />}
@@ -865,31 +1012,54 @@ export function UsageView({
                               {workerRef}
                             </td>
                             <td data-label={t("actions")} className="text-right">
-                              <TechDetailsButton
-                                detached
-                                subtitle={reading}
-                                label={t("techDetailsShort")}
-                                entries={[
-                                  { label: t("UsageView.started_ae6dde"), value: alloc.started_at },
-                                  { label: t("UsageView.finished_52c00e"), value: alloc.finished_at },
-                                  { label: t("UsageView.duration_ns_f7b1cf"), value: alloc.duration_ns },
-                                  { label: "CPU (mCPU·ns)", value: alloc.cpu_millicore_nanoseconds },
-                                  { label: t("UsageView.memory_byte_ns_925ea9"), value: alloc.memory_byte_nanoseconds },
-                                  { label: t("UsageView.method_1d51bf"), value: String(alloc.method_version) },
-                                  { label: t("provenance"), value: t("observed") },
-                                  {
-                                    label: t("UsageView.worker_id_304575"),
-                                    value: alloc.worker_id,
-                                  },
-                                  {
-                                    label: t("EgressView.attempt_id_806f31"),
-                                    value: alloc.attempt_id,
-                                  },
-                                  { label: t("UsageView.container_id_8d1f14"), value: alloc.source.container_id },
-                                  { label: t("UsageView.spec_hash_sha_256_9a2e90"), value: alloc.source.spec_hash },
-                                  { label: t("UsageView.authority_id_28ee2f"), value: alloc.source.authority_id },
-                                ]}
-                              />
+                              <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                                {onNavigate ? (
+                                  <>
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      data-testid={`m321-usage-open-supervision-${alloc.attempt_id}`}
+                                      onClick={() => onNavigate("supervision")}
+                                    >
+                                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                                      <span>{t("m321.bridge.openInSupervision")}</span>
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      data-testid={`m321-usage-open-journal-${alloc.attempt_id}`}
+                                      onClick={() => onNavigate("journal")}
+                                    >
+                                      <span>{t("m321.bridge.openInJournal")}</span>
+                                    </Button>
+                                  </>
+                                ) : null}
+                                <TechDetailsButton
+                                  detached
+                                  subtitle={reading}
+                                  label={t("techDetailsShort")}
+                                  entries={[
+                                    { label: t("UsageView.started_ae6dde"), value: alloc.started_at },
+                                    { label: t("UsageView.finished_52c00e"), value: alloc.finished_at },
+                                    { label: t("UsageView.duration_ns_f7b1cf"), value: alloc.duration_ns },
+                                    { label: "CPU (mCPU·ns)", value: alloc.cpu_millicore_nanoseconds },
+                                    { label: t("UsageView.memory_byte_ns_925ea9"), value: alloc.memory_byte_nanoseconds },
+                                    { label: t("UsageView.method_1d51bf"), value: String(alloc.method_version) },
+                                    { label: t("provenance"), value: t("observed") },
+                                    {
+                                      label: t("UsageView.worker_id_304575"),
+                                      value: alloc.worker_id,
+                                    },
+                                    {
+                                      label: t("EgressView.attempt_id_806f31"),
+                                      value: alloc.attempt_id,
+                                    },
+                                    { label: t("UsageView.container_id_8d1f14"), value: alloc.source.container_id },
+                                    { label: t("UsageView.spec_hash_sha_256_9a2e90"), value: alloc.source.spec_hash },
+                                    { label: t("UsageView.authority_id_28ee2f"), value: alloc.source.authority_id },
+                                  ]}
+                                />
+                              </div>
                             </td>
                           </tr>
                         );

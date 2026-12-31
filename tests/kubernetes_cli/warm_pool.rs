@@ -515,8 +515,20 @@ async fn cldb_184_warm_pool_watch_reloads_rotated_token_after_http_401() {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         if let Some(status) = child.try_wait().unwrap() {
+            let mut err_buf = Vec::new();
+            let mut out_buf = Vec::new();
+            if let Some(mut se) = child.stderr.take() {
+                let _ = se.read_to_end(&mut err_buf).await;
+            }
+            if let Some(mut so) = child.stdout.take() {
+                let _ = so.read_to_end(&mut out_buf).await;
+            }
+            let reqs = server.state.lock().unwrap().requests.clone();
             panic!(
-                "CLDB-184: warm-pool-controller exited unexpectedly after token rotation: {status}"
+                "CLDB-184: warm-pool-controller exited unexpectedly after token rotation: {status}\nstderr: {}\nstdout: {}\nrequests: {:?}",
+                String::from_utf8_lossy(&err_buf),
+                String::from_utf8_lossy(&out_buf),
+                reqs
             );
         }
         let rv_now = server

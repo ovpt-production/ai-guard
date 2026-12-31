@@ -172,6 +172,7 @@ export function OverviewView({
   onOpenSimulator,
   onOpenHealth,
   onOpenEgressWizard,
+  onOpenEmergencyContain,
   onStartTour,
   onNavigate,
   onAccessDoubt,
@@ -192,6 +193,7 @@ export function OverviewView({
   onOpenSimulator?: () => void;
   onOpenHealth?: () => void;
   onOpenEgressWizard?: () => void;
+  onOpenEmergencyContain?: () => void;
   onStartTour?: () => void;
   onNavigate: (view: string, target?: AttentionTarget) => void;
   onAccessDoubt: () => void;
@@ -1214,6 +1216,7 @@ export function OverviewView({
                   sublabel={`${thresholdText} · ${p50Part}${samplesText}`}
                   icon={<Gauge className="h-4 w-4" />}
                   tone={p95 > 250 ? "amber" : "emerald"}
+                  onClick={canJournal ? () => onNavigate("journal") : undefined}
                 />,
               );
             }
@@ -1437,6 +1440,7 @@ export function OverviewView({
           onOpenEgressWizard={onOpenEgressWizard}
           onOpenSimulator={onOpenSimulator}
           onOpenSessions={() => onNavigate("sessions")}
+          onOpenProviders={isAdmin ? () => onNavigate("providers") : undefined}
           onStartTour={onStartTour}
           onDismiss={onDismissOnboarding}
         />
@@ -1765,7 +1769,10 @@ export function OverviewView({
                   {t("OverviewView.temporary_grant_history_capp_a1bedf", { v0: formatNumberForLocale(egressGrantsSampleLimit, locale) })}
                 </p>
               ) : null}
-              <EgressKillSwitchPanel telemetry={telemetry} />
+              <EgressKillSwitchPanel
+                telemetry={telemetry}
+                onOpenEmergencyContain={isAdmin ? onOpenEmergencyContain : undefined}
+              />
             </div>
           </Card>
         ) : null}

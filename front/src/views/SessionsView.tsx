@@ -1998,6 +1998,81 @@ export function SessionsView({
     }
   };
 
+  const handleQuickPrepareAndLaunch = async () => {
+    if (!targetId || !revStr || launchBusy || launchJourney.sending || !offers.prepare || !offers.launch) return;
+    const problems = targetReferenceProblems(targetId, revStr);
+    if (problems.length > 0) {
+      const msg = problems.map((problem) => humanTargetProblem(problem, locale)).join(" ");
+      setLaunchError(msg);
+      toast.error(msg);
+      return;
+    }
+    setLaunchBusy(true);
+    setLaunchError(null);
+    try {
+      const revision = BigInt(revStr);
+      const channel = !manual && useConversation ? selectedTarget?.conversation : null;
+      const intent = JSON.stringify([targetId, revision.toString(), channel]);
+      const prepPhase = await launchJourney.prepare(intent, (id) => {
+        if (deadline.current?.id !== id) {
+          deadline.current = { id, expiresAt: new Date(Date.now() + SESSION_PREPARE_TTL_MS).toISOString() };
+        }
+        return api.sessionPrepare({
+          version: 1,
+          operation_id: id,
+          launch_target_id: targetId,
+          expected_target_revision: revision,
+          expires_at: deadline.current.expiresAt,
+          ...(channel ? { conversation: channel } : {}),
+        });
+      });
+      if (prepPhase !== "prepared" || !launchJourney.preparation) throw new Error(launchFailureText());
+      const prep = launchJourney.preparation;
+      setPrepareReceipt(prep);
+      setNowMs(Date.now());
+      const launchPhase = await launchJourney.launch(prep.operation_id, (operation_id) =>
+        api.sessionLaunch({
+          version: 1,
+          operation_id,
+          preparation_operation_id: prep.operation_id,
+          launch_target_id: prep.launch_target_id,
+          expected_target_revision: prep.target_revision,
+          preparation_input_hash: prep.input_hash,
+        }),
+      );
+      const receipt = launchJourney.receipt;
+      if (launchPhase !== "launched" || !receipt) throw new Error(launchFailureText());
+      setLaunchReceipt(receipt);
+      resourceHistory.current = [null];
+      pendingLaunchedSessionIdRef.current = receipt.session_id;
+      setPendingLaunchedSessionId(receipt.session_id);
+      setSelectedSessionId(receipt.session_id);
+      toast.success(t("SessionsView.launch_accepted_and_audited_9389c8"));
+      await loadTargetsAndSessions();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t("unavailable");
+      setLaunchError(msg);
+      toast.error(msg);
+    } finally {
+      setLaunchBusy(false);
+    }
+  };
+
+  const handleInlineApproveSandbox = async (approvalRequestId: string) => {
+    if (!canApprove || typeof api.decideApproval !== "function") return;
+    try {
+      await api.decideApproval(approvalRequestId, {
+        operation_id: crypto.randomUUID(),
+        decision: "approve",
+        reason: t("m321.approvals.sandboxApproveHint"),
+      });
+      toast.success(t("m321.approvals.sandboxApproveInline"));
+      await loadTargetsAndSessions();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("unavailable"));
+    }
+  };
+
   // AUI-1620: Evaluate active conversation deadline against local clock (preserving minimal mocks without expires_at).
   const convExpired = Boolean(
     conversation?.status === "active" &&
@@ -2354,6 +2429,11 @@ export function SessionsView({
             locale={locale}
             onRefresh={() => void loadTargetsAndSessions()}
             onKill={handleEphemeralSandboxKill}
+            onInlineApprove={
+              canApprove && typeof api.decideApproval === "function"
+                ? handleInlineApproveSandbox
+                : undefined
+            }
             onKillDataWorkspace={
               canDataWorkspaceKillSwitch
                 ? (opt) => {
@@ -3686,16 +3766,30 @@ export function SessionsView({
             {offers.prepare || prepareReceipt || launchReceipt ? (
             <div className="flex flex-wrap items-center gap-2 pt-1">
               {!prepareReceipt ? (
-                <Button
-                  variant="primary"
-                  loading={launchBusy}
-                  data-testid="session-prepare-btn"
-                  disabled={!offers.prepare || !targetId || !revStr || (manual && manualProblems.length > 0)}
-                  onClick={() => void handlePrepare()}
-                >
-                  <Play className="h-4 w-4" aria-hidden="true" />
-                  <span>{t("prepareLaunch")}</span>
-                </Button>
+                <>
+                  <Button
+                    variant="primary"
+                    loading={launchBusy}
+                    data-testid="session-prepare-btn"
+                    disabled={!offers.prepare || !targetId || !revStr || (manual && manualProblems.length > 0)}
+                    onClick={() => void handlePrepare()}
+                  >
+                    <Play className="h-4 w-4" aria-hidden="true" />
+                    <span>{t("prepareLaunch")}</span>
+                  </Button>
+                  {offers.launch ? (
+                    <Button
+                      variant="secondary"
+                      loading={launchBusy}
+                      data-testid="m321-session-fast-launch-btn"
+                      disabled={!offers.prepare || !targetId || !revStr || (manual && manualProblems.length > 0)}
+                      onClick={() => void handleQuickPrepareAndLaunch()}
+                    >
+                      <Sparkles className="h-4 w-4" aria-hidden="true" />
+                      <span>{t("m321.quick.sessionFastLaunchNominative")}</span>
+                    </Button>
+                  ) : null}
+                </>
               ) : !launchReceipt ? (
                 <Button
                   variant="primary"
