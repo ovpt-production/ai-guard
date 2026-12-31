@@ -258,8 +258,24 @@ fn read_input(path: &std::path::Path) -> Result<SetupManifest> {
     } else {
         read_trusted_projected_file(&absolute_path(path)?, MAX_INPUT)?
     };
-    let manifest: SetupManifest = serde_json::from_slice(&bytes)
-        .map_err(|_| anyhow::anyhow!("invalid closed version 2 setup manifest"))?;
+    let manifest: SetupManifest = match serde_json::from_slice(&bytes) {
+        Ok(manifest) => manifest,
+        Err(_) => {
+            #[derive(Deserialize)]
+            struct VersionHeader {
+                version: u32,
+            }
+            if matches!(
+                serde_json::from_slice::<VersionHeader>(&bytes),
+                Ok(VersionHeader { version: 1 })
+            ) {
+                anyhow::bail!(
+                    "legacy version 1 setup manifests are removed in V1; use version 2 with an explicit capacity_plan"
+                );
+            }
+            anyhow::bail!("invalid closed version 2 setup manifest");
+        }
+    };
     manifest.validate()?;
     Ok(manifest)
 }
