@@ -1,14 +1,16 @@
 //! Canonical OVPT structured JSON (NDJSON) logging and end-to-end request correlation
 //! (`X-Request-ID` + W3C `traceparent`) for `ai-guard` (`gateway`, `dashboard`,
-//! `ingress`, `setup-prepare`).
+//! `ingress`, `http-relay`, `model-ingress`, `web-egress`, `setup-prepare`, `broker`).
 //!
-//! Contract: `ovtp-ops/docs/logging-contract.md` (Mandat 45).
+//! Contract: `OVPT-API-LOG-CONTRACT-v1` & `ovtp-ops/docs/logging-contract.md` (Mandat 45 / M333).
 //! - Every stdout line is a single compact JSON object (`timestamp` RFC 3339 UTC `Z`,
-//!   strict lowercase `level`, canonical `service`, `message`).
-//! - Zero secrets: never logs `Authorization`, `Cookie`, `Set-Cookie`, tokens, API keys,
-//!   PEM keys, query strings, or request/response bodies.
-//! - Validates incoming `X-Request-ID` (`^[A-Za-z0-9._-]{8,64}$`) and W3C `traceparent`
-//!   (`^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$`) strictly to prevent CRLF / log forging.
+//!   strict lowercase `level`, canonical `service`, runtime `version`, `event`, `message`).
+//! - Zero secrets/PII: recursively redacts nested `Value::Object`/`Value::Array`, sensitive keys,
+//!   `Authorization`, `Bearer`/`Basic`/`ApiKey`/`Token`, JWT, multi-cookie `Cookie`/`Set-Cookie`,
+//!   OpenBao `hvs.`/`hvb.`/`hvr.`, `AGE-SECRET-KEY-`, `ghp_`/`glpat-`/`xoxb-`/`AKIA`/`sk-`,
+//!   PEM keys, DSN `://user:pass@`, sensitive query params, and email addresses.
+//! - Validates incoming `X-Request-ID` (`^[A-Za-z0-9._-]{1,128}$`, rejecting secret prefixes)
+//!   and W3C `traceparent` (`^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$`); regenerates RFC 4122 UUIDv4.
 
 use axum::{
     extract::Request,
@@ -18,6 +20,7 @@ use axum::{
 };
 use chrono::{SecondsFormat, Utc};
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     io::Write,
     sync::{Arc, Mutex, OnceLock},
@@ -36,12 +39,37 @@ pub const SERVICE_SETUP_PREPARE: &str = "setup-prepare";
 pub const SERVICE_HTTP_RELAY: &str = "ai-guard-http-relay";
 pub const SERVICE_MODEL_INGRESS: &str = "ai-guard-model-ingress";
 pub const SERVICE_WEB_EGRESS_MEDIATOR: &str = "ai-guard-web-egress";
+pub const SERVICE_BROKER: &str = "ai-guard-broker";
+pub const SERVICE_BROKER_ENFORCER: &str = "ai-guard-broker-enforcer";
+pub const SERVICE_BROKER_EXECUTOR: &str = "ai-guard-broker-executor";
 
 type SharedLogBuffer = Arc<Mutex<Vec<String>>>;
 
 /// Optional in-process sink hook used by integration tests to capture emitted NDJSON lines
-/// deterministically alongside normal `stdout` output.
+/// deterministically alongside normal `stdout`/`stderr` output.
 static TEST_LOG_SINK: OnceLock<Mutex<Option<SharedLogBuffer>>> = OnceLock::new();
+
+tokio::task_local! {
+    static CURRENT_CORRELATION: RequestCorrelation;
+    static CURRENT_LOG_META: RequestLogMetaSlot;
+}
+
+#[derive(Clone, Default)]
+pub struct RequestLogMetaSlot {
+    inner: Arc<Mutex<RequestLogMetaState>>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct RequestLogMetaState {
+    meta: ResponseLogMeta,
+    matched_path: Option<String>,
+}
+
+impl RequestLogMetaSlot {
+    fn snapshot(&self) -> RequestLogMetaState {
+        self.inner.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+}
 
 #[doc(hidden)]
 pub struct LogCaptureGuard {
@@ -79,9 +107,50 @@ pub fn now_rfc3339_utc() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-/// Strictly validate `X-Request-ID` (`^[A-Za-z0-9._-]{8,64}$`) against log forging / CRLF.
+/// Runtime product version following `OVPT-VERSION-1` (`OVPT_RELEASE_TAG` -> `OVPT_BUILD_VERSION` -> `CARGO_PKG_VERSION`).
+pub fn runtime_version() -> String {
+    crate::build_identity::ProductVersionV1::current().version
+}
+
+fn has_secret_request_id_prefix(raw: &str) -> bool {
+    const FORBIDDEN_PREFIXES: &[&str] = &[
+        "sk-",
+        "hvs.",
+        "hvb.",
+        "hvr.",
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+        "github_pat_",
+        "glpat-",
+        "xoxb-",
+        "xoxp-",
+        "xoxa-",
+        "xoxr-",
+        "xoxs-",
+        "eyJ",
+        "AKIA",
+        "AIza",
+        "hf_",
+        "dckr_pat_",
+        "dckr_oat_",
+        "AGE-SECRET-KEY-",
+        "aigh1_",
+        "aigw1_",
+        "aigw1.",
+    ];
+    FORBIDDEN_PREFIXES.iter().any(|p| raw.starts_with(p))
+}
+
+/// Strictly validate `X-Request-ID` (`^[A-Za-z0-9._-]{1,128}$`, rejecting secret prefixes)
+/// against log forging / CRLF and accidental credential reflection.
 pub fn parse_valid_request_id(raw: &str) -> Option<&str> {
-    if !(8..=64).contains(&raw.len()) {
+    if !(1..=128).contains(&raw.len()) {
+        return None;
+    }
+    if has_secret_request_id_prefix(raw) {
         return None;
     }
     if raw
@@ -125,8 +194,9 @@ pub fn parse_valid_traceparent(raw: &str) -> Option<(String, String, String)> {
     ))
 }
 
+/// Generate a canonical RFC 4122 UUIDv4 request identifier.
 pub fn generate_request_id() -> String {
-    format!("req_{}", Uuid::new_v4().simple())
+    Uuid::new_v4().to_string()
 }
 
 pub fn generate_trace_id() -> String {
@@ -138,8 +208,8 @@ pub fn generate_span_id() -> String {
     full[..16].to_owned()
 }
 
-/// Per-request correlation context carried in `Request::extensions()` and propagated
-/// to every downstream HTTP/WebSocket call and HTTP response header.
+/// Per-request correlation context carried in `Request::extensions()` and task-local
+/// `CURRENT_CORRELATION`, propagated to every downstream HTTP/WebSocket call and HTTP response.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestCorrelation {
     pub request_id: String,
@@ -151,6 +221,17 @@ pub struct RequestCorrelation {
 }
 
 impl RequestCorrelation {
+    pub fn fresh() -> Self {
+        Self {
+            request_id: generate_request_id(),
+            trace_id: generate_trace_id(),
+            span_id: generate_span_id(),
+            parent_span_id: None,
+            trace_flags: "01".to_owned(),
+            explicit_request_id: false,
+        }
+    }
+
     pub fn from_headers(headers: &HeaderMap) -> Self {
         let incoming_req_id = headers
             .get(HEADER_REQUEST_ID)
@@ -209,7 +290,28 @@ impl RequestCorrelation {
     }
 }
 
-/// Optional structured response enrichment inserted by handlers into `Response::extensions()`.
+/// Return the active task-local correlation when executing inside an HTTP request.
+pub fn current_correlation() -> Option<RequestCorrelation> {
+    CURRENT_CORRELATION.try_with(Clone::clone).ok()
+}
+
+/// Return the active task-local correlation or generate a fresh RFC 4122 UUIDv4 correlation.
+pub fn current_or_fresh_correlation() -> RequestCorrelation {
+    current_correlation().unwrap_or_else(RequestCorrelation::fresh)
+}
+
+/// Attach current task-local (or freshly generated) `X-Request-ID` + `traceparent` onto a `reqwest::RequestBuilder`.
+pub fn apply_current_correlation(builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    current_or_fresh_correlation().apply_to_reqwest(builder)
+}
+
+/// Attach current task-local (or freshly generated) `X-Request-ID` + `traceparent` onto a `HeaderMap`.
+pub fn apply_current_correlation_to_headers(headers: &mut HeaderMap) {
+    current_or_fresh_correlation().apply_to_header_map(headers);
+}
+
+/// Optional structured response enrichment inserted by handlers into `Response::extensions()`
+/// or recorded via task-local `record_current_*` helpers.
 #[derive(Clone, Debug, Default)]
 pub struct ResponseLogMeta {
     pub tenant_id: Option<String>,
@@ -218,8 +320,54 @@ pub struct ResponseLogMeta {
     pub error_code: Option<String>,
 }
 
+fn update_current_log_meta(update: impl FnOnce(&mut RequestLogMetaState)) {
+    let _ = CURRENT_LOG_META.try_with(|slot| {
+        if let Ok(mut guard) = slot.inner.lock() {
+            update(&mut guard);
+        }
+    });
+}
+
+pub fn record_current_tenant(tenant_id: &str) {
+    if !tenant_id.is_empty() {
+        update_current_log_meta(|s| s.meta.tenant_id = Some(tenant_id.to_owned()));
+    }
+}
+
+pub fn record_current_error_code(error_code: &str) {
+    if !error_code.is_empty() {
+        update_current_log_meta(|s| {
+            if s.meta.error_code.is_none() {
+                s.meta.error_code = Some(error_code.to_owned());
+            }
+        });
+    }
+}
+
+pub fn record_current_workspace(data_workspace_id: &str) {
+    if !data_workspace_id.is_empty() {
+        update_current_log_meta(|s| s.meta.data_workspace_id = Some(data_workspace_id.to_owned()));
+    }
+}
+
+pub fn record_current_actor_type(actor_type: &'static str) {
+    update_current_log_meta(|s| s.meta.actor_type = Some(actor_type));
+}
+
+pub fn record_current_matched_path(template: &str) {
+    if !template.is_empty() {
+        update_current_log_meta(|s| s.matched_path = Some(template.to_owned()));
+    }
+}
+
+fn hash_pii_subject(raw: &str) -> String {
+    let digest = Sha256::digest(raw.as_bytes());
+    format!("sha256:{}", hex::encode(&digest[..8]))
+}
+
 /// Defense-in-depth scrubbing of any free-form string before JSON serialization.
-/// Guarantees zero raw Bearer tokens, JWTs, API keys, PEM blocks, or control chars in logs.
+/// Guarantees zero raw Bearer/Basic/ApiKey/Token credentials, JWTs, API keys, OpenBao/Age keys,
+/// multi-cookies, DSNs, PEM blocks, email PII, or control chars in logs.
 pub fn sanitize_log_text(raw: &str) -> String {
     let clean: String = raw
         .chars()
@@ -230,24 +378,41 @@ pub fn sanitize_log_text(raw: &str) -> String {
         return "[REDACTED_PEM]".to_owned();
     }
     let redacted = crate::redaction::Redactor::new(Vec::new()).text(trimmed);
+    let redacted = crate::redaction::redact_pii_emails(&redacted);
     let mut words = Vec::new();
-    let mut prev_bearer = false;
+    let mut prev_auth_scheme = false;
     for token in redacted.split_whitespace() {
-        if prev_bearer {
+        if prev_auth_scheme {
             words.push("[REDACTED]");
-            prev_bearer = false;
+            prev_auth_scheme = false;
             continue;
         }
         if token.eq_ignore_ascii_case("bearer") {
             words.push("Bearer");
-            prev_bearer = true;
+            prev_auth_scheme = true;
             continue;
         }
-        let looks_secret = token.starts_with("eyJ") && token.matches('.').count() >= 2
-            || token.starts_with("sk-") && token.len() >= 16
-            || token.starts_with("AIza") && token.len() >= 20
-            || token.starts_with("dckr_pat_")
-            || token.starts_with("dckr_oat_");
+        if token.eq_ignore_ascii_case("basic") || token.eq_ignore_ascii_case("apikey") {
+            words.push(token);
+            prev_auth_scheme = true;
+            continue;
+        }
+        const TOKEN_SECRET_PREFIXES: &[&str] = &[
+            "dckr_pat_",
+            "dckr_oat_",
+            "hvs.",
+            "hvb.",
+            "hvr.",
+            "AGE-SECRET-KEY-",
+            "glpat-",
+            "ghp_",
+            "xoxb-",
+            "AKIA",
+        ];
+        let looks_secret = (token.starts_with("eyJ") && token.matches('.').count() >= 2)
+            || (token.starts_with("sk-") && token.len() >= 16)
+            || (token.starts_with("AIza") && token.len() >= 20)
+            || TOKEN_SECRET_PREFIXES.iter().any(|p| token.starts_with(p));
         if looks_secret {
             words.push("[REDACTED]");
         } else {
@@ -255,6 +420,50 @@ pub fn sanitize_log_text(raw: &str) -> String {
         }
     }
     words.join(" ")
+}
+
+/// Recursively sanitize structured JSON values for safe NDJSON emission.
+pub fn sanitize_log_value(key: Option<&str>, value: &Value) -> Value {
+    if let Some(k) = key {
+        let public_no_automount =
+            k == "automountServiceAccountToken" && value == &Value::Bool(false);
+        if crate::redaction::is_sensitive_log_key(k) && !public_no_automount {
+            return Value::String("[REDACTED]".into());
+        }
+        if crate::redaction::is_pii_subject_key(k)
+            && let Value::String(s) = value
+        {
+            return Value::String(hash_pii_subject(s));
+        }
+    }
+    match value {
+        Value::String(s) => Value::String(sanitize_log_text(s)),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| (sanitize_log_text(k), sanitize_log_value(Some(k), v)))
+                .collect(),
+        ),
+        Value::Array(items) => {
+            let mut hide_next = false;
+            Value::Array(
+                items
+                    .iter()
+                    .map(|v| {
+                        let hide = hide_next;
+                        hide_next = v.as_str().is_some_and(|s| {
+                            s.starts_with('-') && crate::redaction::is_sensitive_log_key(s)
+                        });
+                        if hide {
+                            Value::String("[REDACTED]".into())
+                        } else {
+                            sanitize_log_value(None, v)
+                        }
+                    })
+                    .collect(),
+            )
+        }
+        other => other.clone(),
+    }
 }
 
 /// Sanitize an HTTP path for logging: strictly strip any query/fragment (`?` / `#`)
@@ -289,73 +498,100 @@ fn emit_json_object(obj: &Map<String, Value>, to_stderr: bool) {
     }
 }
 
-/// Emit a canonical OVPT NDJSON lifecycle/service event (`service.started`, `service.stopped`, etc.)
-/// to `stdout` (or `stderr` only for fatal startup/shutdown errors).
-pub fn log_service_event(service: &str, level: &str, message: &str, extra: &[(&str, Value)]) {
+fn build_service_event_map(
+    service: &str,
+    level: &str,
+    message: &str,
+    extra: &[(&str, Value)],
+) -> Map<String, Value> {
     let normalized_level = match level {
         "debug" | "info" | "warn" | "error" => level,
         _ => "info",
     };
+    let clean_message = sanitize_log_text(message);
+    let explicit_event = extra
+        .iter()
+        .find(|(k, _)| *k == "event")
+        .and_then(|(_, v)| v.as_str())
+        .map(sanitize_log_text)
+        .filter(|e| !e.is_empty());
     let mut map = Map::new();
     map.insert("timestamp".into(), json!(now_rfc3339_utc()));
     map.insert("level".into(), json!(normalized_level));
     map.insert("service".into(), json!(service));
-    map.insert("message".into(), json!(sanitize_log_text(message)));
+    map.insert("version".into(), json!(runtime_version()));
+    map.insert(
+        "event".into(),
+        json!(explicit_event.unwrap_or_else(|| clean_message.clone())),
+    );
+    map.insert("message".into(), json!(clean_message));
     for (k, v) in extra {
-        let safe_val = match v {
-            Value::String(s) => Value::String(sanitize_log_text(s)),
-            other => other.clone(),
-        };
-        map.insert((*k).to_owned(), safe_val);
+        if *k == "event" {
+            continue;
+        }
+        map.insert((*k).to_owned(), sanitize_log_value(Some(k), v));
     }
+    map
+}
+
+/// Emit a canonical OVPT NDJSON lifecycle/service event (`service.started`, `service.stopped`, etc.)
+/// to `stdout`.
+pub fn log_service_event(service: &str, level: &str, message: &str, extra: &[(&str, Value)]) {
+    let map = build_service_event_map(service, level, message, extra);
     emit_json_object(&map, false);
 }
 
-/// Non-fatal gateway warning (kill-switch, revocation, reconciliation) as one canonical
-/// NDJSON `warn` line on `stdout`, instead of raw `eprintln!` text outside the contract.
+/// Emit a canonical OVPT NDJSON fatal/panic event to `stderr` (never leaks raw secrets or PII).
+pub fn log_service_event_stderr(
+    service: &str,
+    level: &str,
+    message: &str,
+    extra: &[(&str, Value)],
+) {
+    let map = build_service_event_map(service, level, message, extra);
+    emit_json_object(&map, true);
+}
+
+fn emit_gateway_log_with(
+    level: &str,
+    message: &str,
+    tenant_id: Option<&str>,
+    data_workspace_id: Option<Uuid>,
+) {
+    let mut extra = Vec::with_capacity(3);
+    if let Some(tenant) = tenant_id.filter(|t| !t.is_empty()) {
+        extra.push(("tenant_id", json!(tenant)));
+    }
+    if let Some(dws) = data_workspace_id.filter(|id| !id.is_nil()) {
+        let dws_str = dws.to_string();
+        extra.push(("workspace_id", json!(dws_str)));
+        extra.push(("data_workspace_id", json!(dws_str)));
+    }
+    log_service_event(SERVICE_GATEWAY, level, message, &extra);
+}
+
 pub(crate) fn gateway_warn(message: &str) {
     log_service_event(SERVICE_GATEWAY, "warn", message, &[]);
 }
 
-/// [`gateway_warn`] with structured `tenant_id` and optional `data_workspace_id` context fields.
 pub(crate) fn gateway_warn_with(
     message: &str,
     tenant_id: Option<&str>,
     data_workspace_id: Option<Uuid>,
 ) {
-    let mut extra = Vec::with_capacity(3);
-    if let Some(tenant) = tenant_id.filter(|t| !t.is_empty()) {
-        extra.push(("tenant_id", json!(tenant)));
-    }
-    if let Some(dws) = data_workspace_id.filter(|id| !id.is_nil()) {
-        let dws_str = dws.to_string();
-        extra.push(("workspace_id", json!(dws_str)));
-        extra.push(("data_workspace_id", json!(dws_str)));
-    }
-    log_service_event(SERVICE_GATEWAY, "warn", message, &extra);
+    emit_gateway_log_with("warn", message, tenant_id, data_workspace_id);
 }
 
-/// [`gateway_warn`] counterpart for a kill-switch background task that panicked.
 pub(crate) fn gateway_error(message: &str) {
     log_service_event(SERVICE_GATEWAY, "error", message, &[]);
 }
 
-/// [`gateway_error`] with structured `tenant_id` and optional `data_workspace_id` context fields.
 pub(crate) fn gateway_error_with(
     message: &str,
     tenant_id: Option<&str>,
     data_workspace_id: Option<Uuid>,
 ) {
-    let mut extra = Vec::with_capacity(3);
-    if let Some(tenant) = tenant_id.filter(|t| !t.is_empty()) {
-        extra.push(("tenant_id", json!(tenant)));
-    }
-    if let Some(dws) = data_workspace_id.filter(|id| !id.is_nil()) {
-        let dws_str = dws.to_string();
-        extra.push(("workspace_id", json!(dws_str)));
-        extra.push(("data_workspace_id", json!(dws_str)));
-    }
-    log_service_event(SERVICE_GATEWAY, "error", message, &extra);
+    emit_gateway_log_with("error", message, tenant_id, data_workspace_id);
 }
 
 fn default_error_code(status: StatusCode) -> Option<&'static str> {
@@ -368,6 +604,8 @@ fn default_error_code(status: StatusCode) -> Option<&'static str> {
         408 => Some("HTTP_408_REQUEST_TIMEOUT"),
         409 => Some("HTTP_409_CONFLICT"),
         413 => Some("HTTP_413_PAYLOAD_TOO_LARGE"),
+        422 => Some("HTTP_422_UNPROCESSABLE_ENTITY"),
+        428 => Some("HTTP_428_PRECONDITION_REQUIRED"),
         429 => Some("HTTP_429_TOO_MANY_REQUESTS"),
         500 => Some("HTTP_500_INTERNAL_ERROR"),
         502 => Some("HTTP_502_BAD_GATEWAY"),
@@ -380,12 +618,17 @@ fn default_error_code(status: StatusCode) -> Option<&'static str> {
 }
 
 fn infer_actor_type(path: &str, headers: &HeaderMap) -> &'static str {
-    if path == "/healthz"
-        || path == "/api/version"
-        || path == "/version.json"
-        || path == "/api/v1/status"
-        || path == "/api/v1/gateway/status"
-    {
+    if matches!(
+        path,
+        "/healthz"
+            | "/readyz"
+            | "/livez"
+            | "/version"
+            | "/api/version"
+            | "/version.json"
+            | "/api/v1/status"
+            | "/api/v1/gateway/status"
+    ) {
         return "system";
     }
     if path.starts_with("/api/v1/installations") || path == "/v1" || path.starts_with("/v1/") {
@@ -415,12 +658,28 @@ fn log_level_for_status(status: StatusCode) -> &'static str {
     }
 }
 
-/// Axum middleware enforcing Mandat 45 on every HTTP surface (`ingress`, `dashboard`, `gateway`):
+fn merge_log_meta(
+    resp_meta: Option<ResponseLogMeta>,
+    slot_meta: ResponseLogMeta,
+) -> ResponseLogMeta {
+    match resp_meta {
+        Some(resp) => ResponseLogMeta {
+            tenant_id: resp.tenant_id.or(slot_meta.tenant_id),
+            data_workspace_id: resp.data_workspace_id.or(slot_meta.data_workspace_id),
+            actor_type: resp.actor_type.or(slot_meta.actor_type),
+            error_code: resp.error_code.or(slot_meta.error_code),
+        },
+        None => slot_meta,
+    }
+}
+
+/// Axum middleware enforcing Mandat 45 + M333 on every HTTP surface (`ingress`, `http-relay`,
+/// `dashboard`, `gateway`, `model-ingress`):
 /// - Validates or initializes `(request_id, trace_id, span_id, parent_span_id)`.
-/// - Injects `RequestCorrelation` into `request.extensions()` for downstream propagation.
+/// - Injects `RequestCorrelation` into `request.extensions()` and task-local `CURRENT_CORRELATION`.
 /// - Attaches `X-Request-ID` and `traceparent` on EVERY HTTP response.
-/// - Emits 1 compact OVPT NDJSON line on stdout (suppressing routine 200 `/healthz` Kubelet probes
-///   unless the caller explicitly sent `X-Request-ID`).
+/// - Emits 1 compact OVPT NDJSON line on stdout (suppressing routine 200 `/healthz` and `/readyz`
+///   Kubelet probes unless the caller explicitly sent `X-Request-ID`).
 pub async fn http_observability_middleware(
     service: &'static str,
     mut request: Request,
@@ -428,9 +687,9 @@ pub async fn http_observability_middleware(
 ) -> Response {
     let started = Instant::now();
     let method = request.method().as_str().to_owned();
-    let path = sanitize_http_path(request.uri().path());
+    let raw_path = sanitize_http_path(request.uri().path());
     let corr = RequestCorrelation::from_headers(request.headers());
-    let default_actor = infer_actor_type(&path, request.headers());
+    let default_actor = infer_actor_type(&raw_path, request.headers());
     let header_data_workspace_id = request
         .headers()
         .get(HEADER_DATA_WORKSPACE_ID)
@@ -442,27 +701,43 @@ pub async fn http_observability_middleware(
                 .filter(|id| !id.is_nil() && id.to_string() == raw)
         })
         .map(|id| id.to_string());
+    let slot = RequestLogMetaSlot::default();
     request.extensions_mut().insert(corr.clone());
+    request.extensions_mut().insert(slot.clone());
 
-    let mut response = next.run(request).await;
+    let mut response = CURRENT_CORRELATION
+        .scope(
+            corr.clone(),
+            CURRENT_LOG_META.scope(slot.clone(), next.run(request)),
+        )
+        .await;
     let status = response.status();
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     corr.apply_to_response(&mut response);
 
-    // Avoid flooding VictoriaLogs with routine 5-second Kubelet /healthz probes,
-    // while still logging /healthz failures or explicitly traced /healthz requests.
-    let suppress_routine_healthz =
-        path == "/healthz" && status == StatusCode::OK && !corr.explicit_request_id;
-    if !suppress_routine_healthz {
-        let meta = response.extensions().get::<ResponseLogMeta>().cloned();
-        let actor_type = meta
-            .as_ref()
-            .and_then(|m| m.actor_type)
-            .unwrap_or(default_actor);
+    // Avoid flooding VictoriaLogs with routine Kubelet /healthz & /readyz probes,
+    // while still logging probe failures or explicitly traced probe requests.
+    let suppress_routine_probe = matches!(raw_path.as_str(), "/healthz" | "/readyz")
+        && status == StatusCode::OK
+        && !corr.explicit_request_id;
+    if !suppress_routine_probe {
+        let slot_state = slot.snapshot();
+        let path = slot_state
+            .matched_path
+            .as_deref()
+            .map(sanitize_http_path)
+            .unwrap_or(raw_path);
+        let meta = merge_log_meta(
+            response.extensions().get::<ResponseLogMeta>().cloned(),
+            slot_state.meta,
+        );
+        let actor_type = meta.actor_type.unwrap_or(default_actor);
         let mut map = Map::new();
         map.insert("timestamp".into(), json!(now_rfc3339_utc()));
         map.insert("level".into(), json!(log_level_for_status(status)));
         map.insert("service".into(), json!(service));
+        map.insert("version".into(), json!(runtime_version()));
+        map.insert("event".into(), json!("http.request.completed"));
         map.insert("message".into(), json!("http.request.completed"));
         map.insert("request_id".into(), json!(corr.request_id));
         map.insert("trace_id".into(), json!(corr.trace_id));
@@ -470,14 +745,14 @@ pub async fn http_observability_middleware(
         if let Some(parent) = &corr.parent_span_id {
             map.insert("parent_span_id".into(), json!(parent));
         }
-        if let Some(tenant) = meta.as_ref().and_then(|m| m.tenant_id.as_deref())
+        if let Some(tenant) = meta.tenant_id.as_deref()
             && !tenant.is_empty()
         {
             map.insert("tenant_id".into(), json!(sanitize_log_text(tenant)));
         }
         if let Some(dws) = meta
-            .as_ref()
-            .and_then(|m| m.data_workspace_id.as_deref())
+            .data_workspace_id
+            .as_deref()
             .or(header_data_workspace_id.as_deref())
             && !dws.is_empty()
         {
@@ -486,13 +761,16 @@ pub async fn http_observability_middleware(
             map.insert("data_workspace_id".into(), json!(safe_dws));
         }
         map.insert("actor_type".into(), json!(actor_type));
+        map.insert("method".into(), json!(method));
         map.insert("http_method".into(), json!(method));
+        map.insert("path".into(), json!(path));
         map.insert("http_path".into(), json!(path));
+        map.insert("status".into(), json!(status.as_u16()));
         map.insert("http_status".into(), json!(status.as_u16()));
         map.insert("duration_ms".into(), json!(duration_ms));
         if let Some(code) = meta
-            .as_ref()
-            .and_then(|m| m.error_code.as_deref())
+            .error_code
+            .as_deref()
             .or_else(|| default_error_code(status))
         {
             map.insert("error_code".into(), json!(code));
@@ -511,3 +789,7 @@ pub fn correlation_from_request(request: &Request) -> RequestCorrelation {
         .cloned()
         .unwrap_or_else(|| RequestCorrelation::from_headers(request.headers()))
 }
+
+#[cfg(test)]
+#[path = "observability_tests.rs"]
+mod tests;

@@ -282,13 +282,12 @@ impl AuditClient {
         url: reqwest::Url,
     ) -> std::result::Result<T, ControlIdentityError> {
         use ControlIdentityError as Error;
-        let mut response = self
-            .http
-            .get(url)
-            .bearer_auth(&self.token)
-            .send()
-            .await
-            .map_err(|_| Error::Unavailable)?;
+        let mut response = crate::observability::apply_current_correlation(
+            self.http.get(url).bearer_auth(&self.token),
+        )
+        .send()
+        .await
+        .map_err(|_| Error::Unavailable)?;
         match response.status() {
             reqwest::StatusCode::UNAUTHORIZED => return Err(Error::Unauthorized),
             reqwest::StatusCode::FORBIDDEN => return Err(Error::Forbidden),
@@ -381,7 +380,7 @@ impl AuditClient {
         self
     }
     async fn response(&self, request: reqwest::RequestBuilder) -> Result<Value> {
-        let mut response = request
+        let mut response = crate::observability::apply_current_correlation(request)
             .send()
             .await
             .context("gateway unavailable; no unaudited execution is permitted")?;
@@ -427,15 +426,16 @@ impl AuditClient {
                 "api/v1/workers/supervised-reservations",
             )
             .map_err(|_| anyhow::anyhow!("invalid supervised reservation origin"))?;
-        let mut response = self
-            .http
-            .post(url)
-            .bearer_auth(&self.token)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(body)
-            .send()
-            .await
-            .map_err(|_| anyhow::anyhow!("supervised reservation response is unavailable"))?;
+        let mut response = crate::observability::apply_current_correlation(
+            self.http
+                .post(url)
+                .bearer_auth(&self.token)
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(body),
+        )
+        .send()
+        .await
+        .map_err(|_| anyhow::anyhow!("supervised reservation response is unavailable"))?;
         let status = response.status();
         anyhow::ensure!(
             matches!(
@@ -708,16 +708,17 @@ impl AuditClient {
             if remaining.is_zero() {
                 return Err(EventPostFailure::Unavailable.into());
             }
-            let mut response = self
-                .http
-                .post(url.clone())
-                .bearer_auth(&self.token)
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(body.clone())
-                .timeout(remaining.min(EVENT_POST_REQUEST_TIMEOUT))
-                .send()
-                .await
-                .map_err(|_| EventPostFailure::Unavailable)?;
+            let mut response = crate::observability::apply_current_correlation(
+                self.http
+                    .post(url.clone())
+                    .bearer_auth(&self.token)
+                    .header(reqwest::header::CONTENT_TYPE, "application/json")
+                    .body(body.clone())
+                    .timeout(remaining.min(EVENT_POST_REQUEST_TIMEOUT)),
+            )
+            .send()
+            .await
+            .map_err(|_| EventPostFailure::Unavailable)?;
             let status = response.status();
             if !status.is_success() && status != reqwest::StatusCode::TOO_MANY_REQUESTS {
                 // In particular, an old gateway's 404 is never followed by an
@@ -788,16 +789,17 @@ impl AuditClient {
             body.len() <= 256 * 1024,
             "activity batch exceeds the gateway body bound"
         );
-        let mut response = self
-            .http
-            .post(self.base.join("api/v1/events/batch")?)
-            .bearer_auth(&self.token)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(body)
-            .timeout(EVENT_POST_REQUEST_TIMEOUT)
-            .send()
-            .await
-            .map_err(|_| EventPostFailure::Unavailable)?;
+        let mut response = crate::observability::apply_current_correlation(
+            self.http
+                .post(self.base.join("api/v1/events/batch")?)
+                .bearer_auth(&self.token)
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(body)
+                .timeout(EVENT_POST_REQUEST_TIMEOUT),
+        )
+        .send()
+        .await
+        .map_err(|_| EventPostFailure::Unavailable)?;
         let status = response.status();
         if !status.is_success() {
             return Err(EventPostFailure::Rejected(status).into());

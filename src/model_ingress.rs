@@ -6,8 +6,9 @@ use axum::{
     body::Body,
     extract::{Request, State},
     http::{Method, StatusCode, header},
+    middleware,
     response::{IntoResponse, Response},
-    routing::any,
+    routing::{any, get},
 };
 use futures_util::StreamExt;
 use serde::Deserialize;
@@ -49,13 +50,74 @@ fn router(origin: &str, timeout_seconds: u64) -> anyhow::Result<Router> {
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .build()?;
-    Ok(Router::new().fallback(any(forward)).with_state(Relay {
+    let state = Relay {
         origin,
         client,
         timeout,
         inference: Arc::new(tokio::sync::Semaphore::new(1)),
         health: Arc::new(tokio::sync::Semaphore::new(4)),
-    }))
+    };
+    Ok(Router::new()
+        .route("/healthz", get(model_ingress_healthz))
+        .route("/readyz", get(model_ingress_readyz))
+        .route("/version", get(crate::ops_endpoints::version_endpoint))
+        .fallback(any(forward))
+        .layer(middleware::from_fn(|req, next| {
+            crate::problem_details::rfc7807_and_panic_middleware(
+                crate::observability::SERVICE_MODEL_INGRESS,
+                crate::problem_details::ProblemDetailsPolicy::ModelIngress,
+                req,
+                next,
+            )
+        }))
+        .layer(middleware::from_fn(|req, next| {
+            crate::observability::http_observability_middleware(
+                crate::observability::SERVICE_MODEL_INGRESS,
+                req,
+                next,
+            )
+        }))
+        .with_state(state))
+}
+
+/// Expose router with a custom upstream origin (used by contract tests).
+pub fn model_ingress_router_for_origin(
+    origin: &str,
+    timeout_seconds: u64,
+) -> anyhow::Result<Router> {
+    router(origin, timeout_seconds)
+}
+
+async fn model_ingress_healthz() -> Response {
+    let version = crate::build_identity::ProductVersionV1::current().version;
+    let mut response = (
+        StatusCode::OK,
+        Json(json!({
+            "status": "ok",
+            "service": crate::observability::SERVICE_MODEL_INGRESS,
+            "version": version,
+        })),
+    )
+        .into_response();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
+async fn model_ingress_readyz(State(state): State<Relay>, request: Request) -> Response {
+    let corr = crate::observability::correlation_from_request(&request);
+    crate::ops_endpoints::probe_upstream_readyz(
+        &state.client,
+        &state.origin,
+        "/health",
+        crate::observability::SERVICE_MODEL_INGRESS,
+        "MODEL_UPSTREAM_NOT_READY",
+        "Isolated model backend is not ready.",
+        &corr,
+    )
+    .await
 }
 fn failure(status: StatusCode) -> Response {
     let mut response = (
@@ -157,6 +219,7 @@ async fn forward_inner(state: Relay, request: Request) -> Response {
     } else {
         "/health"
     };
+    let corr = crate::observability::correlation_from_request(&request);
     let bytes = match read_request(request.into_body()).await {
         Ok(bytes) => bytes,
         Err(status) => return failure(status),
@@ -180,7 +243,7 @@ async fn forward_inner(state: Relay, request: Request) -> Response {
     };
     // Deliberately do not copy caller Authorization, Cookie, forwarding fields
     // or any other credential into the unauthenticated isolated model.
-    upstream = upstream.header(header::ACCEPT, "application/json");
+    upstream = corr.apply_to_reqwest(upstream.header(header::ACCEPT, "application/json"));
     let mut response = match upstream.send().await {
         Ok(response) => response,
         Err(error) => {

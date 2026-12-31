@@ -289,21 +289,28 @@ fn cldut_018_request_id_and_traceparent_validation_and_correlation_headers() {
     let ts = now_rfc3339_utc();
     assert!(ts.ends_with('Z') && chrono::DateTime::parse_from_rfc3339(&ts).is_ok());
 
-    // Bornes exactes X-Request-ID : 7 (refus), 8 (ok), 64 (ok), 65 (refus).
-    let len7 = "a".repeat(7);
+    // Bornes exactes X-Request-ID (M333) : 0 (refus), 1 (ok), 128 (ok), 129 (refus), préfixes secrets (refus).
+    let len1 = "a";
     let len8 = "aB0._-z9";
-    let len64 = "R".repeat(64);
-    let len65 = "R".repeat(65);
-    assert_eq!(parse_valid_request_id(&len7), None);
+    let len128 = "R".repeat(128);
+    let len129 = "R".repeat(129);
+    assert_eq!(parse_valid_request_id(""), None);
+    assert_eq!(parse_valid_request_id(len1), Some(len1));
     assert_eq!(parse_valid_request_id(len8), Some(len8));
-    assert_eq!(parse_valid_request_id(&len64), Some(len64.as_str()));
-    assert_eq!(parse_valid_request_id(&len65), None);
+    assert_eq!(parse_valid_request_id(&len128), Some(len128.as_str()));
+    assert_eq!(parse_valid_request_id(&len129), None);
     for bad in [
         "req_bad\r\nid",
         "req_bad space",
         "req_bad/slash",
         "req_bad:colon",
         "req_éaccent",
+        "sk-1234567890abcdef",
+        "hvs.CAESIFakeVaultToken",
+        "ghp_FakeGitHubToken1234",
+        "glpat-FakeGitLabToken12",
+        "xoxb-FakeSlackToken1234",
+        "eyJhbGciOiJIUzI1NiJ9.a.b",
     ] {
         assert_eq!(
             parse_valid_request_id(bad),
@@ -342,9 +349,15 @@ fn cldut_018_request_id_and_traceparent_validation_and_correlation_headers() {
         );
     }
 
-    // Générateurs et propagation.
+    // Générateurs et propagation (RFC 4122 UUIDv4).
     let rid = generate_request_id();
-    assert!(rid.starts_with("req_") && parse_valid_request_id(&rid) == Some(rid.as_str()));
+    assert_eq!(
+        uuid::Uuid::parse_str(&rid)
+            .expect("UUIDv4 attendu")
+            .get_version_num(),
+        4
+    );
+    assert_eq!(parse_valid_request_id(&rid), Some(rid.as_str()));
     assert_eq!(generate_trace_id().len(), 32);
     assert_eq!(generate_span_id().len(), 16);
 
@@ -369,7 +382,12 @@ fn cldut_018_request_id_and_traceparent_validation_and_correlation_headers() {
     forged.insert(HEADER_TRACEPARENT, HeaderValue::from_static("bad-tp"));
     let generated = RequestCorrelation::from_headers(&forged);
     assert!(!generated.explicit_request_id);
-    assert!(generated.request_id.starts_with("req_"));
+    assert_eq!(
+        uuid::Uuid::parse_str(&generated.request_id)
+            .expect("UUIDv4 attendu")
+            .get_version_num(),
+        4
+    );
     assert!(generated.parent_span_id.is_none());
     assert_eq!(generated.trace_flags, "01");
     generated.apply_to_header_map(&mut forged);

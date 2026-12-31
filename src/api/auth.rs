@@ -168,6 +168,7 @@ impl FromRequestParts<GatewayState> for ReadIdentity {
 
     async fn from_request_parts(parts: &mut Parts, state: &GatewayState) -> ApiResult<Self> {
         let (tenant, role) = state.authorize(&parts.headers, false).await?;
+        crate::observability::record_current_tenant(&tenant.tenant_id);
         if super::has_forbidden_identity_header(&parts.headers) {
             return Err(super::error(
                 StatusCode::BAD_REQUEST,
@@ -186,6 +187,7 @@ impl FromRequestParts<GatewayState> for RunnerIdentity {
 
     async fn from_request_parts(parts: &mut Parts, state: &GatewayState) -> ApiResult<Self> {
         let (tenant, _) = state.authorize(&parts.headers, true).await?;
+        crate::observability::record_current_tenant(&tenant.tenant_id);
         if super::has_forbidden_identity_header(&parts.headers) {
             return Err(super::error(
                 StatusCode::BAD_REQUEST,

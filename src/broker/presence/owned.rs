@@ -697,17 +697,22 @@ impl PreparedOwnedPresence {
         retry_action: Option<&'static str>,
     ) {
         let profile = Redactor::new(self.secrets.clone()).text(&self.scope.profile_id);
-        eprintln!(
-            "{}",
-            serde_json::json!({
-                "component": "broker_owned_presence",
-                "event": event,
-                "profile": profile,
-                "journal": journal,
-                "reason": error.map(|error| error.to_string()),
-                "retry_action": retry_action,
-                "runtime_state": "unknown",
-            })
+        crate::observability::log_service_event(
+            crate::observability::SERVICE_BROKER,
+            "warn",
+            "broker.owned_presence.event",
+            &[
+                ("component", serde_json::json!("broker_owned_presence")),
+                ("event", serde_json::json!(event)),
+                ("profile", serde_json::json!(profile)),
+                ("journal", serde_json::json!(journal)),
+                (
+                    "reason",
+                    serde_json::json!(error.map(|error| error.to_string())),
+                ),
+                ("retry_action", serde_json::json!(retry_action)),
+                ("runtime_state", serde_json::json!("unknown")),
+            ],
         );
     }
 }

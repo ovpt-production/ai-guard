@@ -376,9 +376,12 @@ fn cve_shield_listener_bounds_observability_and_redaction() {
             .is_ok()
     );
 
-    // Observability header sanitization against CRLF / log forging
-    assert_eq!(parse_valid_request_id("short"), None);
+    // Observability header sanitization against CRLF / log forging / secret echo (OVPT 1..=128)
+    assert_eq!(parse_valid_request_id(""), None);
+    assert_eq!(parse_valid_request_id(&"a".repeat(129)), None);
+    assert_eq!(parse_valid_request_id("sk-secret-token"), None);
     assert_eq!(parse_valid_request_id("bad\r\nid-123456"), None);
+    assert_eq!(parse_valid_request_id("req-1"), Some("req-1"));
     assert_eq!(
         parse_valid_request_id("req_0123456789abcdef"),
         Some("req_0123456789abcdef")

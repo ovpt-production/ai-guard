@@ -355,7 +355,7 @@ async fn l7_rate_limit_middleware(
     request: Request,
     next: Next,
 ) -> Response {
-    if request.uri().path() == "/healthz" {
+    if matches!(request.uri().path(), "/healthz" | "/readyz" | "/version") {
         return next.run(request).await;
     }
     let key = request
@@ -399,6 +399,17 @@ pub struct GatewayState {
     l7_rate_limiter: Arc<L7RateLimiter>,
 }
 impl GatewayState {
+    pub(crate) fn is_ready(&self) -> bool {
+        self.valid_credentials
+            && !self.tenants.is_empty()
+            && self.tenants.iter().all(|tenant| tenant.store.healthy())
+            && self
+                .owned_human
+                .as_ref()
+                .is_none_or(|owned| owned.healthy())
+            && self.aifm.as_ref().is_none_or(|aifm| aifm.store().healthy())
+    }
+
     #[cfg(test)]
     pub(crate) fn fixture_stream_slots(&self) -> Arc<tokio::sync::Semaphore> {
         Arc::clone(&self.tenants[0].streams)
@@ -1461,7 +1472,9 @@ fn ui_proxy_same_origin(headers: &HeaderMap, expected: &str) -> bool {
 }
 
 fn browser_api_path(path: &str) -> bool {
-    path == "/api/version"
+    path == "/version"
+        || path == "/readyz"
+        || path == "/api/version"
         || path == "/version.json"
         || path == "/api/v1/status"
         || path == "/api/v1/gateway/status"
@@ -1585,8 +1598,11 @@ async fn gateway_security_headers(
         if (!state.guard_v1.explicit_enabled() && within("/v1"))
             || (state.aifm.is_none()
                 && (within("/api/v1/installations") || within("/ui-proxy/workspaces")))
+            || (state.persistent_sessions.is_none() && within("/api/v1/human/persistent-sessions"))
         {
-            return apply_security_headers(StatusCode::NOT_FOUND.into_response());
+            return crate::problem_details::mark_opaque_empty_not_found(apply_security_headers(
+                StatusCode::NOT_FOUND.into_response(),
+            ));
         }
     }
     let configured = state.oidc.as_ref();
@@ -1601,7 +1617,9 @@ async fn gateway_security_headers(
     let dedicated_ui_origin = dedicated_ui_origin.as_deref();
     // OPUS-033: without a dedicated origin, the workspace UI is not served at all.
     if is_ui_proxy && dedicated_ui_origin.is_none() {
-        return apply_security_headers(StatusCode::NOT_FOUND.into_response());
+        return crate::problem_details::mark_opaque_empty_not_found(apply_security_headers(
+            StatusCode::NOT_FOUND.into_response(),
+        ));
     }
 
     // PISTE-GUARD-04 / OPUS-033: When a dedicated `ui_proxy_origin` is configured, strictly
@@ -1710,9 +1728,17 @@ async fn gateway_security_headers(
 /// gateway's bounded, typed rate error carries a retry hint; quota and durable
 /// audit-capacity refusals retain their distinct bodies and no Retry-After.
 async fn write_rate_retry_header(response: Response) -> Response {
+    let ct = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .map(str::trim);
     if response.status() != StatusCode::TOO_MANY_REQUESTS
-        || response.headers().get(header::CONTENT_TYPE)
-            != Some(&HeaderValue::from_static("application/json"))
+        || !matches!(
+            ct,
+            Some("application/json") | Some(crate::problem_details::PROBLEM_JSON_CONTENT_TYPE)
+        )
     {
         return response;
     }
@@ -1884,6 +1910,14 @@ pub fn gateway_router(state: GatewayState) -> Router {
             l7_rate_limit_middleware,
         ))
         .layer(middleware::from_fn(|req, next| {
+            crate::problem_details::rfc7807_and_panic_middleware(
+                crate::observability::SERVICE_GATEWAY,
+                crate::problem_details::ProblemDetailsPolicy::Standard,
+                req,
+                next,
+            )
+        }))
+        .layer(middleware::from_fn(|req, next| {
             crate::observability::http_observability_middleware(
                 crate::observability::SERVICE_GATEWAY,
                 req,
@@ -1894,23 +1928,35 @@ pub fn gateway_router(state: GatewayState) -> Router {
 
 /// Control API served at the root of the dedicated listener.
 pub fn gateway_control_router(state: GatewayState) -> Router {
-    control_transport::router(state).layer(middleware::from_fn(|req, next| {
-        crate::observability::http_observability_middleware(
-            crate::observability::SERVICE_GATEWAY,
-            req,
-            next,
-        )
-    }))
+    control_transport::router(state)
+        .layer(middleware::from_fn(|req, next| {
+            crate::problem_details::rfc7807_and_panic_middleware(
+                crate::observability::SERVICE_GATEWAY,
+                crate::problem_details::ProblemDetailsPolicy::Standard,
+                req,
+                next,
+            )
+        }))
+        .layer(middleware::from_fn(|req, next| {
+            crate::observability::http_observability_middleware(
+                crate::observability::SERVICE_GATEWAY,
+                req,
+                next,
+            )
+        }))
 }
 
 /// AUD-GUARD-002 / AUD-X-002: Machine-to-machine interconnect surface served on the
 /// dedicated mTLS listener (`--interconnect-listen`, e.g. `:8443`).
 ///
-/// Exposes ONLY `/healthz`, GuardPort (`/v1/*` when enabled) and AIFM Mode 2
+/// Exposes ONLY `/healthz`, `/readyz`, `/version`, GuardPort (`/v1/*` when enabled) and AIFM Mode 2
 /// (`/api/v1/installations/*` when enabled). Human, OIDC, legacy, and control-recovery
 /// routes are intentionally NEVER mounted on this listener.
 pub fn gateway_interconnect_router(state: GatewayState) -> Router {
-    let mut router = Router::new().route("/healthz", get(gateway_health));
+    let mut router = Router::new()
+        .route("/healthz", get(gateway_health))
+        .route("/readyz", get(crate::ops_endpoints::gateway_readyz))
+        .route("/version", get(crate::ops_endpoints::version_endpoint));
     if state.aifm.is_some() {
         router = router.nest(API_PREFIX, aifm::routes());
     }
@@ -1934,6 +1980,14 @@ pub fn gateway_interconnect_router(state: GatewayState) -> Router {
             state.clone(),
             l7_rate_limit_middleware,
         ))
+        .layer(middleware::from_fn(|req, next| {
+            crate::problem_details::rfc7807_and_panic_middleware(
+                crate::observability::SERVICE_GATEWAY,
+                crate::problem_details::ProblemDetailsPolicy::Standard,
+                req,
+                next,
+            )
+        }))
         .layer(middleware::from_fn(|req, next| {
             crate::observability::http_observability_middleware(
                 crate::observability::SERVICE_GATEWAY,
@@ -2029,6 +2083,8 @@ fn gateway_base_router(state: GatewayState) -> Router {
     }
     let mut router = Router::new()
         .route("/healthz", get(gateway_health))
+        .route("/readyz", get(crate::ops_endpoints::gateway_readyz))
+        .route("/version", get(crate::ops_endpoints::version_endpoint))
         .route("/api/version", get(product_version))
         .route("/api/v1/status", get(gateway_build_status))
         .nest("/auth/oidc", oidc::routes())
@@ -3078,6 +3134,7 @@ fn dashboard_router_with_bounds(
         proxy,
         client: reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(3))
+            .read_timeout(Duration::from_secs(35))
             .redirect(reqwest::redirect::Policy::none())
             .pool_max_idle_per_host(0)
             .no_proxy()
@@ -3088,6 +3145,8 @@ fn dashboard_router_with_bounds(
             "/healthz",
             get(|| async { Json(json!({"status":"ok","service":"dashboard"})) }),
         )
+        .route("/readyz", get(dashboard_readyz))
+        .route("/version", get(crate::ops_endpoints::version_endpoint))
         .route("/api/version", get(product_version))
         .route("/version.json", get(product_version))
         .route("/api/v1/status", get(dashboard_build_status))
@@ -3261,6 +3320,14 @@ fn dashboard_router_with_bounds(
             dashboard_security_headers,
         ))
         .layer(middleware::from_fn(|req, next| {
+            crate::problem_details::rfc7807_and_panic_middleware(
+                crate::observability::SERVICE_DASHBOARD,
+                crate::problem_details::ProblemDetailsPolicy::Standard,
+                req,
+                next,
+            )
+        }))
+        .layer(middleware::from_fn(|req, next| {
             crate::observability::http_observability_middleware(
                 crate::observability::SERVICE_DASHBOARD,
                 req,
@@ -3269,19 +3336,42 @@ fn dashboard_router_with_bounds(
         }))
         .with_state(s))
 }
+
+async fn dashboard_readyz(State(state): State<DashboardState>, request: Request) -> Response {
+    let corr = crate::observability::correlation_from_request(&request);
+    crate::ops_endpoints::probe_upstream_readyz(
+        &state.client,
+        &state.upstream,
+        "/readyz",
+        crate::observability::SERVICE_DASHBOARD,
+        "UPSTREAM_NOT_READY",
+        "Upstream gateway is not ready.",
+        &corr,
+    )
+    .await
+}
+
 async fn opaque_machine_not_found() -> Response {
-    StatusCode::NOT_FOUND.into_response()
+    crate::problem_details::mark_opaque_empty_not_found(StatusCode::NOT_FOUND.into_response())
 }
 
 fn is_reserved_spa_prefix(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
-    ["/api", "/auth", "/v1", "/ui-proxy", "/healthz", "/readyz"]
-        .iter()
-        .any(|prefix| {
-            lower
-                .strip_prefix(prefix)
-                .is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))
-        })
+    [
+        "/api",
+        "/auth",
+        "/v1",
+        "/ui-proxy",
+        "/healthz",
+        "/readyz",
+        "/version",
+    ]
+    .iter()
+    .any(|prefix| {
+        lower
+            .strip_prefix(prefix)
+            .is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))
+    })
 }
 
 fn has_static_file_extension(path: &str) -> bool {
@@ -3622,7 +3712,9 @@ async fn dashboard_security_headers(
         || within("/api/v1/installations")
         || (!state.persistent_sessions_enabled && within("/api/v1/human/persistent-sessions"))
     {
-        return apply_security_headers(StatusCode::NOT_FOUND.into_response());
+        return crate::problem_details::mark_opaque_empty_not_found(apply_security_headers(
+            StatusCode::NOT_FOUND.into_response(),
+        ));
     }
     let callback = state.oidc_web_origin.is_some()
         && request.method() == "GET"
@@ -3838,16 +3930,32 @@ async fn dashboard_oidc_proxy(
             HeaderValue::from_static("/auth/oidc/complete"),
         );
     } else {
-        if headers
+        let ct = headers
             .get(header::CONTENT_TYPE)
-            .is_none_or(|v| v != "application/json")
-        {
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(';').next())
+            .map(str::trim);
+        let valid_ct = if status.is_success() {
+            ct == Some("application/json")
+        } else {
+            matches!(
+                ct,
+                Some("application/json") | Some(crate::problem_details::PROBLEM_JSON_CONTENT_TYPE)
+            )
+        };
+        if !valid_ct {
             return Err(oidc::invalid_request());
         }
-        response.headers_mut().insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("application/json"),
-        );
+        let out_ct = if !status.is_success()
+            && ct == Some(crate::problem_details::PROBLEM_JSON_CONTENT_TYPE)
+        {
+            crate::problem_details::PROBLEM_JSON_CONTENT_TYPE
+        } else {
+            "application/json"
+        };
+        response
+            .headers_mut()
+            .insert(header::CONTENT_TYPE, HeaderValue::from_static(out_ct));
     }
     let mut cookies = headers.get_all(header::SET_COOKIE).iter();
     if let Some(cookie) = cookies.next() {
@@ -5042,7 +5150,6 @@ async fn dashboard_human_preflight_failure(
     mut response: reqwest::Response,
 ) -> (StatusCode, Json<Value>) {
     #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
     struct Envelope {
         error: Rejection,
     }
@@ -5358,10 +5465,13 @@ mod ingestion_window_tests {
         let body = axum::body::to_bytes(conflict.into_body(), 4096)
             .await
             .unwrap();
+        let conflict_json = serde_json::from_slice::<Value>(&body).unwrap();
         assert_eq!(
-            serde_json::from_slice::<Value>(&body).unwrap(),
-            json!({"error": "Un identifiant du lot existe déjà avec un contenu différent."})
+            conflict_json["error"],
+            "Un identifiant du lot existe déjà avec un contenu différent."
         );
+        assert_eq!(conflict_json["type"], "about:blank");
+        assert_eq!(conflict_json["status"], 409);
         assert_eq!(store.head().unwrap(), base + 2);
         assert_eq!(
             post("/api/events/batch", batch).await.unwrap().status(),

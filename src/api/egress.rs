@@ -321,10 +321,13 @@ mod tests {
                 .unwrap();
             let text = std::str::from_utf8(&bytes).unwrap();
             assert!(!text.contains(private_field));
+            let parsed = serde_json::from_str::<Value>(text).unwrap();
             assert_eq!(
-                serde_json::from_str::<Value>(text).unwrap(),
-                json!({"error":{"code":"egress_invalid","retry_action":"none"}})
+                parsed["error"],
+                json!({"code":"egress_invalid","retry_action":"none"})
             );
+            assert_eq!(parsed["type"], "about:blank");
+            assert_eq!(parsed["code"], "EGRESS_INVALID");
         }
         assert_eq!(store.head().unwrap(), before);
     }
@@ -580,10 +583,13 @@ mod tests {
             .unwrap();
         let text = std::str::from_utf8(&bytes).unwrap();
         assert!(!text.contains(private_field));
+        let parsed = serde_json::from_str::<Value>(text).unwrap();
         assert_eq!(
-            serde_json::from_str::<Value>(text).unwrap(),
-            json!({"error":{"code":"egress_invalid","retry_action":"none"}})
+            parsed["error"],
+            json!({"code":"egress_invalid","retry_action":"none"})
         );
+        assert_eq!(parsed["type"], "about:blank");
+        assert_eq!(parsed["code"], "EGRESS_INVALID");
         assert_eq!((a.head().unwrap(), b.head().unwrap()), before);
 
         let response = post("opening-runner-a", body.clone()).await.unwrap();

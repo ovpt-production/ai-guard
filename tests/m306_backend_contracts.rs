@@ -1036,16 +1036,21 @@ async fn ux30_dashboard_spa_fallback_and_csp_are_strict() {
     }
 
     // Reserved prefixes stay 404/405/503 — NEVER return SPA HTML!
-    for reserved in [
-        "/auth/unknown",
-        "/v1/unknown",
-        "/ui-proxy/unknown",
-        "/readyz",
-    ] {
+    for reserved in ["/auth/unknown", "/v1/unknown", "/ui-proxy/unknown"] {
         let resp = http.get(format!("{base}{reserved}")).send().await.unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{reserved}");
         assert!(!resp.text().await.unwrap().contains("OVPT-AI-GUARD-SPA"));
     }
+    let readyz = http.get(format!("{base}/readyz")).send().await.unwrap();
+    assert_eq!(readyz.status(), StatusCode::SERVICE_UNAVAILABLE, "/readyz");
+    assert_eq!(
+        readyz
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("application/problem+json")
+    );
+    assert!(!readyz.text().await.unwrap().contains("OVPT-AI-GUARD-SPA"));
     let unknown_api = http
         .get(format!("{base}/api/v1/does-not-exist"))
         .send()

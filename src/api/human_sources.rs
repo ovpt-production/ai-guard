@@ -3274,6 +3274,8 @@ pub(super) const REGISTERED_ROUTES: &[(&str, &[&str])] = &[
     ("/auth/oidc/status", &["GET", "HEAD"]),
     ("/auth/oidc/tokens", &["POST"]),
     ("/healthz", &["GET", "HEAD"]),
+    ("/readyz", &["GET", "HEAD"]),
+    ("/version", &["GET", "HEAD"]),
 ];
 
 /// Runs only on a matched existing route, before extractors or body polling.
@@ -3282,10 +3284,13 @@ pub(super) async fn route_gate(
     request: Request,
     next: Next,
 ) -> Response {
+    let template = super::control_transport::matched_template(&request);
+    if let Some(tpl) = template {
+        crate::observability::record_current_matched_path(tpl);
+    }
     let Some(owned) = &state.owned_human else {
         return next.run(request).await;
     };
-    let template = super::control_transport::matched_template(&request);
     let Some(template) = template else {
         return next.run(request).await;
     };
@@ -3295,25 +3300,33 @@ pub(super) async fn route_gate(
     // unexpected query strings return 400 INVALID_REQUEST (never 503).
     if aifm::is_aifm_template(template) {
         if state.aifm.is_none() {
-            return StatusCode::NOT_FOUND.into_response();
+            return crate::problem_details::mark_opaque_empty_not_found(
+                StatusCode::NOT_FOUND.into_response(),
+            );
         }
         return next.run(request).await;
     }
     if ui_proxy::is_ui_proxy_template(template) {
         if state.aifm.is_none() {
-            return StatusCode::NOT_FOUND.into_response();
+            return crate::problem_details::mark_opaque_empty_not_found(
+                StatusCode::NOT_FOUND.into_response(),
+            );
         }
         return next.run(request).await;
     }
     if guard_v1::is_guard_v1_template(template, state.guard_v1.path_prefix().as_deref()) {
         if !state.guard_v1.explicit_enabled() {
-            return StatusCode::NOT_FOUND.into_response();
+            return crate::problem_details::mark_opaque_empty_not_found(
+                StatusCode::NOT_FOUND.into_response(),
+            );
         }
         return next.run(request).await;
     }
     if human::persistent_sessions::is_persistent_session_template(template) {
         if state.persistent_sessions.is_none() {
-            return StatusCode::NOT_FOUND.into_response();
+            return crate::problem_details::mark_opaque_empty_not_found(
+                StatusCode::NOT_FOUND.into_response(),
+            );
         }
         return next.run(request).await;
     }
@@ -3417,7 +3430,14 @@ pub(super) async fn route_gate(
         )
             .into_response();
     }
-    let allowed = (["/healthz", "/api/version", "/api/v1/status"].contains(&path)
+    let allowed = ([
+        "/healthz",
+        "/readyz",
+        "/version",
+        "/api/version",
+        "/api/v1/status",
+    ]
+    .contains(&path)
         && (request.method() == "GET" || request.method() == "HEAD"))
         || super::control_transport::owned_broker_request(&request)
         || super::control_transport::owned_kubernetes_session_request(&request)

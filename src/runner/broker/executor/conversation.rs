@@ -566,7 +566,15 @@ impl ConversationOwner for Owner {
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             if self.supervise(pipes, container_id, stop).await.is_err() {
-                eprintln!("owned conversation channel requires reconciliation");
+                crate::observability::log_service_event(
+                    crate::observability::SERVICE_BROKER_EXECUTOR,
+                    "warn",
+                    "owned conversation channel requires reconciliation",
+                    &[(
+                        "event",
+                        serde_json::json!("broker.executor.conversation_reconcile_required"),
+                    )],
+                );
             }
         })
     }

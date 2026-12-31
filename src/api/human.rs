@@ -825,6 +825,19 @@ impl VerifiedHuman {
         if super::has_forbidden_identity_header(&parts.headers) {
             return Err(invalid_request());
         }
+        crate::observability::record_current_actor_type("user");
+        match &proof.source {
+            HumanProofSource::Local(idx) => {
+                if let Some(tenant) = state.tenants.get(*idx) {
+                    crate::observability::record_current_tenant(&tenant.tenant_id);
+                }
+            }
+            HumanProofSource::Oidc(_) => {
+                if state.tenants.len() == 1 {
+                    crate::observability::record_current_tenant(&state.tenants[0].tenant_id);
+                }
+            }
+        }
         Ok(proof)
     }
 }
@@ -1573,6 +1586,7 @@ pub(super) fn registered_context(
         .find(|tenant| tenant.tenant_id == binding.tenant_id)
         .ok_or_else(|| context_failure("context_revoked"))?
         .clone();
+    crate::observability::record_current_tenant(&tenant.tenant_id);
     context.ensure_valid().map_err(state_failure)?;
     Ok((context, tenant))
 }

@@ -19,13 +19,14 @@ impl Transport {
             .try_acquire()
             .map_err(|_| KubernetesError::Busy)?;
         self.credentials.revalidate()?;
-        let response = self
-            .client
-            .get(format!("{}{path}", self.endpoint))
-            .header("accept", "application/json")
-            .send()
-            .await
-            .map_err(transport_error)?;
+        let response = crate::observability::apply_current_correlation(
+            self.client
+                .get(format!("{}{path}", self.endpoint))
+                .header("accept", "application/json"),
+        )
+        .send()
+        .await
+        .map_err(transport_error)?;
         if response.status() != reqwest::StatusCode::OK {
             return Err(KubernetesError::ApiRejected(response.status().as_u16()));
         }
@@ -57,18 +58,19 @@ impl Transport {
             .try_acquire()
             .map_err(|_| KubernetesError::Busy)?;
         self.credentials.revalidate()?;
-        let response = self
-            .client
-            .post(format!(
-                "{}/apis/authorization.k8s.io/v1/selfsubjectaccessreviews",
-                self.endpoint
-            ))
-            .header("accept", "application/json")
-            .header("content-type", "application/json")
-            .body(body)
-            .send()
-            .await
-            .map_err(transport_error)?;
+        let response = crate::observability::apply_current_correlation(
+            self.client
+                .post(format!(
+                    "{}/apis/authorization.k8s.io/v1/selfsubjectaccessreviews",
+                    self.endpoint
+                ))
+                .header("accept", "application/json")
+                .header("content-type", "application/json")
+                .body(body),
+        )
+        .send()
+        .await
+        .map_err(transport_error)?;
         if response.status() != reqwest::StatusCode::CREATED {
             return Err(KubernetesError::ApiRejected(response.status().as_u16()));
         }

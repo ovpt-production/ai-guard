@@ -667,8 +667,18 @@ async fn register(
                 if let Some(attempt) = &state.recovery_attempt {
                     let arm_id = registration.arm_id().to_owned();
                     if let Err(error) = attempt.try_schedule_legacy(registration) {
-                        eprintln!(
-                            "broker enforcer: legacy recovery catch-up scheduling failed for arm {arm_id}: {error:?}"
+                        crate::observability::log_service_event(
+                            crate::observability::SERVICE_BROKER_ENFORCER,
+                            "warn",
+                            "broker enforcer: legacy recovery catch-up scheduling failed",
+                            &[
+                                (
+                                    "event",
+                                    serde_json::json!("enforcer.recovery.schedule_failed"),
+                                ),
+                                ("arm_id", serde_json::json!(arm_id)),
+                                ("reason", serde_json::json!(format!("{error:?}"))),
+                            ],
                         );
                     }
                 }

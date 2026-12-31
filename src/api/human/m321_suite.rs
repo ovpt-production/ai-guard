@@ -1340,14 +1340,17 @@ async fn suite_approvals_feed(
                     let client = client.clone();
                     let auth = bearer_header.clone();
                     let corr = corr_id.clone();
+                    let outbound_corr = crate::observability::current_or_fresh_correlation();
                     let bridge = bridge_token.clone();
                     let actor = actor_sub_for_peers.clone();
                     futures.push(tokio::spawn(async move {
-                        let mut req = client
-                            .get(target_url)
-                            .header(header::ACCEPT, "application/json")
-                            .header(M321_CORRELATION_HEADER, corr)
-                            .header(M321_SUITE_ACTOR_SUB_HEADER, actor);
+                        let mut req = outbound_corr.apply_to_reqwest(
+                            client
+                                .get(target_url)
+                                .header(header::ACCEPT, "application/json")
+                                .header(M321_CORRELATION_HEADER, corr)
+                                .header(M321_SUITE_ACTOR_SUB_HEADER, actor),
+                        );
                         if let Some(bt) = bridge {
                             req = req.header(M321_SUITE_BRIDGE_TOKEN_HEADER, bt);
                         }
@@ -2516,19 +2519,21 @@ async fn suite_provision_workspace(
         };
         target_url.set_path(peer_path);
         target_url.set_query(None);
-        let mut req_builder = client
-            .post(target_url)
-            .header(header::ACCEPT, "application/json")
-            .header(M321_CORRELATION_HEADER, &corr_id)
-            .header(M321_SUITE_ACTOR_SUB_HEADER, &actor_sub)
-            .json(&json!({
-                "slug": slug,
-                "display_name": display_name,
-                "idp_group": idp_group,
-                "security_profile": security_profile,
-                "apps": [app],
-                "idempotency_key": idempotency_key,
-            }));
+        let mut req_builder = crate::observability::apply_current_correlation(
+            client
+                .post(target_url)
+                .header(header::ACCEPT, "application/json")
+                .header(M321_CORRELATION_HEADER, &corr_id)
+                .header(M321_SUITE_ACTOR_SUB_HEADER, &actor_sub)
+                .json(&json!({
+                    "slug": slug,
+                    "display_name": display_name,
+                    "idp_group": idp_group,
+                    "security_profile": security_profile,
+                    "apps": [app],
+                    "idempotency_key": idempotency_key,
+                })),
+        );
         if let Some(bt) = &bridge_token {
             req_builder = req_builder.header(M321_SUITE_BRIDGE_TOKEN_HEADER, bt);
         }
@@ -3156,18 +3161,20 @@ async fn suite_emergency_revoke(
                 Ok(mut url) => {
                     url.set_path(path);
                     url.set_query(None);
-                    let mut req_builder = client
-                        .post(url)
-                        .header(header::ACCEPT, "application/json")
-                        .header(M321_CORRELATION_HEADER, &corr_id)
-                        .header(M321_SUITE_ACTOR_SUB_HEADER, &actor_sub)
-                        .json(&json!({
-                            "subject": target_subject,
-                            "confirm_subject": confirm_subject,
-                            "reason": clean_reason,
-                            "revocation_receipt_id": receipt_id,
-                            "correlation_id": corr_id,
-                        }));
+                    let mut req_builder = crate::observability::apply_current_correlation(
+                        client
+                            .post(url)
+                            .header(header::ACCEPT, "application/json")
+                            .header(M321_CORRELATION_HEADER, &corr_id)
+                            .header(M321_SUITE_ACTOR_SUB_HEADER, &actor_sub)
+                            .json(&json!({
+                                "subject": target_subject,
+                                "confirm_subject": confirm_subject,
+                                "reason": clean_reason,
+                                "revocation_receipt_id": receipt_id,
+                                "correlation_id": corr_id,
+                            })),
+                    );
                     if let Some(bt) = &bridge_token {
                         req_builder = req_builder.header(M321_SUITE_BRIDGE_TOKEN_HEADER, bt);
                     }

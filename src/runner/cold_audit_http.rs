@@ -266,19 +266,20 @@ impl AuditClient {
             .base
             .join(path)
             .map_err(|_| ColdAuditHttpError::InvalidRequest)?;
-        let mut request = self
-            .http
-            .request(
-                if body.is_some() {
-                    Method::POST
-                } else {
-                    Method::GET
-                },
-                url,
-            )
-            .bearer_auth(&self.token)
-            .header(header::ACCEPT, "application/json")
-            .header(header::CACHE_CONTROL, "no-store");
+        let mut request = crate::observability::apply_current_correlation(
+            self.http
+                .request(
+                    if body.is_some() {
+                        Method::POST
+                    } else {
+                        Method::GET
+                    },
+                    url,
+                )
+                .bearer_auth(&self.token)
+                .header(header::ACCEPT, "application/json")
+                .header(header::CACHE_CONTROL, "no-store"),
+        );
         if let Some(body) = body {
             request = request
                 .header(header::CONTENT_TYPE, "application/json")
