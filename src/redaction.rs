@@ -2,25 +2,59 @@ use regex::Regex;
 use serde_json::Value;
 use std::sync::LazyLock;
 
-static PRIVATE_KEY: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----")
-        .unwrap()
+fn compile_regex(pattern: &str) -> Option<Regex> {
+    Regex::new(pattern).ok()
+}
+
+fn replace_regex(re: &Option<Regex>, input: &str, replacement: &str) -> String {
+    match re {
+        Some(compiled) => compiled.replace_all(input, replacement).into_owned(),
+        None => input.to_owned(),
+    }
+}
+
+static PRIVATE_KEY: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    compile_regex(r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----")
 });
-static AUTH: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+").unwrap());
-static KEY_VALUE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)\b((?:[A-Z0-9]+[_-])*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|passwd|secret|credential|authorization|cookie))\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)"#).unwrap()
+static COOKIE_HEADER: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    compile_regex(
+        r#"(?i)\b((?:Set-)?Cookie)\s*:\s*(?:"[^"]*"|'[^']*'|[^\s,;]+(?:\s*;\s*[^\s,;]+)*)"#,
+    )
 });
-static FLAG_SECRET: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)(--(?:[a-z0-9]+[-_])*(?:api[-_]?key|token|password|passwd|secret|credential))\s+(?:"[^"]*"|'[^']*'|[^\s,;]+)"#).unwrap()
+static AUTH_TOKEN_HEADER: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    compile_regex(r"(?i)\b(Authorization)\s*:\s*(?:Token|ApiKey)\s+[A-Za-z0-9._~+/=-]+")
 });
-static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|dckr_(?:oat|pat)_[A-Za-z0-9_-]{10,}|xox[baprs]-[A-Za-z0-9-]{10,}|hf_[A-Za-z0-9]{20,}|AIza[A-Za-z0-9_-]{25,}|AKIA[A-Z0-9]{16}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b|aig[hw]1_[A-Fa-f0-9]{64}|aigw1\.[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\.[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\.[A-Fa-f0-9]{64}").unwrap()
+static AUTH: LazyLock<Option<Regex>> =
+    LazyLock::new(|| compile_regex(r"(?i)\b(Bearer|Basic|ApiKey)\s+[A-Za-z0-9._~+/=-]+"));
+static TOKEN_SCHEME: LazyLock<Option<Regex>> =
+    LazyLock::new(|| compile_regex(r"\b(Token)\s+[A-Za-z0-9._~+/=-]{16,}"));
+static URL_SENSITIVE_QUERY: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    compile_regex(
+        r#"(?i)([?&](?:token|access_token|refresh_token|id_token|code|ticket|password|passwd|secret|client_secret|api_key|sig|signature)=)[^&#\s"'<>]+"#,
+    )
 });
-static URL_AUTH: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@?#\s]+@").unwrap());
-static WORKLOAD_BEARER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"aigw1_[A-Fa-f0-9]{64}").unwrap());
+static KEY_VALUE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    compile_regex(
+        r#"(?i)\b((?:[A-Z0-9]+[_-])*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?token|secret[_-]?key|client[_-]?secret|private[_-]?key|hmac[_-]?key|x-[a-z0-9-]*signature|token|password|passwd|secret|credential|authorization|cookie|dsn))\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;&]+)"#,
+    )
+});
+static FLAG_SECRET: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    compile_regex(
+        r#"(?i)(--(?:[a-z0-9]+[-_])*(?:api[-_]?key|token|password|passwd|secret|credential))\s+(?:"[^"]*"|'[^']*'|[^\s,;]+)"#,
+    )
+});
+static TOKEN: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    compile_regex(
+        r"\b(?:sk-[A-Za-z0-9_-]{12,}|hv[sbr]\.[A-Za-z0-9_-]{12,}|AGE-SECRET-KEY-1[A-Z0-9]{20,}|glpat-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|dckr_(?:oat|pat)_[A-Za-z0-9_-]{10,}|xox[baprs]-[A-Za-z0-9-]{10,}|hf_[A-Za-z0-9]{20,}|AIza[A-Za-z0-9_-]{25,}|AKIA[A-Z0-9]{16}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b|aig[hw]1_[A-Fa-f0-9]{64}|aigw1\.[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\.[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\.[A-Fa-f0-9]{64}",
+    )
+});
+static URL_AUTH: LazyLock<Option<Regex>> =
+    LazyLock::new(|| compile_regex(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@?#\s]+@"));
+static WORKLOAD_BEARER: LazyLock<Option<Regex>> =
+    LazyLock::new(|| compile_regex(r"aigw1_[A-Fa-f0-9]{64}"));
+static EMAIL_PII: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    compile_regex(r"(?i)\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24}\b")
+});
 
 fn normalize_key(key: &str) -> String {
     let trimmed = key.trim_start_matches('-');
@@ -61,15 +95,51 @@ fn sensitive_key(key: &str) -> bool {
         "password",
         "passwd",
         "secret",
+        "secret_key",
         "credentials",
         "credential",
         "private_key",
+        "hmac_key",
     ]
     .contains(&key.as_str())
         || key.ends_with("_token")
         || key.ends_with("_password")
         || key.ends_with("_secret")
         || key.ends_with("_api_key")
+        || key.ends_with("_secret_key")
+}
+
+/// Extended key matcher used for structured logs (covers PII/DSN/signatures alongside credentials).
+pub(crate) fn is_sensitive_log_key(key: &str) -> bool {
+    if sensitive_key(key) {
+        return true;
+    }
+    let normalized = normalize_key(key);
+    [
+        "dsn",
+        "email",
+        "user_email",
+        "actor_email",
+        "passphrase",
+        "private_key_pem",
+        "x_unleash_guard_signature",
+        "x_aiguard_signature",
+    ]
+    .contains(&normalized.as_str())
+        || normalized.ends_with("_email")
+        || normalized.ends_with("_dsn")
+        || normalized.ends_with("_signature")
+}
+
+/// Keys carrying human subject identifiers that must be hashed rather than logged in clear text.
+pub(crate) fn is_pii_subject_key(key: &str) -> bool {
+    let normalized = normalize_key(key);
+    matches!(normalized.as_str(), "actor_sub" | "target_subject")
+}
+
+/// Scrub email addresses (PII) from free-form log strings.
+pub fn redact_pii_emails(input: &str) -> String {
+    replace_regex(&EMAIL_PII, input, "[REDACTED_EMAIL]")
 }
 
 pub fn clip(input: &str, max: usize) -> String {
@@ -125,20 +195,25 @@ impl Redactor {
         for secret in &self.secrets {
             s = s.replace(secret, "[REDACTED]");
         }
-        s = PRIVATE_KEY
-            .replace_all(&s, "[REDACTED PRIVATE KEY]")
-            .into_owned();
-        s = AUTH.replace_all(&s, "$1 [REDACTED]").into_owned();
-        s = TOKEN.replace_all(&s, "[REDACTED]").into_owned();
-        s = URL_AUTH.replace_all(&s, "$1[REDACTED]@").into_owned();
-        s = KEY_VALUE.replace_all(&s, "$1=[REDACTED]").into_owned();
-        FLAG_SECRET.replace_all(&s, "$1 [REDACTED]").into_owned()
+        s = replace_regex(&PRIVATE_KEY, &s, "[REDACTED PRIVATE KEY]");
+        s = replace_regex(&COOKIE_HEADER, &s, "$1=[REDACTED]");
+        s = replace_regex(&AUTH_TOKEN_HEADER, &s, "$1=[REDACTED]");
+        s = replace_regex(&AUTH, &s, "$1 [REDACTED]");
+        s = replace_regex(&TOKEN_SCHEME, &s, "$1 [REDACTED]");
+        s = replace_regex(&TOKEN, &s, "[REDACTED]");
+        s = replace_regex(&URL_AUTH, &s, "$1[REDACTED]@");
+        s = replace_regex(&URL_SENSITIVE_QUERY, &s, "$1[REDACTED]");
+        s = replace_regex(&KEY_VALUE, &s, "$1=[REDACTED]");
+        replace_regex(&FLAG_SECRET, &s, "$1 [REDACTED]")
     }
 
     /// Application content may not carry a credential provisioned for a
     /// broker or worker, even when only its digest is held by this Store.
     pub(crate) fn preserves_session_message(&self, input: &str) -> bool {
-        !WORKLOAD_BEARER.is_match(input) && self.text(input) == input
+        let has_workload_bearer = WORKLOAD_BEARER
+            .as_ref()
+            .is_some_and(|re| re.is_match(input));
+        !has_workload_bearer && self.text(input) == input
     }
     /// Mask a bounded plain-text capture before lossy UTF-8 decoding.
     ///
@@ -518,5 +593,70 @@ mod tests {
         );
         let untruncated_full = r.captured_text(b"fixture-prefix-canary-tail", false);
         assert_eq!(untruncated_full, "[REDACTED]");
+    }
+
+    #[test]
+    fn all_redaction_regexes_compile_and_mask_extended_patterns() {
+        assert!(PRIVATE_KEY.is_some());
+        assert!(COOKIE_HEADER.is_some());
+        assert!(AUTH_TOKEN_HEADER.is_some());
+        assert!(AUTH.is_some());
+        assert!(TOKEN_SCHEME.is_some());
+        assert!(URL_SENSITIVE_QUERY.is_some());
+        assert!(KEY_VALUE.is_some());
+        assert!(FLAG_SECRET.is_some());
+        assert!(TOKEN.is_some());
+        assert!(URL_AUTH.is_some());
+        assert!(WORKLOAD_BEARER.is_some());
+        assert!(EMAIL_PII.is_some());
+        assert!(compile_regex("[invalid").is_none());
+        assert_eq!(replace_regex(&None, "unchanged", "x"), "unchanged");
+
+        let r = Redactor::new(vec![]);
+        let multi_cookie = r.text("Cookie: a=1; session=topsecret_tail; theme=dark ok=1");
+        assert!(!multi_cookie.contains("topsecret_tail"));
+        assert!(multi_cookie.contains("ok=1"));
+
+        let set_cookie = r.text("Set-Cookie: sid=hidden_999; Path=/; HttpOnly; Secure");
+        assert!(!set_cookie.contains("hidden_999"));
+
+        let openbao = r.text(
+            "hvs.CAESIFakeVault123456 hvb.FakeBatch12345678 hvr.FakeRec1234567890 \
+             AGE-SECRET-KEY-1QYQTESTFAKEAGEKEY000000000000 glpat-FakeGitLab123456",
+        );
+        for leaked in [
+            "CAESIFakeVault123456",
+            "FakeBatch12345678",
+            "FakeRec1234567890",
+            "AGE-SECRET-KEY",
+            "glpat-FakeGitLab123456",
+        ] {
+            assert!(!openbao.contains(leaked), "leaked {leaked}: {openbao}");
+        }
+
+        let sk_boundary = r.text("disk-0123456789abcdef task-0123456789abcdef sk-0123456789abcdef");
+        assert_eq!(
+            sk_boundary,
+            "disk-0123456789abcdef task-0123456789abcdef [REDACTED]"
+        );
+
+        let query = r.text("https://ex.invalid/cb?token=tok1&code=cd2&password=pw3&ok=yes");
+        assert!(!query.contains("tok1"));
+        assert!(!query.contains("cd2"));
+        assert!(!query.contains("pw3"));
+        assert!(query.contains("ok=yes"));
+
+        let email = redact_pii_emails("contact alice.dupont@corp.example for help");
+        assert!(!email.contains("alice.dupont@corp.example"));
+        assert!(email.contains("[REDACTED_EMAIL]"));
+
+        assert!(is_sensitive_log_key("email"));
+        assert!(is_sensitive_log_key("dsn"));
+        assert!(is_sensitive_log_key("x-aiguard-signature"));
+        assert!(is_sensitive_log_key("secret_key"));
+        assert!(!is_sensitive_log_key("request_id"));
+        assert!(is_pii_subject_key("actor_sub"));
+        assert!(is_pii_subject_key("target_subject"));
+        assert!(!is_pii_subject_key("tenant_id"));
     }
 }

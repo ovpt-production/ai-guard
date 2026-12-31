@@ -399,10 +399,14 @@ async fn cldb_163_sse_never_forwards_content_length_and_unary_404_avoids_sse_poo
         .await
         .unwrap();
     assert_eq!(err404.status(), reqwest::StatusCode::NOT_FOUND);
-    assert_eq!(
-        err404.content_length(),
-        Some(r#"{"error":"not_found"}"#.len() as u64)
-    );
+    let cl = err404
+        .content_length()
+        .expect("unary 404 keeps explicit Content-Length");
+    let body_bytes = err404.bytes().await.unwrap();
+    assert_eq!(cl, body_bytes.len() as u64);
+    let err_json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
+    assert_eq!(err_json["error"], "not_found");
+    assert_eq!(err_json["status"], 404);
 
     drop(held);
     ing_task.abort();

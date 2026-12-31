@@ -377,7 +377,10 @@ async fn ordinary_journal_distinguishes_invalid_filters_from_read_failure() {
             let (status, body) =
                 human_get(&router, &viewer, &format!("{route}?{filter}"), None).await;
             assert_eq!(status, StatusCode::BAD_REQUEST);
-            assert_eq!(body, json!({"error": "Filtre invalide."}));
+            assert_eq!(body["error"], "Filtre invalide.");
+            assert_eq!(body["status"], 400);
+            assert_eq!(body["type"], "about:blank");
+            assert!(body["request_id"].as_str().is_some_and(|s| !s.is_empty()));
         }
         let (status, _) =
             human_get(&router, "unknown", &format!("{route}?from=invalid"), None).await;
@@ -485,7 +488,10 @@ async fn viewer_integrity_store_work_stays_off_runtime_worker() {
         let (status, body) =
             human_get(&router, &viewer, &format!("{history}?{filter}"), None).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(body, json!({"error":"Filtre invalide."}));
+        assert_eq!(body["error"], "Filtre invalide.");
+        assert_eq!(body["status"], 400);
+        assert_eq!(body["type"], "about:blank");
+        assert!(body["request_id"].as_str().is_some_and(|s| !s.is_empty()));
     }
     let (status, _) = human_get(&router, "unknown", &format!("{history}?from=invalid"), None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);

@@ -195,7 +195,20 @@ struct Ingress {
 }
 
 pub fn ingress_router(upstream: &str) -> anyhow::Result<Router> {
-    router(upstream, Timeouts::default())
+    router_for_service(
+        upstream,
+        Timeouts::default(),
+        crate::observability::SERVICE_INGRESS,
+    )
+}
+
+/// Fixed-origin single-listener HTTP relay logging under canonical `ai-guard-http-relay`.
+pub fn http_relay_router(upstream: &str) -> anyhow::Result<Router> {
+    router_for_service(
+        upstream,
+        Timeouts::default(),
+        crate::observability::SERVICE_HTTP_RELAY,
+    )
 }
 
 /// Reverse proxies (Traefik Pods) whose last `X-Forwarded-For` hop names the
@@ -283,11 +296,21 @@ fn upstream_origin(upstream: &str) -> anyhow::Result<reqwest::Url> {
     Ok(origin)
 }
 
+#[cfg(test)]
 fn router(upstream: &str, timeouts: Timeouts) -> anyhow::Result<Router> {
+    router_for_service(upstream, timeouts, crate::observability::SERVICE_INGRESS)
+}
+
+fn router_for_service(
+    upstream: &str,
+    timeouts: Timeouts,
+    service: &'static str,
+) -> anyhow::Result<Router> {
     let state = Ingress {
         origin: upstream_origin(upstream)?,
         client: reqwest::Client::builder()
             .connect_timeout(timeouts.connect)
+            .read_timeout(timeouts.chunk)
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .pool_max_idle_per_host(0)
@@ -301,27 +324,31 @@ fn router(upstream: &str, timeouts: Timeouts) -> anyhow::Result<Router> {
         stream_fairness: Arc::new(StreamFairness::new(MAX_STREAMS_PER_KEY)),
         timeouts,
     };
-    // /healthz goes to the real backend, like every other path. It must not
+    // /healthz and /readyz go to the real backend, like every other path. It must not
     // manufacture a healthy response when that service is unavailable.
     // /livez is the local process liveness probe ONLY (never queries upstream,
     // so an upstream gateway/dashboard restart never cascades into killing ingress).
     Ok(Router::new()
-        .route("/livez", axum::routing::get(ingress_livez))
+        .route("/livez", axum::routing::get(move || ingress_livez(service)))
         .fallback(any(forward))
-        .layer(axum::middleware::from_fn(|req, next| {
-            crate::observability::http_observability_middleware(
-                crate::observability::SERVICE_INGRESS,
+        .layer(axum::middleware::from_fn(move |req, next| {
+            crate::problem_details::rfc7807_and_panic_middleware(
+                service,
+                crate::problem_details::ProblemDetailsPolicy::Standard,
                 req,
                 next,
             )
         }))
+        .layer(axum::middleware::from_fn(move |req, next| {
+            crate::observability::http_observability_middleware(service, req, next)
+        }))
         .with_state(state))
 }
 
-async fn ingress_livez() -> Response {
+async fn ingress_livez(service: &'static str) -> Response {
     let mut response = (
         StatusCode::OK,
-        Json(json!({"status": "ok", "liveness": true, "service": "ai-guard-ingress"})),
+        Json(json!({"status": "ok", "liveness": true, "service": service})),
     )
         .into_response();
     let headers = response.headers_mut();

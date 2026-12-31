@@ -242,7 +242,15 @@ impl ResolvedOwnedSources {
             .activate_native_execution()
             .map_err(owned_startup_refused)?
         {
-            eprintln!("{diagnostic}");
+            agentsandbox::observability::log_service_event(
+                agentsandbox::observability::SERVICE_GATEWAY,
+                "warn",
+                &diagnostic,
+                &[(
+                    "event",
+                    serde_json::json!("gateway.owned_source.diagnostic"),
+                )],
+            );
         }
         Ok(opened)
     }

@@ -229,11 +229,13 @@ impl WorkerRelayClient {
     fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
         let mut url = self.origin.clone();
         url.set_path(path);
-        self.http
-            .request(method, url)
-            .header(header::AUTHORIZATION, self.authorization.clone())
-            .header(header::ACCEPT, "application/json")
-            .header(header::CACHE_CONTROL, "no-store")
+        crate::observability::apply_current_correlation(
+            self.http
+                .request(method, url)
+                .header(header::AUTHORIZATION, self.authorization.clone())
+                .header(header::ACCEPT, "application/json")
+                .header(header::CACHE_CONTROL, "no-store"),
+        )
     }
 
     async fn dispatch(&self, request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
@@ -433,20 +435,24 @@ async fn response_bytes(
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .unwrap_or("");
+    let status = response.status();
+    let media = content_type.split(';').next().map(str::trim);
+    let valid_ct = media == Some("application/json")
+        || (!status.is_success()
+            && media == Some(crate::problem_details::PROBLEM_JSON_CONTENT_TYPE));
     if headers.len() > 64
         || header_bytes > 32_768
         || response
             .content_length()
             .is_some_and(|length| length > maximum as u64)
-        || content_type.split(';').next() != Some("application/json")
+        || !valid_ct
         || headers
             .get(header::CONTENT_ENCODING)
             .is_some_and(|value| value != "identity")
-        || response.status().is_redirection()
+        || status.is_redirection()
     {
         return Err(RelayClientError::Protocol);
     }
-    let status = response.status();
     let mut bytes = Vec::new();
     let mut stream = response.bytes_stream();
     while let Some(chunk) = stream.next().await {

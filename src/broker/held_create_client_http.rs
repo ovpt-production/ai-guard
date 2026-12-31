@@ -235,19 +235,20 @@ impl HeldCreateControlClient {
     ) -> ClientResult<(StatusCode, T)> {
         self.revalidate_material().await?;
         let request_url = validate_control_request_url(&self.origin, path)?;
-        let mut request = self
-            .http
-            .request(
-                if body.is_some() {
-                    reqwest::Method::POST
-                } else {
-                    reqwest::Method::GET
-                },
-                request_url,
-            )
-            .header(header::AUTHORIZATION, self.authorization.clone())
-            .header(header::ACCEPT, "application/json")
-            .header(header::CACHE_CONTROL, "no-store");
+        let mut request = crate::observability::apply_current_correlation(
+            self.http
+                .request(
+                    if body.is_some() {
+                        reqwest::Method::POST
+                    } else {
+                        reqwest::Method::GET
+                    },
+                    request_url,
+                )
+                .header(header::AUTHORIZATION, self.authorization.clone())
+                .header(header::ACCEPT, "application/json")
+                .header(header::CACHE_CONTROL, "no-store"),
+        );
         if let Some(body) = body {
             request = request
                 .header(header::CONTENT_TYPE, "application/json")
@@ -266,6 +267,7 @@ impl HeldCreateControlClient {
             .iter()
             .map(|(k, v)| k.as_str().len() + v.as_bytes().len())
             .sum();
+        let is_success = matches!(status, StatusCode::OK | StatusCode::CREATED);
         if response.headers().len() > 64
             || header_bytes > 32768
             || response.content_length().is_some_and(|n| n > 128 * 1024)
@@ -280,7 +282,14 @@ impl HeldCreateControlClient {
                 .get(header::CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok())
                 .and_then(|v| v.split(';').next())
-                .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"))
+                .is_some_and(|v| {
+                    let media = v.trim();
+                    media.eq_ignore_ascii_case("application/json")
+                        || (!is_success
+                            && media.eq_ignore_ascii_case(
+                                crate::problem_details::PROBLEM_JSON_CONTENT_TYPE,
+                            ))
+                })
         {
             return Err(HeldCreateClientError::Protocol);
         }

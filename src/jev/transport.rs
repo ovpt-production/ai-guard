@@ -226,11 +226,12 @@ impl JsonTransport {
         timeout_override: Option<std::time::Duration>,
     ) -> Result<Vec<u8>, BackendFailure> {
         let bytes = bounded_json(body)?;
-        let mut request = self
-            .client
-            .post(self.endpoint.clone())
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(bytes);
+        let mut request = crate::observability::apply_current_correlation(
+            self.client
+                .post(self.endpoint.clone())
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(bytes),
+        );
         if let Some(limit) = timeout_override {
             request = request.timeout(limit);
         }

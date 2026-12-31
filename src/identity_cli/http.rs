@@ -323,7 +323,10 @@ impl Client {
         &self,
         request: reqwest::RequestBuilder,
     ) -> Result<(T, usize)> {
-        let response = request.send().await.map_err(|error| {
+        let response = crate::observability::apply_current_correlation(request)
+            .send()
+            .await
+            .map_err(|error| {
             if error.is_timeout() {
                 anyhow::anyhow!("human request timed out waiting for the gateway; retain the selected context and retry explicitly")
             } else {

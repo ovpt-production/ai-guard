@@ -940,21 +940,35 @@ fn log_owned_execution_unavailable(
     secrets: &[String],
 ) {
     let label = Redactor::new(secrets.to_vec()).text(profile);
-    eprintln!(
-        "{}",
-        json!({"component":"broker_owned_execution","event":"binding_unavailable",
-            "profile":label,"reason_code":reason.code(),
-            "retry_action":"contact_operator","runtime_state":"unknown"})
+    crate::observability::log_service_event(
+        crate::observability::SERVICE_BROKER,
+        "warn",
+        "broker.owned_execution.binding_unavailable",
+        &[
+            ("component", json!("broker_owned_execution")),
+            ("event", json!("binding_unavailable")),
+            ("profile", json!(label)),
+            ("reason_code", json!(reason.code())),
+            ("retry_action", json!("contact_operator")),
+            ("runtime_state", json!("unknown")),
+        ],
     );
 }
 
 fn log_presence_stopped(profile: &str, error: PresenceError, secrets: &[String]) {
     let label = Redactor::new(secrets.to_vec()).text(profile);
-    eprintln!(
-        "{}",
-        json!({"component":"broker_presence","event":"publication_stopped",
-            "profile":label,"reason":error.to_string(),
-            "retry_action":"contact_operator","runtime_state":"unknown"})
+    crate::observability::log_service_event(
+        crate::observability::SERVICE_BROKER,
+        "warn",
+        "broker.presence.publication_stopped",
+        &[
+            ("component", json!("broker_presence")),
+            ("event", json!("publication_stopped")),
+            ("profile", json!(label)),
+            ("reason", json!(error.to_string())),
+            ("retry_action", json!("contact_operator")),
+            ("runtime_state", json!("unknown")),
+        ],
     );
 }
 
@@ -1140,8 +1154,11 @@ pub struct RetainedServiceShutdown {
 impl RetainedServiceShutdown {
     pub async fn supervise(self) -> Result<()> {
         let mut owner = self;
-        eprintln!(
-            "broker shutdown is not drained: broker ownership and the private endpoint remain retained; inspect recovery status and request Cancel if the STOP connection is available; a further termination ends this broker without proving retirement"
+        crate::observability::log_service_event(
+            crate::observability::SERVICE_BROKER,
+            "warn",
+            "broker shutdown is not drained: broker ownership and the private endpoint remain retained; inspect recovery status and request Cancel if the STOP connection is available; a further termination ends this broker without proving retirement",
+            &[("event", json!("broker.shutdown.retained"))],
         );
         let mut requests = JoinSet::new();
         let capacity = Arc::new(Semaphore::new(64));
@@ -1477,9 +1494,17 @@ pub async fn serve_selected_owned(
             Some(_) = requests.join_next(), if !requests.is_empty() => {},
             Some(result) = presence_tasks.join_next(), if !presence_tasks.is_empty() => {
                 if result.is_err() {
-                    eprintln!("{}", json!({"component":"broker_presence",
-                        "event":"task_failed","retry_action":"contact_operator",
-                        "runtime_state":"unknown"}));
+                    crate::observability::log_service_event(
+                        crate::observability::SERVICE_BROKER,
+                        "error",
+                        "broker.presence.task_failed",
+                        &[
+                            ("component", json!("broker_presence")),
+                            ("event", json!("task_failed")),
+                            ("retry_action", json!("contact_operator")),
+                            ("runtime_state", json!("unknown")),
+                        ],
+                    );
                 }
             },
             accepted = listener.accept_checked() => {
@@ -1518,15 +1543,28 @@ pub async fn serve_selected_owned(
         match guardian.shutdown_if_idle().await {
             Ok(true) => fresh_guardian = None,
             Ok(false) => {
-                eprintln!("broker guardian acknowledged idle shutdown; waiting for child exit");
+                crate::observability::log_service_event(
+                    crate::observability::SERVICE_BROKER,
+                    "warn",
+                    "broker guardian acknowledged idle shutdown; waiting for child exit",
+                    &[("event", json!("broker.guardian.shutdown_waiting"))],
+                );
             }
             Err(EnforcerError::NotIdle) => {
-                eprintln!(
-                    "broker guardian is not idle; keep it running and inspect or cancel retained jobs"
+                crate::observability::log_service_event(
+                    crate::observability::SERVICE_BROKER,
+                    "warn",
+                    "broker guardian is not idle; keep it running and inspect or cancel retained jobs",
+                    &[("event", json!("broker.guardian.not_idle"))],
                 );
             }
             Err(_) => {
-                eprintln!("broker guardian shutdown is unconfirmed; reconciliation is required");
+                crate::observability::log_service_event(
+                    crate::observability::SERVICE_BROKER,
+                    "warn",
+                    "broker guardian shutdown is unconfirmed; reconciliation is required",
+                    &[("event", json!("broker.guardian.shutdown_unconfirmed"))],
+                );
             }
         }
     }
@@ -3798,8 +3836,11 @@ impl Service {
             && stop.begin_recovery().await.is_err()
         {
             self.fenced.store(true, Ordering::SeqCst);
-            eprintln!(
-                "broker recovery: native admission fence is unavailable; source transfer refused"
+            crate::observability::log_service_event(
+                crate::observability::SERVICE_BROKER,
+                "warn",
+                "broker recovery: native admission fence is unavailable; source transfer refused",
+                &[("event", json!("broker.recovery.fence_unavailable"))],
             );
             return;
         }
@@ -3829,7 +3870,12 @@ impl Service {
             if let Some(stop) = &self.stop_enforcer {
                 stop.mark_recovery_incomplete().await;
             }
-            eprintln!("broker recovery: unknown or unsafe journal profile; new starts fenced");
+            crate::observability::log_service_event(
+                crate::observability::SERVICE_BROKER,
+                "warn",
+                "broker recovery: unknown or unsafe journal profile; new starts fenced",
+                &[("event", json!("broker.recovery.unsafe_journal_profile"))],
+            );
         }
         // Registry validation caps profiles at 32. Run a cross-profile LiveOnly
         // pass across EVERY configured profile before ANY profile submits
@@ -3857,8 +3903,11 @@ impl Service {
                     if let Some(stop) = &self.stop_enforcer {
                         stop.mark_recovery_incomplete().await;
                     }
-                    eprintln!(
-                        "broker recovery: a configured journal could not be completely restored; new starts fenced"
+                    crate::observability::log_service_event(
+                        crate::observability::SERVICE_BROKER,
+                        "warn",
+                        "broker recovery: a configured journal could not be completely restored; new starts fenced",
+                        &[("event", json!("broker.recovery.journal_restore_incomplete"))],
                     );
                 }
             }
@@ -3877,8 +3926,11 @@ impl Service {
                     if let Some(stop) = &self.stop_enforcer {
                         stop.mark_recovery_incomplete().await;
                     }
-                    eprintln!(
-                        "broker recovery: a configured journal could not be completely restored; new starts fenced"
+                    crate::observability::log_service_event(
+                        crate::observability::SERVICE_BROKER,
+                        "warn",
+                        "broker recovery: a configured journal could not be completely restored; new starts fenced",
+                        &[("event", json!("broker.recovery.journal_restore_incomplete"))],
                     );
                 }
             }
@@ -3890,8 +3942,11 @@ impl Service {
                         && status.recovery_fenced()
                         && !status.recovery_incomplete()
                         && status.owned_active() == restored => {}
-                _ => eprintln!(
-                    "broker recovery: STOP transport or target coverage incomplete; admission remains fenced"
+                _ => crate::observability::log_service_event(
+                    crate::observability::SERVICE_BROKER,
+                    "warn",
+                    "broker recovery: STOP transport or target coverage incomplete; admission remains fenced",
+                    &[("event", json!("broker.recovery.stop_coverage_incomplete"))],
                 ),
             }
             // This explicitly restricted epoch cannot promote into Full.
@@ -3909,8 +3964,11 @@ impl Service {
             Ok(status) if status.healthy() && status.slot_count() == restored => {}
             _ => {
                 self.fenced.store(true, Ordering::SeqCst);
-                eprintln!(
-                    "broker recovery: stop helper has unknown targets or incomplete health; new starts fenced"
+                crate::observability::log_service_event(
+                    crate::observability::SERVICE_BROKER,
+                    "warn",
+                    "broker recovery: stop helper has unknown targets or incomplete health; new starts fenced",
+                    &[("event", json!("broker.recovery.stop_helper_unhealthy"))],
                 );
             }
         }
@@ -5005,8 +5063,14 @@ impl Service {
         }
         while let Some(result) = profiles.next().await {
             if result.is_err() {
-                eprintln!(
-                    "broker retirement audit reconciliation is unavailable for a configured profile"
+                crate::observability::log_service_event(
+                    crate::observability::SERVICE_BROKER,
+                    "warn",
+                    "broker retirement audit reconciliation is unavailable for a configured profile",
+                    &[(
+                        "event",
+                        json!("broker.retirement.reconciliation_unavailable"),
+                    )],
                 );
             }
         }
@@ -5364,8 +5428,11 @@ impl Service {
                             let _ = completed.send(());
                         }
                         if reconciliation.is_err() {
-                            eprintln!(
-                                "broker retirement guardian result remains unknown for a known Arm"
+                            crate::observability::log_service_event(
+                                crate::observability::SERVICE_BROKER,
+                                "warn",
+                                "broker retirement guardian result remains unknown for a known Arm",
+                                &[("event", json!("broker.retirement.guardian_unknown"))],
                             );
                         }
                     }
@@ -5420,7 +5487,12 @@ impl Service {
             }
             while let Some(result) = operations.next().await {
                 if result.is_err() {
-                    eprintln!("broker retirement audit remains pending for a known job");
+                    crate::observability::log_service_event(
+                        crate::observability::SERVICE_BROKER,
+                        "warn",
+                        "broker retirement audit remains pending for a known job",
+                        &[("event", json!("broker.retirement.audit_pending"))],
+                    );
                 }
             }
             Ok(())

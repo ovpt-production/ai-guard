@@ -601,6 +601,17 @@ impl fmt::Debug for AifmStore {
 }
 
 impl AifmStore {
+    /// Lightweight readiness check against the companion SQLite metadata singleton row.
+    pub fn healthy(&self) -> bool {
+        let Ok(conn) = self.db.lock() else {
+            return false;
+        };
+        conn.query_row("SELECT 1 FROM aifm_meta WHERE singleton = 1", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .is_ok_and(|value| value == 1)
+    }
+
     #[cfg(test)]
     pub(crate) fn open_in_memory_for_test(
         installation_id: Uuid,

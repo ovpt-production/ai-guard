@@ -53,17 +53,18 @@ impl AuditClient {
         self.validate_identity_payload(&value)
             .map_err(|_| E::InvalidRequest)?;
         let url = self.base.join(path).map_err(|_| E::InvalidRequest)?;
-        let mut response = self
-            .http
-            .post(url)
-            .bearer_auth(&self.token)
-            .header("x-aiguard-context", context_id)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .header(reqwest::header::CACHE_CONTROL, "no-store")
-            .body(bytes)
-            .send()
-            .await
-            .map_err(|_| E::Transport)?;
+        let mut response = crate::observability::apply_current_correlation(
+            self.http
+                .post(url)
+                .bearer_auth(&self.token)
+                .header("x-aiguard-context", context_id)
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .header(reqwest::header::CACHE_CONTROL, "no-store")
+                .body(bytes),
+        )
+        .send()
+        .await
+        .map_err(|_| E::Transport)?;
         let status = response.status().as_u16();
         if status == 200
             && response.headers().get(reqwest::header::CONTENT_TYPE)

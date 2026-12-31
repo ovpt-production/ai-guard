@@ -316,15 +316,16 @@ impl AuditClient {
         let url = self
             .control_url(reqwest::Method::POST, &path)
             .map_err(|_| Error::InvalidRequest)?;
-        let mut response = self
-            .http
-            .post(url)
-            .bearer_auth(&self.token)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(bytes)
-            .send()
-            .await
-            .map_err(|_| Error::Unavailable)?;
+        let mut response = crate::observability::apply_current_correlation(
+            self.http
+                .post(url)
+                .bearer_auth(&self.token)
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(bytes),
+        )
+        .send()
+        .await
+        .map_err(|_| Error::Unavailable)?;
         use reqwest::StatusCode as S;
         match response.status() {
             S::OK => {}
@@ -398,15 +399,16 @@ impl AuditClient {
         let url = self
             .control_url(reqwest::Method::POST, path)
             .map_err(|_| Error::InvalidRequest)?;
-        let mut response = self
-            .http
-            .post(url)
-            .bearer_auth(&self.token)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(bytes)
-            .send()
-            .await
-            .map_err(|_| Error::Unavailable)?;
+        let mut response = crate::observability::apply_current_correlation(
+            self.http
+                .post(url)
+                .bearer_auth(&self.token)
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(bytes),
+        )
+        .send()
+        .await
+        .map_err(|_| Error::Unavailable)?;
         use reqwest::StatusCode as S;
         let status = response.status();
         match status {

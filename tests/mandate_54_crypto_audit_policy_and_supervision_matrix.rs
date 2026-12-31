@@ -465,15 +465,23 @@ fn m54_kill_switch_16_thread_concurrent_activation_and_lookup_stress() {
 
 #[test]
 fn m54_observability_w3c_traceparent_request_id_log_forging_and_zero_secret_ndjson() {
-    // 1. Request ID validation against log forging / CRLF / length bounds
+    // 1. Request ID validation against log forging / CRLF / length bounds (OVPT 1..=128)
     assert_eq!(parse_valid_request_id("req_12345678"), Some("req_12345678"));
+    assert_eq!(parse_valid_request_id("req-1"), Some("req-1"));
+    let max_valid = "a".repeat(128);
+    assert_eq!(
+        parse_valid_request_id(max_valid.as_str()),
+        Some(max_valid.as_str())
+    );
+    let too_long = "a".repeat(129);
     for bad_req_id in [
-        "short",
+        "",
+        "sk-secret-forged-token",
         "req\nforged=true",
         "req\r\ninjected",
         "req with spaces",
         "req/slash/123",
-        &"a".repeat(65),
+        too_long.as_str(),
     ] {
         assert!(
             parse_valid_request_id(bad_req_id).is_none(),

@@ -148,12 +148,13 @@ impl Client {
             } else {
                 "application/json"
             };
-        let mut builder = self
-            .http
-            .request(method, url)
-            .header(header::AUTHORIZATION, self.authorization.clone())
-            .header(header::ACCEPT, accept)
-            .header(header::CACHE_CONTROL, "no-store");
+        let mut builder = crate::observability::apply_current_correlation(
+            self.http
+                .request(method, url)
+                .header(header::AUTHORIZATION, self.authorization.clone())
+                .header(header::ACCEPT, accept)
+                .header(header::CACHE_CONTROL, "no-store"),
+        );
         if let Some(request) = request {
             if request.len() as u64 > limits.request {
                 return Err(PresenceError::Protocol);
@@ -174,17 +175,21 @@ impl Client {
             .iter()
             .map(|(name, value)| name.as_str().len() + value.as_bytes().len())
             .sum();
+        let ct_media = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .split(';')
+            .next()
+            .map(str::trim);
+        let valid_ct = ct_media == Some("application/json")
+            || (status != StatusCode::OK
+                && ct_media == Some(crate::problem_details::PROBLEM_JSON_CONTENT_TYPE));
         if response.headers().len() > 64
             || header_bytes > 32768
             || response.content_length().is_some_and(|n| n > limit)
-            || response
-                .headers()
-                .get(header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("")
-                .split(';')
-                .next()
-                != Some("application/json")
+            || !valid_ct
         {
             return Err(PresenceError::Protocol);
         }

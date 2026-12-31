@@ -627,8 +627,11 @@ async fn parked_authenticated_human_bodies_leave_unary_ingress_available_and_rec
                     )
                     .await?;
                     if response.status() == StatusCode::TOO_MANY_REQUESTS {
-                        ensure!(bounded_json(response).await? == json!({"error":"Trop de flux simultanés."}),
-                            "setup: stream declined outside the dedicated ingress stream budget");
+                        let body = bounded_json(response).await?;
+                        ensure!(
+                            body["error"] == "Trop de flux simultanés." && body["status"] == 429,
+                            "setup: stream declined outside the dedicated ingress stream budget"
+                        );
                         declined_streams += 1;
                         continue;
                     }
@@ -662,8 +665,10 @@ async fn parked_authenticated_human_bodies_leave_unary_ingress_available_and_rec
         let body = bounded_json(response).await?;
         held.barrier("post-probe").await?;
         if status == StatusCode::TOO_MANY_REQUESTS {
-            ensure!(body == json!({"error":"Trop de requêtes simultanées."}),
-                "setup: 429 did not identify the ingress exchange pool");
+            ensure!(
+                body["error"] == "Trop de requêtes simultanées." && body["status"] == 429,
+                "setup: 429 did not identify the ingress exchange pool"
+            );
         } else {
             ensure!(status == StatusCode::OK, "setup: unexpected probe status");
         }
@@ -676,9 +681,12 @@ async fn parked_authenticated_human_bodies_leave_unary_ingress_available_and_rec
                 let status = response.status();
                 let body = bounded_json(response).await?;
                 if status == StatusCode::OK { return Ok::<(), anyhow::Error>(()); }
-                ensure!(status == StatusCode::TOO_MANY_REQUESTS
-                    && body == json!({"error":"Trop de requêtes simultanées."}),
-                    "cleanup: recovered probe failed outside ingress capacity");
+                ensure!(
+                    status == StatusCode::TOO_MANY_REQUESTS
+                        && body["error"] == "Trop de requêtes simultanées."
+                        && body["status"] == 429,
+                    "cleanup: recovered probe failed outside ingress capacity"
+                );
                 tokio::task::yield_now().await;
             }
         }).await.map_err(|_| anyhow!("cleanup: ingress recovery observation deadline elapsed"))?;

@@ -371,8 +371,17 @@ fn execute_or_defer_attempt(
                 deferred.insert(arm_id, DeferredAttempt { request, last_ns });
             } else {
                 worker.overflow_drops.fetch_add(1, Ordering::SeqCst);
-                eprintln!(
-                    "broker enforcer: recovery deferred deadline table full; dropping arm {arm_id}"
+                crate::observability::log_service_event(
+                    crate::observability::SERVICE_BROKER_ENFORCER,
+                    "warn",
+                    "broker enforcer: recovery deferred deadline table full; dropping arm",
+                    &[
+                        (
+                            "event",
+                            serde_json::json!("enforcer.recovery.deferred_table_full"),
+                        ),
+                        ("arm_id", serde_json::json!(arm_id)),
+                    ],
                 );
                 worker.outstanding.fetch_sub(1, Ordering::SeqCst);
             }
@@ -663,8 +672,17 @@ impl RecoveryAttemptOwner {
         if result.is_err() {
             self.0.outstanding.fetch_sub(1, Ordering::SeqCst);
             self.0.overflow_drops.fetch_add(1, Ordering::SeqCst);
-            eprintln!(
-                "broker enforcer: recovery catch-up queue saturated; overflowed arm {arm_id}"
+            crate::observability::log_service_event(
+                crate::observability::SERVICE_BROKER_ENFORCER,
+                "warn",
+                "broker enforcer: recovery catch-up queue saturated; overflowed arm",
+                &[
+                    (
+                        "event",
+                        serde_json::json!("enforcer.recovery.queue_saturated"),
+                    ),
+                    ("arm_id", serde_json::json!(arm_id)),
+                ],
             );
         }
         result

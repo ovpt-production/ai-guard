@@ -101,15 +101,16 @@ impl GatewayEgressControl {
             .base
             .join(path)
             .map_err(|_| ControlError::Refused)?;
-        let mut response = self
-            .client
-            .http
-            .post(url)
-            .bearer_auth(&self.client.token)
-            .json(body)
-            .send()
-            .await
-            .map_err(|_| ControlError::Unavailable)?;
+        let mut response = crate::observability::apply_current_correlation(
+            self.client
+                .http
+                .post(url)
+                .bearer_auth(&self.client.token)
+                .json(body),
+        )
+        .send()
+        .await
+        .map_err(|_| ControlError::Unavailable)?;
         let status = response.status();
         if status.is_client_error()
             && !matches!(

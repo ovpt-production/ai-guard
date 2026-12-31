@@ -146,18 +146,19 @@ impl Transport {
         let bytes = serde_json::to_vec(&payload).map_err(|_| KubernetesError::InvalidResponse)?;
         let _permit = Self::acquire_pool_permit(&self.read_permits).await?;
         self.credentials.revalidate()?;
-        let response = self
-            .client
-            .post(format!(
-                "{}/apis/authentication.k8s.io/v1/tokenreviews",
-                self.endpoint
-            ))
-            .header("accept", "application/json")
-            .header("content-type", "application/json")
-            .body(bytes)
-            .send()
-            .await
-            .map_err(transport_error)?;
+        let response = crate::observability::apply_current_correlation(
+            self.client
+                .post(format!(
+                    "{}/apis/authentication.k8s.io/v1/tokenreviews",
+                    self.endpoint
+                ))
+                .header("accept", "application/json")
+                .header("content-type", "application/json")
+                .body(bytes),
+        )
+        .send()
+        .await
+        .map_err(transport_error)?;
         if !matches!(
             response.status(),
             reqwest::StatusCode::OK | reqwest::StatusCode::CREATED
@@ -183,13 +184,14 @@ impl Transport {
             .try_acquire()
             .map_err(|_| KubernetesError::Busy)?;
         self.credentials.revalidate()?;
-        let response = self
-            .client
-            .get(format!("{}{path}", self.endpoint))
-            .header("accept", "application/json")
-            .send()
-            .await
-            .map_err(transport_error)?;
+        let response = crate::observability::apply_current_correlation(
+            self.client
+                .get(format!("{}{path}", self.endpoint))
+                .header("accept", "application/json"),
+        )
+        .send()
+        .await
+        .map_err(transport_error)?;
         if response.status() != reqwest::StatusCode::OK {
             return Err(KubernetesError::ApiRejected(response.status().as_u16()));
         }
@@ -217,15 +219,16 @@ impl Transport {
             .try_acquire()
             .map_err(|_| KubernetesError::Busy)?;
         self.credentials.revalidate()?;
-        let request = self
-            .client
-            .post(format!(
-                "{}/api/v1/namespaces/{namespace}/pods?dryRun=All&fieldValidation=Strict",
-                self.endpoint
-            ))
-            .header("accept", "application/json")
-            .header("content-type", "application/json")
-            .body(body);
+        let request = crate::observability::apply_current_correlation(
+            self.client
+                .post(format!(
+                    "{}/api/v1/namespaces/{namespace}/pods?dryRun=All&fieldValidation=Strict",
+                    self.endpoint
+                ))
+                .header("accept", "application/json")
+                .header("content-type", "application/json")
+                .body(body),
+        );
         // No await between this consumed durable-control check and send.
         guard.check_before_dry_run(target)?;
         let response = request.send().await.map_err(transport_error)?;
@@ -264,18 +267,19 @@ impl Transport {
             .try_acquire()
             .map_err(|_| KubernetesError::Busy)?;
         self.credentials.revalidate()?;
-        let request = self
-            .client
-            .post(format!(
-                "{}/api/v1/namespaces/{}/pods?fieldValidation=Strict",
-                self.endpoint,
-                binding.namespace()
-            ))
-            .header("accept", "application/json")
-            .header("content-type", "application/json")
-            .body(body.clone())
-            .build()
-            .map_err(|_| KubernetesError::HeldCreateAuthorizationDenied)?;
+        let request = crate::observability::apply_current_correlation(
+            self.client
+                .post(format!(
+                    "{}/api/v1/namespaces/{}/pods?fieldValidation=Strict",
+                    self.endpoint,
+                    binding.namespace()
+                ))
+                .header("accept", "application/json")
+                .header("content-type", "application/json")
+                .body(body.clone()),
+        )
+        .build()
+        .map_err(|_| KubernetesError::HeldCreateAuthorizationDenied)?;
         // Request construction and all filesystem work precede the last clock
         // sample in this consumed guard. No await or further check intervenes
         // before initiating the already-built request.
@@ -320,13 +324,14 @@ impl Transport {
         }
         let _permit = Self::acquire_pool_permit(pool).await?;
         self.credentials.revalidate()?;
-        let response = self
-            .client
-            .get(format!("{}{path}", self.endpoint))
-            .header("accept", "application/json")
-            .send()
-            .await
-            .map_err(transport_error)?;
+        let response = crate::observability::apply_current_correlation(
+            self.client
+                .get(format!("{}{path}", self.endpoint))
+                .header("accept", "application/json"),
+        )
+        .send()
+        .await
+        .map_err(transport_error)?;
         let status = response.status().as_u16();
         if status == reqwest::StatusCode::NOT_FOUND.as_u16() {
             let _ = read_response_bytes(response).await;
@@ -357,15 +362,16 @@ impl Transport {
         }
         let _permit = Self::acquire_pool_permit(&self.mutation_permits).await?;
         self.credentials.revalidate()?;
-        let response = self
-            .client
-            .post(format!("{}{path}", self.endpoint))
-            .header("accept", "application/json")
-            .header("content-type", "application/json")
-            .body(bytes)
-            .send()
-            .await
-            .map_err(transport_error)?;
+        let response = crate::observability::apply_current_correlation(
+            self.client
+                .post(format!("{}{path}", self.endpoint))
+                .header("accept", "application/json")
+                .header("content-type", "application/json")
+                .body(bytes),
+        )
+        .send()
+        .await
+        .map_err(transport_error)?;
         let status = response.status().as_u16();
         if status == reqwest::StatusCode::CONFLICT.as_u16() {
             let _ = read_response_bytes(response).await;
@@ -400,15 +406,16 @@ impl Transport {
         }
         let _permit = Self::acquire_pool_permit(&self.mutation_permits).await?;
         self.credentials.revalidate()?;
-        let response = self
-            .client
-            .put(format!("{}{path}", self.endpoint))
-            .header("accept", "application/json")
-            .header("content-type", "application/json")
-            .body(bytes)
-            .send()
-            .await
-            .map_err(transport_error)?;
+        let response = crate::observability::apply_current_correlation(
+            self.client
+                .put(format!("{}{path}", self.endpoint))
+                .header("accept", "application/json")
+                .header("content-type", "application/json")
+                .body(bytes),
+        )
+        .send()
+        .await
+        .map_err(transport_error)?;
         let status = response.status().as_u16();
         if matches!(
             response.status(),
@@ -446,15 +453,16 @@ impl Transport {
         }
         let _permit = Self::acquire_pool_permit(&self.mutation_permits).await?;
         self.credentials.revalidate()?;
-        let response = self
-            .client
-            .patch(format!("{}{path}", self.endpoint))
-            .header("accept", "application/json")
-            .header("content-type", "application/merge-patch+json")
-            .body(bytes)
-            .send()
-            .await
-            .map_err(transport_error)?;
+        let response = crate::observability::apply_current_correlation(
+            self.client
+                .patch(format!("{}{path}", self.endpoint))
+                .header("accept", "application/json")
+                .header("content-type", "application/merge-patch+json")
+                .body(bytes),
+        )
+        .send()
+        .await
+        .map_err(transport_error)?;
         let status = response.status().as_u16();
         if matches!(
             response.status(),
@@ -491,15 +499,16 @@ impl Transport {
         }
         let _permit = Self::acquire_pool_permit(&self.mutation_permits).await?;
         self.credentials.revalidate()?;
-        let response = self
-            .client
-            .delete(format!("{}{path}", self.endpoint))
-            .header("accept", "application/json")
-            .header("content-type", "application/json")
-            .body(bytes)
-            .send()
-            .await
-            .map_err(transport_error)?;
+        let response = crate::observability::apply_current_correlation(
+            self.client
+                .delete(format!("{}{path}", self.endpoint))
+                .header("accept", "application/json")
+                .header("content-type", "application/json")
+                .body(bytes),
+        )
+        .send()
+        .await
+        .map_err(transport_error)?;
         let status = response.status().as_u16();
         if matches!(status, 200 | 202 | 404 | 409 | 412) {
             let _ = read_response_bytes(response).await;
@@ -595,17 +604,19 @@ impl Transport {
         let deadline = tokio::time::Instant::now() + overall_timeout;
         let response = match tokio::time::timeout_at(
             deadline,
-            self.client
-                .get(format!("{}{path}", self.endpoint))
-                .header(CONNECTION, "Upgrade")
-                .header(UPGRADE, "websocket")
-                .header(SEC_WEBSOCKET_VERSION, "13")
-                .header(SEC_WEBSOCKET_KEY, key.as_str())
-                .header(
-                    SEC_WEBSOCKET_PROTOCOL,
-                    super::session_attach::ATTACH_SUBPROTOCOL,
-                )
-                .send(),
+            crate::observability::apply_current_correlation(
+                self.client
+                    .get(format!("{}{path}", self.endpoint))
+                    .header(CONNECTION, "Upgrade")
+                    .header(UPGRADE, "websocket")
+                    .header(SEC_WEBSOCKET_VERSION, "13")
+                    .header(SEC_WEBSOCKET_KEY, key.as_str())
+                    .header(
+                        SEC_WEBSOCKET_PROTOCOL,
+                        super::session_attach::ATTACH_SUBPROTOCOL,
+                    ),
+            )
+            .send(),
         )
         .await
         {
@@ -962,18 +973,19 @@ impl StandaloneTokenReviewTransport {
             .await
             .map_err(|_| KubernetesError::Busy)?
             .map_err(|_| KubernetesError::Busy)?;
-        let response = self
-            .client
-            .post(format!(
-                "{}/apis/authentication.k8s.io/v1/tokenreviews",
-                self.endpoint
-            ))
-            .header("accept", "application/json")
-            .header("content-type", "application/json")
-            .body(bytes)
-            .send()
-            .await
-            .map_err(transport_error)?;
+        let response = crate::observability::apply_current_correlation(
+            self.client
+                .post(format!(
+                    "{}/apis/authentication.k8s.io/v1/tokenreviews",
+                    self.endpoint
+                ))
+                .header("accept", "application/json")
+                .header("content-type", "application/json")
+                .body(bytes),
+        )
+        .send()
+        .await
+        .map_err(transport_error)?;
         if !matches!(
             response.status(),
             reqwest::StatusCode::OK | reqwest::StatusCode::CREATED

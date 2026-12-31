@@ -336,6 +336,8 @@ fn run_setup_prepare(manifest: &Path, output_dir: &Path) -> Result<()> {
             "timestamp": crate::observability::now_rfc3339_utc(),
             "level": "info",
             "service": crate::observability::SERVICE_SETUP_PREPARE,
+            "version": crate::observability::runtime_version(),
+            "event": "installation.preserved",
             "message": "installation.preserved",
         });
         let mut out = std::io::stdout().lock();
@@ -348,6 +350,8 @@ fn run_setup_prepare(manifest: &Path, output_dir: &Path) -> Result<()> {
             "timestamp": crate::observability::now_rfc3339_utc(),
             "level": "error",
             "service": crate::observability::SERVICE_SETUP_PREPARE,
+            "version": crate::observability::runtime_version(),
+            "event": "installation.manifest_missing",
             "message": "installation.manifest_missing",
             "error_code": "INSTALLATION_MANIFEST_MISSING",
         });

@@ -401,12 +401,13 @@ impl AiAssistantClient {
         if raw_request.len() > MAX_REQUEST_BYTES {
             return Err(AiAssistantError::RequestTooLarge);
         }
-        let mut request = self
-            .client
-            .post(self.endpoint.clone())
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .timeout(self.timeout)
-            .body(raw_request);
+        let mut request = crate::observability::apply_current_correlation(
+            self.client
+                .post(self.endpoint.clone())
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .timeout(self.timeout)
+                .body(raw_request),
+        );
         if let Some(key) = &self.api_key {
             request = request.bearer_auth(key);
         }
