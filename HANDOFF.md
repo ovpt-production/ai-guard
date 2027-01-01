@@ -2,7 +2,7 @@
 
 ## Intervention courante — 1 janvier 2027, 20 h 25 CET
 
-- **Identité d'exécution** : 2027-01-01T19:25:00Z ; branche `cursor/fix-persistent-workspace-owner-bind-3954` ; SHA de départ `6d82968765ea76ef5618b4a5cf70bf0c1341870c` ; SHA du correctif `b7e23f9221dd8391450b7089903d5a69fb2d4285` ; `git status` après ce commit de suivi : propre hors cette mise à jour d'identité.
+- **Identité d'exécution** : 2027-01-01T19:25:00Z ; branche distante `sec/persistent-workspace-owner-bind-3954` (la règle GitHub refuse le préfixe `cursor/`) ; SHA de départ `6d82968765ea76ef5618b4a5cf70bf0c1341870c` ; SHA du correctif `b7e23f9221dd8391450b7089903d5a69fb2d4285` ; PR [#204](https://github.com/ovpt-production/ai-guard/pull/204).
 - **Objectif** : confirmer puis fermer le constat scanner « SettleExecution in Administration drops the persistent-workspace owner bind ».
 - **Journal** : lecture des routes humaines, de `issue_persistent_workspace_ui_ticket_for_human` et de l'échange UI-proxy ; reproduction HTTP `SettleExecution` listant l'atelier d'un autre principal ; correctif : `can_admin_write` exige `Administration` + `ManageMemberships` ; `owner_filter` et `required_owner` suivent ce droit, plus le seul mode Administration ; régression ajoutée ; contrat `PERSISTENT_WORKSPACES_V1.md` aligné EN/FR.
 - **Preuves** : `cargo test --locked --lib -- settle_execution_and_approve_launch_cannot_cross_owner_persistent_workspaces` **FAIL** avant correctif (liste cross-owner) puis **PASS** ; `cargo test --locked --lib -- m311_` **8/8 PASS** ; `cargo fmt --all -- --check` **PASS** ; `cargo clippy --locked --all-targets -- -D warnings` **PASS**. Échange UI-proxy réel, campagne `cargo test --locked` complète et runtime Mode 2 : `NOT_RUN`.

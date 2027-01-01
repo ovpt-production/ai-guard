@@ -8,7 +8,7 @@ Dernière revue le 21 novembre 2026 à 16 h 14 CET. Le mainteneur confie à Clau
 
 ### 1 janvier 2027 — Owner bind des ateliers persistants humains — **En validation**
 
-Branche `cursor/fix-persistent-workspace-owner-bind-3954` issue de `main@6d829687`. Un contexte `Administration` ouvert par `SettleExecution` ou `ApproveLaunch` ne lève plus le filtre `owner_principal_id` des routes `/api/v1/human/persistent-workspaces`. Seul `ManageMemberships` conserve la vue et le contrôle tenant. Preuve : régression `settle_execution_and_approve_launch_cannot_cross_owner_persistent_workspaces` FAIL puis PASS ; `m311_` `8/8` PASS ; `fmt` et `clippy -D warnings` PASS. Prochaine étape : revue indépendante et intégration. Échange UI-proxy live `NOT_RUN`.
+Branche `sec/persistent-workspace-owner-bind-3954` issue de `main@6d829687`, PR [#204](https://github.com/ovpt-production/ai-guard/pull/204). Un contexte `Administration` ouvert par `SettleExecution` ou `ApproveLaunch` ne lève plus le filtre `owner_principal_id` des routes `/api/v1/human/persistent-workspaces`. Seul `ManageMemberships` conserve la vue et le contrôle tenant. Preuve : régression `settle_execution_and_approve_launch_cannot_cross_owner_persistent_workspaces` FAIL puis PASS ; `m311_` `8/8` PASS ; `fmt` et `clippy -D warnings` PASS. Prochaine étape : revue indépendante et intégration. Échange UI-proxy live `NOT_RUN`.
 
 ### 26 décembre 2026 — M183 · Étage 2 (`Mandat 176`, Standard v5.3) : Harnais & Campagne des 18 Parcours Utilisateurs Cinéma FR/EN (`72/72` PNG · `16/16` DEV) — **En cours d'intégration (`dev` → `main`)**
 
