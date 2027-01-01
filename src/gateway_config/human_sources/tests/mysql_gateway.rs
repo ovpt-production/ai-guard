@@ -164,6 +164,7 @@ impl Config {
             .pass(Some(material.password.as_str()))
             .prefer_socket(false)
             .ssl_opts(Some(tls));
+        agentsandbox::tls::ensure_crypto_provider();
         Ok(tokio::time::timeout(Duration::from_secs(10), Conn::new(options)).await??)
     }
 }

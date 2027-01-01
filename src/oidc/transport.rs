@@ -20,6 +20,7 @@ pub(super) struct Transport {
 }
 impl Transport {
     pub(super) fn new(config: &OidcConfigV1, ca: Option<&[u8]>) -> Result<Self, OidcError> {
+        crate::tls::ensure_crypto_provider();
         let mut builder = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())

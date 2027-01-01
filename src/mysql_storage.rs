@@ -189,6 +189,7 @@ pub(crate) async fn open_verified(
     database: &str,
     username: &str,
 ) -> Result<(Conn, String), MysqlProbeError> {
+    crate::tls::ensure_crypto_provider();
     let mut connection = Conn::new(options).await.map_err(driver_error)?;
     let Some(session) = connection
         .query_first::<Row, _>("SELECT DATABASE(), CURRENT_USER()")

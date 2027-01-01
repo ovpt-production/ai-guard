@@ -6,6 +6,8 @@
 
 ## État courant (M326 Clean-Slate)
 
+- **2027-01-01 · TLS `X25519MLKEM768`** : branche `cursor/tls-hybrid-pq-kex-cf23`, départ `6d82968765ea76ef5618b4a5cf70bf0c1341870c`. Fournisseur rustls de production `aws-lc-rs` ; TLS 1.2 conservé. Régression `tests/tls_hybrid_kex.rs`. MySQL/Kubernetes live `NOT_RUN`.
+
 - **Branche de pré-staging Vague 2A** : `feat/m326-clean-slate-ai-guard`
   - Remédiation `SAFE_AUTO` + Option A Lots 2–5 appliquée et vérifiée (`cargo check/clippy --all-targets --locked -- -D warnings`, `cargo test --locked`, `front/` `tsc --noEmit && vite build`, `front/tests/*.test.mjs`, parité i18n `FR == EN`).
   - Purges historiques réalisées (avec archive RO scellée) : `docs/engineering/evidence/`, `docs/evidence/`, `docs/engineering/VALIDATION.md`, propositions/handoffs clos, snapshots datés nov-déc 2026, 10 fichiers `.env.exemple.*` (consolidés vers `.env.example`), `PROMPT_PRODUCTION.md`, `CLAUDE.md`, `.claude/skills/` (source unique `.agents/skills/`), `tools/cargo-cache/`, `front/e2e/{pass3,pass5,pass6,demos,m131}/`.
