@@ -837,16 +837,17 @@ async fn c17_session_stop_survives_concurrent_write_epoch_contention() -> anyhow
 }
 
 /// OPUS-030: a Mode 2 mission carries no human owner, so stopping an
-/// ephemeral sandbox takes an administration context holding `stop_session`;
+/// ephemeral sandbox takes an administration context holding `ManageMemberships`;
 /// pausing or killing a persistent workspace takes `stop_session` in every
-/// mode. Another administration capability alone, or a personal
-/// `stop_session` on a mission, is refused `403 permission_denied`. This
-/// gateway has no AIFM service: an admitted stop reaches `404 not_found`.
+/// mode. Another administration capability alone, personal `stop_session`, or
+/// Administration+`stop_session` without `ManageMemberships` on a mission, is
+/// refused `403 permission_denied`. This gateway has no AIFM service: an
+/// admitted stop reaches `404 not_found`.
 #[tokio::test]
 async fn opus_030_ownerless_stops_require_stop_session_at_tenant_scope() -> anyhow::Result<()> {
     let fixture = NativeBrokerFixture::with_activated(FollowUp::ExecutionLifecycle)?;
     let local = fixture.local.as_ref().expect("ExecutionLifecycle local");
-    // Administration without `stop_session`.
+    // Administration without `ManageMemberships` cannot kill an ownerless sandbox.
     let settler = local.a_settler.as_ref().expect("settler");
     let operator = &local.a_administrator;
     let stopper = &local.a_unshared_stopper;

@@ -135,8 +135,8 @@ pub(crate) struct LocalSessions {
     pub(crate) a_unshared_stopper: LocalHuman,
     /// A `metadata` share on the session, without `stop_session`.
     pub(crate) a_reader: LocalHuman,
-    /// `stop_session` and an administration capability
-    /// (`read_tenant_metadata`), with a `metadata` share on the session.
+    /// `stop_session`, `manage_memberships` and `read_tenant_metadata`, with a
+    /// `metadata` share on the session.
     pub(crate) a_administrator: LocalHuman,
     pub(crate) a_launch: SessionLaunchReceiptV1,
     pub(crate) b_launcher: LocalHuman,
@@ -781,6 +781,7 @@ fn catalogue(
                 StopSession,
                 ReadMetadata,
                 HumanCapabilityV1::ReadTenantMetadata,
+                HumanCapabilityV1::ManageMemberships,
             ],
         )?;
         let a_settler = if follow_up == FollowUp::ExecutionLifecycle {

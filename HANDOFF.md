@@ -18,6 +18,10 @@
 - Sécurité & Conformité : `M314`, `M316`, `M317` (Supply-Chain / `.npmrc` `--ignore-scripts`), `M318` (i18n FR/EN), `M321`, `M322`, `M325` (CalVer), thème Volt `#E2FA66`, `OVPT-VERSION-1`.
 - Contrats cross-repo actifs : GuardPort `/v1/*` (`unleash.guard.v1`), Mode 2 AIFM `/api/v1/installations/*`, OIDC `/auth/oidc/*`, alias SPA `/journal` (`e2e-industrial-1200`), cookie `ovpt_lang`, endpoints `/healthz`, `/v1/health`, `/api/version`, `/api/v1/status`.
 
+## 1 janvier 2027 — ACL sessions persistantes
+
+Branche `cursor/persistent-session-owner-acl-be81` depuis `main@6d82968765ea76ef5618b4a5cf70bf0c1341870c`. `StopSession` personnelle + contexte `Administration` n'accorde plus liste/révocation tenant-wide ni kill éphémère ; `ManageMemberships` en `Administration` reste l'autorité tenant. Régression : `administration_stop_session_cannot_list_or_revoke_another_owners_persistent_session`.
+
 ## Prochaines étapes
 
 1. Ouverture des PRs Vague 2A puis Vague 2B (Lot 1 BDD) sur validation coordinateur / fenêtre cluster.
