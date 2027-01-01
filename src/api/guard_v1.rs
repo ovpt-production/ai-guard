@@ -29,7 +29,7 @@ use crate::{
         kill_switch::{KillSwitchCoordinator, KillSwitchRecord, KillSwitchScope},
         policy::{
             GuardV1Config, GuardV1PeerRole, JevFailurePolicy, MAX_ALLOW_TTL_MS,
-            NormalizedEvaluateInput, evaluate_static, validate_scope_project_id,
+            NormalizedEvaluateInput, validate_scope_project_id,
         },
         wire::{
             GuardAuditReferenceResponseV1, GuardCapabilitiesBodyV1, GuardCapabilitiesResponseV1,
@@ -2521,10 +2521,22 @@ async fn evaluate(
         audit_hash: String::new(),
     });
     let active_policy = state.policy.load_full();
+    let workspace_c14_relay = ctx
+        .workspace_auth
+        .as_ref()
+        .and_then(|ws| ws.c14_relay_url.as_deref())
+        .and_then(crate::guard_v1::policy::AuthorizedC14RelayEndpoint::from_https_url);
     let needs_precheck = input.approval_resolution.is_some()
         || live_revoked.is_some()
         || (state.jev.is_some()
-            && evaluate_static(&input, rules, &active_policy.policy, now_unix_ms()).consult_jev);
+            && crate::guard_v1::policy::evaluate_static_with_workspace_c14_relay(
+                &input,
+                rules,
+                &active_policy.policy,
+                now_unix_ms(),
+                workspace_c14_relay.as_ref(),
+            )
+            .consult_jev);
     let precheck = if needs_precheck {
         let req_id_check = input.request_id.clone();
         let eval_id_check = input.authorization_evaluation_id.clone();
@@ -2797,7 +2809,13 @@ async fn evaluate(
                 // non-expiration, non-revocation, exact canonical digest equality,
                 // and at-most-once consumption -> any mismatch fails closed with `deny`.
                 let now_ms = now_unix_ms();
-                let current = evaluate_static(&input, rules, &active_policy.policy, now_ms);
+                let current = crate::guard_v1::policy::evaluate_static_with_workspace_c14_relay(
+                    &input,
+                    rules,
+                    &active_policy.policy,
+                    now_ms,
+                    workspace_c14_relay.as_ref(),
+                );
                 if prior.expires_at_ms.is_none_or(|exp| exp <= now_ms)
                     || input.action_deadline_ms <= now_ms
                 {
@@ -3028,7 +3046,13 @@ async fn evaluate(
                     );
                 }
                 let now_ms = now_unix_ms();
-                let current = evaluate_static(&input, rules, &active_policy.policy, now_ms);
+                let current = crate::guard_v1::policy::evaluate_static_with_workspace_c14_relay(
+                    &input,
+                    rules,
+                    &active_policy.policy,
+                    now_ms,
+                    workspace_c14_relay.as_ref(),
+                );
                 let digest_syntax_ok = approval
                     .approval_digest
                     .strip_prefix("sha256:")
@@ -3231,7 +3255,13 @@ async fn evaluate(
         }
     } else {
         // 4. Static multi-effect policy + optional budget-bounded Jev arbitration.
-        let static_out = evaluate_static(&input, rules, &active_policy.policy, now_ms);
+        let static_out = crate::guard_v1::policy::evaluate_static_with_workspace_c14_relay(
+            &input,
+            rules,
+            &active_policy.policy,
+            now_ms,
+            workspace_c14_relay.as_ref(),
+        );
         let mut final_decision = static_out.decision;
         let mut final_code = static_out.reason_code.to_owned();
         let mut final_msg = sanitize_response_text(&static_out.reason_message, &state.redactor);

@@ -420,6 +420,7 @@ async fn fb03_version_json_and_runtime_meta_injected_into_served_spa_index() {
 
     // 2. GET / injects runtime <meta name="ovpt-release-tag"> & <meta name="ovpt-git-sha"> into index.html.
     let idx = dash_router
+        .clone()
         .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
         .await
         .unwrap();
@@ -445,6 +446,28 @@ async fn fb03_version_json_and_runtime_meta_injected_into_served_spa_index() {
             "<meta name=\"ovpt-git-sha\" content=\"{expected_rev}\">"
         )),
         "FB-03: index.html must carry runtime ovpt-git-sha meta: {html}"
+    );
+
+    // 3. GET /auth/oidc/complete ALSO injects runtime <meta name="ovpt-release-tag"> into index.html.
+    let oidc_complete = dash_router
+        .oneshot(
+            Request::builder()
+                .uri("/auth/oidc/complete")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(oidc_complete.status(), StatusCode::OK);
+    let oidc_bytes = axum::body::to_bytes(oidc_complete.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let oidc_html = std::str::from_utf8(&oidc_bytes).unwrap();
+    assert!(
+        oidc_html.contains(&format!(
+            "<meta name=\"ovpt-release-tag\" content=\"{expected_release}\">"
+        )),
+        "FB-03: /auth/oidc/complete must carry runtime ovpt-release-tag meta: {oidc_html}"
     );
     assert!(server.requests.try_recv().is_err());
 }

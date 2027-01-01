@@ -121,6 +121,9 @@ pub struct WorkspaceGuardIdentity {
     pub data_workspace_id: Option<Uuid>,
     pub data_workspace_slug: Option<String>,
     pub signing_hmac_key: Vec<u8>,
+    /// Workspace-scoped zero-secret AIFM C14 LLM relay URL pinned at provisioning time.
+    /// Used fail-closed on `/v1/evaluate` ONLY for `action_kind == "model_dispatch"`.
+    pub c14_relay_url: Option<String>,
 }
 
 impl fmt::Debug for WorkspaceGuardIdentity {
@@ -1897,6 +1900,7 @@ impl AifmService {
             data_workspace_id: record.data_workspace_id,
             data_workspace_slug: record.data_workspace_slug,
             signing_hmac_key: signing_hmac_key_text.into_bytes(),
+            c14_relay_url: Some(record.c14_relay_config.relay_url.clone()),
         })
     }
 
