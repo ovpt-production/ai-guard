@@ -1275,9 +1275,7 @@ async fn get_workspace_policy(
         current.ensure_valid().map_err(state_failure)?;
         let can_sync_skills = scope.mode() == ContextModeV1::Administration
             && (scope.has_capability(HumanCapabilityV1::ManageMemberships)
-                || scope.has_capability(HumanCapabilityV1::ManageGrants)
-                || scope.has_capability(HumanCapabilityV1::StopSession)
-                || scope.has_capability(HumanCapabilityV1::SettleExecution));
+                || scope.has_capability(HumanCapabilityV1::ManageGrants));
         let body = EnterpriseWorkspacePolicyGetResponseV1 {
             version: 1,
             tenant_id: snapshot.tenant_id,

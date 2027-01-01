@@ -12,7 +12,7 @@
 - **Constat** : un contexte Administration `SettleExecution` listait l'atelier d'un autre principal (`internal_ui_endpoint` compris) parce que `is_admin` levait `required_owner`.
 - **Correctif** : `can_cross_owner` exige `ManageMemberships` ; `can_admin_write` ne retient plus `SettleExecution` ni `StopSession`.
 - **Preuves** : reproduction `RED` sur le listage cross-owner ; après correctif, `m311_` `8/8` `PASS` dont `settle_execution_and_approve_launch_cannot_cross_owner_persistent_workspaces`. Relance après découpage G6 (`fat-function-new`) : même test `PASS`.
-- **Hors périmètre** : Kill-Switch data-workspace, `can_sync_skills` de `enterprise_governance.rs`, campagne `cargo test --locked` complète (`NOT_RUN` ici).
+- **Hors périmètre** : Kill-Switch data-workspace, campagne `cargo test --locked` complète (`NOT_RUN` ici). `can_sync_skills` de `GET /human/admin/workspace-policy` aligné sur `ManageMemberships`/`ManageGrants`.
 
 ## État courant (M326 Clean-Slate)
 

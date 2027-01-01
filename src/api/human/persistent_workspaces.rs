@@ -2274,6 +2274,11 @@ mod m311_personal_workspace_and_bootstrap_tests {
                 format!("/api/v1/human/persistent-workspaces/{alice_ws_id}/kill"),
                 Some(json!({})),
             ),
+            (
+                axum::http::Method::POST,
+                format!("/api/v1/human/persistent-workspaces/{alice_ws_id}/sync-skills"),
+                Some(json!({})),
+            ),
         ] {
             let (st, refused) = send_json(router, method, &path, bearer, Some(&ctx), body).await;
             assert_eq!(
@@ -2282,6 +2287,20 @@ mod m311_personal_workspace_and_bootstrap_tests {
                 "{label} must not act on another principal's workspace via {path}: {refused}"
             );
         }
+        let (st, policy) = send_json(
+            router,
+            axum::http::Method::GET,
+            "/api/v1/human/admin/workspace-policy",
+            bearer,
+            Some(&ctx),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{label} policy: {policy}");
+        assert_eq!(
+            policy["can_sync_skills"], false,
+            "{label} policy must not advertise skills sync: {policy}"
+        );
     }
 
     async fn assert_manage_memberships_admin_can_ticket(
@@ -2319,6 +2338,20 @@ mod m311_personal_workspace_and_bootstrap_tests {
             st,
             StatusCode::OK,
             "ManageMemberships administration must still issue a UI ticket: {ticket}"
+        );
+        let (st, policy) = send_json(
+            router,
+            axum::http::Method::GET,
+            "/api/v1/human/admin/workspace-policy",
+            tenant_admin,
+            Some(&admin_ctx),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{policy}");
+        assert_eq!(
+            policy["can_sync_skills"], true,
+            "ManageMemberships administration must still advertise skills sync: {policy}"
         );
     }
 
