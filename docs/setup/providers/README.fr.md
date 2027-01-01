@@ -38,7 +38,9 @@ Créer une nouvelle entrée privée hors du projet. Le parent suivant est créé
 )
 ```
 
-L'ouvrir dans un éditeur privé et renseigner uniquement les clés voulues. Garder le fichier régulier en `0600` et son parent en `0700`. Le format est littéral `NAME=value` : ni `export`, ni interpolation, ni guillemets shell autour des valeurs. Ne pas le charger par `source`. L'exemple contient `OPENAI_API_KEY` et `ANTHROPIC_API_KEY` vides ; une entrée non sélectionnée vide ne fournit aucun credential. Ne jamais placer une clé dans des arguments, un prompt, une capture ou Git.
+L'ouvrir dans un éditeur privé et renseigner uniquement les clés voulues. Garder le fichier régulier en `0600` et son parent en `0700`. Le format est littéral `NAME=value` : ni `export`, ni interpolation, ni guillemets shell autour des valeurs. Ne pas le charger par `source`. L'exemple contient `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` et `XAI_API_KEY` optionnelle vides ; une entrée non sélectionnée vide ne fournit aucun credential. Ne jamais placer une clé dans des arguments, un prompt, une capture ou Git.
+
+La gouvernance d'entreprise accepte le preset de premier rang `xai` (libellé **xAI (Grok)**) avec l'endpoint `https://api.x.ai/v1`, le placement `cloud_external` et le modèle par défaut `grok-4.20-non-reasoning`. La découverte dynamique utilise le catalogue compatible OpenAI `GET /v1/models`. Les piles Airgap refusent `api.x.ai`.
 
 Créer les références de profils et examiner les choix configurés :
 

@@ -45,7 +45,7 @@ static FLAG_SECRET: LazyLock<Option<Regex>> = LazyLock::new(|| {
 });
 static TOKEN: LazyLock<Option<Regex>> = LazyLock::new(|| {
     compile_regex(
-        r"\b(?:sk-[A-Za-z0-9_-]{12,}|hv[sbr]\.[A-Za-z0-9_-]{12,}|AGE-SECRET-KEY-1[A-Z0-9]{20,}|glpat-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|dckr_(?:oat|pat)_[A-Za-z0-9_-]{10,}|xox[baprs]-[A-Za-z0-9-]{10,}|hf_[A-Za-z0-9]{20,}|AIza[A-Za-z0-9_-]{25,}|AKIA[A-Z0-9]{16}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b|aig[hw]1_[A-Fa-f0-9]{64}|aigw1\.[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\.[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\.[A-Fa-f0-9]{64}",
+        r"\b(?:sk-[A-Za-z0-9_-]{12,}|xai-[A-Za-z0-9_-]{20,}|hv[sbr]\.[A-Za-z0-9_-]{12,}|AGE-SECRET-KEY-1[A-Z0-9]{20,}|glpat-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|dckr_(?:oat|pat)_[A-Za-z0-9_-]{10,}|xox[baprs]-[A-Za-z0-9-]{10,}|hf_[A-Za-z0-9]{20,}|AIza[A-Za-z0-9_-]{25,}|AKIA[A-Z0-9]{16}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b|aig[hw]1_[A-Fa-f0-9]{64}|aigw1\.[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\.[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\.[A-Fa-f0-9]{64}",
     )
 });
 static URL_AUTH: LazyLock<Option<Regex>> =
@@ -658,5 +658,20 @@ mod tests {
         assert!(is_pii_subject_key("actor_sub"));
         assert!(is_pii_subject_key("target_subject"));
         assert!(!is_pii_subject_key("tenant_id"));
+    }
+
+    #[test]
+    fn m342_masks_xai_api_keys_in_text_json_and_logs() {
+        let r = Redactor::new(vec![]);
+        let fake = "xai-test-fake-placeholder-000000000000000000";
+        let masked = r.text(&format!("provider key {fake} tail"));
+        assert!(
+            !masked.contains(fake),
+            "xAI placeholder leaked in text: {masked}"
+        );
+        assert_eq!(masked, "provider key [REDACTED] tail");
+        let structured = r.value(&json!({"note": format!("raw {fake}"), "XAI_API_KEY": fake}));
+        assert!(!structured.to_string().contains(fake));
+        assert_eq!(r.text("xai-short"), "xai-short");
     }
 }

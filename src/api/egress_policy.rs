@@ -14,6 +14,12 @@ use axum::{
 
 mod inspection;
 
+fn airgap_egress_lane_active() -> bool {
+    std::env::var("AI_GUARD_EGRESS_LANE")
+        .ok()
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("airgap"))
+}
+
 pub(super) fn router() -> Router<GatewayState> {
     Router::new()
         .route(
@@ -315,6 +321,12 @@ async fn replace(
 ) -> ApiResult<Response> {
     let body = body.map_err(body_rejection)?;
     let request = EgressReplacePolicyRequestV1::from_json(&body).map_err(failure)?;
+    if request.policy().destination_hosts().any(|host| {
+        airgap_egress_lane_active()
+            && crate::local_pro::egress::is_forbidden_external_llm_host(host)
+    }) {
+        return Err(failure(E::InvalidRequest));
+    }
     let receipt = run_policy_operation(
         &state,
         operator,

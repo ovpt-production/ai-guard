@@ -312,6 +312,11 @@ impl EgressPolicyInputV1 {
     pub fn limits(&self) -> PolicyLimits {
         self.resolved_limits
     }
+    pub fn destination_hosts(&self) -> impl Iterator<Item = &str> {
+        self.destinations
+            .iter()
+            .map(|destination| destination.name.as_str())
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

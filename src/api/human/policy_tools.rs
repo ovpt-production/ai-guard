@@ -572,7 +572,7 @@ fn build_security_presets() -> Vec<CatalogSecurityPresetV1> {
 }
 
 fn build_known_hosts() -> Vec<CatalogKnownHostV1> {
-    vec![
+    let mut hosts = vec![
         CatalogKnownHostV1 {
             host: "api.github.com",
             port: 443,
@@ -645,7 +645,18 @@ fn build_known_hosts() -> Vec<CatalogKnownHostV1> {
             label_fr: "API Anthropic",
             label_en: "Anthropic API",
         },
-    ]
+    ];
+    if !super::enterprise_governance::airgap_egress_lane_active() {
+        hosts.push(CatalogKnownHostV1 {
+            host: "api.x.ai",
+            port: 443,
+            protocol: "https",
+            category: "ai",
+            label_fr: "API xAI (Grok)",
+            label_en: "xAI (Grok) API",
+        });
+    }
+    hosts
 }
 
 fn build_worker_images(configured: &[String]) -> Vec<CatalogWorkerImageV1> {
@@ -679,7 +690,7 @@ fn build_worker_images(configured: &[String]) -> Vec<CatalogWorkerImageV1> {
     items
 }
 
-fn build_ai_providers(state: &GatewayState) -> Vec<CatalogAiProviderV1> {
+fn build_ai_providers(state: &GatewayState, xai_configured: bool) -> Vec<CatalogAiProviderV1> {
     let mut local_models = Vec::new();
     if let Some(assistant) = &state.ai_assistant {
         local_models.push(assistant.model().to_owned());
@@ -695,7 +706,7 @@ fn build_ai_providers(state: &GatewayState) -> Vec<CatalogAiProviderV1> {
     if local_models.is_empty() {
         local_models.push("qwen2.5-coder:3b".into());
     }
-    vec![
+    let mut items = vec![
         CatalogAiProviderV1 {
             id: "claude_code_subscription",
             client: "claude_code",
@@ -736,7 +747,21 @@ fn build_ai_providers(state: &GatewayState) -> Vec<CatalogAiProviderV1> {
             label_en: "Internal / local inference (OpenAI-compatible)",
             models: local_models,
         },
-    ]
+    ];
+    if xai_configured {
+        items.push(CatalogAiProviderV1 {
+            id: "xai",
+            client: "xai",
+            auth_mode: "api_key",
+            label_fr: "xAI (Grok)",
+            label_en: "xAI (Grok)",
+            models: super::enterprise_governance::XAI_SUGGESTED_MODELS
+                .iter()
+                .map(|model| (*model).to_owned())
+                .collect(),
+        });
+    }
+    items
 }
 
 fn build_action_kinds() -> Vec<CatalogActionKindV1> {
@@ -921,6 +946,27 @@ pub(super) async fn capabilities(
         }
         current.ensure_valid().map_err(state_failure)?;
 
+        let xai_configured = if super::enterprise_governance::airgap_egress_lane_active() {
+            false
+        } else {
+            let mut configured = super::enterprise_governance::xai_api_key_configured();
+            if !configured
+                && scope.mode() == ContextModeV1::Administration
+                && let Ok(store) = tenant.store.sqlite_api()
+                && let Ok(snapshot) =
+                    owned.enterprise_providers_snapshot(index, store, &scope, &proof.redactor)
+            {
+                configured = snapshot.items.iter().any(|provider| {
+                    provider.enabled
+                        && super::enterprise_governance::is_xai_profile(
+                            &provider.provider_kind,
+                            &provider.endpoint,
+                        )
+                });
+            }
+            configured
+        };
+
         let caller_role = if is_admin { "admin" } else { "user" };
         let mut roles = vec![CatalogRoleV1 {
             id: "user",
@@ -958,7 +1004,7 @@ pub(super) async fn capabilities(
                 security_presets: build_security_presets(),
                 known_hosts: build_known_hosts(),
                 worker_images: build_worker_images(&state.configured_worker_images),
-                ai_providers: build_ai_providers(&state),
+                ai_providers: build_ai_providers(&state, xai_configured),
                 action_kinds: build_action_kinds(),
                 // Strictly scoped to the caller's verified active tenant only!
                 tenants: vec![CatalogTenantV1 {

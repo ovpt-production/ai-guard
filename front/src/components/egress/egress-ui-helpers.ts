@@ -93,6 +93,7 @@ export const EXTRA_CURATED_EGRESS_PRESETS: readonly SecurityPresetV1[] = [
       { host: "files.pythonhosted.org", port: 443, protocol: "https" },
       { host: "api.openai.com", port: 443, protocol: "https" },
       { host: "api.anthropic.com", port: 443, protocol: "https" },
+      { host: "api.x.ai", port: 443, protocol: "https" },
     ],
   },
   {
@@ -122,6 +123,7 @@ export const EXTRA_CURATED_EGRESS_PRESETS: readonly SecurityPresetV1[] = [
       { host: "repo.maven.apache.org", port: 443, protocol: "https" },
       { host: "api.openai.com", port: 443, protocol: "https" },
       { host: "api.anthropic.com", port: 443, protocol: "https" },
+      { host: "api.x.ai", port: 443, protocol: "https" },
       { host: "api.typesafe.ai", port: 443, protocol: "https" },
       { host: "generativelanguage.googleapis.com", port: 443, protocol: "https" },
       { host: "huggingface.co", port: 443, protocol: "https" },

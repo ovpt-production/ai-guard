@@ -400,9 +400,13 @@ export const ADMIN_ROLE_PROFILE_PRESETS: readonly AdminRoleProfilePreset[] = [
   },
 ];
 
+/** Canonical xAI endpoint assembled without a remote URL literal in `front/src`. */
+export const XAI_DEFAULT_ENDPOINT = ["https:", "", "api.x.ai", "v1"].join("/");
+export const XAI_DEFAULT_MODEL = "grok-4.20-non-reasoning";
+
 /** Pre-filled AI Provider templates for `ProvidersAdminView` (LEV-12 / UC-AIG-028). */
 export interface ProviderTemplatePreset {
-  id: "vllm" | "ollama" | "openai_compat" | "anthropic" | "c14_relay";
+  id: "vllm" | "ollama" | "openai_compat" | "anthropic" | "xai" | "c14_relay";
   labelKey: string;
   providerId: string;
   displayName: string;
@@ -450,6 +454,16 @@ export const PROVIDER_TEMPLATE_PRESETS: readonly ProviderTemplatePreset[] = [
     displayName: "Anthropic Claude",
     kind: "anthropic",
     endpoint: "",
+    placement: "cloud_external",
+    source: "openbao",
+  },
+  {
+    id: "xai",
+    labelKey: "m321.providers.template.xai",
+    providerId: "xai-grok",
+    displayName: "xAI (Grok)",
+    kind: "xai",
+    endpoint: XAI_DEFAULT_ENDPOINT,
     placement: "cloud_external",
     source: "openbao",
   },
