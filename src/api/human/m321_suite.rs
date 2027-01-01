@@ -1098,18 +1098,32 @@ fn build_local_pending_summary(
                 }
             }
         }
-        // Personal unlock requests submitted by users for Admin review
+        // Personal unlock requests: tenant-wide review requires ApproveEgress or
+        // ReadTenantMetadata. ApproveLaunch-only Administration sees only the caller.
+        let can_review_tenant_egress =
+            crate::audit::human::m321_suite::m321_can_review_tenant_personal_egress(scope);
+        let caller_id = canonical_principal_id(scope.principal())?;
+        let owner_filter = if can_review_tenant_egress {
+            None
+        } else {
+            Some(caller_id.as_str())
+        };
         let personal_reqs = if let Some(owned) = &state.owned_human {
             let index = owned_context_source(state, proof, tenant)?;
             owned
-                .m321_list_personal_pending_requests(index, store, scope, None)
+                .m321_list_personal_pending_requests(index, store, scope, owner_filter)
                 .unwrap_or_default()
         } else {
             store
-                .m321_list_personal_pending_requests(None, scope, None)
+                .m321_list_personal_pending_requests(None, scope, owner_filter)
                 .unwrap_or_default()
         };
         for req in personal_reqs {
+            if let Some(allowed) = proof.authorized_data_workspaces()
+                && !allowed.allows_str(req.workspace_id.as_deref(), None)
+            {
+                continue;
+            }
             egress_count += 1;
             items.push(SuitePendingItemV1 {
                 id: req.request_id.clone(),
