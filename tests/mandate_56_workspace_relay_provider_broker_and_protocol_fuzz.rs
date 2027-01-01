@@ -1427,7 +1427,7 @@ fn m56_g10_100_durable_warm_pool_pods_and_cold_restart_persistence() {
 fn m56_ai_assistant_client_tls_fail_closed_and_proposal_structure() {
     let bad_http = AiAssistantConfig {
         endpoint: "http://remote.evil.example/v1/chat/completions".into(),
-        model: "gpt-4o-mini".into(),
+        model: "gpt-6-luna".into(),
         api_key: Some("placeholder-key".into()),
         allow_local_http: false,
         trust: JevTrust::default(),
@@ -1440,7 +1440,7 @@ fn m56_ai_assistant_client_tls_fail_closed_and_proposal_structure() {
 
     let bad_timeout = AiAssistantConfig {
         endpoint: "https://api.openai.com/v1/chat/completions".into(),
-        model: "gpt-4o-mini".into(),
+        model: "gpt-6-luna".into(),
         api_key: Some("placeholder-key".into()),
         allow_local_http: false,
         trust: JevTrust::default(),
@@ -1463,14 +1463,14 @@ fn m56_ai_assistant_client_tls_fail_closed_and_proposal_structure() {
 
     let ok_cfg = AiAssistantConfig {
         endpoint: "https://api.openai.com/v1/chat/completions".into(),
-        model: "gpt-4o-mini".into(),
+        model: "gpt-6-luna".into(),
         api_key: Some("placeholder-secret-value-m56".into()),
         allow_local_http: false,
         trust: JevTrust::default(),
         timeout_seconds: 5,
     };
     let client = AiAssistantClient::new(ok_cfg).unwrap();
-    assert_eq!(client.model(), "gpt-4o-mini");
+    assert_eq!(client.model(), "gpt-6-luna");
     assert!(
         !client
             .provider_label()
