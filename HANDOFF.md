@@ -6,7 +6,7 @@
 
 ## État courant (M326 Clean-Slate)
 
-- **2027-01-01 · TLS `X25519MLKEM768`** : branche `cursor/tls-hybrid-pq-kex-cf23`, départ `6d82968765ea76ef5618b4a5cf70bf0c1341870c`. Fournisseur rustls de production `aws-lc-rs` ; TLS 1.2 conservé. Régression `tests/tls_hybrid_kex.rs`. MySQL/Kubernetes live `NOT_RUN`.
+- **2027-01-01 · TLS `X25519MLKEM768`** : branche `cursor/tls-hybrid-pq-kex-cf23`, départ `6d82968765ea76ef5618b4a5cf70bf0c1341870c`, commit `d54a1a8be481fe1a1513fbe8f8c4c08006bfe748`. Fournisseur rustls de production `aws-lc-rs` ; TLS 1.2 conservé. Régression `tests/tls_hybrid_kex.rs` PASS. Clippy deux profils PASS. MySQL/Kubernetes live `NOT_RUN`.
 
 - **Branche de pré-staging Vague 2A** : `feat/m326-clean-slate-ai-guard`
   - Remédiation `SAFE_AUTO` + Option A Lots 2–5 appliquée et vérifiée (`cargo check/clippy --all-targets --locked -- -D warnings`, `cargo test --locked`, `front/` `tsc --noEmit && vite build`, `front/tests/*.test.mjs`, parité i18n `FR == EN`).
