@@ -254,8 +254,9 @@ impl PersistentSessionHttpService {
     }
 
     /// Immediately revoke a persistent session within `caller.tenant_id`.
-    /// Tenant administrators (`can_revoke_tenant_sessions`) may revoke any session in their
-    /// own tenant; non-admin owners with `can_stop_session` may revoke only their own session.
+    /// Callers holding `ManageMemberships` (`can_revoke_tenant_sessions`) may revoke any
+    /// session in their own tenant; owners with `can_stop_session` may revoke only their
+    /// own session. Administration mode plus personal `StopSession` is not tenant-wide.
     /// Both paths honor the revocation-under-audit-outage invariant (never blocked by SQLite
     /// outage when session metadata is present in `active_cache`), and cross-tenant lookups
     /// always return uniform [`PersistentSessionError::NotFound`].

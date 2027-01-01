@@ -204,7 +204,10 @@ fn build_caller(
         can_launch_session: scope.has_capability(HumanCapabilityV1::LaunchSession),
         can_exec_session: scope.has_capability(HumanCapabilityV1::SendSessionMessage),
         can_stop_session: can_stop,
-        can_revoke_tenant_sessions: scope.mode() == ContextModeV1::Administration && can_stop,
+        // Personal StopSession stays owner-bound in every context. Tenant-wide
+        // list/revoke is reserved to ManageMemberships, which personal mode
+        // already strips from the authorized snapshot.
+        can_revoke_tenant_sessions: scope.has_capability(HumanCapabilityV1::ManageMemberships),
     })
 }
 
@@ -278,6 +281,10 @@ fn map_service_error(
 #[cfg(test)]
 #[path = "cldb_178_tests.rs"]
 mod cldb_178_tests;
+
+#[cfg(all(test, unix))]
+#[path = "persistent_session_authz_tests.rs"]
+mod persistent_session_authz_tests;
 
 async fn resolve_caller(
     state: &GatewayState,

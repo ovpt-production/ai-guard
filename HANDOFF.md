@@ -1,5 +1,16 @@
 # AI-Guard — Handoff (M326 Clean-Slate)
 
+## Intervention 1 janvier 2027 — autorisation des sessions persistantes
+
+- **Identité** : 2027-01-01T18:33:25Z ; branche `cursor/fix-persistent-session-stopsession-authz-4da3` ; SHA de départ `6d82968765ea76ef5618b4a5cf70bf0c1341870c` ; SHA final : voir le commit de cette branche ; dépendance Unleash : non utilisée ; `git status` avant commit : modifications listées ci-dessous.
+- **Journal** : `src/api/human/persistent_sessions.rs` — `can_revoke_tenant_sessions` exige `ManageMemberships` au lieu de `Administration && StopSession`. `src/persistent_session/service.rs` — commentaire d'autorisation aligné. `src/api/human/persistent_session_authz_tests.rs` — régression HTTP. `docs/engineering/PERSISTENT_SESSIONS.md`, `docs/engineering/WORK_TRACKING.md`, `docs/progress.md` — contrat et suivi.
+- **Preuves** : reproduction avant correctif `FAIL` (liste Administration de l'approbateur contenait `session_id`, `owner_principal_id`, `container_name`, `workspace_volume` de la victime). Après correctif, même test `PASS` (`8.15 s`) : listes filtrées, `403` sur revoke croisé avec `remove_workspace_volume=true`, volume conservé, `ManageMemberships` liste et révoque. `cargo fmt --all -- --check` `PASS`. `cargo clippy --locked --offline --all-targets -- -D warnings` `PASS`. `cargo clippy --locked --offline --all-targets --no-default-features -- -D warnings` `PASS`. Campagne `cargo test --locked` complète et runtime Docker réel : `NOT_RUN`.
+- **Terminé** : confirmation du défaut ; correctif owner-bound ; régression HTTP ; fmt ; clippy deux profils.
+- **En cours** : commit, PR, CI.
+- **Restant** : revue indépendante de sécurité ; sandboxes éphémères et workspaces persistants non modifiés (missions sans propriétaire / hors finding principal).
+- **Ressources** : aucun conteneur, volume, réseau ou port de test runtime. Répertoire temporaire de test uniquement.
+- **Hygiène** : aucun secret ni chemin personnel dans ce handoff.
+
 - **Produit** : `ai-guard` (`agentsandbox` — dépôt **PUBLIC**, licence Apache-2.0)
 - **Version courante** : `26.12.29` (CalVer `M325` / `OVPT-VERSION-1`)
 - **Archive historique pré-purge (lecture seule scellée)** : `/Volumes/Home/MacStudioData/archives-ro-m326-pre-purge/ai-guard/HANDOFF.md` (`509 KiB`, `SHA256SUMS` vérifié)
