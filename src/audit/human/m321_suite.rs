@@ -51,7 +51,6 @@ impl M321WriteAuth {
             Self::AdminEmergencyContain => {
                 scope.mode() == ContextModeV1::Administration
                     && (scope.has_capability(HumanCapabilityV1::StopSession)
-                        || scope.has_capability(HumanCapabilityV1::ApproveEgress)
                         || has_enterprise_governance_write(scope))
             }
             Self::AdminEmergencyRevoke => {

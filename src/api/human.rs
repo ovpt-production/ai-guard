@@ -16,6 +16,8 @@ mod brokers;
 /// Proposed owned (formats 14/15) human broker registry projection, served on
 /// its own path because its page shape is not the legacy page's.
 mod brokers_owned;
+#[cfg(all(test, unix))]
+mod delegated_governance_auth_tests;
 pub(super) mod enterprise_governance;
 pub(super) mod ephemeral_sandboxes;
 #[cfg(test)]

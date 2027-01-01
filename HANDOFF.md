@@ -1,5 +1,12 @@
 # AI-Guard — Handoff (M326 Clean-Slate)
 
+## 1er janvier 2027 — autorisation déléguée
+
+- Branche `cursor/fix-delegated-governance-write-d9a5`, départ `6d82968765ea76ef5618b4a5cf70bf0c1341870c`.
+- `ApproveEgress` et `SettleExecution` ne donnent plus l'écriture de gouvernance ni le contain tenant.
+- Preuve : `cargo test --locked --offline --lib -- delegated_governance_auth_tests` → `3/3` PASS après RED (`can_manage: true`).
+- Hors périmètre : `StopSession` comme autorité de contain déjà existante ; `ManageGrants` conservé.
+
 - **Produit** : `ai-guard` (`agentsandbox` — dépôt **PUBLIC**, licence Apache-2.0)
 - **Version courante** : `26.12.29` (CalVer `M325` / `OVPT-VERSION-1`)
 - **Archive historique pré-purge (lecture seule scellée)** : `/Volumes/Home/MacStudioData/archives-ro-m326-pre-purge/ai-guard/HANDOFF.md` (`509 KiB`, `SHA256SUMS` vérifié)
