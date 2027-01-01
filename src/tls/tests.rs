@@ -352,3 +352,82 @@ fn m189_p2b_read_material_supports_k8s_dot_data_hot_reload_and_rejects_arbitrary
     .unwrap();
     assert!(read_material(&hard_mount.join("tls.key"), 1024).is_err());
 }
+
+fn ephemeral_localhost_identity() -> (Vec<u8>, Vec<u8>) {
+    let temp = tempfile::tempdir().unwrap();
+    let cert = temp.path().join("cert.pem");
+    let key = temp.path().join("key.pem");
+    let status = std::process::Command::new("/usr/bin/openssl")
+        .args([
+            "req",
+            "-x509",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:P-256",
+            "-keyout",
+        ])
+        .arg(&key)
+        .args(["-out"])
+        .arg(&cert)
+        .args([
+            "-days",
+            "1",
+            "-nodes",
+            "-subj",
+            "/CN=localhost",
+            "-addext",
+            "subjectAltName=DNS:localhost",
+            "-addext",
+            "basicConstraints=critical,CA:FALSE",
+            "-addext",
+            "keyUsage=critical,digitalSignature",
+            "-addext",
+            "extendedKeyUsage=serverAuth",
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success(), "openssl failed to create a TLS fixture");
+    (fs::read(cert).unwrap(), fs::read(key).unwrap())
+}
+
+#[tokio::test]
+async fn server_identity_negotiates_hybrid_post_quantum_kx() {
+    let (chain, key) = ephemeral_localhost_identity();
+    let identity = ServerIdentity::from_pem(&chain, &key).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let acceptor = identity.acceptor();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        acceptor.accept(stream).await.unwrap();
+    });
+
+    let mut roots = rustls::RootCertStore::empty();
+    for certificate in certificates(&chain).unwrap() {
+        roots.add(certificate).unwrap();
+    }
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768];
+    let client_config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let stream = tokio::net::TcpStream::connect(address).await.unwrap();
+    let tls = tokio_rustls::TlsConnector::from(Arc::new(client_config))
+        .connect(
+            rustls::pki_types::ServerName::try_from("localhost").unwrap(),
+            stream,
+        )
+        .await
+        .expect("TLS 1.3 handshake with X25519MLKEM768 must succeed");
+    assert_eq!(
+        tls.get_ref()
+            .1
+            .negotiated_key_exchange_group()
+            .map(|group| group.name()),
+        Some(rustls::NamedGroup::X25519MLKEM768)
+    );
+    server.await.unwrap();
+}

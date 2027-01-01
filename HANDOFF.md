@@ -6,6 +6,8 @@
 
 ## État courant (M326 Clean-Slate)
 
+- **2027-01-01 · TLS hybride** : branche `cursor/tls-hybrid-pq-provider-39a2` (base `6d82968765ea`). Production TLS passe au provider `aws-lc-rs` et préfère `X25519MLKEM768`. Régression `server_identity_negotiates_hybrid_post_quantum_kx` : RED `NoKxGroupsInCommon`, puis PASS. `tls::` 24 PASS, `model_tls::` 13 PASS, clippy default et `--no-default-features` PASS, notices 341 crates PASS. TLS 1.2 reste activé. MySQL live, Kubernetes réel et image de build `cmake` : `NOT_RUN`.
+
 - **Branche de pré-staging Vague 2A** : `feat/m326-clean-slate-ai-guard`
   - Remédiation `SAFE_AUTO` + Option A Lots 2–5 appliquée et vérifiée (`cargo check/clippy --all-targets --locked -- -D warnings`, `cargo test --locked`, `front/` `tsc --noEmit && vite build`, `front/tests/*.test.mjs`, parité i18n `FR == EN`).
   - Purges historiques réalisées (avec archive RO scellée) : `docs/engineering/evidence/`, `docs/evidence/`, `docs/engineering/VALIDATION.md`, propositions/handoffs clos, snapshots datés nov-déc 2026, 10 fichiers `.env.exemple.*` (consolidés vers `.env.example`), `PROMPT_PRODUCTION.md`, `CLAUDE.md`, `.claude/skills/` (source unique `.agents/skills/`), `tools/cargo-cache/`, `front/e2e/{pass3,pass5,pass6,demos,m131}/`.

@@ -78,6 +78,7 @@ impl JevTrust {
         &self,
         mut builder: reqwest::ClientBuilder,
     ) -> Result<reqwest::ClientBuilder, JevError> {
+        crate::tls::ensure_crypto_provider();
         if let Some(trust) = &self.ca {
             builder = builder.tls_built_in_root_certs(false);
             for certificate in &trust.certificates {

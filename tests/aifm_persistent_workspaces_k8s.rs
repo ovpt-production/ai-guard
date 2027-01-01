@@ -231,7 +231,7 @@ fn generate_loopback_tls(dir: &Path) -> (PathBuf, PathBuf, PathBuf, String) {
 }
 
 async fn start_mock_k8s_server(dir: &Path, state: Arc<Mutex<MockK8sState>>) -> MockK8sServer {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    agentsandbox::tls::ensure_crypto_provider();
     let (ca_path, srv_crt, srv_key, ca_sha256) = generate_loopback_tls(dir);
     let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(&srv_crt)
         .unwrap()
