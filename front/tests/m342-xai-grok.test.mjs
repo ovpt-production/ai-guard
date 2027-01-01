@@ -3,7 +3,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { PROVIDER_TEMPLATE_PRESETS, XAI_DEFAULT_ENDPOINT, XAI_DEFAULT_MODEL } from "../src/m321-suite-model.ts";
 import { loadI18nMessages } from "./i18n-test-helper.mjs";
-import { FALLBACK_EGRESS_PRESETS, EXTRA_CURATED_EGRESS_PRESETS } from "../src/components/egress/egress-ui-helpers.ts";
+import {
+  FALLBACK_EGRESS_PRESETS,
+  EXTRA_CURATED_EGRESS_PRESETS,
+  resolveEgressPresets,
+} from "../src/components/egress/egress-ui-helpers.ts";
 
 const read = (rel) => readFileSync(new URL("../" + rel, import.meta.url), "utf8");
 
@@ -56,6 +60,35 @@ test("M342 Cloud egress presets include api.x.ai while local_only stays empty", 
     assert.ok(
       preset.destinations.some((dest) => dest.host === "api.x.ai" && dest.port === 443),
       `${id} Cloud preset must allow api.x.ai:443`,
+    );
+  }
+
+  const cloudResolved = resolveEgressPresets({
+    catalog: {
+      security_presets: [],
+      known_hosts: [
+        { host: "api.openai.com", port: 443, protocol: "https", category: "ai", label_fr: "OpenAI", label_en: "OpenAI" },
+        { host: "api.x.ai", port: 443, protocol: "https", category: "ai", label_fr: "xAI", label_en: "xAI" },
+      ],
+    },
+  });
+  assert.ok(
+    cloudResolved.find((p) => p.id === "ai_dev")?.destinations.some((d) => d.host === "api.x.ai"),
+    "Cloud capabilities with api.x.ai must preserve api.x.ai in curated presets",
+  );
+
+  const airgapResolved = resolveEgressPresets({
+    catalog: {
+      security_presets: [],
+      known_hosts: [
+        { host: "api.github.com", port: 443, protocol: "https", category: "code", label_fr: "GitHub", label_en: "GitHub" },
+      ],
+    },
+  });
+  for (const preset of airgapResolved) {
+    assert.ok(
+      !preset.destinations.some((dest) => dest.host === "api.x.ai"),
+      `Airgap capabilities hiding api.x.ai must omit api.x.ai from preset ${preset.id}`,
     );
   }
 });

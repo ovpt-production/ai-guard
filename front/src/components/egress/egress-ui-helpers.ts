@@ -134,11 +134,24 @@ export const EXTRA_CURATED_EGRESS_PRESETS: readonly SecurityPresetV1[] = [
   },
 ];
 
+const XAI_CLOUD_EGRESS_HOST = "api.x.ai";
+
 /** Single shared preset resolver for both empty-state shortcuts and the rule wizard (AUI-4658). */
 export function resolveEgressPresets(capabilities: HumanCapabilitiesV1 | null): SecurityPresetV1[] {
   const base = capabilities?.catalog.security_presets.length
     ? capabilities.catalog.security_presets
     : FALLBACK_EGRESS_PRESETS;
+  const knownHosts = capabilities?.catalog.known_hosts ?? [];
+  const xaiHiddenByCatalog =
+    knownHosts.length > 0 && !knownHosts.some((entry) => entry.host === XAI_CLOUD_EGRESS_HOST);
   const seen = new Set(base.map((p) => p.id));
-  return [...base, ...EXTRA_CURATED_EGRESS_PRESETS.filter((p) => !seen.has(p.id))];
+  const extras = EXTRA_CURATED_EGRESS_PRESETS.filter((p) => !seen.has(p.id)).map((preset) =>
+    xaiHiddenByCatalog
+      ? {
+          ...preset,
+          destinations: preset.destinations.filter((dest) => dest.host !== XAI_CLOUD_EGRESS_HOST),
+        }
+      : preset,
+  );
+  return [...base, ...extras];
 }
