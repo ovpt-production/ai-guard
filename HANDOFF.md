@@ -18,6 +18,12 @@
 - Sécurité & Conformité : `M314`, `M316`, `M317` (Supply-Chain / `.npmrc` `--ignore-scripts`), `M318` (i18n FR/EN), `M321`, `M322`, `M325` (CalVer), thème Volt `#E2FA66`, `OVPT-VERSION-1`.
 - Contrats cross-repo actifs : GuardPort `/v1/*` (`unleash.guard.v1`), Mode 2 AIFM `/api/v1/installations/*`, OIDC `/auth/oidc/*`, alias SPA `/journal` (`e2e-industrial-1200`), cookie `ovpt_lang`, endpoints `/healthz`, `/v1/health`, `/api/version`, `/api/v1/status`.
 
+## Correctif 1 janvier 2027 — délégation `ApproveEgress` / `SettleExecution`
+
+- Branche `cursor/fix-delegated-governance-write-7cf5`, départ `6d82968765ea76ef5618b4a5cf70bf0c1341870c`.
+- Écriture de gouvernance et contain d'urgence ne sont plus conférés par ces deux capacités déléguées.
+- Preuves : helpers unitaires RED puis GREEN ; HTTP owned Store16 `403` pour chaque capacité seule.
+
 ## Prochaines étapes
 
 1. Ouverture des PRs Vague 2A puis Vague 2B (Lot 1 BDD) sur validation coordinateur / fenêtre cluster.
