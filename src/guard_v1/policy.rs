@@ -1770,12 +1770,57 @@ impl StaticEvaluationOutcome {
     }
 }
 
+/// Exact, fail-closed `(host, port)` extracted from an authenticated persistent workspace's
+/// pinned HTTPS `c14_relay_config.relay_url`. Never allows wildcards or non-HTTPS schemes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthorizedC14RelayEndpoint {
+    host: String,
+    port: u16,
+}
+
+impl AuthorizedC14RelayEndpoint {
+    /// Parse a workspace-pinned HTTPS C14 relay URL into its exact canonical `(host, port)`.
+    /// Returns `None` (fail-closed) for non-HTTPS schemes, embedded credentials, or invalid hosts.
+    #[must_use]
+    pub fn from_https_url(raw: &str) -> Option<Self> {
+        let parsed = reqwest::Url::parse(raw.trim()).ok()?;
+        if parsed.scheme() != "https"
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+        {
+            return None;
+        }
+        let host_raw = parsed.host_str()?;
+        let host = canonical_host(host_raw)?;
+        let port = parsed.port_or_known_default()?;
+        Some(Self { host, port })
+    }
+
+    fn matches(&self, host: &str, port: Option<u16>) -> bool {
+        self.host == host && port == Some(self.port)
+    }
+}
+
 /// Evaluate the static GuardPort v1 policy across all 10 `EffectsClass` + `local_read`.
 pub fn evaluate_static(
     input: &NormalizedEvaluateInput,
     rules: &GuardV1PolicyRules,
     base_policy: &Policy,
     now_ms: i64,
+) -> StaticEvaluationOutcome {
+    evaluate_static_with_workspace_c14_relay(input, rules, base_policy, now_ms, None)
+}
+
+/// Evaluate the static GuardPort v1 policy with an optional workspace-pinned HTTPS C14 LLM relay
+/// endpoint. The pinned `(host, port)` is exempted from internal-host SSRF denial **strictly**
+/// when `input.action_kind == "model_dispatch"`, exact host+port match holds, and the host is
+/// not explicitly listed in `rules.denied_egress_hosts`.
+pub fn evaluate_static_with_workspace_c14_relay(
+    input: &NormalizedEvaluateInput,
+    rules: &GuardV1PolicyRules,
+    base_policy: &Policy,
+    now_ms: i64,
+    workspace_c14_relay: Option<&AuthorizedC14RelayEndpoint>,
 ) -> StaticEvaluationOutcome {
     if input.action_deadline_ms <= now_ms {
         return StaticEvaluationOutcome::deny(
@@ -1792,7 +1837,12 @@ pub fn evaluate_static(
             "policy",
         );
     }
-    let hosts = match checked_network_hosts(&input.resources, rules) {
+    let allowed_c14_relay = if input.action_kind == "model_dispatch" {
+        workspace_c14_relay
+    } else {
+        None
+    };
+    let hosts = match checked_network_hosts(&input.resources, rules, allowed_c14_relay) {
         Ok(hosts) => hosts,
         Err(denial) => return denial,
     };
@@ -2479,16 +2529,22 @@ fn valid_network_port(raw: &str) -> bool {
     raw.bytes().all(|b| b.is_ascii_digit()) && raw.parse::<u16>().is_ok()
 }
 
-fn endpoint_host(endpoint: &str) -> Option<String> {
+fn endpoint_host_and_port(endpoint: &str) -> Option<(String, Option<u16>)> {
     if let Some(bracketed) = endpoint.strip_prefix('[') {
         let (raw, tail) = bracketed.split_once(']')?;
-        if !tail.is_empty() && !tail.strip_prefix(':').is_some_and(valid_network_port) {
-            return None;
-        }
-        return Some(raw.parse::<Ipv6Addr>().ok()?.to_string());
+        let port = if tail.is_empty() {
+            None
+        } else {
+            let port_str = tail.strip_prefix(':')?;
+            if !valid_network_port(port_str) {
+                return None;
+            }
+            Some(port_str.parse::<u16>().ok()?)
+        };
+        return Some((raw.parse::<Ipv6Addr>().ok()?.to_string(), port));
     }
     let Some((host, port)) = endpoint.rsplit_once(':') else {
-        return canonical_host(endpoint);
+        return canonical_host(endpoint).map(|h| (h, None));
     };
     if host.contains(':') {
         // The v1 client also emits unbracketed IPv6 labels. Accept only unique interpretations.
@@ -2496,33 +2552,39 @@ fn endpoint_host(endpoint: &str) -> Option<String> {
         let with_port = host
             .parse::<Ipv6Addr>()
             .ok()
-            .filter(|_| valid_network_port(port));
+            .filter(|_| valid_network_port(port))
+            .and_then(|ip| port.parse::<u16>().ok().map(|p| (ip, p)));
         return match (bare, with_port) {
-            (Some(ip), None) | (None, Some(ip)) => Some(ip.to_string()),
+            (Some(ip), None) => Some((ip.to_string(), None)),
+            (None, Some((ip, p))) => Some((ip.to_string(), Some(p))),
             _ => None,
         };
     }
     if !valid_network_port(port) {
         return None;
     }
-    canonical_host(host)
+    let parsed_port = port.parse::<u16>().ok()?;
+    canonical_host(host).map(|h| (h, Some(parsed_port)))
 }
 
 fn checked_network_hosts(
     resources: &[String],
     rules: &GuardV1PolicyRules,
+    allowed_c14_relay: Option<&AuthorizedC14RelayEndpoint>,
 ) -> Result<Vec<String>, StaticEvaluationOutcome> {
     let mut hosts = Vec::new();
     for endpoint in resources.iter().filter_map(|r| r.strip_prefix("net:")) {
-        let host = endpoint_host(endpoint).ok_or_else(|| {
+        let (host, port) = endpoint_host_and_port(endpoint).ok_or_else(|| {
             StaticEvaluationOutcome::deny(
                 "POLICY_DENY_NETWORK",
                 "Destination réseau invalide ou ambiguë.",
                 "policy",
             )
         })?;
+        let pinned_c14_match = allowed_c14_relay.is_some_and(|relay| relay.matches(&host, port));
         if host_matches_list(&host, &rules.denied_egress_hosts)
             || (is_ssrf_sensitive_host(&host)
+                && !pinned_c14_match
                 && !host_matches_list(&host, &rules.allowed_egress_hosts))
         {
             return Err(StaticEvaluationOutcome::deny(
@@ -2888,6 +2950,138 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn m322_workspace_c14_relay_allows_exact_model_dispatch_and_fails_closed_otherwise() {
+        let rules = GuardV1PolicyRules::default();
+        let relay = AuthorizedC14RelayEndpoint::from_https_url(
+            "https://engine-v1.ovpt-aifm.svc.cluster.local:8447/engine/v1/workspaces/unleash/ws-1/c14-relay",
+        )
+        .expect("valid https C14 relay URL");
+        assert!(
+            AuthorizedC14RelayEndpoint::from_https_url(
+                "http://engine-v1.ovpt-aifm.svc.cluster.local:8447/c14-relay"
+            )
+            .is_none(),
+            "non-HTTPS C14 relay URL must fail closed"
+        );
+        assert!(
+            AuthorizedC14RelayEndpoint::from_https_url(
+                "https://user:pass@engine-v1.ovpt-aifm.svc.cluster.local:8447/c14-relay"
+            )
+            .is_none(),
+            "C14 relay URL with embedded credentials must fail closed"
+        );
+
+        let eval_with = |kind: &str, resources: &[&str], r: Option<&AuthorizedC14RelayEndpoint>| {
+            let input = NormalizedEvaluateInput::from_v1_1(
+                &request(kind, resources),
+                &Redactor::new(Vec::new()),
+            )
+            .unwrap();
+            evaluate_static_with_workspace_c14_relay(&input, &rules, &Policy::default(), 1000, r)
+        };
+
+        // 1. Positive: exact workspace C14 relay host+port on model_dispatch -> Allow
+        let ok = eval_with(
+            "model_dispatch",
+            &[
+                "model:openai-compatible:sovereign-default:approved_remote",
+                "net:engine-v1.ovpt-aifm.svc.cluster.local:8447",
+            ],
+            Some(&relay),
+        );
+        assert_eq!(ok.decision, WireGuardDecision::Allow);
+        assert_eq!(ok.reason_code, "POLICY_ALLOW");
+
+        // 2. Negative: ANY other .svc.cluster.local host on model_dispatch -> POLICY_DENY_NETWORK
+        let other_host = eval_with(
+            "model_dispatch",
+            &[
+                "model:openai-compatible:sovereign-default:approved_remote",
+                "net:kubernetes.default.svc.cluster.local:8447",
+            ],
+            Some(&relay),
+        );
+        assert_eq!(other_host.decision, WireGuardDecision::Deny);
+        assert_eq!(other_host.reason_code, "POLICY_DENY_NETWORK");
+
+        // 3. Negative: wrong port OR missing port on same host -> POLICY_DENY_NETWORK
+        let wrong_port = eval_with(
+            "model_dispatch",
+            &[
+                "model:openai-compatible:sovereign-default:approved_remote",
+                "net:engine-v1.ovpt-aifm.svc.cluster.local:9447",
+            ],
+            Some(&relay),
+        );
+        assert_eq!(wrong_port.decision, WireGuardDecision::Deny);
+        assert_eq!(wrong_port.reason_code, "POLICY_DENY_NETWORK");
+
+        let no_port = eval_with(
+            "model_dispatch",
+            &[
+                "model:openai-compatible:sovereign-default:approved_remote",
+                "net:engine-v1.ovpt-aifm.svc.cluster.local",
+            ],
+            Some(&relay),
+        );
+        assert_eq!(no_port.decision, WireGuardDecision::Deny);
+        assert_eq!(no_port.reason_code, "POLICY_DENY_NETWORK");
+
+        // 4. Negative: non-model_dispatch action_kind -> POLICY_DENY_NETWORK
+        for forbidden_kind in ["network_egress", "browser_action"] {
+            let wrong_action = eval_with(
+                forbidden_kind,
+                &["net:engine-v1.ovpt-aifm.svc.cluster.local:8447"],
+                Some(&relay),
+            );
+            assert_eq!(
+                wrong_action.decision,
+                WireGuardDecision::Deny,
+                "{forbidden_kind} must never inherit C14 relay exemption"
+            );
+            assert_eq!(wrong_action.reason_code, "POLICY_DENY_NETWORK");
+        }
+
+        // 5. Negative: caller without workspace C14 relay -> POLICY_DENY_NETWORK
+        let no_ws = eval_with(
+            "model_dispatch",
+            &[
+                "model:openai-compatible:sovereign-default:approved_remote",
+                "net:engine-v1.ovpt-aifm.svc.cluster.local:8447",
+            ],
+            None,
+        );
+        assert_eq!(no_ws.decision, WireGuardDecision::Deny);
+        assert_eq!(no_ws.reason_code, "POLICY_DENY_NETWORK");
+
+        // 6. Negative: explicit denied_egress_hosts still overrides C14 relay
+        let denied_rules = GuardV1PolicyRules {
+            denied_egress_hosts: vec!["engine-v1.ovpt-aifm.svc.cluster.local".into()],
+            ..Default::default()
+        };
+        let input = NormalizedEvaluateInput::from_v1_1(
+            &request(
+                "model_dispatch",
+                &[
+                    "model:openai-compatible:sovereign-default:approved_remote",
+                    "net:engine-v1.ovpt-aifm.svc.cluster.local:8447",
+                ],
+            ),
+            &Redactor::new(Vec::new()),
+        )
+        .unwrap();
+        let explicit_deny = evaluate_static_with_workspace_c14_relay(
+            &input,
+            &denied_rules,
+            &Policy::default(),
+            1000,
+            Some(&relay),
+        );
+        assert_eq!(explicit_deny.decision, WireGuardDecision::Deny);
+        assert_eq!(explicit_deny.reason_code, "POLICY_DENY_NETWORK");
     }
 
     #[test]

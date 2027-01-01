@@ -3310,10 +3310,7 @@ fn dashboard_router_with_bounds(
         .route("/auth/oidc/native-intent", post(dashboard_oidc_proxy))
         .route("/auth/oidc/admit", post(dashboard_oidc_proxy))
         .route("/auth/oidc/rotate", post(dashboard_oidc_proxy))
-        .route_service(
-            "/auth/oidc/complete",
-            tower_http::services::ServeFile::new(front.join("index.html")),
-        )
+        .route("/auth/oidc/complete", get(dashboard_oidc_complete_index))
         .fallback(dashboard_spa_fallback)
         .layer(middleware::from_fn_with_state(
             s.clone(),
@@ -3499,10 +3496,8 @@ pub(crate) fn inject_runtime_version_meta_into_html(
         out.push_str(&html[pos..]);
         out.into_bytes()
     } else {
-        let mut out = String::with_capacity(html.len() + meta.len());
-        out.push_str(&meta);
-        out.push_str(html);
-        out.into_bytes()
+        // Never prepend <meta> ahead of <!doctype html> on headless/minimal fixtures.
+        html_bytes.to_vec()
     }
 }
 
@@ -3559,6 +3554,34 @@ async fn serve_front_file(
 /// Serves existing files strictly confined inside `front_dir` (blocking `..` and symlink
 /// escapes), refuses unknown reserved API/auth prefixes with `404`, and returns `200 OK`
 /// + `front/index.html` (`Cache-Control: no-cache`) for extensionless `GET`/`HEAD` SPA routes.
+async fn dashboard_oidc_complete_index(
+    State(state): State<DashboardState>,
+    request: Request,
+) -> Response {
+    let method = request.method();
+    let is_head = *method == axum::http::Method::HEAD;
+    if *method != axum::http::Method::GET && !is_head {
+        return (
+            StatusCode::METHOD_NOT_ALLOWED,
+            [(header::ALLOW, HeaderValue::from_static("GET, HEAD"))],
+        )
+            .into_response();
+    }
+    let Ok(canonical_root) = tokio::fs::canonicalize(&state.front_dir).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let index = canonical_root.join("index.html");
+    let Some(mut resp) = serve_front_file(&canonical_root, &index, is_head, true).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    // Keep OIDC completion headers strictly aligned with the public completion contract
+    // (`Content-Type: text/html` and `Cache-Control: no-store` via dashboard_security_headers).
+    resp.extensions_mut().remove::<SpaIndexCacheControl>();
+    resp.headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html"));
+    resp
+}
+
 async fn dashboard_spa_fallback(State(state): State<DashboardState>, request: Request) -> Response {
     let method = request.method();
     let is_head = *method == axum::http::Method::HEAD;
