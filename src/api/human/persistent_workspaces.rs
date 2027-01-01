@@ -11,7 +11,9 @@
 //! - Tenant, principal, and capabilities come strictly from verified Rust human auth +
 //!   `X-AI-Guard-Context` (never headers, query parameters, or JSON bodies).
 //! - Standard users only see and act on workspaces where `owner_principal_id` matches
-//!   their canonical principal; `Administration` mode extends both to the whole tenant.
+//!   their canonical principal. Tenant-wide list, start, pause, kill, skills sync and
+//!   UI-ticket issuance require an `Administration` context holding `ManageMemberships`.
+//!   `SettleExecution`, `StopSession` and `ApproveLaunch` do not lift the owner bind.
 //!   Pause and kill require `StopSession` in every mode.
 //! - Re-verifies active human context (`verify_still_active`) BEFORE executing any
 //!   mutating action (PNC-G4), and forwards Kill-Switch revocations directly to
@@ -178,11 +180,11 @@ async fn resolve_caller_with_profile(
         let principal_id = canonical_human_principal_id(scope.principal())?;
         let is_admin = scope.mode() == ContextModeV1::Administration;
         let can_stop = scope.has_capability(HumanCapabilityV1::StopSession);
-        let can_admin_write = is_admin
-            && (scope.has_capability(HumanCapabilityV1::ManageMemberships)
-                || scope.has_capability(HumanCapabilityV1::ManageGrants)
-                || scope.has_capability(HumanCapabilityV1::StopSession)
-                || scope.has_capability(HumanCapabilityV1::SettleExecution));
+        // Tenant-wide persistent-workspace control is reserved to a true tenant
+        // administrator. Administration mode alone, SettleExecution, StopSession
+        // or ManageGrants must keep the owner bind.
+        let can_admin_write =
+            is_admin && scope.has_capability(HumanCapabilityV1::ManageMemberships);
         if require_stop && !can_stop {
             return Err(failure(
                 StatusCode::FORBIDDEN,
@@ -379,7 +381,7 @@ async fn list_workspaces(
             can_start,
         }));
     };
-    let owner_filter = if caller.is_admin {
+    let owner_filter = if caller.can_admin_write {
         None
     } else {
         Some(caller.principal_id)
@@ -543,7 +545,7 @@ async fn workspace_readiness(
             "review_permissions",
         ));
     };
-    let required_owner = if caller.is_admin {
+    let required_owner = if caller.can_admin_write {
         None
     } else {
         Some(caller.principal_id)
@@ -608,7 +610,7 @@ async fn start_workspace(
     };
     // PNC-G4: verify active human context BEFORE mutating.
     verify_still_active(&state, &proof, &headers, &context).await?;
-    let required_owner = if caller.is_admin {
+    let required_owner = if caller.can_admin_write {
         None
     } else {
         Some(caller.principal_id.clone())
@@ -675,7 +677,7 @@ async fn sync_workspace_skills(
     };
     // PNC-G4: verify active human context BEFORE mutating.
     verify_still_active(&state, &proof, &headers, &context).await?;
-    let required_owner = if caller.is_admin {
+    let required_owner = if caller.can_admin_write {
         None
     } else {
         Some(caller.principal_id.clone())
@@ -734,7 +736,7 @@ async fn pause_workspace(
     };
     // PNC-G4: verify active human context BEFORE mutating.
     verify_still_active(&state, &proof, &headers, &context).await?;
-    let required_owner = if caller.is_admin {
+    let required_owner = if caller.can_admin_write {
         None
     } else {
         Some(caller.principal_id.clone())
@@ -793,7 +795,7 @@ async fn kill_workspace(
     };
     // PNC-G4: verify active human context BEFORE mutating.
     verify_still_active(&state, &proof, &headers, &context).await?;
-    let required_owner = if caller.is_admin {
+    let required_owner = if caller.can_admin_write {
         None
     } else {
         Some(caller.principal_id.clone())
@@ -862,7 +864,7 @@ async fn issue_ui_ticket(
         ));
     };
     verify_still_active(&state, &proof, &headers, &context).await?;
-    let required_owner = if caller.is_admin {
+    let required_owner = if caller.can_admin_write {
         None
     } else {
         Some(caller.principal_id.clone())
@@ -2067,6 +2069,255 @@ mod m311_personal_workspace_and_bootstrap_tests {
         assert_eq!(st, StatusCode::CREATED, "{ws}");
         assert_eq!(ws["tenant_id"], tenant_a.to_string());
         let _ = tx.send(());
+    }
+
+    fn enroll_local_human(
+        fixture: &NativeFixture,
+        display_name: &str,
+        token_nibble: &str,
+        capabilities: BTreeSet<HumanCapabilityV1>,
+    ) -> String {
+        let installation_id = fixture.source("A").installation_id;
+        let principal = PrincipalRefV1::HumanLocal {
+            installation_id: installation_id.to_string(),
+            account_id: Uuid::new_v4().to_string(),
+        };
+        let token = format!("aigh1_{}", token_nibble.repeat(32));
+        let digest = hex::encode(Sha256::digest(token.as_bytes()));
+        fixture.mutate_identity(
+            "A",
+            IdentityChangeV1::Account {
+                expected_revision: 0,
+                account: HumanAccountV1 {
+                    version: 1,
+                    principal: principal.clone(),
+                    display_name: display_name.into(),
+                    revision: 1,
+                    active: true,
+                },
+            },
+        );
+        fixture.mutate_identity(
+            "A",
+            IdentityChangeV1::Credential {
+                expected_revision: 0,
+                binding: LocalCredentialV1 {
+                    version: 1,
+                    credential_id: Uuid::new_v4().to_string(),
+                    principal: principal.clone(),
+                    sha256_digest: digest,
+                    revision: 1,
+                    active: true,
+                    expires_at: None,
+                },
+            },
+        );
+        fixture.mutate_identity(
+            "A",
+            IdentityChangeV1::Membership {
+                expected_revision: 0,
+                membership: MembershipV1 {
+                    version: 1,
+                    membership_id: Uuid::new_v4().to_string(),
+                    principal,
+                    tenant_id: "A".into(),
+                    organization_scope: "org-a".into(),
+                    revision: 1,
+                    active: true,
+                    capabilities,
+                },
+            },
+        );
+        token
+    }
+
+    async fn administration_context(router: &Router, bearer: &str) -> String {
+        let (st, identity) = send_json(
+            router,
+            axum::http::Method::GET,
+            "/api/v1/human/identity",
+            bearer,
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{identity}");
+        context_id(&identity, "administration")
+    }
+
+    /// SettleExecution opens Administration by itself and is not tenant-admin
+    /// authority over another principal's persistent workspace. ApproveLaunch
+    /// likewise opens a scoped Administration context without ManageMemberships.
+    #[tokio::test]
+    async fn settle_execution_and_approve_launch_cannot_cross_owner_persistent_workspaces() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fixture = NativeFixture::new_owned_local();
+        let settler = enroll_local_human(
+            &fixture,
+            "Settlement Only",
+            "77",
+            BTreeSet::from([
+                HumanCapabilityV1::ReadMetadata,
+                HumanCapabilityV1::SettleExecution,
+            ]),
+        );
+        let settler_stop = enroll_local_human(
+            &fixture,
+            "Settlement Stop",
+            "88",
+            BTreeSet::from([
+                HumanCapabilityV1::ReadMetadata,
+                HumanCapabilityV1::SettleExecution,
+                HumanCapabilityV1::StopSession,
+            ]),
+        );
+        let approver = enroll_local_human(
+            &fixture,
+            "Approve Launch Only",
+            "99",
+            BTreeSet::from([
+                HumanCapabilityV1::ReadMetadata,
+                HumanCapabilityV1::ApproveLaunch,
+            ]),
+        );
+        let tenant_admin = enroll_local_human(
+            &fixture,
+            "Tenant Admin",
+            "aa",
+            BTreeSet::from([
+                HumanCapabilityV1::ReadMetadata,
+                HumanCapabilityV1::ManageMemberships,
+                HumanCapabilityV1::StopSession,
+            ]),
+        );
+        let tenant_a = Uuid::new_v4();
+        let tenant_b = Uuid::new_v4();
+        let (aifm, redactor) = build_aifm_service(tmp.path(), tenant_a, tenant_b, true);
+        let state = GatewayState::for_owned_human_sources(
+            owned_startup_with_redactor(&fixture, &redactor),
+            crate::policy::Policy::default(),
+            None,
+            redactor.clone(),
+        )
+        .unwrap()
+        .with_aifm(Arc::clone(&aifm), redactor)
+        .unwrap();
+        let router = crate::api::gateway_router(state);
+
+        let bearer_a = NativeFixture::bearer("A");
+        let (_, id_a) = send_json(
+            &router,
+            axum::http::Method::GET,
+            "/api/v1/human/identity",
+            &bearer_a,
+            None,
+            None,
+        )
+        .await;
+        let ctx_a = context_id(&id_a, "personal");
+        let (st, alice_ws) = send_json(
+            &router,
+            axum::http::Method::POST,
+            "/api/v1/human/persistent-workspaces",
+            &bearer_a,
+            Some(&ctx_a),
+            Some(json!({"label": "Atelier Alice"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "{alice_ws}");
+        let alice_ws_id = alice_ws["workspace_id"].as_str().unwrap().to_owned();
+        let (st, started) = send_json(
+            &router,
+            axum::http::Method::POST,
+            &format!("/api/v1/human/persistent-workspaces/{alice_ws_id}/start"),
+            &bearer_a,
+            Some(&ctx_a),
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{started}");
+
+        let settler_ctx = administration_context(&router, &settler).await;
+        let settler_stop_ctx = administration_context(&router, &settler_stop).await;
+        let approver_ctx = administration_context(&router, &approver).await;
+        let admin_ctx = administration_context(&router, &tenant_admin).await;
+
+        let (st, admin_list) = send_json(
+            &router,
+            axum::http::Method::GET,
+            "/api/v1/human/persistent-workspaces",
+            &tenant_admin,
+            Some(&admin_ctx),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{admin_list}");
+        assert!(
+            admin_list["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["record"]["workspace_id"] == alice_ws_id
+                    || item["workspace_id"] == alice_ws_id),
+            "ManageMemberships administration must still list another principal's workspace: {admin_list}"
+        );
+
+        for (name, bearer, ctx) in [
+            ("settler", settler.as_str(), settler_ctx.as_str()),
+            (
+                "settler_stop",
+                settler_stop.as_str(),
+                settler_stop_ctx.as_str(),
+            ),
+            ("approver", approver.as_str(), approver_ctx.as_str()),
+        ] {
+            let (st, list) = send_json(
+                &router,
+                axum::http::Method::GET,
+                "/api/v1/human/persistent-workspaces",
+                bearer,
+                Some(ctx),
+                None,
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK, "{name} list: {list}");
+            let items = list["items"].as_array().unwrap();
+            assert!(
+                items.iter().all(|item| {
+                    item["record"]["workspace_id"] != alice_ws_id
+                        && item["workspace_id"] != alice_ws_id
+                }),
+                "{name} must not list another principal's workspace: {list}"
+            );
+
+            for (action, method, path, body) in [
+                (
+                    "start",
+                    axum::http::Method::POST,
+                    format!("/api/v1/human/persistent-workspaces/{alice_ws_id}/start"),
+                    Some(json!({})),
+                ),
+                (
+                    "ui-ticket",
+                    axum::http::Method::POST,
+                    format!("/api/v1/human/persistent-workspaces/{alice_ws_id}/ui-ticket"),
+                    None,
+                ),
+                (
+                    "kill",
+                    axum::http::Method::POST,
+                    format!("/api/v1/human/persistent-workspaces/{alice_ws_id}/kill"),
+                    Some(json!({})),
+                ),
+            ] {
+                let (st, resp) = send_json(&router, method, &path, bearer, Some(ctx), body).await;
+                assert_eq!(
+                    st,
+                    StatusCode::FORBIDDEN,
+                    "{name} {action} of another principal's workspace must be 403, got {st} {resp}"
+                );
+            }
+        }
     }
 
     #[test]

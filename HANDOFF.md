@@ -1,3 +1,15 @@
+# AI-Guard — Handoff
+
+## Intervention courante — 1 janvier 2027, 20 h 25 CET
+
+- **Identité d'exécution** : 2027-01-01T19:25:00Z ; branche `cursor/fix-persistent-workspace-owner-bind-3954` ; SHA de départ `6d82968765ea76ef5618b4a5cf70bf0c1341870c` ; SHA final : celui du commit de ce lot ; `git status` avant commit : modifications dans `src/api/human/persistent_workspaces.rs` et `docs/engineering/PERSISTENT_WORKSPACES_V1.md`.
+- **Objectif** : confirmer puis fermer le constat scanner « SettleExecution in Administration drops the persistent-workspace owner bind ».
+- **Journal** : lecture des routes humaines, de `issue_persistent_workspace_ui_ticket_for_human` et de l'échange UI-proxy ; reproduction HTTP `SettleExecution` listant l'atelier d'un autre principal ; correctif : `can_admin_write` exige `Administration` + `ManageMemberships` ; `owner_filter` et `required_owner` suivent ce droit, plus le seul mode Administration ; régression ajoutée ; contrat `PERSISTENT_WORKSPACES_V1.md` aligné EN/FR.
+- **Preuves** : `cargo test --locked --lib -- settle_execution_and_approve_launch_cannot_cross_owner_persistent_workspaces` **FAIL** avant correctif (liste cross-owner) puis **PASS** ; `cargo test --locked --lib -- m311_` **8/8 PASS** ; `cargo fmt --all -- --check` **PASS** ; `cargo clippy --locked --all-targets -- -D warnings` **PASS**. Échange UI-proxy réel, campagne `cargo test --locked` complète et runtime Mode 2 : `NOT_RUN`.
+- **Terminé** : owner bind rétabli hors `ManageMemberships` ; tests SettleExecution-only, SettleExecution+StopSession et ApproveLaunch-only.
+- **Restant** : revue indépendante sécurité ; intégration coordinateur. Hors périmètre volontaire : `enterprise_governance.rs` (`can_sync_skills`) et Kill-Switch `data-workspaces`.
+- **Ressources** : aucun conteneur, volume, réseau ou port ouvert par ce lot.
+
 # AI-Guard — Handoff (M326 Clean-Slate)
 
 - **Produit** : `ai-guard` (`agentsandbox` — dépôt **PUBLIC**, licence Apache-2.0)
