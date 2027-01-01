@@ -1119,11 +1119,11 @@ fn build_local_pending_summary(
                 .unwrap_or_default()
         };
         for req in personal_reqs {
-            if let Some(allowed) = proof.authorized_data_workspaces()
-                && !allowed.allows_str(req.workspace_id.as_deref(), None)
-            {
-                continue;
-            }
+            // Personal unlock `workspace_id` is optional free text copied from a
+            // block's session, workspace, sandbox, or project id. It is not a
+            // data-workspace UUID, so Guard's `authorized_data_workspaces`
+            // predicate cannot be applied here without dropping legitimate
+            // pending requests for scoped Administration reviewers.
             egress_count += 1;
             items.push(SuitePendingItemV1 {
                 id: req.request_id.clone(),
