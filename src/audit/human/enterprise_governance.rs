@@ -126,9 +126,7 @@ pub(crate) struct StoredEnterpriseWorkspacePolicyWriteV1 {
 pub(crate) fn has_enterprise_governance_write(scope: &AuthorizedScopeV1) -> bool {
     scope.mode() == ContextModeV1::Administration
         && (scope.has_capability(HumanCapabilityV1::ManageMemberships)
-            || scope.has_capability(HumanCapabilityV1::ManageGrants)
-            || scope.has_capability(HumanCapabilityV1::ApproveEgress)
-            || scope.has_capability(HumanCapabilityV1::SettleExecution))
+            || scope.has_capability(HumanCapabilityV1::ManageGrants))
 }
 
 fn prepare_enterprise_event(redactor: &Redactor, event: Event) -> anyhow::Result<(Event, String)> {
