@@ -2,7 +2,7 @@
 
 ## Lot courant — Kill-Switch data-workspace réservé à ManageMemberships
 
-- **Identité** : 2027-01-01T20:26:54+01:00 (Europe/Paris). Branche `cursor/data-workspace-kill-switch-authz-6eb3`. SHA de départ `6d82968765ea76ef5618b4a5cf70bf0c1341870c`. SHA du correctif `324baf2465fc3194d5a02deae446b7e131f5d317`.
+- **Identité** : 2027-01-01T20:26:54+01:00 (Europe/Paris). Branche `fix/data-workspace-kill-switch-authz` (le distant refuse le préfixe `cursor/`). SHA de départ `6d82968765ea76ef5618b4a5cf70bf0c1341870c`. SHA du correctif `324baf2465fc3194d5a02deae446b7e131f5d317`.
 - **Constat confirmé** : `POST /api/v1/human/data-workspaces/{id}/kill-switch` n’exigeait que Administration + `StopSession`. Un contexte Administration ouvert par `ApproveLaunch` + `StopSession` était admis (`404` faute d’AIFM, donc la garde d’autorisation était franchie) avec `remove_volumes=true`.
 - **Correctif** : la route exige désormais Administration + `StopSession` + `ManageMemberships`. `StopSession` reste requis. MFA de `emergency/contain` non ajouté (hors plus petit correctif). Pause/kill d’un workspace persistant et kill d’une sandbox éphémère inchangés.
 - **Fichiers** : `src/api/human/persistent_workspaces.rs`, `src/api/owned_executions_fixture.rs`, `src/api/owned_session_stop_tests.rs`, `front/src/delegation-model.ts`, `front/src/views/SessionsView.tsx`, tests front associés, `docs/engineering/PERSISTENT_WORKSPACES_V1.md`, ce handoff, `docs/engineering/WORK_TRACKING.md`, `docs/progress.md`.
