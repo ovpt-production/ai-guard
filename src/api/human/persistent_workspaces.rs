@@ -13,6 +13,9 @@
 //! - Standard users only see and act on workspaces where `owner_principal_id` matches
 //!   their canonical principal; `Administration` mode extends both to the whole tenant.
 //!   Pause and kill require `StopSession` in every mode.
+//! - Data-workspace Kill-Switch is a tenant-admin control: Administration plus
+//!   `ManageMemberships`. Personal `StopSession` and other Administration openers
+//!   cannot fire it.
 //! - Re-verifies active human context (`verify_still_active`) BEFORE executing any
 //!   mutating action (PNC-G4), and forwards Kill-Switch revocations directly to
 //!   `KillSwitchCoordinator` so live WebSockets/SSE drop immediately.
@@ -113,6 +116,7 @@ struct HumanWorkspaceCaller {
     is_admin: bool,
     can_stop: bool,
     can_admin_write: bool,
+    can_manage_memberships: bool,
 }
 
 fn canonical_human_principal_id(principal: &PrincipalRefV1) -> ApiResult<String> {
@@ -178,8 +182,9 @@ async fn resolve_caller_with_profile(
         let principal_id = canonical_human_principal_id(scope.principal())?;
         let is_admin = scope.mode() == ContextModeV1::Administration;
         let can_stop = scope.has_capability(HumanCapabilityV1::StopSession);
+        let can_manage_memberships = scope.has_capability(HumanCapabilityV1::ManageMemberships);
         let can_admin_write = is_admin
-            && (scope.has_capability(HumanCapabilityV1::ManageMemberships)
+            && (can_manage_memberships
                 || scope.has_capability(HumanCapabilityV1::ManageGrants)
                 || scope.has_capability(HumanCapabilityV1::StopSession)
                 || scope.has_capability(HumanCapabilityV1::SettleExecution));
@@ -226,6 +231,7 @@ async fn resolve_caller_with_profile(
                 is_admin,
                 can_stop,
                 can_admin_write,
+                can_manage_memberships,
             },
         ))
     };
@@ -903,11 +909,11 @@ async fn kill_data_workspace(
 ) -> ApiResult<Json<DataWorkspaceKillSwitchResponseV1>> {
     let data_workspace_id = parse_workspace_id(&data_workspace_raw)?;
     let (context, caller) = resolve_caller(&state, &proof, &headers, true).await?;
-    if !caller.is_admin {
+    if !caller.is_admin || !caller.can_manage_memberships {
         return Err(failure(
             StatusCode::FORBIDDEN,
             "permission_denied",
-            "An Administration context with StopSession is required to trigger a workspace Kill-Switch.",
+            "An Administration context with ManageMemberships is required to trigger a workspace Kill-Switch.",
             "review_permissions",
         ));
     }

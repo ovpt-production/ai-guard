@@ -70,7 +70,7 @@ import {
   type SessionMessageReceipt,
   type SessionMessageStatus,
 } from "../session-message-model.ts";
-import { dataWorkspaceKillSwitchAvailable, sessionStopAvailable, workspaceStopAvailable } from "../delegation-model.ts";
+import { dataWorkspaceKillSwitchAvailable, ephemeralSandboxStopAvailable, sessionStopAvailable, workspaceStopAvailable } from "../delegation-model.ts";
 import { MESSAGE_OUTCOME_UNKNOWN, SessionMessageJourney } from "../session-message-flow.ts";
 import { SessionLaunchJourney } from "../session-launch-flow.ts";
 import {
@@ -396,6 +396,7 @@ export function SessionsView({
   const canJournal = Boolean(onNavigate && can(context, "events_read_metadata"));
   const canApprove = can(context, "launch_approve");
   const canStop = workspaceStopAvailable(context);
+  const canEphemeralStop = ephemeralSandboxStopAvailable(context);
   const canDataWorkspaceKillSwitch = dataWorkspaceKillSwitchAvailable(context);
   const persistentEnabled = capabilities?.features.persistent_sessions_enabled ?? false;
   const workspacesFeatureEnabled = capabilities?.features.aifm_mode2_enabled !== false;
@@ -1390,7 +1391,7 @@ export function SessionsView({
     sandbox: EphemeralSandboxViewV1,
     reason: string,
   ): Promise<boolean | string> => {
-    if (!canDataWorkspaceKillSwitch) {
+    if (!canEphemeralStop) {
       const denied =
         t("SessionsView.session_stop_permission_is_n_500df0");
       toast.error(denied);
@@ -2415,7 +2416,7 @@ export function SessionsView({
             data={ephemeralSandboxes}
             loading={ephLoading}
             readFailed={ephReadFailed}
-            canStop={canDataWorkspaceKillSwitch}
+            canStop={canEphemeralStop}
             canApprove={canApprove}
             busyIds={ephBusyIds}
             locale={locale}

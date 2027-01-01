@@ -81,6 +81,11 @@ test("AUD-P5-AIGUARD-022: RBAC helpers hide stop/kill-switch controls for read-o
     capabilities: ["read_metadata", "stop_session"],
     operations: [],
   };
+  const tenantAdminCtx = {
+    mode: "administration",
+    capabilities: ["read_metadata", "manage_memberships"],
+    operations: [],
+  };
   const operatorPersonalCtx = {
     mode: "personal",
     capabilities: ["read_metadata", "stop_session"],
@@ -91,7 +96,8 @@ test("AUD-P5-AIGUARD-022: RBAC helpers hide stop/kill-switch controls for read-o
   assert.equal(workspaceStopAvailable(operatorPersonalCtx), true);
   assert.equal(dataWorkspaceKillSwitchAvailable(operatorPersonalCtx), false);
   assert.equal(workspaceStopAvailable(adminCtx), true);
-  assert.equal(dataWorkspaceKillSwitchAvailable(adminCtx), true);
+  assert.equal(dataWorkspaceKillSwitchAvailable(adminCtx), false);
+  assert.equal(dataWorkspaceKillSwitchAvailable(tenantAdminCtx), true);
 });
 
 test("AUD-P5-AIGUARD-015/016/021/026/028: structural guards for context keying, zero fake toast, useRef locks, hash locale, and mobile SVG guard", () => {
