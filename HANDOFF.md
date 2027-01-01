@@ -1,5 +1,6 @@
 # AI-Guard — Handoff (M326 Clean-Slate)
 
+- **Correctif en cours (1 janvier 2027)** : IDOR liste workspaces persistants. Branche `cursor/fix-approvelaunch-workspace-list-idor-3d85` depuis `6d82968765ea`. `GET /api/v1/human/persistent-workspaces` filtre désormais par propriétaire sauf `Administration` + `ReadTenantMetadata` ou `ManageMemberships`. Test `approve_launch_administration_context_lists_only_own_persistent_workspaces` PASS. Readiness / actions par id et `internal_ui_endpoint` hors lot.
 - **Produit** : `ai-guard` (`agentsandbox` — dépôt **PUBLIC**, licence Apache-2.0)
 - **Version courante** : `26.12.29` (CalVer `M325` / `OVPT-VERSION-1`)
 - **Archive historique pré-purge (lecture seule scellée)** : `/Volumes/Home/MacStudioData/archives-ro-m326-pre-purge/ai-guard/HANDOFF.md` (`509 KiB`, `SHA256SUMS` vérifié)
