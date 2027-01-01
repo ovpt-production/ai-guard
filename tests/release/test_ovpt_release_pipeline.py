@@ -1342,6 +1342,81 @@ class TestOvptReleasePipeline(unittest.TestCase):
         self.assertIn("steps.oci_tags.outputs.update_latest == 'true'", rel_wf[latest_pos:latest_pos + 300])
         self.assertIn("needs.verify.outputs.prerelease == 'false'", rel_wf[latest_pos:latest_pos + 300])
 
+    def test_m325_publish_rolling_dev_qa_allows_daily_update_and_refuses_immutable_overwrite(self) -> None:
+        import textwrap
+
+        pub_wf = OCI_WF_PATH.read_text(encoding="utf-8")
+        # All 3 collision guards (pre-check GHCR, promote GHCR, promote Docker Hub) must enforce rolling -dev/-qa regex.
+        rolling_regex = r"^v[0-9]{2}\.(0[1-9]|1[0-2])\.(0[1-9]|[12][0-9]|3[01])\.[0-9]+-(dev|qa)$"
+        self.assertEqual(pub_wf.count(rolling_regex), 3, "Expected rolling -dev/-qa guard in all 3 collision checks")
+
+        m = re.search(
+            r"- name: Refuse overwrite of existing immutable GHCR tag\n"
+            r".*?run: \|\n(.*?)\n      - name: Push attested linux/amd64 control image to GHCR",
+            pub_wf,
+            re.S,
+        )
+        self.assertIsNotNone(m, "Refuse overwrite of existing immutable GHCR tag step missing")
+        assert m is not None
+        script = textwrap.dedent(m.group(1))
+
+        def run_guard(image_ref: str, *, mode: str) -> tuple[int, str]:
+            with tempfile.TemporaryDirectory() as td:
+                td_path = Path(td)
+                shim_bin = td_path / "bin"
+                shim_bin.mkdir()
+                docker_shim = shim_bin / "docker"
+                docker_shim.write_text(
+                    "#!/usr/bin/env python3\n"
+                    "import os, sys\n"
+                    "mode = os.environ['TEST_DOCKER_MODE']\n"
+                    "if mode == 'exists':\n"
+                    "    print('sha256:' + 'b' * 64)\n"
+                    "    raise SystemExit(0)\n"
+                    "if mode == '404':\n"
+                    "    sys.stderr.write('ERROR: manifest unknown\\n')\n"
+                    "    raise SystemExit(1)\n"
+                    "sys.stderr.write('ERROR: 500 Internal Server Error\\n')\n"
+                    "raise SystemExit(1)\n",
+                    encoding="utf-8",
+                )
+                docker_shim.chmod(0o755)
+                env = {
+                    "PATH": f"{shim_bin}:/usr/bin:/bin",
+                    "RUNNER_TEMP": str(td_path),
+                    "IMAGE_REF": image_ref,
+                    "TEST_DOCKER_MODE": mode,
+                }
+                proc = subprocess.run(
+                    ["/bin/bash", "-c", script],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                return proc.returncode, proc.stdout + "\n" + proc.stderr
+
+        # Daily rolling -dev and -qa channel tags MUST allow update on 2nd push of the same UTC day.
+        for rolling_tag in ("v26.12.31.0-dev", "v26.12.31.0-qa", "v26.12.31.2-dev"):
+            rc, out = run_guard(f"ghcr.io/ovpt-production/ai-guard-control:{rolling_tag}", mode="exists")
+            self.assertEqual(rc, 0, f"{rolling_tag} must allow daily rolling channel update: {out}")
+            self.assertIn("allowing daily channel update", out)
+
+        # Immutable PROD, RC, sha-*, and :latest tags MUST fail closed when already present.
+        for immutable_tag in ("v26.12.31.0", "v26.12.31.0-rc.0", "sha-abcdef012345", "latest"):
+            rc, out = run_guard(f"ghcr.io/ovpt-production/ai-guard-control:{immutable_tag}", mode="exists")
+            self.assertEqual(rc, 1, f"{immutable_tag} must refuse silent overwrite: {out}")
+            self.assertIn("refusing silent overwrite", out)
+
+        # Non-404 registry errors MUST fail closed even on rolling -dev/-qa tags.
+        rc, out = run_guard("ghcr.io/ovpt-production/ai-guard-control:v26.12.31.0-dev", mode="500")
+        self.assertEqual(rc, 1, f"Non-404 registry error must fail closed: {out}")
+        self.assertIn("GHCR tag collision check failed closed", out)
+
+        # Genuine 404 (manifest unknown) passes for unused immutable tag.
+        rc, out = run_guard("ghcr.io/ovpt-production/ai-guard-control:v26.12.31.0", mode="404")
+        self.assertEqual(rc, 0, f"Unused tag (404) must pass: {out}")
+
 
 if __name__ == "__main__":
     unittest.main()
