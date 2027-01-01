@@ -2139,48 +2139,194 @@ mod m311_personal_workspace_and_bootstrap_tests {
             .collect()
     }
 
+    struct CrossOwnerPersonas {
+        settler: String,
+        settler_stop: String,
+        approver: String,
+        tenant_admin: String,
+    }
+
+    fn provision_cross_owner_personas(fixture: &NativeFixture) -> CrossOwnerPersonas {
+        CrossOwnerPersonas {
+            settler: provision_local_member(
+                fixture,
+                "Settle Only",
+                "77",
+                BTreeSet::from([
+                    HumanCapabilityV1::ReadMetadata,
+                    HumanCapabilityV1::SettleExecution,
+                ]),
+            ),
+            settler_stop: provision_local_member(
+                fixture,
+                "Settle Stop",
+                "88",
+                BTreeSet::from([
+                    HumanCapabilityV1::ReadMetadata,
+                    HumanCapabilityV1::SettleExecution,
+                    HumanCapabilityV1::StopSession,
+                ]),
+            ),
+            approver: provision_local_member(
+                fixture,
+                "Approve Only",
+                "99",
+                BTreeSet::from([
+                    HumanCapabilityV1::ReadMetadata,
+                    HumanCapabilityV1::ApproveLaunch,
+                ]),
+            ),
+            tenant_admin: provision_local_member(
+                fixture,
+                "Tenant Admin",
+                "aa",
+                BTreeSet::from([
+                    HumanCapabilityV1::ReadMetadata,
+                    HumanCapabilityV1::ManageMemberships,
+                    HumanCapabilityV1::StopSession,
+                ]),
+            ),
+        }
+    }
+
+    async fn start_alice_workspace(router: &Router) -> String {
+        let bearer_a = NativeFixture::bearer("A");
+        let (_, id_a) = send_json(
+            router,
+            axum::http::Method::GET,
+            "/api/v1/human/identity",
+            &bearer_a,
+            None,
+            None,
+        )
+        .await;
+        let ctx_a = context_id(&id_a, "personal");
+        let (st, alice_ws) = send_json(
+            router,
+            axum::http::Method::POST,
+            "/api/v1/human/persistent-workspaces",
+            &bearer_a,
+            Some(&ctx_a),
+            Some(json!({"label": "Alice atelier"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "{alice_ws}");
+        let alice_ws_id = alice_ws["workspace_id"].as_str().unwrap().to_owned();
+        let (st, started) = send_json(
+            router,
+            axum::http::Method::POST,
+            &format!("/api/v1/human/persistent-workspaces/{alice_ws_id}/start"),
+            &bearer_a,
+            Some(&ctx_a),
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{started}");
+        alice_ws_id
+    }
+
+    async fn assert_cross_owner_workspace_refused(
+        router: &Router,
+        label: &str,
+        bearer: &str,
+        alice_ws_id: &str,
+    ) {
+        let ctx = administration_context(router, bearer).await;
+        let (st, list) = send_json(
+            router,
+            axum::http::Method::GET,
+            "/api/v1/human/persistent-workspaces",
+            bearer,
+            Some(&ctx),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{label} list: {list}");
+        assert!(
+            !listed_workspace_ids(&list)
+                .iter()
+                .any(|id| id == alice_ws_id),
+            "{label} must not list another principal's workspace: {list}"
+        );
+        for (method, path, body) in [
+            (
+                axum::http::Method::GET,
+                format!("/api/v1/human/persistent-workspaces/{alice_ws_id}/readiness"),
+                None,
+            ),
+            (
+                axum::http::Method::POST,
+                format!("/api/v1/human/persistent-workspaces/{alice_ws_id}/start"),
+                Some(json!({})),
+            ),
+            (
+                axum::http::Method::POST,
+                format!("/api/v1/human/persistent-workspaces/{alice_ws_id}/ui-ticket"),
+                None,
+            ),
+            (
+                axum::http::Method::POST,
+                format!("/api/v1/human/persistent-workspaces/{alice_ws_id}/pause"),
+                Some(json!({})),
+            ),
+            (
+                axum::http::Method::POST,
+                format!("/api/v1/human/persistent-workspaces/{alice_ws_id}/kill"),
+                Some(json!({})),
+            ),
+        ] {
+            let (st, refused) = send_json(router, method, &path, bearer, Some(&ctx), body).await;
+            assert_eq!(
+                st,
+                StatusCode::FORBIDDEN,
+                "{label} must not act on another principal's workspace via {path}: {refused}"
+            );
+        }
+    }
+
+    async fn assert_manage_memberships_admin_can_ticket(
+        router: &Router,
+        tenant_admin: &str,
+        alice_ws_id: &str,
+    ) {
+        let admin_ctx = administration_context(router, tenant_admin).await;
+        let (st, admin_list) = send_json(
+            router,
+            axum::http::Method::GET,
+            "/api/v1/human/persistent-workspaces",
+            tenant_admin,
+            Some(&admin_ctx),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{admin_list}");
+        assert!(
+            listed_workspace_ids(&admin_list)
+                .iter()
+                .any(|id| id == alice_ws_id),
+            "ManageMemberships administration must still list tenant workspaces: {admin_list}"
+        );
+        let (st, ticket) = send_json(
+            router,
+            axum::http::Method::POST,
+            &format!("/api/v1/human/persistent-workspaces/{alice_ws_id}/ui-ticket"),
+            tenant_admin,
+            Some(&admin_ctx),
+            None,
+        )
+        .await;
+        assert_eq!(
+            st,
+            StatusCode::OK,
+            "ManageMemberships administration must still issue a UI ticket: {ticket}"
+        );
+    }
+
     #[tokio::test]
     async fn settle_execution_and_approve_launch_cannot_cross_owner_persistent_workspaces() {
         let tmp = tempfile::tempdir().unwrap();
         let fixture = NativeFixture::new_owned_local();
-        let settler = provision_local_member(
-            &fixture,
-            "Settle Only",
-            "77",
-            BTreeSet::from([
-                HumanCapabilityV1::ReadMetadata,
-                HumanCapabilityV1::SettleExecution,
-            ]),
-        );
-        let settler_stop = provision_local_member(
-            &fixture,
-            "Settle Stop",
-            "88",
-            BTreeSet::from([
-                HumanCapabilityV1::ReadMetadata,
-                HumanCapabilityV1::SettleExecution,
-                HumanCapabilityV1::StopSession,
-            ]),
-        );
-        let approver = provision_local_member(
-            &fixture,
-            "Approve Only",
-            "99",
-            BTreeSet::from([
-                HumanCapabilityV1::ReadMetadata,
-                HumanCapabilityV1::ApproveLaunch,
-            ]),
-        );
-        let tenant_admin = provision_local_member(
-            &fixture,
-            "Tenant Admin",
-            "aa",
-            BTreeSet::from([
-                HumanCapabilityV1::ReadMetadata,
-                HumanCapabilityV1::ManageMemberships,
-                HumanCapabilityV1::StopSession,
-            ]),
-        );
+        let personas = provision_cross_owner_personas(&fixture);
         let tenant_a = Uuid::new_v4();
         let tenant_b = Uuid::new_v4();
         let (aifm, aifm_redactor) = build_aifm_service(tmp.path(), tenant_a, tenant_b, true);
@@ -2194,166 +2340,19 @@ mod m311_personal_workspace_and_bootstrap_tests {
         .with_aifm(Arc::clone(&aifm), aifm_redactor)
         .unwrap();
         let router = crate::api::gateway_router(state);
-
-        let bearer_a = NativeFixture::bearer("A");
-        let (_, id_a) = send_json(
-            &router,
-            axum::http::Method::GET,
-            "/api/v1/human/identity",
-            &bearer_a,
-            None,
-            None,
-        )
-        .await;
-        let ctx_a = context_id(&id_a, "personal");
-        let (st, alice_ws) = send_json(
-            &router,
-            axum::http::Method::POST,
-            "/api/v1/human/persistent-workspaces",
-            &bearer_a,
-            Some(&ctx_a),
-            Some(json!({"label": "Alice atelier"})),
-        )
-        .await;
-        assert_eq!(st, StatusCode::CREATED, "{alice_ws}");
-        let alice_ws_id = alice_ws["workspace_id"].as_str().unwrap().to_owned();
-        let (st, started) = send_json(
-            &router,
-            axum::http::Method::POST,
-            &format!("/api/v1/human/persistent-workspaces/{alice_ws_id}/start"),
-            &bearer_a,
-            Some(&ctx_a),
-            Some(json!({})),
-        )
-        .await;
-        assert_eq!(st, StatusCode::OK, "{started}");
-
+        let alice_ws_id = start_alice_workspace(&router).await;
         for (label, bearer) in [
-            ("SettleExecution-only", settler.as_str()),
-            ("SettleExecution+StopSession", settler_stop.as_str()),
-            ("ApproveLaunch-only", approver.as_str()),
+            ("SettleExecution-only", personas.settler.as_str()),
+            (
+                "SettleExecution+StopSession",
+                personas.settler_stop.as_str(),
+            ),
+            ("ApproveLaunch-only", personas.approver.as_str()),
         ] {
-            let ctx = administration_context(&router, bearer).await;
-            let (st, list) = send_json(
-                &router,
-                axum::http::Method::GET,
-                "/api/v1/human/persistent-workspaces",
-                bearer,
-                Some(&ctx),
-                None,
-            )
-            .await;
-            assert_eq!(st, StatusCode::OK, "{label} list: {list}");
-            assert!(
-                !listed_workspace_ids(&list).contains(&alice_ws_id),
-                "{label} must not list another principal's workspace: {list}"
-            );
-
-            let (st, body) = send_json(
-                &router,
-                axum::http::Method::GET,
-                &format!("/api/v1/human/persistent-workspaces/{alice_ws_id}/readiness"),
-                bearer,
-                Some(&ctx),
-                None,
-            )
-            .await;
-            assert_eq!(
-                st,
-                StatusCode::FORBIDDEN,
-                "{label} readiness of another owner must be refused: {body}"
-            );
-
-            let (st, body) = send_json(
-                &router,
-                axum::http::Method::POST,
-                &format!("/api/v1/human/persistent-workspaces/{alice_ws_id}/start"),
-                bearer,
-                Some(&ctx),
-                Some(json!({})),
-            )
-            .await;
-            assert_eq!(
-                st,
-                StatusCode::FORBIDDEN,
-                "{label} must not start another principal's workspace: {body}"
-            );
-
-            let (st, body) = send_json(
-                &router,
-                axum::http::Method::POST,
-                &format!("/api/v1/human/persistent-workspaces/{alice_ws_id}/ui-ticket"),
-                bearer,
-                Some(&ctx),
-                None,
-            )
-            .await;
-            assert_eq!(
-                st,
-                StatusCode::FORBIDDEN,
-                "{label} must not mint a UI ticket for another principal's workspace: {body}"
-            );
-
-            let (st, body) = send_json(
-                &router,
-                axum::http::Method::POST,
-                &format!("/api/v1/human/persistent-workspaces/{alice_ws_id}/pause"),
-                bearer,
-                Some(&ctx),
-                Some(json!({})),
-            )
-            .await;
-            assert_eq!(
-                st,
-                StatusCode::FORBIDDEN,
-                "{label} must not pause another principal's workspace: {body}"
-            );
-
-            let (st, body) = send_json(
-                &router,
-                axum::http::Method::POST,
-                &format!("/api/v1/human/persistent-workspaces/{alice_ws_id}/kill"),
-                bearer,
-                Some(&ctx),
-                Some(json!({})),
-            )
-            .await;
-            assert_eq!(
-                st,
-                StatusCode::FORBIDDEN,
-                "{label} must not kill another principal's workspace: {body}"
-            );
+            assert_cross_owner_workspace_refused(&router, label, bearer, &alice_ws_id).await;
         }
-
-        let admin_ctx = administration_context(&router, &tenant_admin).await;
-        let (st, admin_list) = send_json(
-            &router,
-            axum::http::Method::GET,
-            "/api/v1/human/persistent-workspaces",
-            &tenant_admin,
-            Some(&admin_ctx),
-            None,
-        )
-        .await;
-        assert_eq!(st, StatusCode::OK, "{admin_list}");
-        assert!(
-            listed_workspace_ids(&admin_list).contains(&alice_ws_id),
-            "ManageMemberships administration must still list tenant workspaces: {admin_list}"
-        );
-        let (st, ticket) = send_json(
-            &router,
-            axum::http::Method::POST,
-            &format!("/api/v1/human/persistent-workspaces/{alice_ws_id}/ui-ticket"),
-            &tenant_admin,
-            Some(&admin_ctx),
-            None,
-        )
-        .await;
-        assert_eq!(
-            st,
-            StatusCode::OK,
-            "ManageMemberships administration must still issue a UI ticket: {ticket}"
-        );
+        assert_manage_memberships_admin_can_ticket(&router, &personas.tenant_admin, &alice_ws_id)
+            .await;
     }
 
     #[test]
