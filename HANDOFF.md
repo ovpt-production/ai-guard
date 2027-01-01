@@ -2,7 +2,7 @@
 
 ## Lot courant — 2027-01-01T18:32:00Z
 
-- Branche `cursor/fix-delegated-governance-write-cf79`, départ `6d82968765ea76ef5618b4a5cf70bf0c1341870c`.
+- Branche `fix/delegated-governance-write-cf79`, départ `6d82968765ea76ef5618b4a5cf70bf0c1341870c`, commit `2bbb252214c8b0f71cd86acf24f4b7c6a64fccf7`.
 - Correctif : `ApproveEgress` et `SettleExecution` ne confèrent plus `has_enterprise_governance_write` ni `AdminEmergencyContain`.
 - Preuve RED : membership `ApproveEgress` seul et `SettleExecution` seul → `POST /api/v1/human/admin/providers` `201`.
 - Preuve GREEN : mêmes memberships → `403` sur providers, workspace-policy et contain tenant ; `ManageMemberships` conserve `201`/`200` et contain `428` sans MFA.
