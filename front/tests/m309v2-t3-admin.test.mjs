@@ -400,8 +400,8 @@ function sampleModelsResponse(overrides = {}) {
         context_window_declared: true,
       },
       {
-        id: "claude-sonnet-4",
-        display_name: "Claude Sonnet 4",
+        id: "claude-haiku-5-5",
+        display_name: "Claude Haiku 5.5",
         provider: "Anthropic",
         capabilities: ["text", "tools"],
         context_window: 200_000,

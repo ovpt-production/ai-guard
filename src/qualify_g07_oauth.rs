@@ -427,7 +427,7 @@ mod tests {
             "Claude alias must be refused fail-closed"
         );
         assert!(
-            validate_models("gpt-6-luna", "claude-sonnet-4-5").is_err(),
+            validate_models("gpt-6-luna", "claude-sonnet-5-0").is_err(),
             "Non-pinned Claude model must be refused fail-closed"
         );
 
