@@ -171,8 +171,19 @@ pub(super) fn is_xai_endpoint(endpoint: &str) -> bool {
 }
 
 pub(super) fn is_xai_profile(kind: &str, endpoint: &str) -> bool {
-    kind.trim() == XAI_PROVIDER_KIND
-        || (kind.trim() == "openai_compatible" && is_xai_endpoint(endpoint))
+    is_xai_endpoint(endpoint)
+        && (kind.trim() == XAI_PROVIDER_KIND || kind.trim() == "openai_compatible")
+}
+
+fn require_canonical_xai_endpoint(
+    kind: &str,
+    endpoint: &str,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    if kind.trim() == XAI_PROVIDER_KIND && !is_xai_endpoint(endpoint) {
+        Err(invalid_enterprise_governance_request())
+    } else {
+        Ok(())
+    }
 }
 
 pub(super) fn xai_api_key_configured() -> bool {
@@ -191,6 +202,19 @@ pub(super) fn airgap_refuses_xai(kind: &str, endpoint: &str) -> bool {
     airgap_refuses_xai_on_lane(airgap_egress_lane_active(), kind, endpoint)
 }
 
+pub(super) fn validate_xai_patch_policy_on_lane(
+    airgap: bool,
+    enabled: bool,
+    kind: &str,
+    endpoint: &str,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    require_canonical_xai_endpoint(kind, endpoint)?;
+    if enabled && airgap_refuses_xai_on_lane(airgap, kind, endpoint) {
+        return Err(invalid_enterprise_governance_request());
+    }
+    Ok(())
+}
+
 pub(super) fn airgap_refuses_xai_on_lane(airgap: bool, kind: &str, endpoint: &str) -> bool {
     airgap
         && (is_xai_profile(kind, endpoint)
@@ -198,6 +222,9 @@ pub(super) fn airgap_refuses_xai_on_lane(airgap: bool, kind: &str, endpoint: &st
 }
 
 pub(super) fn xai_models_discovery_url(endpoint: &str) -> Option<String> {
+    if !is_xai_endpoint(endpoint) {
+        return None;
+    }
     let trimmed = endpoint.trim().trim_end_matches('/');
     if trimmed.is_empty() {
         return None;
@@ -690,6 +717,7 @@ async fn create_provider(
     let provider_kind = validate_provider_kind(&req.provider_kind)?;
     let endpoint =
         validate_endpoint_url(&default_endpoint_for_kind(&provider_kind, &req.endpoint))?;
+    require_canonical_xai_endpoint(&provider_kind, &endpoint)?;
     if airgap_refuses_xai(&provider_kind, &endpoint) {
         return Err(invalid_enterprise_governance_request());
     }
@@ -906,15 +934,18 @@ async fn patch_provider(
         if let Some(ep) = next_endpoint {
             record.endpoint = ep;
         }
-        if airgap_refuses_xai(&record.provider_kind, &record.endpoint) {
-            return Err(invalid_enterprise_governance_request());
-        }
         if let Some(pc) = next_placement {
             record.placement_class = pc;
         }
         if let Some(enabled) = next_enabled {
             record.enabled = enabled;
         }
+        validate_xai_patch_policy_on_lane(
+            airgap_egress_lane_active(),
+            record.enabled,
+            &record.provider_kind,
+            &record.endpoint,
+        )?;
         if let Some(src) = next_source {
             record.source = src;
         }
@@ -1639,11 +1670,16 @@ mod enterprise_governance_contract_tests {
             "openai_compatible",
             "https://api.openai.com/v1"
         ));
+        assert!(!is_xai_profile("xai", "https://169.254.169.254/v1"));
+        assert!(!is_xai_profile("xai", "https://evil.example/v1"));
         assert_eq!(default_endpoint_for_kind("xai", ""), XAI_DEFAULT_ENDPOINT);
         assert_eq!(
             xai_models_discovery_url(XAI_DEFAULT_ENDPOINT).as_deref(),
             Some("https://api.x.ai/v1/models")
         );
+        assert!(xai_models_discovery_url("https://evil.example/v1").is_none());
+        assert!(require_canonical_xai_endpoint("xai", XAI_DEFAULT_ENDPOINT).is_ok());
+        assert!(require_canonical_xai_endpoint("xai", "https://evil.example/v1").is_err());
         assert_eq!(XAI_DEFAULT_MODEL, "grok-4.20-non-reasoning");
         assert_eq!(
             XAI_SUGGESTED_MODELS,
@@ -1719,5 +1755,33 @@ mod enterprise_governance_contract_tests {
             "local_openai",
             "https://local-llm.ovtp-local-llm.svc.cluster.local:8443"
         ));
+        assert!(
+            validate_xai_patch_policy_on_lane(
+                true,
+                false,
+                "openai_compatible",
+                "https://api.x.ai/v1"
+            )
+            .is_ok(),
+            "Airgap must allow disabling a previously stored xAI provider"
+        );
+        assert!(
+            validate_xai_patch_policy_on_lane(
+                true,
+                true,
+                "openai_compatible",
+                "https://api.x.ai/v1"
+            )
+            .is_err(),
+            "Airgap must reject keeping or enabling an xAI provider"
+        );
+        assert!(
+            validate_xai_patch_policy_on_lane(false, false, "xai", "https://evil.example/v1")
+                .is_err(),
+            "kind=xai must always require the canonical xAI endpoint even when disabled"
+        );
+        assert!(
+            validate_xai_patch_policy_on_lane(false, true, "xai", XAI_DEFAULT_ENDPOINT).is_ok()
+        );
     }
 }

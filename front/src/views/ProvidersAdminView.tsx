@@ -1850,15 +1850,33 @@ export function ProvidersAdminView({
                 value={formValues.kind}
                 disabled={saving}
                 onValueChange={(v) => {
-                  setFormValues((prev) => ({
-                    ...prev,
-                    kind: v,
-                    endpoint:
-                      v === "xai" && !prev.endpoint.trim()
-                        ? XAI_DEFAULT_ENDPOINT
-                        : prev.endpoint,
-                    placement: v === "xai" ? "cloud_external" : prev.placement,
-                  }));
+                  setFormValues((prev) => {
+                    if (v === "xai") {
+                      return {
+                        ...prev,
+                        kind: v,
+                        endpoint: XAI_DEFAULT_ENDPOINT,
+                        placement: "cloud_external",
+                      };
+                    }
+                    const leavingXai = prev.kind === "xai";
+                    const staleXaiEndpoint =
+                      prev.endpoint.trim() === XAI_DEFAULT_ENDPOINT;
+                    return {
+                      ...prev,
+                      kind: v,
+                      endpoint:
+                        leavingXai && staleXaiEndpoint ? "" : prev.endpoint,
+                      placement:
+                        v === "local_openai"
+                          ? "internal_inference"
+                          : v === "aifm_c14_relay"
+                            ? "sovereign_c14"
+                            : leavingXai
+                              ? "cloud_external"
+                              : prev.placement,
+                    };
+                  });
                 }}
                 placeholder={
                   t("ProvidersAdminView.openai_compatible_api_d4dd92")

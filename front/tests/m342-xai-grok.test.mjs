@@ -23,6 +23,8 @@ test("M342 xAI preset parity: template, kind option, default endpoint and kebab-
   assert.match(view, /data-testid=\{`m321-provider-tpl-\$\{tpl\.id\}`\}/);
   assert.match(view, /value: "xai"/);
   assert.match(view, /XAI_DEFAULT_ENDPOINT/);
+  assert.match(view, /endpoint: XAI_DEFAULT_ENDPOINT/);
+  assert.match(view, /leavingXai && staleXaiEndpoint \? "" : prev.endpoint/);
   assert.doesNotMatch(view, /https?:\/\//);
   assert.doesNotMatch(view, /locale === ['"]fr['"]/);
 });
