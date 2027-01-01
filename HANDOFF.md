@@ -20,7 +20,7 @@
 
 ## Correctif en cours (1 janvier 2027)
 
-- **Branche** : `cursor/approve-launch-workspace-list-af8e` depuis `6d82968765ea76ef5618b4a5cf70bf0c1341870c`.
+- **Branche** : `sec/approve-launch-workspace-list-af8e` depuis `6d82968765ea76ef5618b4a5cf70bf0c1341870c`.
 - **Défaut** : `GET /api/v1/human/persistent-workspaces` traitait tout contexte `Administration` comme inventaire tenant, y compris `ApproveLaunch` seul.
 - **Correctif** : `owner_filter=None` seulement si `Administration` + (`ReadTenantMetadata` ou `ManageMemberships`).
 - **Preuve** : test de régression RED puis GREEN ; `m311_personal_workspace_and_bootstrap_tests` `7/7` PASS.
