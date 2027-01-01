@@ -11,7 +11,9 @@
 //! - Tenant, principal, and capabilities come strictly from verified Rust human auth +
 //!   `X-AI-Guard-Context` (never headers, query parameters, or JSON bodies).
 //! - Standard users only see and act on workspaces where `owner_principal_id` matches
-//!   their canonical principal; `Administration` mode extends both to the whole tenant.
+//!   their canonical principal. Tenant-wide listing requires an `Administration`
+//!   context holding `ReadTenantMetadata` or `ManageMemberships`; an
+//!   `ApproveLaunch`-only scoped Administration context stays owner-filtered.
 //!   Pause and kill require `StopSession` in every mode.
 //! - Re-verifies active human context (`verify_still_active`) BEFORE executing any
 //!   mutating action (PNC-G4), and forwards Kill-Switch revocations directly to
@@ -113,6 +115,7 @@ struct HumanWorkspaceCaller {
     is_admin: bool,
     can_stop: bool,
     can_admin_write: bool,
+    can_inventory_tenant: bool,
 }
 
 fn canonical_human_principal_id(principal: &PrincipalRefV1) -> ApiResult<String> {
@@ -183,6 +186,12 @@ async fn resolve_caller_with_profile(
                 || scope.has_capability(HumanCapabilityV1::ManageGrants)
                 || scope.has_capability(HumanCapabilityV1::StopSession)
                 || scope.has_capability(HumanCapabilityV1::SettleExecution));
+        // AUD-P5-AIGUARD-014: ApproveLaunch opens a scoped Administration context
+        // without tenant administration rights. Tenant-wide workspace inventory
+        // requires an actual tenant read/admin capability.
+        let can_inventory_tenant = is_admin
+            && (scope.has_capability(HumanCapabilityV1::ReadTenantMetadata)
+                || scope.has_capability(HumanCapabilityV1::ManageMemberships));
         if require_stop && !can_stop {
             return Err(failure(
                 StatusCode::FORBIDDEN,
@@ -226,6 +235,7 @@ async fn resolve_caller_with_profile(
                 is_admin,
                 can_stop,
                 can_admin_write,
+                can_inventory_tenant,
             },
         ))
     };
@@ -379,7 +389,7 @@ async fn list_workspaces(
             can_start,
         }));
     };
-    let owner_filter = if caller.is_admin {
+    let owner_filter = if caller.can_inventory_tenant {
         None
     } else {
         Some(caller.principal_id)
@@ -2067,6 +2077,216 @@ mod m311_personal_workspace_and_bootstrap_tests {
         assert_eq!(st, StatusCode::CREATED, "{ws}");
         assert_eq!(ws["tenant_id"], tenant_a.to_string());
         let _ = tx.send(());
+    }
+
+    fn provision_local_human(
+        fixture: &NativeFixture,
+        display_name: &str,
+        token_byte: &str,
+        capabilities: BTreeSet<HumanCapabilityV1>,
+    ) -> String {
+        let installation_id = fixture.source("A").installation_id;
+        let principal = PrincipalRefV1::HumanLocal {
+            installation_id: installation_id.to_string(),
+            account_id: Uuid::new_v4().to_string(),
+        };
+        let token = format!("aigh1_{}", token_byte.repeat(32));
+        let digest = hex::encode(Sha256::digest(token.as_bytes()));
+        let opened = fixture.open();
+        opened.mutate_identity(
+            "A",
+            IdentityChangeV1::Account {
+                expected_revision: 0,
+                account: HumanAccountV1 {
+                    version: 1,
+                    principal: principal.clone(),
+                    display_name: display_name.into(),
+                    revision: 1,
+                    active: true,
+                },
+            },
+        );
+        opened.mutate_identity(
+            "A",
+            IdentityChangeV1::Credential {
+                expected_revision: 0,
+                binding: LocalCredentialV1 {
+                    version: 1,
+                    credential_id: Uuid::new_v4().to_string(),
+                    principal: principal.clone(),
+                    sha256_digest: digest,
+                    revision: 1,
+                    active: true,
+                    expires_at: None,
+                },
+            },
+        );
+        opened.mutate_identity(
+            "A",
+            IdentityChangeV1::Membership {
+                expected_revision: 0,
+                membership: MembershipV1 {
+                    version: 1,
+                    membership_id: Uuid::new_v4().to_string(),
+                    principal,
+                    tenant_id: "A".into(),
+                    organization_scope: "org-a".into(),
+                    revision: 1,
+                    active: true,
+                    capabilities,
+                },
+            },
+        );
+        token
+    }
+
+    fn listed_workspace_ids(list: &Value) -> Vec<String> {
+        list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["workspace_id"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn approve_launch_only_administration_context_cannot_list_other_owners_workspaces() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fixture = NativeFixture::new_owned_local();
+        let approver_token = provision_local_human(
+            &fixture,
+            "Relecteur ApproveLaunch",
+            "77",
+            BTreeSet::from([
+                HumanCapabilityV1::ReadMetadata,
+                HumanCapabilityV1::ApproveLaunch,
+            ]),
+        );
+        let auditor_token = provision_local_human(
+            &fixture,
+            "Auditeur Lecture",
+            "88",
+            BTreeSet::from([
+                HumanCapabilityV1::ReadMetadata,
+                HumanCapabilityV1::ReadTenantMetadata,
+            ]),
+        );
+        let tenant_a = Uuid::new_v4();
+        let tenant_b = Uuid::new_v4();
+        let (aifm, aifm_redactor) = build_aifm_service(tmp.path(), tenant_a, tenant_b, true);
+        let state = GatewayState::for_owned_human_sources(
+            owned_startup_with_redactor(&fixture, &aifm_redactor),
+            crate::policy::Policy::default(),
+            None,
+            aifm_redactor.clone(),
+        )
+        .unwrap()
+        .with_aifm(Arc::clone(&aifm), aifm_redactor)
+        .unwrap();
+        let router = crate::api::gateway_router(state);
+
+        let bearer_a = NativeFixture::bearer("A");
+        let (st, id_a) = send_json(
+            &router,
+            axum::http::Method::GET,
+            "/api/v1/human/identity",
+            &bearer_a,
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{id_a}");
+        let ctx_a = context_id(&id_a, "personal");
+        let (st, alice_ws) = send_json(
+            &router,
+            axum::http::Method::POST,
+            "/api/v1/human/persistent-workspaces",
+            &bearer_a,
+            Some(&ctx_a),
+            Some(json!({"label": "Atelier Alice"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "{alice_ws}");
+        let alice_ws_id = alice_ws["workspace_id"].as_str().unwrap().to_owned();
+        let alice_owner = alice_ws["owner_principal_id"].as_str().unwrap().to_owned();
+
+        let (st, id_approver) = send_json(
+            &router,
+            axum::http::Method::GET,
+            "/api/v1/human/identity",
+            &approver_token,
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{id_approver}");
+        let approver_admin_ctx = context_id(&id_approver, "administration");
+        let approver_caps: Vec<&str> = id_approver["contexts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["mode"] == "administration")
+            .unwrap()["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert!(approver_caps.contains(&"approve_launch"));
+        assert!(!approver_caps.contains(&"read_tenant_metadata"));
+        assert!(!approver_caps.contains(&"manage_memberships"));
+
+        let (st, approver_list) = send_json(
+            &router,
+            axum::http::Method::GET,
+            "/api/v1/human/persistent-workspaces",
+            &approver_token,
+            Some(&approver_admin_ctx),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{approver_list}");
+        let leaked_ids = listed_workspace_ids(&approver_list);
+        assert!(
+            !leaked_ids.iter().any(|id| id == &alice_ws_id),
+            "ApproveLaunch-only Administration context must not enumerate another owner's workspace: {approver_list}"
+        );
+        assert!(
+            !approver_list["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["owner_principal_id"] == alice_owner),
+            "ApproveLaunch-only Administration context must not learn another owner's principal: {approver_list}"
+        );
+
+        let (st, id_auditor) = send_json(
+            &router,
+            axum::http::Method::GET,
+            "/api/v1/human/identity",
+            &auditor_token,
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{id_auditor}");
+        let auditor_admin_ctx = context_id(&id_auditor, "administration");
+        let (st, auditor_list) = send_json(
+            &router,
+            axum::http::Method::GET,
+            "/api/v1/human/persistent-workspaces",
+            &auditor_token,
+            Some(&auditor_admin_ctx),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{auditor_list}");
+        assert!(
+            listed_workspace_ids(&auditor_list)
+                .iter()
+                .any(|id| id == &alice_ws_id),
+            "Administration context with ReadTenantMetadata must still inventory tenant workspaces: {auditor_list}"
+        );
     }
 
     #[test]
