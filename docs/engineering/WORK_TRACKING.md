@@ -6,7 +6,7 @@ Dernière revue le 21 novembre 2026 à 16 h 14 CET. Le mainteneur confie à Clau
 
 ## Travaux en cours
 
-### 1er janvier 2027 — Correctif d'autorisation : `ApproveEgress` / `SettleExecution` hors écriture de gouvernance — **En cours (branche `cursor/fix-delegated-governance-write-d9a5`)**
+### 1er janvier 2027 — Correctif d'autorisation : `ApproveEgress` / `SettleExecution` hors écriture de gouvernance — **En cours (branche `fix/delegated-governance-write-d9a5`)**
 
 Constat confirmé sur `6d82968765ea76ef5618b4a5cf70bf0c1341870c` : une appartenance Administration limitée à `ApproveEgress` ou à `SettleExecution` recevait `can_manage: true` et l'écriture de gouvernance d'entreprise. Correctif minimal : `has_enterprise_governance_write` ne retient plus que `ManageMemberships` et `ManageGrants` ; `AdminEmergencyContain` n'accepte plus `ApproveEgress`. Régression native Store16 : `delegated_governance_auth_tests` (RED puis GREEN, `3/3`). `StopSession` reste une autorité de contain déjà présente, hors de ce constat. Prochaine étape : revue, CI, intégration.
 

@@ -2,7 +2,7 @@
 
 ## 1er janvier 2027 — autorisation déléguée
 
-- Branche `cursor/fix-delegated-governance-write-d9a5`, départ `6d82968765ea76ef5618b4a5cf70bf0c1341870c`.
+- Branche `fix/delegated-governance-write-d9a5`, départ `6d82968765ea76ef5618b4a5cf70bf0c1341870c`.
 - `ApproveEgress` et `SettleExecution` ne donnent plus l'écriture de gouvernance ni le contain tenant.
 - Preuve : `cargo test --locked --offline --lib -- delegated_governance_auth_tests` → `3/3` PASS après RED (`can_manage: true`).
 - Hors périmètre : `StopSession` comme autorité de contain déjà existante ; `ManageGrants` conservé.
