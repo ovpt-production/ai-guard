@@ -5,7 +5,7 @@
 // UX-25: Standard personal (`user`) contexts land strictly on their Unleash workspace (`/workspaces`)
 // with zero governance/infra/admin tabs exposed.
 import type { HumanContext } from "./human-model.ts";
-import { adminDestinationState, can } from "./access-model.ts";
+import { access, adminDestinationState, can } from "./access-model.ts";
 import { sessionLaunchAvailable } from "./session-launch-model.ts";
 import { sessionMessageAvailable } from "./session-message-model.ts";
 
@@ -37,6 +37,31 @@ const EGRESS_READS = [
   "egress_grant_approve",
   "egress_grant_revoke",
 ] as const;
+
+/**
+ * Presentation offer for enterprise provider/policy pages. Matches the Rust
+ * inventory-read gate: Administration plus configuration, tenant metadata, or
+ * a governance write. ApproveLaunch alone opens Administration and must not
+ * offer these destinations, which would only produce refused reads.
+ */
+export function enterpriseGovernanceNavOffered(context: HumanContext | null): boolean {
+  if (!context || context.mode !== "administration") return false;
+  if (can(context, "configuration_read")) return true;
+  const resources = access(context, "resources_read");
+  if (
+    resources?.permission === "granted" &&
+    resources.availability === "available" &&
+    resources.scope === "organization"
+  ) {
+    return true;
+  }
+  return (
+    can(context, "memberships_manage") ||
+    can(context, "grants_manage") ||
+    can(context, "egress_grant_approve") ||
+    can(context, "egress_grant_revoke")
+  );
+}
 
 /** Destinations in navigation order; `persistentSessionsEnabled` and `enterpriseGovernanceEnabled` come from runtime capabilities. */
 export function navDestinations(
@@ -71,7 +96,7 @@ export function navDestinations(
 
   if (can(context, "brokers_read") || can(context, "workers_read")) admin.push("supervision");
   admin.push("simulator");
-  if (enterpriseGovernanceEnabled) {
+  if (enterpriseGovernanceEnabled && enterpriseGovernanceNavOffered(context)) {
     admin.push("providers", "policies");
   }
   if (adminDestinationState(context, "memberships") === "view") admin.push("memberships");

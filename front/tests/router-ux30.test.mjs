@@ -353,7 +353,7 @@ test("UX-25 nav-model: strict RBAC separation between personal (`user`) and admi
   };
   const minNav = navDestinations(minimalAdminCtx, false);
   assert.deepEqual(minNav.primary, ["approvals", "egress"]);
-  assert.deepEqual(minNav.admin, ["simulator", "providers", "policies"]);
+  assert.deepEqual(minNav.admin, ["simulator"]);
   assert.equal(defaultViewForContext(null, false), null);
 });
 

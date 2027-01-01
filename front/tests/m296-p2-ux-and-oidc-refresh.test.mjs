@@ -91,6 +91,18 @@ test("P2-01 (UX-S2-02): defaultViewForContext picks approvals for approver-only 
   assert.equal(defaultViewForContext(approverOnly, false), "approvals");
   const nav = navDestinations(approverOnly, false);
   assert.deepEqual(nav.primary, ["approvals", "egress"]);
+  assert.equal(nav.admin.includes("providers"), false, "ApproveLaunch-only Administration must not offer providers");
+  assert.equal(nav.admin.includes("policies"), false, "ApproveLaunch-only Administration must not offer policies");
+  const auditorNav = navDestinations({
+    id: "ctx-auditor",
+    mode: "administration",
+    tenant_id: "tenant-a",
+    operations: [
+      { operation: "configuration_read", permission: "granted", scope: "tenant", availability: "available" },
+    ],
+  }, false);
+  assert.equal(auditorNav.admin.includes("providers"), true);
+  assert.equal(auditorNav.admin.includes("policies"), true);
   assert.equal(defaultViewForContext(null, false), null);
 });
 

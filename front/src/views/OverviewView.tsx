@@ -18,6 +18,7 @@ import type { HumanApiClient } from "../human-api.ts";
 import { HumanApiError, HumanSuperseded } from "../human-api.ts";
 import type { HumanContext } from "../human-model.ts";
 import { adminDestinationState, can } from "../access-model.ts";
+import { enterpriseGovernanceNavOffered } from "../nav-model.ts";
 import { type HumanSummary, type SummaryUnavailable, type SummaryWindow } from "../summary-model.ts";
 import type { JournalTrends, TrendWindow } from "../journal-trends-model.ts";
 import { isTelemetrySectionObserved, type GuardTelemetry, type GuardTelemetryWindow } from "../guard-telemetry-model.ts";
@@ -1440,7 +1441,7 @@ export function OverviewView({
           onOpenEgressWizard={onOpenEgressWizard}
           onOpenSimulator={onOpenSimulator}
           onOpenSessions={() => onNavigate("sessions")}
-          onOpenProviders={isAdmin ? () => onNavigate("providers") : undefined}
+          onOpenProviders={enterpriseGovernanceNavOffered(context) ? () => onNavigate("providers") : undefined}
           onStartTour={onStartTour}
           onDismiss={onDismissOnboarding}
         />

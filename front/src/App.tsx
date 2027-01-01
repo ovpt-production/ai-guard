@@ -53,7 +53,7 @@ import type { HumanCapabilitiesV1 } from "./capabilities-model.ts";
 import { OidcSession, OidcSessionError } from "./oidc-session.ts";
 import { formatControlMessageForLocale } from "./human-messages.ts";
 import { can } from "./access-model.ts";
-import { defaultViewForContext, navDestinations, type NavDestination } from "./nav-model.ts";
+import { defaultViewForContext, enterpriseGovernanceNavOffered, navDestinations, type NavDestination } from "./nav-model.ts";
 import {
   clearManualLogout,
   clearOidcAutoAttempted,
@@ -3398,7 +3398,7 @@ function WorkspaceApp() {
               onOpenJournal={handleOpenJournalWithQuery}
               onSuiteResolved={handleSuiteResolved}
             />
-          ) : view === "providers" && isAdminContext ? (
+          ) : view === "providers" && enterpriseGovernanceNavOffered(context) ? (
             <ProvidersAdminView
               key={JSON.stringify([context.id, context.authorization_version])}
               api={api}
@@ -3406,7 +3406,7 @@ function WorkspaceApp() {
               inboundQuery={route.query.q ?? inboundSuiteCtx?.q ?? null}
               onSuiteResolved={handleSuiteResolved}
             />
-          ) : view === "policies" && isAdminContext ? (
+          ) : view === "policies" && enterpriseGovernanceNavOffered(context) ? (
             <PoliciesAdminView
               key={JSON.stringify([context.id, context.authorization_version])}
               api={api}

@@ -3,7 +3,7 @@
 ## Intervention courante (1 janvier 2027)
 
 - **Branche** : `sec/approvelaunch-provider-inventory-069b` · départ `6d82968765ea76ef5618b4a5cf70bf0c1341870c` · commit `84795b88e31ca83fffe15f0d1fac6ad909d88413`.
-- **Objet** : un contexte Administration `ApproveLaunch` seul ne lit plus l'inventaire fournisseurs ni la politique workspace ; les listes non-gestionnaires omettent `secret_ref` / `secret_fingerprint`.
+- **Objet** : un contexte Administration `ApproveLaunch` seul ne lit plus l'inventaire fournisseurs ni la politique workspace ; les listes non-gestionnaires omettent `secret_ref` / `secret_fingerprint` ; la navigation n'offre plus ces pages sans lecture d'inventaire.
 - **Preuves** : régression `enterprise_governance_approve_launch_read` RED puis GREEN ; UX-25/26 m306 PASS ; clippy `-D warnings` PASS. MySQL enterprise governance : `NOT_APPLICABLE` (`sqlite_api`).
 - **Hors périmètre laissé ouvert** : IDOR listing persistent-workspace déjà signalé ; helper d'écriture gouvernance déjà signalé.
 

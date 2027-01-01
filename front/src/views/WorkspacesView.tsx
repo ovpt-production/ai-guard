@@ -39,6 +39,7 @@ import {
   type SkillsSyncReceiptKind,
 } from "../persistent-workspaces-model.ts";
 import { workspaceStopAvailable } from "../delegation-model.ts";
+import { enterpriseGovernanceNavOffered } from "../nav-model.ts";
 import { formatCount, stripBidiControls } from "../human-display.ts";
 import { formatControlErrorForLocale } from "../human-messages.ts";
 import { useI18n } from "../i18n/index.tsx";
@@ -2024,7 +2025,7 @@ export function WorkspacesView({
                   }
                   action={
                     <div className="flex flex-wrap items-center justify-center gap-2">
-                      {onNavigate ? (
+                      {onNavigate && enterpriseGovernanceNavOffered(context) ? (
                         <Button
                           variant="primary"
                           size="sm"
