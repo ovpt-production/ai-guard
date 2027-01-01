@@ -156,7 +156,13 @@
   };
 
   function readCookie(cookieName) {
-    var parts = document.cookie ? document.cookie.split(";") : [];
+    var raw = "";
+    try {
+      raw = document.cookie || "";
+    } catch (_err) {
+      return null;
+    }
+    var parts = raw ? raw.split(";") : [];
     for (var i = 0; i < parts.length; i += 1) {
       var item = parts[i].trim();
       var eq = item.indexOf("=");
@@ -165,7 +171,12 @@
       }
       var name = item.slice(0, eq).trim();
       if (name === cookieName) {
-        return item.slice(eq + 1).trim();
+        var val = item.slice(eq + 1).trim();
+        try {
+          return decodeURIComponent(val);
+        } catch (_decodeErr) {
+          return val;
+        }
       }
     }
     return null;
@@ -282,6 +293,7 @@
   function resolveLang(fragmentLang) {
     return (
       normalizeLang(fragmentLang) ||
+      normalizeLang(readCookie("ovpt_locale")) ||
       normalizeLang(readCookie("ovpt_lang")) ||
       normalizeLang(document.documentElement.getAttribute("lang")) ||
       "fr"

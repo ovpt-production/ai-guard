@@ -178,20 +178,29 @@ pub(super) async fn usage(
         Some(p) if matches!(p.as_str(), "7d" | "30d" | "90d" | "custom") => Some(p),
         _ => return Err(invalid_request()),
     };
-    let from_ts = match clean_opt(&query.from_ts, 64)? {
+    let from_dt = match clean_opt(&query.from_ts, 64)? {
         None => None,
-        Some(ts) => {
-            chrono::DateTime::parse_from_rfc3339(&ts).map_err(|_| invalid_request())?;
-            Some(ts)
-        }
+        Some(ts) => Some(
+            chrono::DateTime::parse_from_rfc3339(&ts)
+                .map_err(|_| invalid_request())?
+                .with_timezone(&chrono::Utc),
+        ),
     };
-    let to_ts = match clean_opt(&query.to_ts, 64)? {
+    let from_ts = from_dt.map(|dt| dt.to_rfc3339());
+    let to_dt = match clean_opt(&query.to_ts, 64)? {
         None => None,
-        Some(ts) => {
-            chrono::DateTime::parse_from_rfc3339(&ts).map_err(|_| invalid_request())?;
-            Some(ts)
-        }
+        Some(ts) => Some(
+            chrono::DateTime::parse_from_rfc3339(&ts)
+                .map_err(|_| invalid_request())?
+                .with_timezone(&chrono::Utc),
+        ),
     };
+    let to_ts = to_dt.map(|dt| dt.to_rfc3339());
+    if let (Some(f), Some(t)) = (from_dt, to_dt)
+        && f > t
+    {
+        return Err(invalid_request());
+    }
     let ws = clean_opt(&query.ws, 128)?;
     let trace = clean_opt(&query.trace, 128)?;
     let sort = match clean_opt(&query.sort, 48)? {
@@ -267,21 +276,28 @@ pub(super) async fn usage(
                     || it.worker_id.to_ascii_lowercase().contains(&tr_l)
             });
         }
-        if from_ts.is_some() || to_ts.is_some() {
-            let f_dt = from_ts
-                .as_deref()
-                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                .map(|d| d.with_timezone(&chrono::Utc));
-            let t_dt = to_ts
-                .as_deref()
-                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                .map(|d| d.with_timezone(&chrono::Utc));
+        let effective_from_dt = from_dt.or_else(|| {
+            if to_dt.is_some() {
+                return None;
+            }
+            let days = match period.as_deref() {
+                Some("7d") => 7,
+                Some("30d") => 30,
+                Some("90d") => 90,
+                _ => return None,
+            };
+            Some(chrono::Utc::now() - chrono::TimeDelta::days(days))
+        });
+        if effective_from_dt.is_some() || to_dt.is_some() {
             body.items.retain(|it| {
-                let Ok(ts) = chrono::DateTime::parse_from_rfc3339(&it.started_at) else {
-                    return true;
+                let (Ok(_), Ok(finished)) = (
+                    chrono::DateTime::parse_from_rfc3339(&it.started_at),
+                    chrono::DateTime::parse_from_rfc3339(&it.finished_at),
+                ) else {
+                    return false;
                 };
-                let utc = ts.with_timezone(&chrono::Utc);
-                f_dt.is_none_or(|f| utc >= f) && t_dt.is_none_or(|t| utc <= t)
+                let utc = finished.with_timezone(&chrono::Utc);
+                effective_from_dt.is_none_or(|f| utc >= f) && to_dt.is_none_or(|t| utc <= t)
             });
         }
         if let Some(sort_spec) = &sort

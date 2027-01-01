@@ -5,6 +5,12 @@ export interface SseMessage {
   retry: number | undefined;
 }
 
+const utf8Encoder = new TextEncoder();
+
+function utf8ByteLength(value: string): number {
+  return utf8Encoder.encode(value).byteLength;
+}
+
 export function createSseParser(
   onMessage: (message: SseMessage) => void,
   maxBytes = 2 * 1024 * 1024,
@@ -38,8 +44,9 @@ export function createSseParser(
     let content = colon < 0 ? "" : value.slice(colon + 1);
     if (content.startsWith(" ")) content = content.slice(1);
     if (field === "data") {
+      if (data.length > 0) size += 1;
       data.push(content);
-      size += content.length;
+      size += utf8ByteLength(content);
     }
     if (field === "event") event = content;
     if (field === "id" && !content.includes("\0")) id = content;
@@ -70,9 +77,13 @@ export function createSseParser(
       buffer = buffer.slice(start);
       // Only a data field extends the payload. Bound other pending lines independently.
       const pending = buffer.endsWith("\r") ? buffer.slice(0, -1) : buffer;
-      const length = pending.startsWith("data:")
-        ? size + pending.length - (pending[5] === " " ? 6 : 5)
-        : "data:".startsWith(pending) ? 0 : pending.length;
+      let length: number;
+      if (pending.startsWith("data:")) {
+        const pendingData = pending.slice(pending[5] === " " ? 6 : 5);
+        length = size + (data.length > 0 ? 1 : 0) + utf8ByteLength(pendingData);
+      } else {
+        length = "data:".startsWith(pending) ? 0 : utf8ByteLength(pending);
+      }
       if (length > maxBytes)
         throw new Error("Événement temps réel trop volumineux.");
     },

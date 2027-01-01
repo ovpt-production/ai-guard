@@ -103,6 +103,44 @@ function sanitizeOverrideUrl(raw?: string): string | null {
   }
 }
 
+function isOverrideCompatibleWithLane(
+  url: string,
+  lane: OvptDeploymentLane,
+  targetApp: OvptAppId,
+): boolean {
+  if (targetApp === "ops-console") return true;
+  let host: string;
+  try {
+    host = new URL(url).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  if (isIpOrLocalhost(host)) return true;
+  const looksAirgap = host.includes(".airgap.") || /(?:^|\.)[^.]*-airgap(?:\.|$)/.test(host) || /(?:^|\.)[^.]*-onprem(?:\.|$)/.test(host);
+  const looksCloud = host.includes(".cloud.");
+  const looksStandalone = host.includes(".standalone.") || /(?:^|\.)[^.]*-standalone(?:\.|$)/.test(host);
+  if (lane === "airgap") {
+    return looksAirgap && !looksCloud && !looksStandalone;
+  }
+  if (lane === "cloud") {
+    return !looksAirgap && !looksStandalone;
+  }
+  if (lane === "standalone") {
+    return !looksAirgap && !looksCloud;
+  }
+  return true;
+}
+
+function sanitizeOverrideUrlForLane(
+  raw: string | undefined,
+  lane: OvptDeploymentLane,
+  targetApp: OvptAppId,
+): string | null {
+  const clean = sanitizeOverrideUrl(raw);
+  if (!clean) return null;
+  return isOverrideCompatibleWithLane(clean, lane, targetApp) ? clean : null;
+}
+
 function buildOrigin(protocol: string, host: string, port: string): string {
   const cleanProto = protocol.endsWith(":") ? protocol : `${protocol}:`;
   const portSuffix = port ? `:${port}` : "";
@@ -141,7 +179,7 @@ export function resolveOvptSuiteContext(options: {
     const apps: OvptSuiteAppLink[] = [];
 
     for (const item of baseList) {
-      const ov = sanitizeOverrideUrl(overrides[item.id]);
+      const ov = sanitizeOverrideUrlForLane(overrides[item.id], lane, item.id);
       const url = ov ?? buildOrigin(protocol, `${item.id}.${lane}.${rootDomain}`, port);
       byId[item.id] = url;
       apps.push({
@@ -208,7 +246,7 @@ export function resolveOvptSuiteContext(options: {
               ? "scribe-dam-standalone"
               : `${item.id}-standalone`;
         }
-        const ov = sanitizeOverrideUrl(overrides[item.id]);
+        const ov = sanitizeOverrideUrlForLane(overrides[item.id], lane, item.id);
         const url = ov ?? buildOrigin(protocol, `${hostPrefix}.${baseDomain}`, port);
         byId[item.id] = url;
         apps.push({
@@ -234,7 +272,7 @@ export function resolveOvptSuiteContext(options: {
     } else {
       for (const item of [...ALL_SIX_APPS, { id: "ops-console" as const, category: "operations" as const }]) {
         if (item.id === "ops-console" && (publicDemo || lane === "standalone")) continue;
-        const ov = sanitizeOverrideUrl(overrides[item.id]);
+        const ov = sanitizeOverrideUrlForLane(overrides[item.id], lane, item.id);
         if (ov) {
           byId[item.id] = ov;
           apps.push({ id: item.id, url: ov, current: item.id === options.currentApp, category: item.category });
@@ -463,6 +501,7 @@ export function buildSuiteDeepLink(
 
   const base = suiteCtx.byId[targetApp];
   if (!base) return null;
+  if (!isOverrideCompatibleWithLane(base, suiteCtx.lane, targetApp)) return null;
 
   const normalizedPath = path.trim() ? (path.startsWith("/") ? path : `/${path}`) : "/";
   if (normalizedPath.startsWith("//") || normalizedPath.includes("..")) return null;

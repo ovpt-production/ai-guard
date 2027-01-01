@@ -1122,11 +1122,11 @@ pub fn verify_ui_ticket_binding(
         && crate::audit::constant_time_eq(expected_bytes, stored_bytes)
 }
 
-/// Deterministic hardened volume name (`aig-pw-<tenant8>-<workspace8>`).
+/// Deterministic hardened volume name (`aig-pw-<tenant8>-<workspace32>`).
 pub fn workspace_volume_name(tenant_id: Uuid, workspace_id: Uuid) -> String {
     let t = tenant_id.simple().to_string();
     let w = workspace_id.simple().to_string();
-    format!("aig-pw-{}-{}", &t[..8], &w[..8])
+    format!("aig-pw-{}-{}", &t[..8], w)
 }
 
 /// Allocate the checkpoint receipt ID and its archive name before capture.
@@ -1178,19 +1178,67 @@ pub fn derive_aifm_internal_urls(relay_url: &str) -> (String, String) {
     )
 }
 
+fn normalize_ui_proxy_origin(raw: &str) -> String {
+    let trimmed = raw.trim();
+    trimmed
+        .strip_prefix(UI_PROXY_WORKSPACE_ORIGIN_TEMPLATE)
+        .map(|suffix| format!("https://{suffix}"))
+        .unwrap_or_else(|| trimmed.to_owned())
+}
+
 fn is_home_arpa_url(raw: &str) -> bool {
-    reqwest::Url::parse(raw.trim())
+    let normalized = normalize_ui_proxy_origin(raw);
+    reqwest::Url::parse(&normalized)
         .ok()
         .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
         .is_some_and(|host| host == "home.arpa" || host.ends_with(".home.arpa"))
 }
 
+fn url_edition_lane(raw: &str) -> Option<&'static str> {
+    let normalized = normalize_ui_proxy_origin(raw);
+    let host = reqwest::Url::parse(&normalized)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_ascii_lowercase))?;
+    if host == "home.arpa" || host.ends_with(".home.arpa") {
+        Some("home_arpa")
+    } else if host.contains(".airgap.")
+        || host.starts_with("airgap.")
+        || host.contains("-airgap.")
+        || host.contains("-airgap-")
+    {
+        Some("airgap")
+    } else if host.contains(".cloud.")
+        || host.starts_with("cloud.")
+        || host.contains("-cloud.")
+        || host.contains("-cloud-")
+    {
+        Some("cloud")
+    } else {
+        None
+    }
+}
+
+fn crosses_edition_lane(candidate: &str, ui_proxy_origin: Option<&str>) -> bool {
+    let Some(proxy) = ui_proxy_origin.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    if !is_home_arpa_url(proxy) && is_home_arpa_url(candidate) {
+        return true;
+    }
+    match (url_edition_lane(proxy), url_edition_lane(candidate)) {
+        (Some(proxy_lane), Some(candidate_lane)) => proxy_lane != candidate_lane,
+        _ => false,
+    }
+}
+
 /// Derive the AI-Guard dashboard `/workspaces` return URL from a canonical
-/// `https://ws-ai-guard.<domain>` or `https://ws-ai-guard-<suffix>` UI proxy origin.
+/// `https://ws-ai-guard.<domain>`, `https://ws-ai-guard-<suffix>`, or
+/// `https://{workspace}.ws-ai-guard.<domain>` UI proxy origin.
 pub(crate) fn derive_dashboard_return_url_from_ui_proxy_origin(
     ui_proxy_origin: &str,
 ) -> Option<String> {
-    let parsed = reqwest::Url::parse(ui_proxy_origin.trim()).ok()?;
+    let normalized = normalize_ui_proxy_origin(ui_proxy_origin);
+    let parsed = reqwest::Url::parse(&normalized).ok()?;
     if parsed.scheme() != "https" {
         return None;
     }
@@ -1210,22 +1258,17 @@ pub(crate) fn derive_dashboard_return_url_from_ui_proxy_origin(
 
 /// Resolve `UNLEASH_RETURN_URL` for a confined workspace worker (`R2-VIS-B-014`):
 /// - Never leak an internal `.home.arpa` return URL into a pod served on a non-`.home.arpa`
-///   (public/demo) `ui_proxy_origin`.
+///   (public/demo) `ui_proxy_origin`, and never cross editions (`cloud` vs `airgap` vs LAN).
 /// - Deterministically derive `https://ai-guard.{cloud,airgap}.demo.ovpt.ai/workspaces` (or LAN
-///   equivalent) when `stored_return_url` is absent or superseded by a non-`.home.arpa` origin.
-/// - Preserve explicit non-`.home.arpa` return URLs and LAN `.home.arpa` return URLs when
-///   `ui_proxy_origin` itself stays on `.home.arpa`.
+///   equivalent) when `stored_return_url` is absent or belongs to a different edition lane.
+/// - Preserve explicit return URLs that stay on the same edition lane as `ui_proxy_origin`.
 pub(crate) fn resolve_worker_return_url(
     stored_return_url: Option<&str>,
     ui_proxy_origin: Option<&str>,
 ) -> Option<String> {
     let derived = ui_proxy_origin.and_then(derive_dashboard_return_url_from_ui_proxy_origin);
-    let proxy_is_non_home_arpa = ui_proxy_origin
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .is_some_and(|origin| !is_home_arpa_url(origin));
     match stored_return_url.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(stored) if proxy_is_non_home_arpa && is_home_arpa_url(stored) => derived,
+        Some(stored) if crosses_edition_lane(stored, ui_proxy_origin) => derived,
         Some(stored) => Some(stored.to_owned()),
         None => derived,
     }
@@ -1305,15 +1348,8 @@ pub(crate) fn resolve_worker_aifm_public_url(
     ui_proxy_origin: Option<&str>,
 ) -> Option<String> {
     let derived = ui_proxy_origin.and_then(derive_aifm_public_url_from_ui_proxy_origin);
-    let proxy_trimmed = ui_proxy_origin.map(str::trim).filter(|s| !s.is_empty());
-    let proxy_is_non_home_arpa = proxy_trimmed.is_some_and(|origin| !is_home_arpa_url(origin));
-    let proxy_is_airgap =
-        proxy_trimmed.is_some_and(|origin| origin.to_ascii_lowercase().contains("airgap"));
     if let Some(clean) = configured_aifm_public_url.and_then(sanitize_aifm_public_url) {
-        if proxy_is_non_home_arpa && is_home_arpa_url(&clean) {
-            return derived;
-        }
-        if proxy_is_airgap && clean.to_ascii_lowercase().contains(".cloud.") {
+        if crosses_edition_lane(&clean, ui_proxy_origin) {
             return derived;
         }
         return Some(clean);

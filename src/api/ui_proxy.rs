@@ -427,24 +427,41 @@ fn extract_ovpt_lang(headers: &HeaderMap, query_lang: Option<&'static str>) -> &
     if let Some(lang) = query_lang {
         return lang;
     }
+    let parse_lang = |value: &str| -> Option<&'static str> {
+        let normalized = value.trim().to_ascii_lowercase();
+        if normalized == "en" || normalized.starts_with("en-") {
+            Some("en")
+        } else if normalized == "fr" || normalized.starts_with("fr-") {
+            Some("fr")
+        } else {
+            None
+        }
+    };
+    let mut legacy_lang: Option<&'static str> = None;
     for val in headers.get_all(header::COOKIE) {
         let Ok(raw) = val.to_str() else {
             continue;
         };
         for part in raw.split(';') {
             let trimmed = part.trim();
-            if let Some((name, value)) = trimmed.split_once('=')
-                && name.trim() == "ovpt_lang"
-            {
-                let normalized = value.trim().to_ascii_lowercase();
-                if normalized == "en" || normalized.starts_with("en-") {
-                    return "en";
+            if let Some((name, value)) = trimmed.split_once('=') {
+                let cookie_name = name.trim();
+                if cookie_name == "ovpt_locale"
+                    && let Some(lang) = parse_lang(value)
+                {
+                    return lang;
                 }
-                if normalized == "fr" || normalized.starts_with("fr-") {
-                    return "fr";
+                if cookie_name == "ovpt_lang"
+                    && legacy_lang.is_none()
+                    && let Some(lang) = parse_lang(value)
+                {
+                    legacy_lang = Some(lang);
                 }
             }
         }
+    }
+    if let Some(lang) = legacy_lang {
+        return lang;
     }
     let mut best_lang: Option<&'static str> = None;
     let mut best_q: f32 = -1.0;
@@ -2162,6 +2179,20 @@ mod m309v2_t1_tests {
             HeaderValue::from_static("en;q=0.4,fr-FR;q=0.9"),
         );
         assert_eq!(extract_ovpt_lang(&accept_fr, None), "fr");
+    }
+
+    #[test]
+    fn m338_aig_c010_ovpt_locale_cookie_takes_priority_over_legacy_ovpt_lang() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            "ovpt_lang=fr; ovpt_locale=en".parse().unwrap(),
+        );
+        assert_eq!(extract_ovpt_lang(&headers, None), "en");
+
+        let mut locale_only = HeaderMap::new();
+        locale_only.insert(header::COOKIE, "ovpt_locale=fr-FR".parse().unwrap());
+        assert_eq!(extract_ovpt_lang(&locale_only, None), "fr");
     }
 
     #[test]

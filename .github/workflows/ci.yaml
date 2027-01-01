@@ -70,6 +70,15 @@ jobs:
           python3 -B tests/e2e/test_run_provider_broker.py BrokerRecipeTests
       - name: Rust unit tests and provider matrix regressions
         run: cargo test --locked --offline --lib --bins --example provider-matrix --example third_party_notices --no-fail-fast
+      - name: M338 SQL & Rust business/observation contract regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          RUSTC="$(rustup which rustc)"
+          export RUSTC
+          python3 -B -m unittest tests/m338c_sql_contract.py -v
+          python3 -B tests/m338c_rust_business.py
+          python3 -B tests/m338c_rust_observations.py
       - name: Check release archives with the operator CLI
         run: cargo test --locked --offline --test release_workflow_guard
       - name: OVPT release pipeline zero-AI contract unit tests
@@ -302,8 +311,18 @@ jobs:
         run: |
           npm run build
           npm run typecheck:e2e
+      - name: Prepare pinned Rust toolchain for Rust-contract frontend tests
+        working-directory: .
+        run: |
+          flock -w 600 "${RUNNER_TOOL_CACHE:-$RUNNER_TEMP}/.aiguard-rustup.lock" rustc --version
+          printf 'RUSTC=%s\n' "$(rustup which rustc)" >> "$GITHUB_ENV"
       - name: Test with V8 branch and line coverage ratchet
         run: npm run test:coverage
+      - name: M338 locale parity and SQL expression/domain/combination contracts
+        working-directory: .
+        run: |
+          python3 -B -m unittest tests/m338b_locale_parity.py -v
+          node --test tests/m338c_sql_domains.test.mjs tests/m338c_sql_expressions.test.mjs tests/m338c_sql_combinations.test.mjs
 
   frontend-wire-and-e2e:
     # AUD-GUARD-004 & AUD-GUARD-008: verify Rust<->Frontend wire parity and real Playwright Approvals E2E

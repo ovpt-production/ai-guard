@@ -27,7 +27,7 @@ import {
   formatGroupedInteger,
   formatLatencyThresholdValue,
   formatPerSecond,
-  formatVcpuSeconds,
+  formatVcpuSecondsExact,
   humanAttentionKind,
   humanBrokerState,
   humanRuntimeLabel,
@@ -1545,7 +1545,7 @@ export function OverviewView({
                           en: ["allocation", "allocations"],
                         })}{" "}
                         · {t("durationColumn")} {formatPerSecond(usage.data.duration_ns, locale)} s ·{" "}
-                        {formatVcpuSeconds(usage.data.cpu_millicore_nanoseconds, locale)} ·{" "}
+                        {formatVcpuSecondsExact(usage.data.cpu_millicore_nanoseconds, locale)} ·{" "}
                         {formatGibSeconds(usage.data.memory_byte_nanoseconds, locale)}
                       </>
                     ) : (

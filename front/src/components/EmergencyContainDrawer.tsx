@@ -39,16 +39,27 @@ export function EmergencyContainDrawer({
   const [mfaCredential, setMfaCredential] = useState("");
   const [receipt, setReceipt] = useState<EmergencyContainResponseV1 | null>(null);
 
+  function resetForm() {
+    setTargetKind(initialTargetKind);
+    setTargetId(initialTargetId);
+    setCutWorkspace(true);
+    setCutSessions(true);
+    setRevokeEgress(true);
+    setReason("");
+    setError(null);
+    setReceipt(null);
+    setMfaRequired(false);
+    setMfaCredential("");
+  }
+
   useEffect(() => {
-    if (open) {
-      setTargetKind(initialTargetKind);
-      if (initialTargetId) setTargetId(initialTargetId);
-      setError(null);
-      setReceipt(null);
-      setMfaRequired(false);
-      setMfaCredential("");
-    }
+    resetForm();
   }, [open, initialTargetKind, initialTargetId]);
+
+  function handleCancel() {
+    resetForm();
+    onClose();
+  }
 
   const canSubmit =
     targetId.trim().length > 0 &&
@@ -104,7 +115,7 @@ export function EmergencyContainDrawer({
   return (
     <NativeDialog
       open={open}
-      onClose={onClose}
+      onClose={handleCancel}
       variant="drawer"
       busy={busy}
       title={t("m321.emergency.title")}
@@ -112,7 +123,7 @@ export function EmergencyContainDrawer({
       dataTestId="m321-emergency-contain-drawer"
       footer={
         <div className="flex flex-wrap items-center justify-end gap-2">
-          <Button data-testid="emergency-contain-btn-cancel" variant="secondary" onClick={onClose} disabled={busy}>
+          <Button data-testid="emergency-contain-btn-cancel" variant="secondary" onClick={handleCancel} disabled={busy}>
             {t("cancel")}
           </Button>
           {mfaRequired ? (

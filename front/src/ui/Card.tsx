@@ -5,14 +5,17 @@ export function Card({
   className,
   children,
   "data-testid": dataTestId,
+  "data-tour": dataTour,
 }: {
   className?: string;
   children: ReactNode;
   "data-testid"?: string;
+  "data-tour"?: string;
 }) {
   return (
     <section
       data-testid={dataTestId}
+      data-tour={dataTour}
       className={cn(
         "min-w-0 rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-sm)]",
         className,

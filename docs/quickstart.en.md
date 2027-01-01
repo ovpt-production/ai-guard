@@ -35,8 +35,6 @@ make quickstart
 4. Waits for `/healthz` and runs `agentsandbox verify-audit`.
 5. Displays a clean summary box with URLs, the `0600` credential file path (never printed in cleartext), and your next 3 commands.
 
-![OVPT Dashboard Overview](evidence/v2-ux-2026-12-09/01-local-compose-overview-desktop.png)
-
 Open `http://127.0.0.1:4000`, read your private `0600` credential file from the path printed by `make quickstart` (without echoing it into shared logs), and sign in.
 
 ---

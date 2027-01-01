@@ -37,16 +37,28 @@ export function SuiteEmergencyRevokeModal({
   const [error, setError] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<SuiteEmergencyRevokeReceiptV1 | null>(null);
 
+  function resetForm() {
+    setTargetSubject(initialSubject);
+    setConfirmSubject("");
+    setReason("");
+    setRevokeSessions(true);
+    setKillWorkspaces(true);
+    setRevokeEgress(true);
+    setKeycloakBackchannel(true);
+    setError(null);
+    setReceipt(null);
+    setMfaRequired(false);
+    setMfaCredential("");
+  }
+
   useEffect(() => {
-    if (open) {
-      if (initialSubject) setTargetSubject(initialSubject);
-      setConfirmSubject("");
-      setError(null);
-      setReceipt(null);
-      setMfaRequired(false);
-      setMfaCredential("");
-    }
+    resetForm();
   }, [open, initialSubject]);
+
+  function handleCancel() {
+    resetForm();
+    onClose();
+  }
 
   const subjectTrim = targetSubject.trim();
   const confirmMatches = subjectTrim.length > 0 && confirmSubject.trim() === subjectTrim;
@@ -101,7 +113,7 @@ export function SuiteEmergencyRevokeModal({
   return (
     <NativeDialog
       open={open}
-      onClose={onClose}
+      onClose={handleCancel}
       variant="modal"
       busy={busy}
       title={t("m321.lev18.revokeTitle")}
@@ -109,7 +121,7 @@ export function SuiteEmergencyRevokeModal({
       dataTestId="m321-suite-revoke-modal"
       footer={
         <div className="flex flex-wrap items-center justify-end gap-2">
-          <Button data-testid="suite-emergency-revoke-btn-cancel" variant="secondary" onClick={onClose} disabled={busy}>
+          <Button data-testid="suite-emergency-revoke-btn-cancel" variant="secondary" onClick={handleCancel} disabled={busy}>
             {t("cancel")}
           </Button>
           {mfaRequired ? (

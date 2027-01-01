@@ -1610,6 +1610,11 @@ impl WarmPoolManager {
         let within_slo = admission_latency_ms <= self.config.target_admission_latency_ms;
         receipt.admission_latency_ms = admission_latency_ms;
         receipt.within_slo = within_slo;
+        update_durable_admission_latency_if_present(
+            guard.db.as_mut(),
+            &pod_uid,
+            admission_latency_ms,
+        )?;
 
         if let Some(record) = guard.pods.get_mut(&pod_uid) {
             record.ever_bound_tenant = Some(binding.tenant_id);
@@ -1859,7 +1864,7 @@ impl WarmPoolManager {
             return Err(WarmPoolError::InvalidTimestamp);
         }
         let mut guard = self.inner.lock().map_err(|_| WarmPoolError::LockPoisoned)?;
-        let (binding, already_terminated) = {
+        let (binding, started_at_ms, already_terminated) = {
             let record = guard
                 .pods
                 .get(pod_uid)
@@ -1867,13 +1872,20 @@ impl WarmPoolManager {
                     pod_uid: pod_uid.clone(),
                 })?;
             match &record.state {
-                WarmPodStateV1::Bound { binding, .. } => (Some(binding.clone()), false),
-                WarmPodStateV1::Virgin { .. } => (None, false),
-                WarmPodStateV1::Terminated { .. } => (None, true),
+                WarmPodStateV1::Bound {
+                    binding,
+                    bound_at_ms,
+                    ..
+                } => (Some(binding.clone()), Some(*bound_at_ms), false),
+                WarmPodStateV1::Virgin { created_at_ms, .. } => (None, Some(*created_at_ms), false),
+                WarmPodStateV1::Terminated { .. } => (None, None, true),
             }
         };
         if already_terminated {
             return Ok(());
+        }
+        if started_at_ms.is_some_and(|ts| now_ms < ts) {
+            return Err(WarmPoolError::InvalidTimestamp);
         }
 
         update_durable_termination_if_present(
@@ -2433,6 +2445,32 @@ fn persist_pod_binding_if_durable(
     .map_err(|_| WarmPoolError::DurableStoreFailure("failed to persist durable Pod binding"))?;
     tx.commit()
         .map_err(|_| WarmPoolError::DurableStoreFailure("failed to commit durable Pod binding"))?;
+    Ok(())
+}
+
+fn update_durable_admission_latency_if_present(
+    db: Option<&mut Connection>,
+    pod_uid: &PodUidV1,
+    admission_latency_ms: u64,
+) -> Result<(), WarmPoolError> {
+    let Some(conn) = db else {
+        return Ok(());
+    };
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|_| WarmPoolError::DurableStoreFailure("failed to begin immediate latency tx"))?;
+    tx.execute(
+        "UPDATE cloud_pod_bindings_v1 SET admission_latency_ms = ?1 WHERE pod_uid = ?2",
+        params![
+            i64::try_from(admission_latency_ms).unwrap_or(i64::MAX),
+            pod_uid.as_str(),
+        ],
+    )
+    .map_err(|_| {
+        WarmPoolError::DurableStoreFailure("failed to persist durable admission latency")
+    })?;
+    tx.commit()
+        .map_err(|_| WarmPoolError::DurableStoreFailure("failed to commit durable latency"))?;
     Ok(())
 }
 

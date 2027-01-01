@@ -258,10 +258,17 @@ doctor:
 	else \
 	  printf '  [WARN] CMake     : absent (recommandé pour compiler aws-lc-sys / TLS hybride -> `brew install cmake` sur macOS ou `apt install cmake` sur Linux)\n'; \
 	fi; \
+	node_req=$$(sed -n 's/.*"node"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' front/package.json | head -n 1); \
+	node_req=$${node_req:-">=22.12.0"}; \
 	if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then \
-	  printf '  [OK]   Node/npm  : %s / npm %s\n' "$$(node --version)" "$$(npm --version)"; \
+	  node_ver=$$(node --version); \
+	  if node -e 'const [req,cur]=process.argv.slice(1); const p=s=>s.replace(/^[^0-9]*/,"").split(".").map(Number); const a=p(cur),b=p(req); for(let i=0;i<3;i++){if((a[i]||0)!==(b[i]||0))process.exit((a[i]||0)>(b[i]||0)?0:1);} process.exit(0);' "$$node_req" "$$node_ver" 2>/dev/null; then \
+	    printf '  [OK]   Node/npm  : %s / npm %s (requis : %s)\n' "$$node_ver" "$$(npm --version)" "$$node_req"; \
+	  else \
+	    printf '  [WARN] Node/npm  : %s trop ancien (requis pour `front/` : Node %s)\n' "$$node_ver" "$$node_req"; \
+	  fi; \
 	else \
-	  printf '  [WARN] Node/npm  : absent (requis pour `make up-native` / `front/`; installez Node 20+)\n'; \
+	  printf '  [WARN] Node/npm  : absent (requis pour `make up-native` / `front/`; installez Node 22.12.0+ / %s)\n' "$$node_req"; \
 	fi; \
 	if [ -n "$(OPENSSL_BIN)" ] && [ -x "$(OPENSSL_BIN)" ]; then \
 	  ov=$$("$(OPENSSL_BIN)" version 2>/dev/null || true); \

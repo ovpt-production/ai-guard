@@ -381,7 +381,7 @@ export class HumanApiError extends Error {
   }
 }
 export const HUMAN_EXPORT_LIMITS = Object.freeze({ pages: 25, bytes: 4 * 1024 * 1024, milliseconds: 60000 });
-interface Snapshot { generation: number; context: HumanContext | null; operatorRetry?: boolean }
+interface Snapshot { generation: number; context: HumanContext | null; operatorRetry?: boolean; operatorRetryEpoch?: number }
 interface Handlers {
   onAuthentication: (error: HumanApiError) => void;
   onContextInvalidated: (error: HumanApiError, identity?: HumanIdentity) => void;
@@ -445,6 +445,7 @@ export class HumanApiClient {
   #expiry: ReturnType<typeof setTimeout> | undefined;
   #credentialExpiry: ReturnType<typeof setTimeout> | undefined;
   #readBudgetStopped = false;
+  #readBudgetEpoch = 0;
   #operatorReadAllowed = false;
   #inFlightRequests = 0;
   #requestWaiters: { wake: () => void }[] = [];
@@ -481,7 +482,7 @@ export class HumanApiClient {
   #assert(snapshot: Snapshot) { if (!this.#current(snapshot)) throw new HumanSuperseded(); }
   #reject(error: HumanApiError, withdrawOffers = false): never {
     if (error.status === 429 && error.code === "audit_read_budget_exhausted" && error.retryAction === "contact_operator") {
-      this.#readBudgetStopped = true; this.#operatorReadAllowed = false; this.#handlers.onReadBudgetExhausted?.(error);
+      this.#readBudgetStopped = true; this.#readBudgetEpoch += 1; this.#operatorReadAllowed = false; this.#handlers.onReadBudgetExhausted?.(error);
     }
     if (error.status === 401) { this.close(); this.#handlers.onAuthentication(error); }
     else if (withdrawOffers || ["context_required", "context_invalid", "context_expired", "context_revoked"].includes(error.code)) {
@@ -688,7 +689,7 @@ export class HumanApiClient {
     // The durable read budget bounds reads; a change is not a read and keeps its own refusals.
     if (this.#readBudgetStopped && body === undefined) {
       if (!this.#operatorReadAllowed || stream) throw new HumanApiError(429, "audit_read_budget_exhausted", "Lecture automatique suspendue : budget durable de lecture atteint. Contactez l’opérateur.", "contact_operator");
-      this.#operatorReadAllowed = false; snapshot.operatorRetry = true;
+      this.#operatorReadAllowed = false; snapshot.operatorRetry = true; snapshot.operatorRetryEpoch = this.#readBudgetEpoch;
     }
     const hasNonEmptyBody = body !== undefined && body.length > 0;
     const baseSignals = [this.#lifetime.signal, this.#scope.signal];
@@ -855,8 +856,9 @@ export class HumanApiClient {
   #finishRead<T>(value: T, snapshot: Snapshot, signal?: AbortSignal): T {
     this.#assert(snapshot);
     if (signal?.aborted) throw new HumanSuperseded();
-    // Recovery commits only after the endpoint has validated the complete requested selection.
-    if (snapshot.operatorRetry) this.#readBudgetStopped = false;
+    // Recovery commits only after the endpoint has validated the complete requested selection
+    // and no newer exhaustion signal arrived while the probe was in flight (M338-AIG-B016).
+    if (snapshot.operatorRetry && snapshot.operatorRetryEpoch === this.#readBudgetEpoch) this.#readBudgetStopped = false;
     return value;
   }
   async identity(): Promise<HumanIdentity> {
@@ -890,7 +892,7 @@ export class HumanApiClient {
       const error = new HumanApiError(403, "context_revoked", "Les accès ont changé. Choisissez à nouveau un contexte autorisé.", "select_context");
       this.clearContext(); this.#handlers.onContextInvalidated(error, identity);
     }
-    if (snapshot.operatorRetry) this.#readBudgetStopped = false;
+    if (snapshot.operatorRetry && snapshot.operatorRetryEpoch === this.#readBudgetEpoch) this.#readBudgetStopped = false;
     return identity;
   }
   /** M311: Bootstrap a strictly personal-only context at t=0 (zero administration capabilities, audited before effect). */
@@ -2124,8 +2126,21 @@ export class HumanApiClient {
       30_000,
     );
     const body = await this.#json(response, snapshot, ADMIN_PAGE_BYTES);
-    if (!object(body.value) || typeof body.value.receipt_id !== "string") throw new HumanContractError();
-    return this.#finishRead(body.value as unknown as SuiteProvisionWorkspaceReceiptV1, snapshot, signal);
+    const val = body.value;
+    if (
+      !object(val) ||
+      typeof val.receipt_id !== "string" ||
+      val.receipt_id.trim().length === 0 ||
+      typeof val.slug !== "string" ||
+      val.slug !== input.slug ||
+      typeof val.idempotency_key !== "string" ||
+      val.idempotency_key !== input.idempotency_key ||
+      !Array.isArray(val.results) ||
+      !val.results.every((entry) => object(entry) && typeof entry.app === "string" && typeof entry.status === "string")
+    ) {
+      throw new HumanContractError();
+    }
+    return this.#finishRead(val as unknown as SuiteProvisionWorkspaceReceiptV1, snapshot, signal);
   }
 
   /** M321 (LEV-18): IdP group -> role & cross-suite permissions preview. */
@@ -2189,8 +2204,33 @@ export class HumanApiClient {
       30_000,
       fmt === "csv" ? { Accept: "text/csv, application/json" } : undefined,
     );
+    const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+    if (contentType.includes("text/html") || contentType.includes("application/xhtml")) {
+      throw new HumanContractError();
+    }
+    if (fmt === "json" && contentType && !contentType.includes("application/json") && !contentType.includes("+json")) {
+      throw new HumanContractError();
+    }
+    if (fmt === "csv" && contentType && !contentType.includes("text/csv") && !contentType.includes("text/plain")) {
+      throw new HumanContractError();
+    }
     const text = await response.text();
     this.#assert(snapshot);
+    const trimmedText = text.trim();
+    if (!trimmedText || /^<(?:!doctype|html)\b/i.test(trimmedText)) {
+      throw new HumanContractError();
+    }
+    if (fmt === "json") {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(trimmedText);
+      } catch {
+        throw new HumanContractError();
+      }
+      if (!object(parsed)) {
+        throw new HumanContractError();
+      }
+    }
     return this.#finishRead(
       new Blob([text], { type: fmt === "csv" ? "text/csv;charset=utf-8" : "application/json" }),
       snapshot,

@@ -75,12 +75,13 @@ test.describe("Persistent Sessions, Mode 2 Unleash Workspaces & Clumsy-User Sess
       // Verify Persistent Unleash Workspace card renders cleanly with zero banned jargon
       await expect(page.getByTestId("persistent-unleash-workspaces-card")).toBeVisible({ timeout: 15_000 });
       await expect(page.getByTestId(`pw-row-${wsId}`)).toBeVisible();
-      const openUiLink = page.getByTestId(`pw-open-ui-${wsId}`);
-      await expect(openUiLink).toBeVisible();
-      await expect(openUiLink).toHaveAttribute(
-        "href",
-        new RegExp(`^https?://localhost:\\d+/ui-proxy/workspaces/${wsId}$`),
-      );
+      const openUiBtn = page.getByTestId(`pw-open-ui-${wsId}`);
+      await expect(openUiBtn).toBeVisible();
+      await expect(openUiBtn).toBeEnabled();
+      await openUiBtn.click();
+      await expect(page.getByTestId("workspace-launch-view")).toBeVisible({ timeout: 15_000 });
+      await page.getByTestId("nav-sessions").click();
+      await expect(page.getByTestId("sessions-view")).toBeVisible({ timeout: 15_000 });
 
       // Open structured inspection drawer on Persistent Workspace
       await page.getByTestId(`pw-inspect-${wsId}`).click();
@@ -201,6 +202,18 @@ test.describe("Persistent Sessions, Mode 2 Unleash Workspaces & Clumsy-User Sess
       await expect(page.getByTestId(`pw-row-${wsId}`).getByText(/Révoqué|Emergency stopped/i)).toBeVisible({
         timeout: 15_000,
       });
+
+      // M338-AIG-025: Explicitly exercise guided tour under WebDriver (?tour=on / header-tour-btn)
+      const tourBtn = page.getByTestId("header-tour-btn");
+      await expect(tourBtn).toBeVisible();
+      await tourBtn.click();
+      await expect(page.getByTestId("ovpt-tour-popover")).toBeVisible({ timeout: 10_000 });
+      await expect(page.getByTestId("ovpt-tour-spotlight")).toBeVisible({ timeout: 10_000 });
+      const nextStepBtn = page.getByTestId("ovpt-tour-next");
+      await expect(nextStepBtn).toBeVisible();
+      await nextStepBtn.click();
+      await page.keyboard.press("Escape");
+      await expect(page.getByTestId("ovpt-tour-popover")).toBeHidden();
 
       await watchdog.assertClean();
     } catch (err) {

@@ -63,7 +63,7 @@ Run `make help` anytime for a single-screen overview. On macOS Docker Desktop, `
 | **Recommended containerized stack** | `make up` | [`local-sqlite.env.example`](examples/env/local-sqlite.env.example) | Docker SQLite Store15 + Gateway + Dashboard (`make help-advanced` for Podman) |
 | **Team with OIDC SSO** | `make up-sso` | [`keycloak-sso.env.example`](examples/env/keycloak-sso.env.example) | Auto-detects `ovtp-ops` Keycloak, otherwise launches local Keycloak DEMO (PKCE `S256`) |
 | **Run confined AI agents (Codex / Claude)** | `make up-broker` | [`providers.env.example`](examples/env/providers.env.example) | Owned broker + `network=none` workers + P1/G05 mediated egress. Optional empty `XAI_API_KEY=` documents the xAI (Grok) enterprise preset (`https://api.x.ai/v1`). |
-| **Local AI judge (Qwen2.5-0.5B)** | `make help-advanced` (`docker-local-ai-up`) | [`local-ai-qwen.env.example`](examples/env/local-ai-qwen.env.example) | Local Qwen2.5-0.5B container + optional TLS/volumes override |
+| **Local AI judge (Qwen2.5-0.5B)** | `make docker-local-qwen` (`make help-advanced`) | [`local-ai-qwen.env.example`](examples/env/local-ai-qwen.env.example) | Local Qwen2.5-0.5B container + optional TLS/volumes override |
 | **Drive Unleash (GuardPort v1.1 mTLS)** | `make up-guardport` | [`.env.example`](.env.example) | Mode 3 GuardPort v1.1 + TLS 1.3 / mTLS + HMAC RFC 8785 JCS |
 | **Integrate AIFM-023** | `make up-aifm` | [`.env.example`](.env.example) | Mode 2 `/api/v1/installations/*` + Dashboard |
 | **Enterprise MySQL 8.4 storage** | `make up-mysql` (`MYSQL_MODE=tls\|mtls`) | [`local-mysql.env.example`](examples/env/local-mysql.env.example) · [`enterprise-tls.env.example`](examples/env/enterprise-tls.env.example) | Hardened MySQL 8.4 TLSv1.3 / mTLS fixture (owned preparation & gateway opening: [MySQL guide](tests/e2e/mysql/README.md)) |
@@ -103,7 +103,7 @@ flowchart LR
 
 ## What V1 delivers — and explicit limits
 
-Production qualification remains open (`v0.0.1`, `0` Git tags); see [V1 delivery summary](docs/engineering/V1_DELIVERY.md), [implementation status](docs/engineering/CURRENT_STATE.md), [validation register](docs/engineering/VALIDATION.md), and [production gates G01–G12](docs/engineering/PRODUCTION_READINESS.md).
+Production qualification remains open (`v0.0.1`, `0` Git tags); see [V1 delivery summary](docs/engineering/V1_DELIVERY.md), [implementation status](docs/engineering/CURRENT_STATE.md), [validation register](docs/validation.md), and [production gates G01–G12](docs/engineering/PRODUCTION_READINESS.md).
 
 | Area | Delivered in V1 | Explicit V1 limits (not claimed) |
 |---|---|---|

@@ -47,8 +47,6 @@ Ce que fait `make quickstart` automatiquement :
 4. Attend `/healthz` puis exécute un smoke test cryptographique (`agentsandbox verify-audit`).
 5. Affiche l'encadré de connexion (URL + chemin `0600` du jeton — **jamais affiché en clair**).
 
-![Vue d'ensemble du Dashboard OVPT](evidence/v2-ux-2026-12-09/01-local-compose-overview-desktop.png)
-
 Pour vous connecter dans le navigateur :
 1. Ouvrez `http://127.0.0.1:4000` (ou le `DASHBOARD_PORT` choisi).
 2. Utilisez le fichier privé `0600` indiqué par `make quickstart` (`~/.ai-guard-dev/native-sqlite/native/closure/initial-operator/credential` ou `~/.ai-guard-dev/docker-sqlite/native-local/credential` en mode Docker) sans l’imprimer dans un journal partagé.
@@ -68,8 +66,6 @@ Vous allez voir en direct :
 - `[3/5]` Simulation d'une action **autorisée** (`/workspace/README.md` -> `ALLOW`)
 - `[4/5]` Simulation d'actions **refusées** (`/etc/shadow` et SSRF `169.254.169.254:80` -> `BLOQUÉ`)
 - `[5/5]` Vérification de la chaîne d'audit SQLite (`valid=true`)
-
-![Assistant Egress & simulation anti-SSRF](evidence/v2-ux-2026-12-09/02-egress-wizard-simulate-ai-desktop.png)
 
 ---
 

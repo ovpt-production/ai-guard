@@ -3281,9 +3281,9 @@ fn apply_server_event_filters(key: &QueryKey, items: &mut Vec<HumanEventItemV1>)
         .as_deref()
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
         .map(|d| d.with_timezone(&chrono::Utc));
-    let q_lower = key.search_q.as_deref().map(str::to_ascii_lowercase);
+    let q_lower = key.search_q.as_deref().map(str::to_lowercase);
     let trace_lower = key.trace.as_deref().map(str::to_ascii_lowercase);
-    let ws_lower = key.ws.as_deref().map(str::to_ascii_lowercase);
+    let ws_lower = key.ws.as_deref().map(str::to_lowercase);
     let decision_filter = key.decision.as_deref();
 
     items.retain(|item| {
@@ -3310,11 +3310,11 @@ fn apply_server_event_filters(key: &QueryKey, items: &mut Vec<HumanEventItemV1>)
             let matches_ws = m
                 .data_workspace_slug
                 .as_deref()
-                .is_some_and(|s| s.to_ascii_lowercase().contains(ws))
+                .is_some_and(|s| s.to_lowercase().contains(ws))
                 || m.data_workspace_id
                     .as_deref()
-                    .is_some_and(|s| s.to_ascii_lowercase().contains(ws))
-                || m.resource.resource_id.to_ascii_lowercase().contains(ws);
+                    .is_some_and(|s| s.to_lowercase().contains(ws))
+                || m.resource.resource_id.to_lowercase().contains(ws);
             if !matches_ws {
                 return false;
             }
@@ -3333,7 +3333,7 @@ fn apply_server_event_filters(key: &QueryKey, items: &mut Vec<HumanEventItemV1>)
         }
         if let Some(q) = &q_lower {
             let haystack = format!(
-                "{} {} {} {} {} {}",
+                "{} {} {} {} {} {} {} {}",
                 m.kind,
                 m.source,
                 m.id,
@@ -3342,14 +3342,16 @@ fn apply_server_event_filters(key: &QueryKey, items: &mut Vec<HumanEventItemV1>)
                     .as_ref()
                     .map(crate::model::Outcome::as_str)
                     .unwrap_or(""),
-                m.data_workspace_slug.as_deref().unwrap_or("")
+                m.data_workspace_slug.as_deref().unwrap_or(""),
+                m.actor_display_name.as_deref().unwrap_or(""),
+                m.resource_display_name.as_deref().unwrap_or("")
             )
-            .to_ascii_lowercase();
+            .to_lowercase();
             let content_matches = item
                 .content
                 .as_ref()
                 .and_then(|c| serde_json::to_string(c).ok())
-                .is_some_and(|s| s.to_ascii_lowercase().contains(q));
+                .is_some_and(|s| s.to_lowercase().contains(q));
             if !haystack.contains(q) && !content_matches {
                 return false;
             }
@@ -3978,5 +3980,58 @@ mod admission_tests {
 
         let (missing_status, _) = guard_decision_change_failure(IdentityFailureV1::NotFound.into());
         assert_eq!(missing_status, StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn m338_aig_b020_b021_apply_server_event_filters_actor_and_unicode_case_fold() {
+        let sample = HumanEventItemV1 {
+            metadata: HumanEventMetadataV1 {
+                id: "ev-1".into(),
+                timestamp: "2027-01-01T10:00:00Z".into(),
+                received_at: "2027-01-01T10:00:00Z".into(),
+                kind: "command.completed".into(),
+                source: "fixture".into(),
+                provenance: "observed".into(),
+                coverage: "native".into(),
+                resource: ResourceRefV1 {
+                    kind: ResourceKindV1::Session,
+                    resource_id: "Équipe-RD".into(),
+                },
+                actor_display_name: Some("Bureau Nord".into()),
+                resource_display_name: Some("Atelier Compta".into()),
+                data_workspace_id: None,
+                data_workspace_slug: None,
+                decision: Some(crate::model::Outcome::Allow),
+            },
+            content: None,
+        };
+        let make_key = |q: &str| QueryKey {
+            q: None,
+            search_q: Some(q.into()),
+            decision: None,
+            from_ts: None,
+            to_ts: None,
+            trace: None,
+            ws: None,
+            traversal: Traversal::Events,
+            limit: 50,
+            view: HumanReadViewV1::Metadata,
+            resource: None,
+        };
+
+        // B020: Actor display name matches in metadata view.
+        let mut by_actor = vec![sample.clone()];
+        apply_server_event_filters(&make_key("bureau nord"), &mut by_actor);
+        assert_eq!(by_actor.len(), 1);
+
+        // B021: Lower-case accented French query matches upper-case accented resource_id.
+        let mut by_accent = vec![sample.clone()];
+        apply_server_event_filters(&make_key("équipe-rd"), &mut by_accent);
+        assert_eq!(by_accent.len(), 1);
+
+        // Negative witness: unrelated search still filters out the event.
+        let mut by_miss = vec![sample];
+        apply_server_event_filters(&make_key("inexistant"), &mut by_miss);
+        assert!(by_miss.is_empty());
     }
 }
