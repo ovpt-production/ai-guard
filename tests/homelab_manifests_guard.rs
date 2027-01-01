@@ -1083,6 +1083,7 @@ fn mandate_88_airgap_stack2_overlays_are_isolated_mtls_and_zero_internet() {
         "0.0.0.0/0",
         "::/0",
         "api.typesafe.ai",
+        "api.x.ai",
         "toEntities:",
         "world",
         "kubernetes.io/metadata.name: ovpt-aifm\n",
@@ -1784,6 +1785,7 @@ fn m173_qa_demo_public_overlays_preserve_lan_routes_hardening_and_airgap_isolati
                     && !combined.contains("ipBlock")
                     && !combined.contains("port: 53")
                     && !combined.contains("api.typesafe.ai")
+                    && !combined.contains("api.x.ai")
                     && !combined.contains("web-egress-mediator"),
                 "{dir}: Airgap demo overlay must preserve zero Internet egress and CLD-011 zero L4 port 53"
             );
@@ -1917,6 +1919,7 @@ fn m299_b1_to_b5_homelab_hardening_invariants() {
         "matchPattern: \"*\"",
         "toFQDNs:",
         "matchName: \"api.typesafe.ai\"",
+        "matchName: \"api.x.ai\"",
         "egressDeny:",
         "- world",
     ] {

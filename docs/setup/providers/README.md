@@ -38,7 +38,9 @@ Create a new private credential input outside the project. The parent below is c
 )
 ```
 
-Open it in a private editor and fill only the keys you intend to use. Keep the regular file `0600` and its parent `0700`. The format is literal `NAME=value`: no `export`, shell interpolation or surrounding shell quotes. Do not source it. The example contains blank `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`; a blank unselected entry does not supply a credential. Never place a key in command arguments, a prompt, a screenshot or Git.
+Open it in a private editor and fill only the keys you intend to use. Keep the regular file `0600` and its parent `0700`. The format is literal `NAME=value`: no `export`, shell interpolation or surrounding shell quotes. Do not source it. The example contains blank `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` and optional `XAI_API_KEY`; a blank unselected entry does not supply a credential. Never place a key in command arguments, a prompt, a screenshot or Git.
+
+Enterprise governance accepts the first-class `xai` preset (label **xAI (Grok)**) with endpoint `https://api.x.ai/v1`, placement `cloud_external`, and default model `grok-4.20-non-reasoning`. Dynamic discovery uses the OpenAI-compatible `GET /v1/models` catalog. Airgap stacks refuse `api.x.ai`.
 
 Create profile references and inspect the configured choices:
 
