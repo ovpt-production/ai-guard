@@ -248,8 +248,27 @@ fn session_ids(list: &Value) -> Vec<String> {
         .collect()
 }
 
-#[tokio::test]
-async fn administration_stop_session_cannot_list_or_revoke_another_owners_persistent_session() {
+fn page_session_ids(page: &Value) -> Vec<String> {
+    page["active"]["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(page["history"]["items"].as_array().into_iter().flatten())
+        .filter_map(|session| session["session_id"].as_str().map(str::to_owned))
+        .collect()
+}
+
+struct AclHarness {
+    _fixture: NativeFixture,
+    _ps_dir: tempfile::TempDir,
+    router: axum::Router,
+    victim: NamedHuman,
+    approver: NamedHuman,
+    settler: NamedHuman,
+    tenant_admin: NamedHuman,
+}
+
+fn setup_acl_harness() -> AclHarness {
     let fixture = NativeFixture::new_owned_local();
     let installation = fixture.source("A").installation_id;
     let bundle = fixture.owned_startup();
@@ -293,7 +312,6 @@ async fn administration_stop_session_cannot_list_or_revoke_another_owners_persis
             HumanCapabilityV1::StopSession,
         ],
     );
-
     let ps_dir = tempfile::Builder::new()
         .permissions(std::fs::Permissions::from_mode(0o700))
         .tempdir()
@@ -314,131 +332,152 @@ async fn administration_stop_session_cannot_list_or_revoke_another_owners_persis
     )
     .unwrap()
     .with_persistent_sessions(manager);
-    let router = crate::api::gateway_router(state);
+    AclHarness {
+        _fixture: fixture,
+        _ps_dir: ps_dir,
+        router: crate::api::gateway_router(state),
+        victim,
+        approver,
+        settler,
+        tenant_admin,
+    }
+}
 
-    let victim_personal = context_id(&router, &victim.bearer, "personal").await;
+async fn create_victim_session(harness: &AclHarness) -> (String, String) {
+    let personal = context_id(&harness.router, &harness.victim.bearer, "personal").await;
     let (status, created) = call(
-        &router,
+        &harness.router,
         "POST",
         "/api/v1/human/persistent-sessions",
-        &victim.bearer,
-        Some(&victim_personal),
+        &harness.victim.bearer,
+        Some(&personal),
         Some(json!({"image_ref": "agentsandbox-worker:local"})),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
-    let victim_session = created["session_id"].as_str().unwrap().to_owned();
+    (created["session_id"].as_str().unwrap().to_owned(), personal)
+}
 
-    for (name, human) in [("approver", &approver), ("settler", &settler)] {
-        let admin = context_id(&router, &human.bearer, "administration").await;
-        let (status, listed) = call(
-            &router,
-            "GET",
-            "/api/v1/human/persistent-sessions",
-            &human.bearer,
-            Some(&admin),
-            None,
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{name} list: {listed}");
-        assert!(
-            !session_ids(&listed).contains(&victim_session),
-            "{name} Administration+StopSession must not list another owner's session: {listed}"
-        );
+async fn assert_stop_session_admin_is_owner_bound(
+    harness: &AclHarness,
+    name: &str,
+    human: &NamedHuman,
+    victim_session: &str,
+) {
+    let admin = context_id(&harness.router, &human.bearer, "administration").await;
+    let (status, listed) = call(
+        &harness.router,
+        "GET",
+        "/api/v1/human/persistent-sessions",
+        &human.bearer,
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{name} list: {listed}");
+    assert!(
+        !session_ids(&listed).contains(&victim_session.to_owned()),
+        "{name} Administration+StopSession must not list another owner's session: {listed}"
+    );
 
-        let (status, paged) = call(
-            &router,
-            "GET",
-            "/api/v1/human/persistent-sessions/pages",
-            &human.bearer,
-            Some(&admin),
-            None,
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{name} pages: {paged}");
-        let page_ids: Vec<String> = paged["active"]["items"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .chain(paged["history"]["items"].as_array().into_iter().flatten())
-            .filter_map(|session| session["session_id"].as_str().map(str::to_owned))
-            .collect();
-        assert!(
-            !page_ids.contains(&victim_session),
-            "{name} Administration+StopSession must not page another owner's session: {paged}"
-        );
+    let (status, paged) = call(
+        &harness.router,
+        "GET",
+        "/api/v1/human/persistent-sessions/pages",
+        &human.bearer,
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{name} pages: {paged}");
+    assert!(
+        !page_session_ids(&paged).contains(&victim_session.to_owned()),
+        "{name} Administration+StopSession must not page another owner's session: {paged}"
+    );
 
-        let (status, revoked) = call(
-            &router,
-            "POST",
-            &format!("/api/v1/human/persistent-sessions/{victim_session}/revoke"),
-            &human.bearer,
-            Some(&admin),
-            Some(json!({
-                "reason": "cross-owner wipe",
-                "remove_workspace_volume": true
-            })),
-        )
-        .await;
-        assert_eq!(
-            status,
-            StatusCode::FORBIDDEN,
-            "{name} Administration+StopSession must not revoke another owner's session: {revoked}"
-        );
+    let (status, revoked) = call(
+        &harness.router,
+        "POST",
+        &format!("/api/v1/human/persistent-sessions/{victim_session}/revoke"),
+        &human.bearer,
+        Some(&admin),
+        Some(json!({
+            "reason": "cross-owner wipe",
+            "remove_workspace_volume": true
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "{name} Administration+StopSession must not revoke another owner's session: {revoked}"
+    );
 
-        let sandbox_id = Uuid::new_v4();
-        let (status, killed) = call(
-            &router,
-            "POST",
-            &format!("/api/v1/human/ephemeral-sandboxes/{sandbox_id}/kill"),
-            &human.bearer,
-            Some(&admin),
-            Some(json!({})),
-        )
-        .await;
-        assert_eq!(
-            status,
-            StatusCode::FORBIDDEN,
-            "{name} Administration+StopSession must not kill tenant ephemeral sandboxes: {killed}"
-        );
-        assert_eq!(killed["error"]["code"], "permission_denied", "{killed}");
-    }
+    let sandbox_id = Uuid::new_v4();
+    let (status, killed) = call(
+        &harness.router,
+        "POST",
+        &format!("/api/v1/human/ephemeral-sandboxes/{sandbox_id}/kill"),
+        &human.bearer,
+        Some(&admin),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "{name} Administration+StopSession must not kill tenant ephemeral sandboxes: {killed}"
+    );
+    assert_eq!(killed["error"]["code"], "permission_denied", "{killed}");
+}
 
+async fn assert_victim_session_still_running(
+    harness: &AclHarness,
+    victim_session: &str,
+    victim_personal: &str,
+) {
     let (status, still) = call(
-        &router,
+        &harness.router,
         "GET",
         &format!("/api/v1/human/persistent-sessions/{victim_session}"),
-        &victim.bearer,
-        Some(&victim_personal),
+        &harness.victim.bearer,
+        Some(victim_personal),
         None,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{still}");
     assert_eq!(still["session_id"], victim_session);
     assert_ne!(still["state"], "revoked", "{still}");
+}
 
-    let admin = context_id(&router, &tenant_admin.bearer, "administration").await;
+async fn assert_manage_memberships_is_tenant_admin(harness: &AclHarness, victim_session: &str) {
+    let admin = context_id(
+        &harness.router,
+        &harness.tenant_admin.bearer,
+        "administration",
+    )
+    .await;
     let (status, listed) = call(
-        &router,
+        &harness.router,
         "GET",
         "/api/v1/human/persistent-sessions",
-        &tenant_admin.bearer,
+        &harness.tenant_admin.bearer,
         Some(&admin),
         None,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "tenant admin list: {listed}");
     assert!(
-        session_ids(&listed).contains(&victim_session),
+        session_ids(&listed).contains(&victim_session.to_owned()),
         "ManageMemberships Administration must list tenant sessions: {listed}"
     );
 
     let sandbox_id = Uuid::new_v4();
     let (status, killed) = call(
-        &router,
+        &harness.router,
         "POST",
         &format!("/api/v1/human/ephemeral-sandboxes/{sandbox_id}/kill"),
-        &tenant_admin.bearer,
+        &harness.tenant_admin.bearer,
         Some(&admin),
         Some(json!({})),
     )
@@ -450,10 +489,10 @@ async fn administration_stop_session_cannot_list_or_revoke_another_owners_persis
     );
 
     let (status, revoked) = call(
-        &router,
+        &harness.router,
         "POST",
         &format!("/api/v1/human/persistent-sessions/{victim_session}/revoke"),
-        &tenant_admin.bearer,
+        &harness.tenant_admin.bearer,
         Some(&admin),
         Some(json!({
             "reason": "tenant admin revoke",
@@ -466,4 +505,26 @@ async fn administration_stop_session_cannot_list_or_revoke_another_owners_persis
         StatusCode::OK,
         "ManageMemberships Administration must revoke another owner's session: {revoked}"
     );
+}
+
+#[tokio::test]
+async fn administration_stop_session_cannot_list_or_revoke_another_owners_persistent_session() {
+    let harness = setup_acl_harness();
+    let (victim_session, victim_personal) = create_victim_session(&harness).await;
+    assert_stop_session_admin_is_owner_bound(
+        &harness,
+        "approver",
+        &harness.approver,
+        &victim_session,
+    )
+    .await;
+    assert_stop_session_admin_is_owner_bound(
+        &harness,
+        "settler",
+        &harness.settler,
+        &victim_session,
+    )
+    .await;
+    assert_victim_session_still_running(&harness, &victim_session, &victim_personal).await;
+    assert_manage_memberships_is_tenant_admin(&harness, &victim_session).await;
 }
