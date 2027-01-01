@@ -8,6 +8,7 @@
 
 - **Branche** : `cursor/fix-settle-execution-workspace-owner-ae0d`
 - **SHA de départ** : `6d82968765ea76ef5618b4a5cf70bf0c1341870c`
+- **SHA du correctif** : `7cc3ecf200e65f20cc4c37e4f6df81986151262c`
 - **Constat** : un contexte Administration `SettleExecution` listait l'atelier d'un autre principal (`internal_ui_endpoint` compris) parce que `is_admin` levait `required_owner`.
 - **Correctif** : `can_cross_owner` exige `ManageMemberships` ; `can_admin_write` ne retient plus `SettleExecution` ni `StopSession`.
 - **Preuves** : reproduction `RED` sur le listage cross-owner ; après correctif, `m311_` `8/8` `PASS` dont `settle_execution_and_approve_launch_cannot_cross_owner_persistent_workspaces`.
