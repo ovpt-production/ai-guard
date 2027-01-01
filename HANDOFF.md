@@ -6,7 +6,7 @@
 - **Journal** : `src/api/human/persistent_sessions.rs` — `can_revoke_tenant_sessions` exige `ManageMemberships` au lieu de `Administration && StopSession`. `src/persistent_session/service.rs` — commentaire d'autorisation aligné. `src/api/human/persistent_session_authz_tests.rs` — régression HTTP. `docs/engineering/PERSISTENT_SESSIONS.md`, `docs/engineering/WORK_TRACKING.md`, `docs/progress.md` — contrat et suivi.
 - **Preuves** : reproduction avant correctif `FAIL` (liste Administration de l'approbateur contenait `session_id`, `owner_principal_id`, `container_name`, `workspace_volume` de la victime). Après correctif, même test `PASS` (`8.15 s`) : listes filtrées, `403` sur revoke croisé avec `remove_workspace_volume=true`, volume conservé, `ManageMemberships` liste et révoque. `cargo fmt --all -- --check` `PASS`. `cargo clippy --locked --offline --all-targets -- -D warnings` `PASS`. `cargo clippy --locked --offline --all-targets --no-default-features -- -D warnings` `PASS`. Campagne `cargo test --locked` complète et runtime Docker réel : `NOT_RUN`.
 - **Terminé** : confirmation du défaut ; correctif owner-bound ; régression HTTP ; fmt ; clippy deux profils.
-- **En cours** : PR, CI.
+- **En cours** : PR, CI. Correctif G6 : la fonction de test dépassait 120 lignes ; extraite en sous-fonctions, régression rejouée `PASS`.
 - **Restant** : revue indépendante de sécurité ; sandboxes éphémères et workspaces persistants non modifiés (missions sans propriétaire / hors finding principal).
 - **Ressources** : aucun conteneur, volume, réseau ou port de test runtime. Répertoire temporaire de test uniquement.
 - **Hygiène** : aucun secret ni chemin personnel dans ce handoff.

@@ -350,59 +350,64 @@ async fn assert_owner_bound_administration(
     );
 }
 
-#[tokio::test]
-async fn administration_stop_session_does_not_grant_tenant_wide_persistent_sessions() {
-    let fixture = NativeFixture::new_owned_local();
-    let bundle = fixture.owned_startup();
-    let victim = provision_human(
-        &bundle,
-        "Victim launcher",
-        &[
-            HumanCapabilityV1::ReadMetadata,
-            HumanCapabilityV1::LaunchSession,
-            HumanCapabilityV1::StopSession,
-        ],
-    );
-    let approver = provision_human(
-        &bundle,
-        "Launch approver",
-        &[
-            HumanCapabilityV1::ReadMetadata,
-            HumanCapabilityV1::ApproveLaunch,
-            HumanCapabilityV1::StopSession,
-        ],
-    );
-    let settler = provision_human(
-        &bundle,
-        "Execution settler",
-        &[
-            HumanCapabilityV1::ReadMetadata,
-            HumanCapabilityV1::SettleExecution,
-            HumanCapabilityV1::StopSession,
-        ],
-    );
-    let tenant_admin = provision_human(
-        &bundle,
-        "Membership administrator",
-        &[
-            HumanCapabilityV1::ReadMetadata,
-            HumanCapabilityV1::ManageMemberships,
-            HumanCapabilityV1::StopSession,
-        ],
-    );
+struct FixtureHumans {
+    victim: Human,
+    approver: Human,
+    settler: Human,
+    tenant_admin: Human,
+}
 
-    let state_dir = tempfile::Builder::new()
-        .permissions(std::fs::Permissions::from_mode(0o700))
-        .tempdir()
-        .unwrap();
-    let runtime = Arc::new(RecordingRuntime::default());
+fn provision_fixture_humans(
+    bundle: &crate::human_authority::startup::HumanOwnedStartupBundle,
+) -> FixtureHumans {
+    FixtureHumans {
+        victim: provision_human(
+            bundle,
+            "Victim launcher",
+            &[
+                HumanCapabilityV1::ReadMetadata,
+                HumanCapabilityV1::LaunchSession,
+                HumanCapabilityV1::StopSession,
+            ],
+        ),
+        approver: provision_human(
+            bundle,
+            "Launch approver",
+            &[
+                HumanCapabilityV1::ReadMetadata,
+                HumanCapabilityV1::ApproveLaunch,
+                HumanCapabilityV1::StopSession,
+            ],
+        ),
+        settler: provision_human(
+            bundle,
+            "Execution settler",
+            &[
+                HumanCapabilityV1::ReadMetadata,
+                HumanCapabilityV1::SettleExecution,
+                HumanCapabilityV1::StopSession,
+            ],
+        ),
+        tenant_admin: provision_human(
+            bundle,
+            "Membership administrator",
+            &[
+                HumanCapabilityV1::ReadMetadata,
+                HumanCapabilityV1::ManageMemberships,
+                HumanCapabilityV1::StopSession,
+            ],
+        ),
+    }
+}
+
+fn start_gateway(
+    bundle: crate::human_authority::startup::HumanOwnedStartupBundle,
+    runtime: Arc<RecordingRuntime>,
+    state_dir: &Path,
+) -> axum::Router {
     let manager = Arc::new(
-        PersistentSessionManager::open(
-            state_dir.path(),
-            runtime.clone(),
-            PersistentSessionQuotaV1::default(),
-        )
-        .unwrap(),
+        PersistentSessionManager::open(state_dir, runtime, PersistentSessionQuotaV1::default())
+            .unwrap(),
     );
     let state = GatewayState::for_owned_human_sources(
         bundle,
@@ -412,11 +417,13 @@ async fn administration_stop_session_does_not_grant_tenant_wide_persistent_sessi
     )
     .unwrap()
     .with_persistent_sessions(manager);
-    let router = gateway_router(state);
+    gateway_router(state)
+}
 
-    let victim_personal = offered_context(&router, &victim, "personal").await;
+async fn create_victim_session(router: &axum::Router, victim: &Human) -> (String, String, String) {
+    let victim_personal = offered_context(router, victim, "personal").await;
     let (create_status, created) = call(
-        &router,
+        router,
         "POST",
         "/api/v1/human/persistent-sessions",
         &victim.bearer,
@@ -425,15 +432,23 @@ async fn administration_stop_session_does_not_grant_tenant_wide_persistent_sessi
     )
     .await;
     assert_eq!(create_status, StatusCode::CREATED, "{created}");
-    let session_id = created["session_id"].as_str().unwrap().to_owned();
-    let owner = created["owner_principal_id"].as_str().unwrap().to_owned();
-    let volume = created["workspace_volume"].as_str().unwrap().to_owned();
+    (
+        created["session_id"].as_str().unwrap().to_owned(),
+        created["owner_principal_id"].as_str().unwrap().to_owned(),
+        created["workspace_volume"].as_str().unwrap().to_owned(),
+    )
+}
 
-    assert_owner_bound_administration(&router, &approver, &session_id, &owner).await;
-    assert_owner_bound_administration(&router, &settler, &session_id, &owner).await;
-
+async fn assert_owner_session_intact(
+    router: &axum::Router,
+    victim: &Human,
+    session_id: &str,
+    volume: &str,
+    runtime: &RecordingRuntime,
+) {
+    let victim_personal = offered_context(router, victim, "personal").await;
     let (owner_status, owner_list) = call(
-        &router,
+        router,
         "GET",
         "/api/v1/human/persistent-sessions",
         &victim.bearer,
@@ -445,18 +460,26 @@ async fn administration_stop_session_does_not_grant_tenant_wide_persistent_sessi
     assert!(
         listed_session_ids(&owner_list)
             .iter()
-            .any(|id| id == &session_id),
+            .any(|id| id == session_id),
         "owner still sees the live session after refused cross-owner revokes: {owner_list}"
     );
     assert!(
         runtime.removed_volumes.lock().unwrap().is_empty(),
         "refused revoke must not wipe the victim workspace volume"
     );
-    assert!(runtime.volumes.lock().unwrap().contains(&volume));
+    assert!(runtime.volumes.lock().unwrap().contains(volume));
+}
 
-    let admin = offered_context(&router, &tenant_admin, "administration").await;
+async fn assert_tenant_admin_can_revoke(
+    router: &axum::Router,
+    tenant_admin: &Human,
+    session_id: &str,
+    volume: &str,
+    runtime: &RecordingRuntime,
+) {
+    let admin = offered_context(router, tenant_admin, "administration").await;
     let (admin_list_status, admin_list) = call(
-        &router,
+        router,
         "GET",
         "/api/v1/human/persistent-sessions",
         &tenant_admin.bearer,
@@ -468,12 +491,12 @@ async fn administration_stop_session_does_not_grant_tenant_wide_persistent_sessi
     assert!(
         listed_session_ids(&admin_list)
             .iter()
-            .any(|id| id == &session_id),
+            .any(|id| id == session_id),
         "ManageMemberships remains tenant-wide list: {admin_list}"
     );
 
     let (admin_revoke_status, admin_revoke) = call(
-        &router,
+        router,
         "POST",
         &format!("/api/v1/human/persistent-sessions/{session_id}/revoke"),
         &tenant_admin.bearer,
@@ -495,7 +518,40 @@ async fn administration_stop_session_does_not_grant_tenant_wide_persistent_sessi
             .lock()
             .unwrap()
             .iter()
-            .any(|removed| removed == &volume),
+            .any(|removed| removed == volume),
         "tenant admin volume wipe is honored on the ManageMemberships path"
     );
+}
+
+#[tokio::test]
+async fn administration_stop_session_does_not_grant_tenant_wide_persistent_sessions() {
+    let fixture = NativeFixture::new_owned_local();
+    let bundle = fixture.owned_startup();
+    let humans = provision_fixture_humans(&bundle);
+    let state_dir = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+    let runtime = Arc::new(RecordingRuntime::default());
+    let router = start_gateway(bundle, runtime.clone(), state_dir.path());
+    let (session_id, owner, volume) = create_victim_session(&router, &humans.victim).await;
+
+    assert_owner_bound_administration(&router, &humans.approver, &session_id, &owner).await;
+    assert_owner_bound_administration(&router, &humans.settler, &session_id, &owner).await;
+    assert_owner_session_intact(
+        &router,
+        &humans.victim,
+        &session_id,
+        &volume,
+        runtime.as_ref(),
+    )
+    .await;
+    assert_tenant_admin_can_revoke(
+        &router,
+        &humans.tenant_admin,
+        &session_id,
+        &volume,
+        runtime.as_ref(),
+    )
+    .await;
 }
