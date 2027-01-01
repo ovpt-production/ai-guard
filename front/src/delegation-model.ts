@@ -53,9 +53,9 @@ export function ephemeralSandboxStopAvailable(context: HumanContext | null): boo
   return context !== null && context.mode === "administration" && holds(context, "stop_session");
 }
 
-/** Tenant-wide data-workspace Kill-Switch requires Administration mode + ManageMemberships. */
+/** Tenant-wide data-workspace Kill-Switch requires Administration mode + ManageMemberships + StopSession. */
 export function dataWorkspaceKillSwitchAvailable(context: HumanContext | null): boolean {
-  return context !== null && context.mode === "administration" && holds(context, "manage_memberships");
+  return context !== null && context.mode === "administration" && holds(context, "manage_memberships") && holds(context, "stop_session");
 }
 
 export interface CapabilityChoice {

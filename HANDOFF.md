@@ -7,7 +7,7 @@
 - **Correctif** : la route exige désormais Administration + `StopSession` + `ManageMemberships`. `StopSession` reste requis. MFA de `emergency/contain` non ajouté (hors plus petit correctif). Pause/kill d’un workspace persistant et kill d’une sandbox éphémère inchangés.
 - **Fichiers** : `src/api/human/persistent_workspaces.rs`, `src/api/owned_executions_fixture.rs`, `src/api/owned_session_stop_tests.rs`, `front/src/delegation-model.ts`, `front/src/views/SessionsView.tsx`, tests front associés, `docs/engineering/PERSISTENT_WORKSPACES_V1.md`, ce handoff, `docs/engineering/WORK_TRACKING.md`, `docs/progress.md`.
 - **Preuves** : RED `data_workspace_kill_switch_requires_manage_memberships` (`approver+stop` → 404 au lieu de 403). GREEN après correctif : ce test `PASS` ; `opus_030_ownerless_stops_require_stop_session_at_tenant_scope` `PASS` ; front ciblé `80/80 PASS` ; `cargo fmt --all -- --check` `PASS` ; `cargo clippy --locked --lib --tests -- -D warnings` `PASS`. Runtime AIFM réel avec volumes : `NOT_RUN`. Suite `cargo test --locked` complète : `NOT_RUN`. `clippy --all-targets` : `NOT_RUN`.
-- **Terminé** : autorisation serveur, régression, contrat EN/FR du bouton dashboard.
+- **Terminé** : autorisation serveur, régression, contrat EN/FR du bouton dashboard. Revue Bugbot : le bouton dashboard exige aussi `stop_session`, aligné sur `require_stop=true`.
 - **Restant** : MFA step-up éventuel ; qualification runtime Mode 2 réelle.
 - **Ressources** : aucun conteneur, volume ou port ouvert pour ce lot.
 

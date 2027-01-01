@@ -14,8 +14,8 @@
 //!   their canonical principal; `Administration` mode extends both to the whole tenant.
 //!   Pause and kill require `StopSession` in every mode.
 //! - Data-workspace Kill-Switch is a tenant-admin control: Administration plus
-//!   `ManageMemberships`. Personal `StopSession` and other Administration openers
-//!   cannot fire it.
+//!   `ManageMemberships` and `StopSession`. Personal `StopSession` and other
+//!   Administration openers cannot fire it.
 //! - Re-verifies active human context (`verify_still_active`) BEFORE executing any
 //!   mutating action (PNC-G4), and forwards Kill-Switch revocations directly to
 //!   `KillSwitchCoordinator` so live WebSockets/SSE drop immediately.
@@ -913,7 +913,7 @@ async fn kill_data_workspace(
         return Err(failure(
             StatusCode::FORBIDDEN,
             "permission_denied",
-            "An Administration context with ManageMemberships is required to trigger a workspace Kill-Switch.",
+            "An Administration context with ManageMemberships and StopSession is required to trigger a workspace Kill-Switch.",
             "review_permissions",
         ));
     }
