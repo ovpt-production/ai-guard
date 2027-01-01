@@ -8,7 +8,7 @@ Dernière revue le 21 novembre 2026 à 16 h 14 CET. Le mainteneur confie à Clau
 
 ### 1 janvier 2027 — TLS hybride post-quantique (`X25519MLKEM768`) — **En cours**
 
-Branche `cursor/tls-hybrid-pq-kex-cf23` issue de `main@6d82968765ea`, commit `d54a1a8be481`. Constat : le listener de production, `tokio-rustls`, `mysql_async` et le repli `reqwest` utilisaient le fournisseur rustls `ring`, limité à X25519 / P-256 / P-384. Correctif borné : fournisseur `aws-lc-rs` avec préférence `X25519MLKEM768`, TLS 1.2 conservé pour le contrat GuardPort. Preuves : `tests/tls_hybrid_kex.rs` RED (`HandshakeFailure`) puis PASS ; `jev_tls` 6/6 PASS ; `tls::` 23 PASS ; `model_tls` 13 PASS ; Clippy deux profils PASS ; notices 341 crates PASS. TLS 1.2 reste classique ; pas de désactivation TLS 1.2 dans ce lot. MySQL/Kubernetes live `NOT_RUN`.
+Branche `fix/tls-hybrid-pq-kex-cf23` issue de `main@6d82968765ea`, commit `d54a1a8be481`. Constat : le listener de production, `tokio-rustls`, `mysql_async` et le repli `reqwest` utilisaient le fournisseur rustls `ring`, limité à X25519 / P-256 / P-384. Correctif borné : fournisseur `aws-lc-rs` avec préférence `X25519MLKEM768`, TLS 1.2 conservé pour le contrat GuardPort. Preuves : `tests/tls_hybrid_kex.rs` RED (`HandshakeFailure`) puis PASS ; `jev_tls` 6/6 PASS ; `tls::` 23 PASS ; `model_tls` 13 PASS ; Clippy deux profils PASS ; notices 341 crates PASS. TLS 1.2 reste classique ; pas de désactivation TLS 1.2 dans ce lot. MySQL/Kubernetes live `NOT_RUN`.
 
 ### 26 décembre 2026 — M183 · Étage 2 (`Mandat 176`, Standard v5.3) : Harnais & Campagne des 18 Parcours Utilisateurs Cinéma FR/EN (`72/72` PNG · `16/16` DEV) — **En cours d'intégration (`dev` → `main`)**
 
