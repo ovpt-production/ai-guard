@@ -702,7 +702,7 @@ fn build_ai_providers(state: &GatewayState) -> Vec<CatalogAiProviderV1> {
             auth_mode: "subscription",
             label_fr: "Claude Code (abonnement)",
             label_en: "Claude Code (subscription)",
-            models: vec!["claude-haiku-5-5".into(), "claude-sonnet-4-5".into()],
+            models: vec!["claude-haiku-5-5".into(), "claude-sonnet-5-0".into()],
         },
         CatalogAiProviderV1 {
             id: "claude_code_api",
@@ -710,7 +710,7 @@ fn build_ai_providers(state: &GatewayState) -> Vec<CatalogAiProviderV1> {
             auth_mode: "api_key",
             label_fr: "Claude Code (clé API)",
             label_en: "Claude Code (API key)",
-            models: vec!["claude-haiku-5-5".into(), "claude-sonnet-4-5".into()],
+            models: vec!["claude-haiku-5-5".into(), "claude-sonnet-5-0".into()],
         },
         CatalogAiProviderV1 {
             id: "codex_subscription",

@@ -377,25 +377,7 @@ impl AiAssistantClient {
         }
         let user_prompt = serde_json::to_string(&sanitized_context)
             .map_err(|_| AiAssistantError::RequestTooLarge)?;
-        let mut body = json!({
-            "model": self.model,
-            "temperature": 0,
-            "max_tokens": 512,
-            "stream": false,
-            "response_format": { "type": "json_object" },
-            "messages": [
-                { "role": "system", "content": SYSTEM_PROMPT },
-                { "role": "user", "content": user_prompt }
-            ]
-        });
-        if self.disable_thinking
-            && let Some(object) = body.as_object_mut()
-        {
-            object.insert(
-                "chat_template_kwargs".into(),
-                json!({"enable_thinking": false}),
-            );
-        }
+        let body = self.build_request_body(&user_prompt);
         let raw_request =
             serde_json::to_vec(&body).map_err(|_| AiAssistantError::RequestTooLarge)?;
         if raw_request.len() > MAX_REQUEST_BYTES {
@@ -446,6 +428,53 @@ impl AiAssistantClient {
             .await
             .map_err(|_| AiAssistantError::Unavailable)??;
         Self::parse_response(&bytes, &effective_redactor)
+    }
+
+    fn uses_openai_max_completion_tokens(model: &str) -> bool {
+        let m = model.trim().to_ascii_lowercase();
+        m.starts_with("gpt-6")
+            || m.starts_with("gpt-5")
+            || m.starts_with("o1")
+            || m.starts_with("o3")
+            || m.starts_with("o4")
+    }
+
+    fn build_request_body(&self, user_prompt: &str) -> Value {
+        let mut body = if Self::uses_openai_max_completion_tokens(&self.model) {
+            json!({
+                "model": self.model,
+                "temperature": 0,
+                "max_completion_tokens": 512,
+                "reasoning_effort": "none",
+                "stream": false,
+                "response_format": { "type": "json_object" },
+                "messages": [
+                    { "role": "system", "content": SYSTEM_PROMPT },
+                    { "role": "user", "content": user_prompt }
+                ]
+            })
+        } else {
+            json!({
+                "model": self.model,
+                "temperature": 0,
+                "max_tokens": 512,
+                "stream": false,
+                "response_format": { "type": "json_object" },
+                "messages": [
+                    { "role": "system", "content": SYSTEM_PROMPT },
+                    { "role": "user", "content": user_prompt }
+                ]
+            })
+        };
+        if self.disable_thinking
+            && let Some(object) = body.as_object_mut()
+        {
+            object.insert(
+                "chat_template_kwargs".into(),
+                json!({"enable_thinking": false}),
+            );
+        }
+        body
     }
 
     fn parse_response(
@@ -541,6 +570,43 @@ mod tests {
         assert_eq!(
             ok_local.unwrap().provider_label(),
             "local-openai (qwen2.5-3b)"
+        );
+    }
+
+    #[test]
+    fn assistant_request_body_uses_max_completion_tokens_for_gpt6_and_preserves_local_max_tokens() {
+        let openai_client = AiAssistantClient::new(AiAssistantConfig {
+            endpoint: "https://api.openai.com/v1/chat/completions".into(),
+            model: "gpt-6-luna".into(),
+            api_key: Some("placeholder-key".into()),
+            allow_local_http: false,
+            trust: JevTrust::default(),
+            timeout_seconds: 5,
+        })
+        .unwrap();
+        let openai_body = openai_client.build_request_body(r#"{"error_code":"EGRESS_DENIED"}"#);
+        assert_eq!(openai_body["model"], "gpt-6-luna");
+        assert_eq!(openai_body["max_completion_tokens"], 512);
+        assert_eq!(openai_body["reasoning_effort"], "none");
+        assert!(openai_body.get("max_tokens").is_none());
+
+        let local_client = AiAssistantClient::new(AiAssistantConfig {
+            endpoint: "http://127.0.0.1:11434/v1/chat/completions".into(),
+            model: "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB".into(),
+            api_key: None,
+            allow_local_http: true,
+            trust: JevTrust::default(),
+            timeout_seconds: 5,
+        })
+        .unwrap()
+        .with_disable_thinking(true);
+        let local_body = local_client.build_request_body(r#"{"error_code":"EGRESS_DENIED"}"#);
+        assert_eq!(local_body["max_tokens"], 512);
+        assert!(local_body.get("max_completion_tokens").is_none());
+        assert!(local_body.get("reasoning_effort").is_none());
+        assert_eq!(
+            local_body["chat_template_kwargs"],
+            json!({"enable_thinking": false})
         );
     }
 }

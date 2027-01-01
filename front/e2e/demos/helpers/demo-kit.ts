@@ -2015,7 +2015,7 @@ async function startLoopbackOidcIdpServer(
 /**
  * Spawns an isolated native APFS `agentsandbox gateway` + `agentsandbox dashboard`
  * with `--persistent-sessions-dir` (Podman engine, alpine:3.21) and optional real
- * OpenAI `gpt-4o-mini` AI Assistant loaded strictly in RAM from `.env`.
+ * OpenAI `gpt-6-luna` AI Assistant loaded strictly in RAM from `.env`.
  * Supports genuine `restartGateway()` for cold-restart persistence demos!
  */
 export async function startNativePersistentDemoStack(opts: {
@@ -2912,7 +2912,7 @@ export async function startNativePersistentDemoStack(opts: {
         "--ai-assistant-url",
         "https://api.openai.com/v1/chat/completions",
         "--ai-assistant-model",
-        "gpt-4o-mini",
+        "gpt-6-luna",
         "--ai-assistant-key-file",
         openaiKeyFile,
       );
