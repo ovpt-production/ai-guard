@@ -1,0 +1,71 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ai-guard-gateway-ha-peers
+  namespace: ai-guard
+  labels:
+    app.kubernetes.io/name: ai-guard
+    app.kubernetes.io/component: gateway
+spec:
+  podSelector:
+    matchLabels:
+      app: gateway
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: gateway
+      ports:
+        - protocol: TCP
+          port: 8787
+        - protocol: TCP
+          port: 8788
+        - protocol: TCP
+          port: 8443
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: gateway
+      ports:
+        - protocol: TCP
+          port: 8787
+        - protocol: TCP
+          port: 8788
+        - protocol: TCP
+          port: 8443
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: ai-guard-gateway-ha-egress
+  namespace: ai-guard
+  labels:
+    app.kubernetes.io/name: ai-guard
+    app.kubernetes.io/component: gateway
+spec:
+  endpointSelector:
+    matchLabels:
+      app: gateway
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            app: gateway
+      toPorts:
+        - ports:
+            - port: "8787"
+              protocol: TCP
+            - port: "8788"
+              protocol: TCP
+            - port: "8443"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            app: ai-guard-mysql
+      toPorts:
+        - ports:
+            - port: "3306"
+              protocol: TCP

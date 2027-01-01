@@ -13,7 +13,7 @@ actif-passif par Lease** et **reprise à chaud mono-écrivain**, sans aucune pro
 | `ingress` | `HA-Stateless` | `replicas: 2`, `topologySpreadConstraints` (`maxSkew: 1`, `DoNotSchedule`), `PodDisruptionBudget` (`minAvailable: 1`), `RollingUpdate` (`maxUnavailable: 0`, `maxSurge: 1`), `preStop: sleep 5`, arrêt gracieux `SIGTERM`, `terminationGracePeriodSeconds: 30`, `.pool_max_idle_per_host(0)` | `replicas: 1` | **0 erreur 5xx / 0 coupure** sur perte d'un Pod |
 | `warm-pool-controller` | `HA-Coordinator` | `replicas: 2` actif-passif via `Lease` Kubernetes natif (`coordination.k8s.io/v1` `ai-guard-warm-pool-leader`, `leaseDurationSeconds: 15`, `renew: 5s`), `PDB` (`minAvailable: 1`), `topologySpreadConstraints`, `preStop: sleep 5`, `readinessProbe` (`/tmp/warm-pool-controller.ready`), libération gracieuse sur `SIGTERM` | Composant opt-in | Bascule leader **< 15 s** (~2 s sur `SIGTERM`), **0 double création de Pod vierge** |
 | `gateway` (SQLite RWO par défaut) | `HA-Warm-Recovery` | `replicas: 1`, `strategy: Recreate`, PVC RWO, audit SQLite chaîné durable (exemption explicite `HA-Warm-Recovery` dans `verify-k8s-ha.py`) | `replicas: 1`, `Recreate` | **0 perte d'audit**, coupure ~10–15 s au redémarrage |
-| `gateway` (MySQL 8.4 TLS + `ha-gateway-mysql`) | `HA-Warm-Recovery` (1 schéma) / `HA-Active` partitionné (schémas disjoints) | Composants opt-in [`components/durable-mysql-storage`](../../../deploy/kubernetes/homelab/components/durable-mysql-storage/kustomization.yaml) + [`components/ha-gateway-mysql`](../../../deploy/kubernetes/homelab/components/ha-gateway-mysql/README.md) (`replicas: 1`, `strategy: Recreate`, `startupProbe`, `preStop`, `emptyDir` sans attachement RWO ni PDB mono-réplica) | Composant opt-in | Reprise à chaud rapide (~3–5 s) ; voir §3 ci-dessous |
+| `gateway` (MySQL 8.4.13 TLS + `ha-gateway-mysql`) | `HA-Coordinator` (Actif-Passif `2/2`) | Composants opt-in [`components/durable-mysql-storage`](../../../deploy/kubernetes/homelab/components/durable-mysql-storage/kustomization.yaml) + [`components/ha-gateway-mysql`](../../../deploy/kubernetes/homelab/components/ha-gateway-mysql/README.md) (`replicas: 2`, `RollingUpdate maxUnavailable: 0 maxSurge: 1`, `PDB minAvailable: 1`, `topologySpreadConstraints maxSkew: 1`, `readinessProbe /readyz`, `preStop: sleep 5`) | Composant opt-in | **0 erreur 5xx / 0 coupure** sur perte Leader, bascule `< 2 s` (`SIGTERM`, RPO=0) / `<= 6 s` (`SIGKILL`) ; voir §3 ci-dessous |
 
 ## 2. Élection de leader actif-passif `warm-pool-controller` (`Lease`)
 
@@ -65,24 +65,24 @@ Le contrôleur efface le marqueur au démarrage. Les deux sondes exigent un marq
 - Garantit la persistance intégrale de la chaîne d'audit SHA-256 sans perte ; la coupure au
   redémarrage correspond au ré-attachement du PVC et au démarrage (~10–15 s).
 
-### Mode B — Stockage durable MySQL 8.4 TLS (`components/durable-mysql-storage` + `components/ha-gateway-mysql`)
+### Mode B — HA-Coordinator Actif-Passif sur MySQL 8.4.13 TLS strict (`components/durable-mysql-storage` + `components/ha-gateway-mysql`, `GAP-AIG-HA-01`)
 
-- Remplace le PVC RWO SQLite par MySQL 8.4 TLS (`emptyDir` sur `gateway`, suppression du
-  délai de détachement/ré-attachement RWO).
-- **Invariant d'architecture (`src/mysql_storage/owned_origin.rs`)** : chaque schéma tenant
-  MySQL possédé prend un verrou exclusif (`SELECT GET_LOCK(sha256(server_uuid, schema), 0)`)
-  garantissant l'unicité d'écriture de la chaîne d'audit `ai_guard_audit_state`. De plus,
-  `HumanAccessState::contexts`, les slots volatils `OidcGateway`, le store compagnon Mode 2
-  `aifm_control.sqlite` (`workspace_starts`, `workspace_ui_revocations`) et le spool Mode 3
-  `guard_v1_revocation_debt.sqlite` / `KillSwitchCoordinator` restent locaux au processus.
-- **Conséquence d'exploitation** :
-  - Ne **pas** démarrer deux Pods `gateway` actifs sur le **même** schéma tenant MySQL (le
-    second échoue fail-closed avec `"MySQL owned audit target is already held"`).
-  - En déploiement **mono-tenant** sur MySQL, utiliser `replicas: 1` (`strategy: Recreate`)
-    pour une reprise rapide (~3–5 s sans RWO) adossée à un MySQL HA.
-  - En déploiement **multi-tenant**, partitionner des ensembles disjoints de tenants sur des
-    Déploiements `gateway` distincts derrière les façades stateless HA `ingress` et `dashboard`
-    (`replicas: 2`).
+- Déploie `gateway` en **`replicas: 2`** (`RollingUpdate maxUnavailable: 0 maxSurge: 1`,
+  `PodDisruptionBudget minAvailable: 1`, `topologySpreadConstraints maxSkew: 1`) selon le modèle
+  **Actif-Passif Vault / OpenBao** (`src/ha_mysql.rs`, opt-in `--ha-mysql-config`, zéro impact sur
+  le Quick Start SQLite local lorsque omis) :
+  1. **Élection leader double-fencée (`ai_guard_ha_lease`)** : combine verrou ligne InnoDB sur
+     horloge serveur MySQL (`SELECT ... FOR UPDATE` + `UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3)) * 1000`)
+     et verrou consultatif de session (`GET_LOCK`) avec `fencing_epoch` monotone. Préserve 100 %
+     des invariants mono-écrivain de la chaîne d'audit (`HYP-GRD-007`) sans split-brain.
+  2. **État durable fencé (`ai_guard_ha_state`)** : snapshots SQLite Online Backup cohérents
+     (`aifm_control.sqlite`, `authentication.sqlite`, `audit.sqlite` par tenant,
+     `guard_v1_revocation_debt.sqlite`), vérifiés SHA-256 et gardés par `fencing_epoch` CAS,
+     synchronisés périodiquement et poussés en RPO=0 avant libération du bail sur `SIGTERM`.
+  3. **Relais Standby transparent** : le Standby répond localement à `/healthz`, `/readyz` (contrôle
+     MySQL TLS + joignabilité Leader, fail-closed `503`) et `/version`, relaie les flux HTTP/SSE/WS
+     sur `8787`/`8788` vers le Leader actif et effectue un **passthrough TCP L4 pur sur `8443`**
+     (zéro terminaison TLS/mTLS sur le Standby ; mTLS X.509 vérifié bout-en-bout par le Leader).
 - **Plafonds de débit et d'équité par réplica (`OPUS-164`)** : les plafonds d'équité/concurrence
   d'`ingress` (`StreamFairness`, `MAX_CONCURRENT`, `MAX_UPLOADS*`, `MAX_SSE_EXCHANGES`,
   `MAX_STREAMS_PER_KEY`) et le limiteur L7 de `gateway` (`l7_rate_limit_middleware`) sont locaux

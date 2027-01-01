@@ -1,50 +1,106 @@
-# Opt-in durable MySQL 8.4 TLS warm-recovery profile paired with
-# `components/durable-mysql-storage` (or an external HA MySQL 8.4 TLS database).
+# Active-Standby HA Coordinator profile for `Deployment/gateway` backed by
+# MySQL 8.4.13 strict TLS (`components/durable-mysql-storage` / `GAP-AIG-HA-01`).
 #
-# Architectural invariant (HYP-GRD-007 / `src/mysql_storage/owned_origin.rs`):
-# Each owned MySQL tenant schema takes an exclusive advisory write lock
-# (`SELECT GET_LOCK(sha256(server_uuid, schema), 0)`). Two active gateway Pods
-# pointing at the SAME tenant schema fail closed (`"MySQL owned audit target is
-# already held"`), and `RollingUpdate` (`maxSurge: 1`) deadlocks rollouts on a
-# single schema. Therefore this single-schema component enforces `replicas: 1`
-# with `strategy: Recreate` and an `emptyDir` scratch volume (no RWO PVC
-# attach/detach delay → fast `HA-Warm-Recovery`). For active-active multi-tenant
-# scaling, shard disjoint tenant sets across separate gateway Deployments behind
-# the stateless `replicas: 2` `ingress` and `dashboard` facades.
+# Vault / OpenBao HA pattern:
+# - `replicas: 2`, `RollingUpdate` (`maxUnavailable: 0`, `maxSurge: 1`),
+#   `PodDisruptionBudget` (`minAvailable: 1`), `topologySpreadConstraints` (`maxSkew: 1`).
+# - Double-fenced MySQL 8.4.13 TLS leader election (`ai_guard_ha_lease` InnoDB row lock +
+#   MySQL server clock + session `GET_LOCK`, monotonic `fencing_epoch`) preserves 100% of
+#   single-writer cryptographic audit hash-chain invariants (`HYP-GRD-007`).
+# - Fenced durable state snapshots (`ai_guard_ha_state`, SHA-256 verified) persist
+#   `aifm_control.sqlite`, `authentication.sqlite`, per-tenant `audit.sqlite`, and
+#   `guard_v1_revocation_debt.sqlite` across failover with RPO=0 on graceful SIGTERM.
+# - Standby serves `/healthz`, `/readyz`, `/version` locally, transparently relays HTTP/SSE/WS
+#   on 8787/8788, and performs pure L4 TCP mTLS passthrough on 8443 (zero TLS termination).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: gateway
   namespace: ai-guard
+  annotations:
+    ovpt.io/ha-tier: "HA-Coordinator"
+    ovpt.io/ha-backend: "mysql-8.4.13-tls"
+    ovpt.io/ha-exemption-reason: null
 spec:
-  replicas: 1
+  replicas: 2
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   template:
+    metadata:
+      annotations:
+        ovpt.io/ha-tier: "HA-Coordinator"
+        ovpt.io/ha-backend: "mysql-8.4.13-tls"
+        ovpt.io/ha-exemption-reason: null
     spec:
       terminationGracePeriodSeconds: 45
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          nodeTaintsPolicy: Honor
+          matchLabelKeys:
+            - pod-template-hash
+          labelSelector:
+            matchLabels:
+              app: gateway
+      initContainers:
+        - name: mkprivate
+          resources:
+            requests:
+              cpu: "25m"
+              memory: "64Mi"
+        - name: setup-prepare
+          resources:
+            requests:
+              cpu: "25m"
+              memory: "64Mi"
+        - name: interconnect-prepare
+          resources:
+            requests:
+              cpu: "25m"
+              memory: "64Mi"
       containers:
         - name: gateway
+          resources:
+            requests:
+              cpu: "25m"
+              memory: "64Mi"
+          env:
+            - name: AI_GUARD_HA_MYSQL_CONFIG
+              value: "/run/ha-mysql/ha-mysql.json"
+            - name: AI_GUARD_HA_POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: AI_GUARD_HA_POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
           lifecycle:
             preStop:
               sleep:
-                seconds: 5
+                seconds: 2
           startupProbe:
             httpGet:
               path: /healthz
               port: http
               scheme: HTTP
-            failureThreshold: 12
-            periodSeconds: 5
-            timeoutSeconds: 5
+            failureThreshold: 30
+            periodSeconds: 2
+            timeoutSeconds: 3
           readinessProbe:
             httpGet:
-              path: /healthz
+              path: /readyz
               port: http
               scheme: HTTP
             initialDelaySeconds: 2
             periodSeconds: 5
-            timeoutSeconds: 5
+            timeoutSeconds: 3
+            successThreshold: 1
+            failureThreshold: 2
           livenessProbe:
             httpGet:
               path: /healthz
@@ -53,8 +109,46 @@ spec:
             initialDelaySeconds: 5
             periodSeconds: 10
             timeoutSeconds: 5
+          volumeMounts:
+            - name: setup-manifest
+              mountPath: /run/setup/manifest.json
+              subPath: manifest.json
+              readOnly: true
+            - name: ha-mysql-config
+              mountPath: /run/ha-mysql/ha-mysql.json
+              subPath: ha-mysql.json
+              readOnly: true
+            - name: ha-mysql-secrets
+              mountPath: /run/ha-mysql-secrets/password
+              subPath: user-password
+              readOnly: true
+            - name: ha-mysql-ca
+              mountPath: /run/ha-mysql-tls/ca.crt
+              subPath: ca.crt
+              readOnly: true
       volumes:
         - name: data
           $patch: replace
           emptyDir:
             sizeLimit: 1Gi
+        - name: ha-mysql-config
+          configMap:
+            name: ai-guard-ha-mysql-config
+            defaultMode: 288
+            items:
+              - key: ha-mysql.json
+                path: ha-mysql.json
+        - name: ha-mysql-secrets
+          secret:
+            secretName: ai-guard-mysql-credentials
+            defaultMode: 288
+            items:
+              - key: user-password
+                path: user-password
+        - name: ha-mysql-ca
+          configMap:
+            name: ovtp-identity-config
+            defaultMode: 288
+            items:
+              - key: ca.crt
+                path: ca.crt

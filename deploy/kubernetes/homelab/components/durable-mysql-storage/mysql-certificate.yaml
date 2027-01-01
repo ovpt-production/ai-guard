@@ -1,0 +1,26 @@
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: ai-guard-mysql-tls
+  namespace: ai-guard
+  labels:
+    app.kubernetes.io/name: ai-guard
+    app.kubernetes.io/component: mysql-storage
+spec:
+  secretName: ai-guard-mysql-tls
+  duration: 2160h
+  renewBefore: 360h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    encoding: PKCS8
+  usages:
+    - server auth
+  dnsNames:
+    - ai-guard-mysql
+    - ai-guard-mysql.ai-guard.svc
+    - ai-guard-mysql.ai-guard.svc.cluster.local
+    - ai-guard-mysql-0.ai-guard-mysql.ai-guard.svc.cluster.local
+  issuerRef:
+    name: homelab-ca
+    kind: ClusterIssuer

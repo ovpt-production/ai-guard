@@ -18,6 +18,8 @@ pub mod diagnostics;
 pub mod egress;
 pub mod gateway_server;
 pub mod guard_v1;
+#[cfg(feature = "mysql-storage")]
+pub mod ha_mysql;
 pub mod http_listener_bounds;
 pub mod human_authority;
 pub mod identity;
