@@ -62,7 +62,7 @@ Run `make help` anytime for a single-screen overview. On macOS Docker Desktop, `
 | **Try solo in < 5 min** | `make quickstart` (or `make up-native`) | [`.env.example`](.env.example) · [`local-sqlite.env.example`](examples/env/local-sqlite.env.example) | Mode 1 local SQLite + Dashboard `http://127.0.0.1:4000` + smoke test |
 | **Recommended containerized stack** | `make up` | [`local-sqlite.env.example`](examples/env/local-sqlite.env.example) | Docker SQLite Store15 + Gateway + Dashboard (`make help-advanced` for Podman) |
 | **Team with OIDC SSO** | `make up-sso` | [`keycloak-sso.env.example`](examples/env/keycloak-sso.env.example) | Auto-detects `ovtp-ops` Keycloak, otherwise launches local Keycloak DEMO (PKCE `S256`) |
-| **Run confined AI agents (Codex / Claude)** | `make up-broker` | [`providers.env.example`](examples/env/providers.env.example) | Owned broker + `network=none` workers + P1/G05 mediated egress |
+| **Run confined AI agents (Codex / Claude)** | `make up-broker` | [`providers.env.example`](examples/env/providers.env.example) | Owned broker + `network=none` workers + P1/G05 mediated egress. Optional empty `XAI_API_KEY=` documents the xAI (Grok) enterprise preset (`https://api.x.ai/v1`). |
 | **Local AI judge (Qwen2.5-0.5B)** | `make help-advanced` (`docker-local-ai-up`) | [`local-ai-qwen.env.example`](examples/env/local-ai-qwen.env.example) | Local Qwen2.5-0.5B container + optional TLS/volumes override |
 | **Drive Unleash (GuardPort v1.1 mTLS)** | `make up-guardport` | [`.env.example`](.env.example) | Mode 3 GuardPort v1.1 + TLS 1.3 / mTLS + HMAC RFC 8785 JCS |
 | **Integrate AIFM-023** | `make up-aifm` | [`.env.example`](.env.example) | Mode 2 `/api/v1/installations/*` + Dashboard |

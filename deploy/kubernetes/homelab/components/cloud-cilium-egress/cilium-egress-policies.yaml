@@ -1,7 +1,8 @@
 # M299-B3: Cloud Cilium L7 toFQDNs & role-to-role egress micro-segmentation for `ai-guard`.
 # - Eliminates generic `0.0.0.0/0:443` and `podSelector: {}`:
 #   1. `app: gateway`: L7 DNS proxy (`rules.dns: [{matchPattern: "*"}]`) + `toFQDNs`
-#      strictly limited to `api.typesafe.ai:443` (TypeSafe Jev), plus exact role peers
+#      strictly limited to `api.typesafe.ai:443` (TypeSafe Jev) and `api.x.ai:443`
+#      (xAI Grok model discovery), plus exact role peers
 #      (Traefik OIDC 443/8443, persistent-unleash-workspace:3000, ai-guard-mysql:3306).
 #      (`kube-apiserver` TCP 443/6443 is granted by `ai-guard-gateway-kube-apiserver-egress`.)
 #   2. `app: ingress` and `app: dashboard`: CoreDNS:53 only (internal peers via base NetPols)
@@ -37,6 +38,12 @@ spec:
               - matchPattern: "*"
     - toFQDNs:
         - matchName: "api.typesafe.ai"
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+    - toFQDNs:
+        - matchName: "api.x.ai"
       toPorts:
         - ports:
             - port: "443"

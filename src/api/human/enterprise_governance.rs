@@ -19,9 +19,10 @@ use super::*;
 use crate::audit::human::enterprise_governance::{
     DEFAULT_ENTERPRISE_MODEL_ID, EnterpriseProviderRecordV1, EnterpriseWorkspacePolicyV1,
     MAX_POLICY_IDLE_SLEEP_SECS, MAX_POLICY_STORAGE_MIB, MIN_POLICY_IDLE_SLEEP_SECS,
-    MIN_POLICY_STORAGE_MIB, has_enterprise_governance_write,
+    MIN_POLICY_STORAGE_MIB, accepted_enterprise_provider_kind, has_enterprise_governance_write,
 };
 use crate::guard_v1::wire::{check_no_sensitive_text, is_forbidden_bidi_char};
+use crate::local_pro::egress::is_forbidden_external_llm_host;
 use chrono::Utc;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
@@ -38,6 +39,18 @@ const MAX_MODELS_CATALOG_BYTES: usize = 256 * 1024;
 const MODELS_DISCOVERY_LIMIT: usize = 128;
 const BUILTIN_C14_PROVIDER_ID: &str = "ovpt-c14-relay";
 const DEFAULT_C14_ENDPOINT: &str = "https://engine-v1.ovpt-aifm.svc.cluster.local:8447";
+
+pub(super) const XAI_PROVIDER_KIND: &str = "xai";
+pub(super) const XAI_DEFAULT_ENDPOINT: &str = "https://api.x.ai/v1";
+pub(super) const XAI_DEFAULT_MODEL: &str = "grok-4.20-non-reasoning";
+pub(super) const XAI_SUGGESTED_MODELS: [&str; 5] = [
+    "grok-4.20-non-reasoning",
+    "grok-4.3",
+    "grok-4.5",
+    "grok-4.6",
+    "grok-4.7",
+];
+const XAI_MODELS_DISCOVERY_PATH: &str = "/models";
 
 pub(in crate::api) fn is_enterprise_governance_template(template: &str) -> bool {
     matches!(
@@ -140,13 +153,90 @@ fn validate_safe_text(
 
 fn validate_provider_kind(raw: &str) -> Result<String, (StatusCode, Json<Value>)> {
     let trimmed = raw.trim();
-    if matches!(
-        trimmed,
-        "aifm_c14_relay" | "openai_compatible" | "anthropic" | "local_openai"
-    ) {
+    if accepted_enterprise_provider_kind(trimmed) {
         Ok(trimmed.to_owned())
     } else {
         Err(invalid_enterprise_governance_request())
+    }
+}
+
+pub(super) fn endpoint_host(endpoint: &str) -> Option<String> {
+    reqwest::Url::parse(endpoint.trim())
+        .ok()
+        .and_then(|url| url.host_str().map(|host| host.to_ascii_lowercase()))
+}
+
+pub(super) fn is_xai_endpoint(endpoint: &str) -> bool {
+    endpoint_host(endpoint).is_some_and(|host| host == "api.x.ai" || host == "x.ai")
+}
+
+pub(super) fn is_xai_profile(kind: &str, endpoint: &str) -> bool {
+    is_xai_endpoint(endpoint)
+        && (kind.trim() == XAI_PROVIDER_KIND || kind.trim() == "openai_compatible")
+}
+
+fn require_canonical_xai_endpoint(
+    kind: &str,
+    endpoint: &str,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    if kind.trim() == XAI_PROVIDER_KIND && !is_xai_endpoint(endpoint) {
+        Err(invalid_enterprise_governance_request())
+    } else {
+        Ok(())
+    }
+}
+
+pub(super) fn xai_api_key_configured() -> bool {
+    std::env::var("XAI_API_KEY")
+        .ok()
+        .is_some_and(|value| !value.trim().is_empty())
+}
+
+pub(super) fn airgap_egress_lane_active() -> bool {
+    std::env::var("AI_GUARD_EGRESS_LANE")
+        .ok()
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("airgap"))
+}
+
+pub(super) fn airgap_refuses_xai(kind: &str, endpoint: &str) -> bool {
+    airgap_refuses_xai_on_lane(airgap_egress_lane_active(), kind, endpoint)
+}
+
+pub(super) fn validate_xai_patch_policy_on_lane(
+    airgap: bool,
+    enabled: bool,
+    kind: &str,
+    endpoint: &str,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    require_canonical_xai_endpoint(kind, endpoint)?;
+    if enabled && airgap_refuses_xai_on_lane(airgap, kind, endpoint) {
+        return Err(invalid_enterprise_governance_request());
+    }
+    Ok(())
+}
+
+pub(super) fn airgap_refuses_xai_on_lane(airgap: bool, kind: &str, endpoint: &str) -> bool {
+    airgap
+        && (is_xai_profile(kind, endpoint)
+            || endpoint_host(endpoint).is_some_and(|host| is_forbidden_external_llm_host(&host)))
+}
+
+pub(super) fn xai_models_discovery_url(endpoint: &str) -> Option<String> {
+    if !is_xai_endpoint(endpoint) {
+        return None;
+    }
+    let trimmed = endpoint.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(format!("{trimmed}{XAI_MODELS_DISCOVERY_PATH}"))
+}
+
+fn default_endpoint_for_kind(kind: &str, endpoint: &str) -> String {
+    if kind == XAI_PROVIDER_KIND && endpoint.trim().is_empty() {
+        XAI_DEFAULT_ENDPOINT.to_owned()
+    } else {
+        endpoint.to_owned()
     }
 }
 
@@ -311,6 +401,20 @@ fn write_provider_secret_vault(
 fn remove_provider_secret_vault(root: &FsPath, tenant_id: &str, provider_id: &str) {
     let target = vault_secret_path(root, tenant_id, provider_id);
     let _ = std::fs::remove_file(target);
+}
+
+fn read_provider_secret_vault(root: &FsPath, tenant_id: &str, provider_id: &str) -> Option<String> {
+    let target = vault_secret_path(root, tenant_id, provider_id);
+    let metadata = std::fs::symlink_metadata(&target).ok()?;
+    if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
+        return None;
+    }
+    let secret = std::fs::read_to_string(&target).ok()?;
+    let trimmed = secret.trim();
+    if trimmed.is_empty() || trimmed.len() > 4096 {
+        return None;
+    }
+    Some(trimmed.to_owned())
 }
 
 fn builtin_c14_provider() -> EnterpriseProviderRecordV1 {
@@ -611,11 +715,17 @@ async fn create_provider(
     }
     let display_name = validate_safe_text(&req.display_name, 128, &proof.redactor)?;
     let provider_kind = validate_provider_kind(&req.provider_kind)?;
-    let endpoint = validate_endpoint_url(&req.endpoint)?;
+    let endpoint =
+        validate_endpoint_url(&default_endpoint_for_kind(&provider_kind, &req.endpoint))?;
+    require_canonical_xai_endpoint(&provider_kind, &endpoint)?;
+    if airgap_refuses_xai(&provider_kind, &endpoint) {
+        return Err(invalid_enterprise_governance_request());
+    }
     let placement_class = match req.placement_class.as_deref() {
         Some(raw) => validate_placement_class(raw)?,
         None if provider_kind == "aifm_c14_relay" => "sovereign_c14".to_owned(),
         None if provider_kind == "local_openai" => "internal_inference".to_owned(),
+        None if provider_kind == XAI_PROVIDER_KIND => "cloud_external".to_owned(),
         None => "cloud_external".to_owned(),
     };
     let secret_ref = validate_optional_secret_ref(req.secret_ref.as_deref(), &proof.redactor)?;
@@ -830,6 +940,12 @@ async fn patch_provider(
         if let Some(enabled) = next_enabled {
             record.enabled = enabled;
         }
+        validate_xai_patch_policy_on_lane(
+            airgap_egress_lane_active(),
+            record.enabled,
+            &record.provider_kind,
+            &record.endpoint,
+        )?;
         if let Some(src) = next_source {
             record.source = src;
         }
@@ -929,6 +1045,24 @@ struct ParsedModelsCatalog {
     entries: Vec<DiscoveredModelEntry>,
     total_discovered: usize,
     truncated: bool,
+}
+
+fn suggested_xai_models_catalog() -> Vec<DiscoveredModelEntry> {
+    debug_assert_eq!(XAI_SUGGESTED_MODELS[0], XAI_DEFAULT_MODEL);
+    XAI_SUGGESTED_MODELS
+        .iter()
+        .map(|id| DiscoveredModelEntry {
+            id: (*id).to_owned(),
+            display_name: (*id).to_owned(),
+            provider: "xAI (Grok)".to_owned(),
+            capabilities: vec!["text".into(), "streaming".into(), "tools".into()],
+            context_window: 200_000,
+            status: "active".to_owned(),
+            model_source: "builtin_sovereign",
+            capabilities_declared: false,
+            context_window_declared: false,
+        })
+        .collect()
 }
 
 fn sovereign_active_models_catalog() -> Vec<DiscoveredModelEntry> {
@@ -1071,8 +1205,10 @@ fn parse_discovered_models_payload(payload: &Value) -> ParsedModelsCatalog {
     }
 }
 
-async fn fetch_live_models_catalog() -> Option<ParsedModelsCatalog> {
-    let raw_url = std::env::var("AI_GUARD_MODELS_CATALOG_URL").ok()?;
+async fn fetch_models_catalog_from_url(
+    raw_url: &str,
+    bearer: Option<&str>,
+) -> Option<ParsedModelsCatalog> {
     let trimmed = raw_url.trim();
     if trimmed.is_empty() || trimmed.len() > 512 {
         return None;
@@ -1090,15 +1226,20 @@ async fn fetch_live_models_catalog() -> Option<ParsedModelsCatalog> {
     {
         return None;
     }
+    if airgap_egress_lane_active() && is_forbidden_external_llm_host(host) {
+        return None;
+    }
     let client = build_models_http_client()?;
-    let mut resp = crate::observability::apply_current_correlation(
-        client
-            .get(parsed)
-            .header(header::ACCEPT, "application/json"),
-    )
-    .send()
-    .await
-    .ok()?;
+    let mut request = client
+        .get(parsed)
+        .header(header::ACCEPT, "application/json");
+    if let Some(token) = bearer.filter(|value| !value.is_empty()) {
+        request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    let mut resp = crate::observability::apply_current_correlation(request)
+        .send()
+        .await
+        .ok()?;
     if !resp.status().is_success() {
         return None;
     }
@@ -1114,6 +1255,11 @@ async fn fetch_live_models_catalog() -> Option<ParsedModelsCatalog> {
     (!catalog.entries.is_empty()).then_some(catalog)
 }
 
+async fn fetch_live_models_catalog() -> Option<ParsedModelsCatalog> {
+    let raw_url = std::env::var("AI_GUARD_MODELS_CATALOG_URL").ok()?;
+    fetch_models_catalog_from_url(&raw_url, None).await
+}
+
 async fn list_models(
     proof: VerifiedHuman,
     State(state): State<GatewayState>,
@@ -1126,7 +1272,7 @@ async fn list_models(
     // Step 1: Authorize Administration read + load tenant workspace policy & durable read receipt.
     let selected = headers.clone();
     let headers_for_read = headers.clone();
-    let (context_id, context_version, policy, read_receipt, redactor) =
+    let (context_id, context_version, policy, read_receipt, redactor, xai_discovery) =
         run_human(&state, &proof, Some(&selected), move |state, proof| {
             let (context, tenant, scope) = selected_context(&state, &proof, &headers_for_read)?;
             require_admin_read(&scope)?;
@@ -1142,32 +1288,74 @@ async fn list_models(
                 &scope,
                 &proof.redactor,
             )?;
+            let providers =
+                owned.enterprise_providers_snapshot(index, store, &scope, &proof.redactor)?;
+            let xai_provider = providers.items.iter().find(|provider| {
+                provider.enabled && is_xai_profile(&provider.provider_kind, &provider.endpoint)
+            });
+            let xai_discovery = if airgap_egress_lane_active() {
+                None
+            } else {
+                xai_provider.map(|provider| {
+                    let secret = resolve_vault_root(store).and_then(|root| {
+                        read_provider_secret_vault(&root, &tenant.tenant_id, &provider.id)
+                    });
+                    (provider.endpoint.clone(), secret)
+                })
+            };
             Ok((
                 context.id.clone(),
                 context.authorization_version.clone(),
                 snapshot.policy,
                 snapshot.read_receipt,
                 store.redactor_union(&proof.redactor),
+                xai_discovery,
             ))
         })
         .await?;
 
     // Step 2: Live bounded discovery from c14-gateway / configured catalog URL (TLS strict).
     let live = fetch_live_models_catalog().await;
-    let (source, has_live, truncated, total_discovered) = match &live {
-        Some(catalog) => (
+    let xai_configured = xai_discovery.is_some();
+    let mut xai_live = None;
+    if let Some((endpoint, mut secret)) = xai_discovery {
+        if let Some(url) = xai_models_discovery_url(&endpoint) {
+            xai_live = fetch_models_catalog_from_url(&url, secret.as_deref()).await;
+        }
+        if let Some(value) = secret.as_mut() {
+            value.zeroize();
+        }
+    }
+    let (source, has_live, truncated, total_discovered) = match (&live, &xai_live) {
+        (Some(catalog), _) => (
             "c14_gateway_live",
             true,
             catalog.truncated,
             catalog.total_discovered,
         ),
-        None => ("sovereign_catalog_fallback", false, false, 0),
+        (None, Some(catalog)) => (
+            "xai_gateway_live",
+            true,
+            catalog.truncated,
+            catalog.total_discovered,
+        ),
+        (None, None) => ("sovereign_catalog_fallback", false, false, 0),
     };
     let mut merged: BTreeMap<String, DiscoveredModelEntry> = BTreeMap::new();
     for entry in sovereign_active_models_catalog() {
         merged.insert(entry.id.clone(), entry);
     }
+    if xai_configured {
+        for entry in suggested_xai_models_catalog() {
+            merged.entry(entry.id.clone()).or_insert(entry);
+        }
+    }
     if let Some(live_catalog) = live {
+        for entry in live_catalog.entries {
+            merged.insert(entry.id.clone(), entry);
+        }
+    }
+    if let Some(live_catalog) = xai_live {
         for entry in live_catalog.entries {
             merged.insert(entry.id.clone(), entry);
         }
@@ -1466,5 +1654,134 @@ mod enterprise_governance_contract_tests {
         assert_eq!(builtin[0].model_source, "builtin_sovereign");
         assert!(builtin[0].capabilities_declared);
         assert!(builtin[0].context_window_declared);
+    }
+
+    #[test]
+    fn m342_validate_xai_preset_and_openai_compatible_profile() {
+        assert_eq!(validate_provider_kind("xai").unwrap(), "xai");
+        assert_eq!(
+            validate_provider_kind("openai_compatible").unwrap(),
+            "openai_compatible"
+        );
+        assert!(validate_provider_kind("grok").is_err());
+        assert!(is_xai_profile("xai", XAI_DEFAULT_ENDPOINT));
+        assert!(is_xai_profile("openai_compatible", "https://api.x.ai/v1"));
+        assert!(!is_xai_profile(
+            "openai_compatible",
+            "https://api.openai.com/v1"
+        ));
+        assert!(!is_xai_profile("xai", "https://169.254.169.254/v1"));
+        assert!(!is_xai_profile("xai", "https://evil.example/v1"));
+        assert_eq!(default_endpoint_for_kind("xai", ""), XAI_DEFAULT_ENDPOINT);
+        assert_eq!(
+            xai_models_discovery_url(XAI_DEFAULT_ENDPOINT).as_deref(),
+            Some("https://api.x.ai/v1/models")
+        );
+        assert!(xai_models_discovery_url("https://evil.example/v1").is_none());
+        assert!(require_canonical_xai_endpoint("xai", XAI_DEFAULT_ENDPOINT).is_ok());
+        assert!(require_canonical_xai_endpoint("xai", "https://evil.example/v1").is_err());
+        assert_eq!(XAI_DEFAULT_MODEL, "grok-4.20-non-reasoning");
+        assert_eq!(
+            XAI_SUGGESTED_MODELS,
+            [
+                "grok-4.20-non-reasoning",
+                "grok-4.3",
+                "grok-4.5",
+                "grok-4.6",
+                "grok-4.7"
+            ]
+        );
+        for forbidden in [
+            "grok-4-fast-non-reasoning",
+            "grok-4.1-fast-non-reasoning",
+            "grok-2",
+            "grok-3",
+        ] {
+            assert!(
+                !XAI_SUGGESTED_MODELS.contains(&forbidden),
+                "forbidden model {forbidden} must stay out of the xAI preset"
+            );
+        }
+    }
+
+    #[test]
+    fn m342_parse_xai_openai_compatible_models_payload() {
+        let parsed = parse_discovered_models_payload(&json!({
+            "object": "list",
+            "data": [
+                {
+                    "id": "grok-4.20-non-reasoning",
+                    "object": "model",
+                    "owned_by": "xai"
+                },
+                {
+                    "id": "grok-4.7",
+                    "object": "model",
+                    "owned_by": "xai"
+                }
+            ]
+        }));
+        assert_eq!(parsed.entries.len(), 2);
+        assert_eq!(parsed.entries[0].id, "grok-4.20-non-reasoning");
+        assert_eq!(parsed.entries[0].provider, "xai");
+        assert_eq!(parsed.entries[1].id, "grok-4.7");
+        assert!(!parsed.truncated);
+    }
+
+    #[test]
+    fn m342_airgap_lane_refuses_api_x_ai() {
+        assert!(crate::local_pro::egress::is_forbidden_external_llm_host(
+            "api.x.ai"
+        ));
+        assert!(crate::local_pro::egress::FORBIDDEN_EXTERNAL_LLM_HOSTS.contains(&"api.x.ai"));
+        assert!(crate::local_pro::egress::FORBIDDEN_EXTERNAL_LLM_HOSTS.contains(&"x.ai"));
+        assert!(airgap_refuses_xai_on_lane(
+            true,
+            "xai",
+            XAI_DEFAULT_ENDPOINT
+        ));
+        assert!(airgap_refuses_xai_on_lane(
+            true,
+            "openai_compatible",
+            "https://api.x.ai/v1"
+        ));
+        assert!(!airgap_refuses_xai_on_lane(
+            false,
+            "xai",
+            XAI_DEFAULT_ENDPOINT
+        ));
+        assert!(!airgap_refuses_xai_on_lane(
+            true,
+            "local_openai",
+            "https://local-llm.ovtp-local-llm.svc.cluster.local:8443"
+        ));
+        assert!(
+            validate_xai_patch_policy_on_lane(
+                true,
+                false,
+                "openai_compatible",
+                "https://api.x.ai/v1"
+            )
+            .is_ok(),
+            "Airgap must allow disabling a previously stored xAI provider"
+        );
+        assert!(
+            validate_xai_patch_policy_on_lane(
+                true,
+                true,
+                "openai_compatible",
+                "https://api.x.ai/v1"
+            )
+            .is_err(),
+            "Airgap must reject keeping or enabling an xAI provider"
+        );
+        assert!(
+            validate_xai_patch_policy_on_lane(false, false, "xai", "https://evil.example/v1")
+                .is_err(),
+            "kind=xai must always require the canonical xAI endpoint even when disabled"
+        );
+        assert!(
+            validate_xai_patch_policy_on_lane(false, true, "xai", XAI_DEFAULT_ENDPOINT).is_ok()
+        );
     }
 }

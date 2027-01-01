@@ -68,6 +68,8 @@ spec:
           env:
             - name: JEV_BACKEND
               value: "local-openai"
+            - name: AI_GUARD_EGRESS_LANE
+              value: "airgap"
             - name: JEV_URL
               $patch: delete
             - name: JEV_MODEL

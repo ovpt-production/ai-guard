@@ -20,7 +20,7 @@ Ces fichiers servent uniquement lorsque vous pilotez `docker compose --env-file 
 | **`examples/env/local-ai-qwen.env.example`** | Petit modèle local Qwen avec volumes TLS nommés (idéal macOS/SMB) | `deploy/local-ai/compose.tls-volumes.yaml` + `compose.jev-local-tls-volumes.example.yaml` |
 | **`examples/env/local-ai-qwen.env.example`** | Combinaison locale complète : base + Keycloak + Qwen (3 projets Compose) | Base + `deploy/keycloak-demo/` + `deploy/local-ai/` |
 | **`examples/env/enterprise-tls.env.example`** | Paramètres de transport pour déploiement serveur/entreprise derrière ingress TLS | `deploy/docker/compose.yaml` (+ `compose.jev.example.yaml` si TypeSafe Jev) |
-| **`examples/env/providers.env.example`** | Modèle d'entrée privée pour les clés API IA (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`) | À copier dans un fichier privé `0600` hors Git — **jamais passé en entier à un worker** |
+| **`examples/env/providers.env.example`** | Modèle d'entrée privée pour les clés API IA (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `XAI_API_KEY` optionnelle vide) | À copier dans un fichier privé `0600` hors Git — **jamais passé en entier à un worker** |
 
 ## 3 règles d'or sur les fichiers `.env`
 

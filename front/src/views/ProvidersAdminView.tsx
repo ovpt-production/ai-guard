@@ -36,7 +36,7 @@ import { TableSkeleton } from "../ui/Skeleton.tsx";
 import { useToast } from "../ui/Toast.tsx";
 import { isLoopbackHostname } from "../router.ts";
 import { translateMessage } from "../i18n/locales/index.ts";
-import { PROVIDER_TEMPLATE_PRESETS } from "../m321-suite-model.ts";
+import { PROVIDER_TEMPLATE_PRESETS, XAI_DEFAULT_ENDPOINT } from "../m321-suite-model.ts";
 
 export const PROVIDER_NAME_MAX_BYTES = 128;
 
@@ -73,6 +73,8 @@ function providerKindLabel(kind: string, locale: "fr" | "en"): string {
       return translateMessage(locale, "ProvidersAdminView.openai_compatible_api_d4dd92");
     case "anthropic":
       return "Anthropic";
+    case "xai":
+      return translateMessage(locale, "ProvidersAdminView.xai_grok_a1b2c3");
     case "local_openai":
       return translateMessage(locale, "ProvidersAdminView.internal_local_inference_a4a097");
     default:
@@ -141,6 +143,12 @@ export function describeCatalogSource(
     return {
       label:
         translateMessage(locale, "ProvidersAdminView.live_discovery_c14_gateway_922f39"),
+      tone: "emerald",
+    };
+  }
+  if (source === "xai_gateway_live") {
+    return {
+      label: translateMessage(locale, "ProvidersAdminView.live_discovery_xai_grok_d4e5f6"),
       tone: "emerald",
     };
   }
@@ -1841,7 +1849,35 @@ export function ProvidersAdminView({
                 id="provider-kind-select"
                 value={formValues.kind}
                 disabled={saving}
-                onValueChange={(v) => updateField("kind", v)}
+                onValueChange={(v) => {
+                  setFormValues((prev) => {
+                    if (v === "xai") {
+                      return {
+                        ...prev,
+                        kind: v,
+                        endpoint: XAI_DEFAULT_ENDPOINT,
+                        placement: "cloud_external",
+                      };
+                    }
+                    const leavingXai = prev.kind === "xai";
+                    const staleXaiEndpoint =
+                      prev.endpoint.trim() === XAI_DEFAULT_ENDPOINT;
+                    return {
+                      ...prev,
+                      kind: v,
+                      endpoint:
+                        leavingXai && staleXaiEndpoint ? "" : prev.endpoint,
+                      placement:
+                        v === "local_openai"
+                          ? "internal_inference"
+                          : v === "aifm_c14_relay"
+                            ? "sovereign_c14"
+                            : leavingXai
+                              ? "cloud_external"
+                              : prev.placement,
+                    };
+                  });
+                }}
                 placeholder={
                   t("ProvidersAdminView.openai_compatible_api_d4dd92")
                 }
@@ -1853,6 +1889,7 @@ export function ProvidersAdminView({
                     label: providerKindLabel("openai_compatible", locale),
                   },
                   { value: "anthropic", label: "Anthropic" },
+                  { value: "xai", label: providerKindLabel("xai", locale) },
                   { value: "local_openai", label: providerKindLabel("local_openai", locale) },
                 ]}
               />

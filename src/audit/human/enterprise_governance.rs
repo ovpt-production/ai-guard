@@ -27,6 +27,14 @@ pub(crate) const MIN_POLICY_IDLE_SLEEP_SECS: u32 = 900;
 pub(crate) const MAX_POLICY_IDLE_SLEEP_SECS: u32 = 14_400;
 pub(crate) const DEFAULT_ENTERPRISE_MODEL_ID: &str = "astra-6.3";
 
+/// Closed enterprise provider kinds accepted by persistence and the admin API.
+pub(crate) fn accepted_enterprise_provider_kind(raw: &str) -> bool {
+    matches!(
+        raw.trim(),
+        "aifm_c14_relay" | "openai_compatible" | "anthropic" | "local_openai" | "xai"
+    )
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct EnterpriseProviderRecordV1 {
@@ -281,6 +289,12 @@ impl Store {
         if must_exist && !exists {
             tx.rollback()?;
             return Err(IdentityFailureV1::NotFound.into());
+        }
+        if !accepted_enterprise_provider_kind(&record.provider_kind) {
+            tx.rollback()?;
+            return Err(anyhow::anyhow!(
+                "enterprise provider kind is not an accepted preset"
+            ));
         }
         let mut event = Event::new(ENTERPRISE_PROVIDER_UPSERTED_KIND);
         event.source = "ai-guard-gateway".into();
