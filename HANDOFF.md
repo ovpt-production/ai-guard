@@ -1,5 +1,12 @@
 # AI-Guard — Handoff (M326 Clean-Slate)
 
+## Intervention courante (1 janvier 2027)
+
+- **Branche** : `cursor/fix-approvelaunch-provider-inventory-069b` · départ `6d82968765ea76ef5618b4a5cf70bf0c1341870c` · `git status` : correctif non encore commité au moment de cette note.
+- **Objet** : un contexte Administration `ApproveLaunch` seul ne lit plus l'inventaire fournisseurs ni la politique workspace ; les listes non-gestionnaires omettent `secret_ref` / `secret_fingerprint`.
+- **Preuves** : régression `enterprise_governance_approve_launch_read` RED puis GREEN ; UX-25/26 m306 PASS ; clippy `-D warnings` PASS. MySQL enterprise governance : `NOT_APPLICABLE` (`sqlite_api`).
+- **Hors périmètre laissé ouvert** : IDOR listing persistent-workspace déjà signalé ; helper d'écriture gouvernance déjà signalé.
+
 - **Produit** : `ai-guard` (`agentsandbox` — dépôt **PUBLIC**, licence Apache-2.0)
 - **Version courante** : `26.12.29` (CalVer `M325` / `OVPT-VERSION-1`)
 - **Archive historique pré-purge (lecture seule scellée)** : `/Volumes/Home/MacStudioData/archives-ro-m326-pre-purge/ai-guard/HANDOFF.md` (`509 KiB`, `SHA256SUMS` vérifié)
