@@ -6,7 +6,7 @@
 
 ## État courant
 
-- **2027-01-01** — Correctif owner-bind des workspaces persistants (`cursor/fix-persistent-workspace-owner-bind-a65c`, départ `6d82968765ea76ef5618b4a5cf70bf0c1341870c`). Un contexte Administration `SettleExecution` seul listait et pouvait démarrer / émettre un ticket UI sur le workspace d’un autre principal. Le bind propriétaire n’est levé que par `ManageMemberships` en Administration. Régression : `settle_execution_and_approve_launch_cannot_cross_persistent_workspace_owner`.
+- **2027-01-01** — Correctif owner-bind des workspaces persistants (`fix/persistent-workspace-owner-bind-a65c`, départ `6d82968765ea76ef5618b4a5cf70bf0c1341870c`). Un contexte Administration `SettleExecution` seul listait et pouvait démarrer / émettre un ticket UI sur le workspace d’un autre principal. Le bind propriétaire n’est levé que par `ManageMemberships` en Administration. Régression : `settle_execution_and_approve_launch_cannot_cross_persistent_workspace_owner`.
 
 ## État courant (M326 Clean-Slate)
 
