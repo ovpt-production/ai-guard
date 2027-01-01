@@ -57,12 +57,13 @@ async fn issue_session(fixture: &Fixture, subject: &str, salt: usize) -> ReaderT
                 .unwrap();
         }
     }
-    let raw = fixture._issuer.token(
+    let raw = fixture._issuer.token_with_ttl(
         "cli-public",
         subject,
         None,
         &[],
         &format!("budget-{subject}-{salt}"),
+        900,
     );
     let oidc = fixture.state.oidc.as_ref().unwrap();
     let access = oidc.provider.verify_access(&raw).await.unwrap();
