@@ -20,7 +20,7 @@
 
 ## Correctif 1 janvier 2027 — délégation `ApproveEgress` / `SettleExecution`
 
-- Départ `main@6d82968765ea76ef5618b4a5cf70bf0c1341870c`, branche `cursor/fix-delegated-governance-write-eaf7`.
+- Départ `main@6d82968765ea76ef5618b4a5cf70bf0c1341870c`, branche `cursor/fix-delegated-governance-write-eaf7`, commit `14e6b5b42fe4f3da0bed958f67ffa1665eee2b26`.
 - `has_enterprise_governance_write` : `ManageMemberships` ou `ManageGrants` seulement.
 - `AdminEmergencyContain` : plus d'`ApproveEgress` ; `SettleExecution` ne passe plus par le helper de gouvernance.
 - Preuve : reproduction native avant correctif (`201`/`200`/`200`) ; après correctif `tests/enterprise_governance_delegated_caps.rs` **3/3 PASS** ; `fmt` et Clippy `-D warnings` **PASS**.
