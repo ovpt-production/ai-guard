@@ -20,7 +20,7 @@
 
 ## Correctif 1 janvier 2027 — délégation `ApproveEgress` / `SettleExecution`
 
-- Branche `cursor/fix-delegated-governance-write-7cf5`, départ `6d82968765ea76ef5618b4a5cf70bf0c1341870c`, correctif `e7a87a849562e50192b804977747a154a58bc103`.
+- Branche `sec/delegated-governance-write-7cf5`, départ `6d82968765ea76ef5618b4a5cf70bf0c1341870c`, correctif `e7a87a849562e50192b804977747a154a58bc103`.
 - Écriture de gouvernance et contain d'urgence ne sont plus conférés par ces deux capacités déléguées.
 - Preuves : helpers unitaires RED puis GREEN ; HTTP owned Store16 `403` pour chaque capacité seule.
 
