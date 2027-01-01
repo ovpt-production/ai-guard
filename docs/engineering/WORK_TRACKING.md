@@ -8,7 +8,7 @@ Dernière revue le 21 novembre 2026 à 16 h 14 CET. Le mainteneur confie à Clau
 
 ### 1 janvier 2027 — ACL `StopSession` sessions persistantes — **En cours**
 
-Branche `cursor/persistent-session-owner-acl-be81` issue de `main@6d82968765ea76ef5618b4a5cf70bf0c1341870c`. Liste et révocation des sessions persistantes, et kill des sandboxes éphémères, restent liés au propriétaire sauf `ManageMemberships` en contexte `Administration`. `StopSession` personnelle combinée à `ApproveLaunch` ou `SettleExecution` ne doit plus énumérer ni détruire la session d'un autre principal.
+Branche `fix/persistent-session-owner-acl-be81` issue de `main@6d82968765ea76ef5618b4a5cf70bf0c1341870c`. Liste et révocation des sessions persistantes, et kill des sandboxes éphémères, restent liés au propriétaire sauf `ManageMemberships` en contexte `Administration`. `StopSession` personnelle combinée à `ApproveLaunch` ou `SettleExecution` ne doit plus énumérer ni détruire la session d'un autre principal.
 
 ### 26 décembre 2026 — M183 · Étage 2 (`Mandat 176`, Standard v5.3) : Harnais & Campagne des 18 Parcours Utilisateurs Cinéma FR/EN (`72/72` PNG · `16/16` DEV) — **En cours d'intégration (`dev` → `main`)**
 

@@ -20,7 +20,7 @@
 
 ## 1 janvier 2027 — ACL sessions persistantes
 
-Branche `cursor/persistent-session-owner-acl-be81` depuis `main@6d82968765ea76ef5618b4a5cf70bf0c1341870c`. `StopSession` personnelle + contexte `Administration` n'accorde plus liste/révocation tenant-wide ni kill éphémère ; `ManageMemberships` en `Administration` reste l'autorité tenant. Régression : `administration_stop_session_cannot_list_or_revoke_another_owners_persistent_session`.
+Branche `fix/persistent-session-owner-acl-be81` depuis `main@6d82968765ea76ef5618b4a5cf70bf0c1341870c`. `StopSession` personnelle + contexte `Administration` n'accorde plus liste/révocation tenant-wide ni kill éphémère ; `ManageMemberships` en `Administration` reste l'autorité tenant. Régression : `administration_stop_session_cannot_list_or_revoke_another_owners_persistent_session`.
 
 ## Prochaines étapes
 
