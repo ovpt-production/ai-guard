@@ -18,6 +18,7 @@ import type { DeploymentMode, HumanCapabilitiesV1 } from "../capabilities-model.
 import { humanDeploymentModeLabel } from "../human-display.ts";
 import { NativeDialog } from "../ui/Dialog.tsx";
 import { Badge } from "../ui/Badge.tsx";
+import { OvptStatusBadge } from "./ovpt-ui/OvptStatusBadge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
 import { useI18n } from "../i18n/index.tsx";
@@ -254,7 +255,11 @@ export function HealthStatusPill({
                   >
                     {result}
                   </p>
-                  <Badge data-testid="health-status-badge" tone={versionsMatch ? "emerald" : "amber"}>{modeLabel}</Badge>
+                  <OvptStatusBadge
+                    testId="health-status-badge"
+                    tone={versionsMatch ? "success" : "warning"}
+                    label={modeLabel}
+                  />
                 </div>
                 <p className="text-xs text-[var(--ovpt-text-secondary)] tabular-nums">
                   <span className="font-medium text-[var(--ovpt-text-primary)]">
