@@ -565,8 +565,11 @@ fn mandate_23_ha_manifests_enforce_qa_stateless_warmpool_lease_and_mysql_profile
     let wp_pdb = fs::read_to_string(root.join("components/warm-pool-controller/pdb.yaml")).unwrap();
     assert!(wp_pdb.contains("minAvailable: 1") && wp_pdb.contains("app: warm-pool-controller"));
 
-    // 3. ha-gateway-mysql opt-in component (HYP-GRD-007: single-writer-per-schema GET_LOCK
-    //    invariant forbids `replicas: 2`, `RollingUpdate maxSurge: 1`, and single-replica PDB).
+    // 3. ha-gateway-mysql Active-Standby HA component (GAP-AIG-HA-01 / MySQL 8.4.13 strict TLS:
+    //    `replicas: 2`, `RollingUpdate maxUnavailable: 0 maxSurge: 1`, `topologySpreadConstraints`,
+    //    `PodDisruptionBudget minAvailable: 1`, `/readyz` readiness probe, Downward API pod identity,
+    //    and peer-to-peer + MySQL 3306 NetworkPolicies — while keeping single-writer audit chain
+    //    integrity via double-fenced MySQL leader lease and preserving local SQLite Quick Start).
     let gw_ha =
         fs::read_to_string(root.join("components/ha-gateway-mysql/gateway-ha-mysql-patch.yaml"))
             .unwrap();
@@ -576,35 +579,87 @@ fn mandate_23_ha_manifests_enforce_qa_stateless_warmpool_lease_and_mysql_profile
         .collect::<Vec<_>>()
         .join("\n");
     for token in [
-        "replicas: 1",
-        "type: Recreate",
+        "replicas: 2",
+        "type: RollingUpdate",
+        "maxUnavailable: 0",
+        "maxSurge: 1",
+        "topologySpreadConstraints",
+        "topologyKey: kubernetes.io/hostname",
         "terminationGracePeriodSeconds: 45",
         "preStop",
         "startupProbe",
         "readinessProbe",
+        "path: /readyz",
         "livenessProbe",
+        "AI_GUARD_HA_MYSQL_CONFIG",
+        "AI_GUARD_HA_POD_NAME",
+        "AI_GUARD_HA_POD_IP",
         "emptyDir",
     ] {
         assert!(
             gw_ha_body.contains(token),
-            "ha-gateway-mysql patch missing warm-recovery token `{token}`"
-        );
-    }
-    for forbidden in ["replicas: 2", "type: RollingUpdate", "maxSurge: 1"] {
-        assert!(
-            !gw_ha_body.contains(forbidden),
-            "ha-gateway-mysql patch must NOT declare `{forbidden}` (violates owned MySQL GET_LOCK single-writer invariant)"
+            "ha-gateway-mysql patch missing Active-Standby HA token `{token}`"
         );
     }
     let gw_kust =
         fs::read_to_string(root.join("components/ha-gateway-mysql/kustomization.yaml")).unwrap();
     assert!(
-        !gw_kust.contains("pdb.yaml"),
-        "ha-gateway-mysql must not attach a minAvailable: 1 PDB to a single-replica gateway"
+        gw_kust.contains("pdb.yaml") && gw_kust.contains("ha-peers-networkpolicy.yaml"),
+        "ha-gateway-mysql kustomization must include pdb.yaml and ha-peers-networkpolicy.yaml"
+    );
+    let gw_pdb = fs::read_to_string(root.join("components/ha-gateway-mysql/pdb.yaml")).unwrap();
+    assert!(
+        gw_pdb.contains("name: gateway-pdb")
+            && gw_pdb.contains("minAvailable: 1")
+            && gw_pdb.contains("app: gateway"),
+        "ha-gateway-mysql pdb.yaml must enforce minAvailable: 1 for app: gateway"
+    );
+    let mysql_sts =
+        fs::read_to_string(root.join("components/durable-mysql-storage/mysql-statefulset.yaml"))
+            .unwrap();
+    for required in [
+        "docker.io/library/mysql:8.4.13@sha256:",
+        "--require-secure-transport=ON",
+        "--innodb-flush-log-at-trx-commit=1",
+        "readOnlyRootFilesystem: true",
+        "runAsNonRoot: true",
+        "enableServiceLinks: false",
+    ] {
+        assert!(
+            mysql_sts.contains(required),
+            "durable-mysql-storage/mysql-statefulset.yaml missing `{required}`"
+        );
+    }
+    let mysql_np =
+        fs::read_to_string(root.join("components/durable-mysql-storage/mysql-networkpolicy.yaml"))
+            .unwrap();
+    assert!(
+        mysql_np.contains("ai-guard-mysql-deny-world")
+            && mysql_np.contains("ai-guard-gateway-mysql-egress"),
+        "durable-mysql-storage/mysql-networkpolicy.yaml must enforce deny-world + gateway->mysql:3306"
+    );
+
+    // 4. Open-Source Local SQLite Quick Start preservation guard (base/gateway.yaml stays default
+    //    without forcing MySQL HA, and Makefile / .env.example / README.md Quick Start stay intact).
+    let base_gw = fs::read_to_string(root.join("base/gateway.yaml")).unwrap();
+    assert!(
+        !base_gw.contains("AI_GUARD_HA_MYSQL_CONFIG"),
+        "base/gateway.yaml must not force MySQL HA by default"
+    );
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    assert!(
+        repo_root.join("Makefile").is_file(),
+        "Makefile must remain present"
     );
     assert!(
-        !root.join("components/ha-gateway-mysql/pdb.yaml").exists(),
-        "stale components/ha-gateway-mysql/pdb.yaml must be removed"
+        repo_root.join(".env.example").is_file(),
+        ".env.example must remain present"
+    );
+    assert!(
+        fs::read_to_string(repo_root.join("README.md"))
+            .unwrap()
+            .contains("make "),
+        "README.md Quick Start make targets must remain preserved"
     );
 }
 

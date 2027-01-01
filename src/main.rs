@@ -365,6 +365,19 @@ struct GatewayArgs {
     /// Optional operator-configured worker images advertised in `/api/v1/human/capabilities`.
     #[arg(long, env = "AI_GUARD_WORKER_IMAGES", value_delimiter = ',')]
     worker_images: Vec<String>,
+    /// Optional Active-Standby HA coordinator configuration backed by MySQL 8.4+ strict TLS.
+    /// Omitted by default (preserves single-instance local SQLite Quick Start unchanged).
+    #[cfg(feature = "mysql-storage")]
+    #[arg(long, env = "AI_GUARD_HA_MYSQL_CONFIG", requires_all = ["ha_pod_name", "ha_pod_ip"])]
+    ha_mysql_config: Option<PathBuf>,
+    /// Unique pod / replica identity advertised in `ai_guard_ha_lease.leader_id`.
+    #[cfg(feature = "mysql-storage")]
+    #[arg(long, env = "AI_GUARD_HA_POD_NAME", requires = "ha_mysql_config")]
+    ha_pod_name: Option<String>,
+    /// Routable Pod IP advertised in `ai_guard_ha_lease.leader_ip` for Standby forwarding.
+    #[cfg(feature = "mysql-storage")]
+    #[arg(long, env = "AI_GUARD_HA_POD_IP", requires = "ha_mysql_config")]
+    ha_pod_ip: Option<std::net::IpAddr>,
 }
 
 #[derive(Clone, Copy)]
@@ -882,6 +895,88 @@ type AifmAttachment = (
     Redactor,
 );
 
+fn build_gateway_jev(
+    args: &GatewayArgs,
+    selected_jev: SelectedJev,
+    jev_trust: &JevTrust,
+) -> Result<(Option<JevBackend>, Vec<String>)> {
+    let mut secrets = Vec::new();
+    let jev = match selected_jev {
+        SelectedJev::Disabled => None,
+        SelectedJev::TypeSafe(source) => {
+            let key_path = args
+                .jev_key_file
+                .as_deref()
+                .context("TypeSafe key file required")?;
+            let key = read_gateway_secret_file(key_path, args.container_listen)?;
+            validate_credential_separation(&key, secrets.iter().map(String::as_str))?;
+            secrets.push(key);
+            #[cfg(unix)]
+            let client = JevClient::new_with_key_file(
+                args.jev_url.as_deref().context("TypeSafe URL required")?,
+                key_path,
+                gateway_secret_policy(key_path, args.container_listen),
+                args.jev_model
+                    .clone()
+                    .context("TypeSafe requested model required")?,
+                args.jev_min_confidence.unwrap_or(0.85),
+                args.jev_allow_local_http,
+                jev_trust.clone(),
+            )?;
+            #[cfg(not(unix))]
+            let client = JevClient::new_with_trust(
+                args.jev_url.as_deref().context("TypeSafe URL required")?,
+                secrets.last().cloned().unwrap_or_default(),
+                args.jev_model
+                    .clone()
+                    .context("TypeSafe requested model required")?,
+                args.jev_min_confidence.unwrap_or(0.85),
+                args.jev_allow_local_http,
+                jev_trust.clone(),
+            )?;
+            Some(JevBackend::typesafe(client, source))
+        }
+        SelectedJev::RustRules(source) => {
+            let catalogue = args
+                .jev_rules_catalog
+                .as_deref()
+                .map(RuleCatalog::from_private_file)
+                .transpose()?
+                .unwrap_or_default();
+            Some(JevBackend::rust_rules(catalogue, source))
+        }
+        SelectedJev::Local(source) => {
+            let key = args
+                .jev_local_key_file
+                .as_deref()
+                .map(|path| read_gateway_secret_file(path, args.container_listen))
+                .transpose()?;
+            if let Some(key) = &key {
+                validate_credential_separation(key, secrets.iter().map(String::as_str))?;
+                secrets.push(key.clone());
+            }
+            Some(
+                JevBackend::local_openai_with_trust_and_timeout(
+                    args.jev_local_url
+                        .as_deref()
+                        .context("Local Jev URL required")?,
+                    key,
+                    args.jev_local_model
+                        .clone()
+                        .context("Local requested model required")?,
+                    args.jev_allow_local_http,
+                    source,
+                    jev_trust.clone(),
+                    args.jev_local_timeout_seconds
+                        .unwrap_or(DEFAULT_JEV_TIMEOUT_SECONDS),
+                )?
+                .with_local_disable_thinking(args.jev_local_disable_thinking),
+            )
+        }
+    };
+    Ok((jev, secrets))
+}
+
 async fn serve_owned_human_gateway(
     args: &GatewayArgs,
     tenants: Vec<gateway_config::ConfiguredTenant>,
@@ -889,6 +984,34 @@ async fn serve_owned_human_gateway(
     policy_bytes: Vec<u8>,
     jev: Option<JevBackend>,
     redactor: Redactor,
+) -> Result<()> {
+    serve_owned_human_gateway_with_hooks(
+        args,
+        tenants,
+        policy,
+        policy_bytes,
+        jev,
+        redactor,
+        None,
+        Box::pin(shutdown_signal()?),
+        None,
+    )
+    .await
+}
+
+type BoundListeners = (SocketAddr, Option<SocketAddr>, Option<SocketAddr>);
+
+#[allow(clippy::too_many_arguments)]
+async fn serve_owned_human_gateway_with_hooks(
+    args: &GatewayArgs,
+    tenants: Vec<gateway_config::ConfiguredTenant>,
+    policy: Policy,
+    policy_bytes: Vec<u8>,
+    jev: Option<JevBackend>,
+    redactor: Redactor,
+    listen_override: Option<BoundListeners>,
+    shutdown: std::pin::Pin<Box<dyn Future<Output = ()> + Send>>,
+    on_bound_hook: Option<tokio::sync::oneshot::Sender<BoundListeners>>,
 ) -> Result<()> {
     let persistent_sessions_policy = if args.persistent_sessions_dir.is_some() {
         let mut ps_policy = agentsandbox::persistent_session::PersistentSessionPolicyV1 {
@@ -935,18 +1058,29 @@ async fn serve_owned_human_gateway(
         Some(cfg) => redactor.union(&Redactor::new(cfg.redaction_secrets())),
         None => redactor,
     };
-    let ui_proxy_origin_override = effective_ui_proxy_origin_override(args)?;
-    let aifm_attachment = match args.aifm_config.as_deref() {
-        Some(aifm_path) => Some(
-            agentsandbox::aifm::AifmService::open_from_config_with_ui_proxy_origin(
-                aifm_path,
-                policy.clone(),
-                &policy_bytes,
-                Some(args.policy.clone()),
-                &redactor,
-                ui_proxy_origin_override,
-            )?,
-        ),
+    let ui_proxy_origin_override = effective_ui_proxy_origin_override(args)?.map(str::to_owned);
+    let aifm_attachment = match args.aifm_config.clone() {
+        Some(aifm_path) => {
+            let policy_c = policy.clone();
+            let policy_bytes_c = policy_bytes.clone();
+            let policy_path_c = args.policy.clone();
+            let redactor_c = redactor.clone();
+            let origin_c = ui_proxy_origin_override.clone();
+            Some(
+                tokio::task::spawn_blocking(move || {
+                    agentsandbox::aifm::AifmService::open_from_config_with_ui_proxy_origin(
+                        &aifm_path,
+                        policy_c,
+                        &policy_bytes_c,
+                        Some(policy_path_c),
+                        &redactor_c,
+                        origin_c.as_deref(),
+                    )
+                })
+                .await
+                .context("AIFM startup worker panicked")??,
+            )
+        }
         None => None,
     };
     let redactor = match &aifm_attachment {
@@ -1006,16 +1140,23 @@ async fn serve_owned_human_gateway(
         ),
         _ => None,
     };
+    let interconnect_addr_effective = listen_override
+        .map(|(_, _, ic)| ic)
+        .unwrap_or(args.interconnect_listen);
     let interconnect_tls = match (
-        args.interconnect_listen,
+        interconnect_addr_effective,
         &args.interconnect_tls_cert,
         &args.interconnect_tls_key,
         &args.interconnect_mtls_ca_cert,
     ) {
         (Some(addr), Some(cert), Some(key), Some(ca)) => {
             validate_bind(addr, args.container_listen)?;
+            let listen_effective = listen_override.map(|(l, _, _)| l).unwrap_or(args.listen);
+            let control_effective = listen_override
+                .map(|(_, c, _)| c)
+                .unwrap_or(args.control_listen);
             anyhow::ensure!(
-                addr.port() == 0 || (addr != args.listen && args.control_listen != Some(addr)),
+                addr.port() == 0 || (addr != listen_effective && control_effective != Some(addr)),
                 "--interconnect-listen must not collide with --listen or --control-listen"
             );
             Some((
@@ -1032,22 +1173,38 @@ async fn serve_owned_human_gateway(
             "--interconnect-listen requires --interconnect-tls-cert, --interconnect-tls-key, and --interconnect-mtls-ca-cert"
         ),
     };
-    let prepared = gateway_config::human_sources::resolve_owned_gateway_sources(
-        args.human_sources_manifest
-            .as_deref()
-            .context("owned human manifest required")?,
-        args.tenants_file
-            .as_deref()
-            .context("owned human tenant configuration required")?,
-        args.oidc_config.as_deref(),
-        &tenants,
-        args.max_events,
-        args.human_control_config_revision
-            .context("explicit owned human control configuration revision required")?,
-        args.human_oidc_mapping_revision,
-        redactor.clone(),
-    )?
-    .open_owned_gateway(args.require_native_compose_binding)?;
+    let manifest_path = args
+        .human_sources_manifest
+        .clone()
+        .context("owned human manifest required")?;
+    let tenants_path = args
+        .tenants_file
+        .clone()
+        .context("owned human tenant configuration required")?;
+    let oidc_path = args.oidc_config.clone();
+    let control_rev = args
+        .human_control_config_revision
+        .context("explicit owned human control configuration revision required")?;
+    let oidc_map_rev = args.human_oidc_mapping_revision;
+    let max_events = args.max_events;
+    let require_native = args.require_native_compose_binding;
+    let redactor_for_open = redactor.clone();
+    let (tenants, prepared) = tokio::task::spawn_blocking(move || {
+        let prepared = gateway_config::human_sources::resolve_owned_gateway_sources(
+            &manifest_path,
+            &tenants_path,
+            oidc_path.as_deref(),
+            &tenants,
+            max_events,
+            control_rev,
+            oidc_map_rev,
+            redactor_for_open,
+        )?
+        .open_owned_gateway(require_native)?;
+        Ok::<_, anyhow::Error>((tenants, prepared))
+    })
+    .await
+    .context("owned gateway startup worker panicked")??;
     serve_prepared_owned_human_gateway(
         args,
         tenants,
@@ -1061,6 +1218,9 @@ async fn serve_owned_human_gateway(
         public_tls,
         interconnect_tls,
         persistent_sessions_policy,
+        listen_override,
+        shutdown,
+        on_bound_hook,
     )
     .await
 }
@@ -1079,6 +1239,9 @@ async fn serve_prepared_owned_human_gateway(
     public_tls: Option<agentsandbox::tls::ServerIdentity>,
     interconnect_tls: Option<(SocketAddr, agentsandbox::tls::ServerIdentity)>,
     persistent_sessions_policy: Option<agentsandbox::persistent_session::PersistentSessionPolicyV1>,
+    listen_override: Option<BoundListeners>,
+    shutdown: std::pin::Pin<Box<dyn Future<Output = ()> + Send>>,
+    on_bound_hook: Option<tokio::sync::oneshot::Sender<BoundListeners>>,
 ) -> Result<()> {
     let policies = GatewaySessionPolicies::from_tenants(&tenants);
     let mysql_tenants = tenants
@@ -1196,9 +1359,12 @@ async fn serve_prepared_owned_human_gateway(
             maintenance_state.run_background_maintenance_tick().await;
         }
     });
-    let control = args
-        .control_listen
-        .map(|address| (address, api::gateway_control_router(state.clone())));
+    let public_listen = listen_override.map(|(l, _, _)| l).unwrap_or(args.listen);
+    let control_listen = listen_override
+        .map(|(_, c, _)| c)
+        .unwrap_or(args.control_listen);
+    let control =
+        control_listen.map(|address| (address, api::gateway_control_router(state.clone())));
     let interconnect = interconnect_tls.map(|(address, tls)| {
         (
             address,
@@ -1214,12 +1380,15 @@ async fn serve_prepared_owned_human_gateway(
     };
     let serve_result = server
         .serve_with_tls_and_interconnect(
-            (args.listen, router),
+            (public_listen, router),
             control,
             interconnect,
             public_tls,
-            shutdown_signal()?,
-            move |listen, _, interconnect_addr| {
+            shutdown,
+            move |listen, control_addr, interconnect_addr| {
+                if let Some(tx) = on_bound_hook {
+                    let _ = tx.send((listen, control_addr, interconnect_addr));
+                }
                 agentsandbox::observability::log_service_event(
                     agentsandbox::observability::SERVICE_GATEWAY,
                     "info",
@@ -1423,85 +1592,104 @@ async fn run(matches: clap::ArgMatches) -> Result<()> {
             };
             let selected_jev = select_jev(&args, backend_environment.as_deref())?;
             let jev_trust = preflight_jev(&args, selected_jev)?;
+
+            #[cfg(feature = "mysql-storage")]
+            if let Some(ha_cfg_path) = args.ha_mysql_config.clone() {
+                let ha_cfg = agentsandbox::ha_mysql::HaMysqlConfigV1::load_from_file(&ha_cfg_path)?;
+                let material = std::sync::Arc::new(
+                    agentsandbox::ha_mysql::LoadedHaMysqlMaterial::load(ha_cfg)?,
+                );
+                let pod_name = args
+                    .ha_pod_name
+                    .clone()
+                    .context("--ha-pod-name required with --ha-mysql-config")?;
+                let pod_ip = args
+                    .ha_pod_ip
+                    .context("--ha-pod-ip required with --ha-mysql-config")?;
+                let external = agentsandbox::ha_mysql::ExternalSurfaceAddrs {
+                    http: args.listen,
+                    control: args.control_listen,
+                    mtls: args.interconnect_listen,
+                };
+                let args_shared = std::sync::Arc::new(args);
+                let mat_shared = std::sync::Arc::clone(&material);
+                let leader_runner: agentsandbox::ha_mysql::LeaderRunner =
+                    std::sync::Arc::new(move |bound_tx, inner_shutdown| {
+                        let args = std::sync::Arc::clone(&args_shared);
+                        let mat = std::sync::Arc::clone(&mat_shared);
+                        let jev_trust = jev_trust.clone();
+                        Box::pin(async move {
+                            let tenants_path = args
+                                .tenants_file
+                                .as_deref()
+                                .context("owned human tenant configuration required")?;
+                            let tenants = gateway_config::load_owned_tenants(tenants_path)?;
+                            let (jev, extra_secrets) =
+                                build_gateway_jev(&args, selected_jev, &jev_trust)?;
+                            let mut all_secrets = extra_secrets;
+                            all_secrets.extend(mat.redaction_secrets());
+                            let redactor = Redactor::new(vec![]).union(&Redactor::new(all_secrets));
+                            if let Some(backend) = &jev {
+                                backend.validate_redaction(&redactor)?;
+                            }
+                            let policy_bytes = read_trusted_policy_file(&args.policy)?;
+                            let policy: Policy = serde_json::from_slice(&policy_bytes)
+                                .context("Politique locale invalide")?;
+                            gateway_config::validate_policies_for(
+                                &tenants,
+                                args.max_events,
+                                args.audit_max_bytes,
+                            )?;
+                            let loopback = SocketAddr::from(([127, 0, 0, 1], 0));
+                            let listen_override = (
+                                loopback,
+                                args.control_listen.map(|_| loopback),
+                                args.interconnect_listen.map(|_| loopback),
+                            );
+                            let (tx_inner, rx_inner) = tokio::sync::oneshot::channel();
+                            tokio::spawn(async move {
+                                if let Ok((http, control, mtls)) = rx_inner.await {
+                                    let _ = bound_tx.send(
+                                        agentsandbox::ha_mysql::BoundInnerListeners {
+                                            http,
+                                            control,
+                                            mtls,
+                                        },
+                                    );
+                                }
+                            });
+                            serve_owned_human_gateway_with_hooks(
+                                &args,
+                                tenants,
+                                policy,
+                                policy_bytes,
+                                jev,
+                                redactor,
+                                Some(listen_override),
+                                inner_shutdown,
+                                Some(tx_inner),
+                            )
+                            .await
+                        })
+                    });
+                return agentsandbox::ha_mysql::run_ha_supervisor(
+                    material,
+                    pod_name,
+                    pod_ip,
+                    external,
+                    Box::pin(shutdown_signal()?),
+                    None,
+                    leader_runner,
+                )
+                .await;
+            }
+
             let tenants_path = args
                 .tenants_file
                 .as_deref()
                 .context("owned human tenant configuration required")?;
             let tenants = gateway_config::load_owned_tenants(tenants_path)?;
-            let mut secrets = Vec::new();
-            let jev = match selected_jev {
-                SelectedJev::Disabled => None,
-                SelectedJev::TypeSafe(source) => {
-                    let key_path = args
-                        .jev_key_file
-                        .as_deref()
-                        .context("TypeSafe key file required")?;
-                    let key = read_gateway_secret_file(key_path, args.container_listen)?;
-                    validate_credential_separation(&key, secrets.iter().map(String::as_str))?;
-                    secrets.push(key);
-                    #[cfg(unix)]
-                    let client = JevClient::new_with_key_file(
-                        args.jev_url.as_deref().context("TypeSafe URL required")?,
-                        key_path,
-                        gateway_secret_policy(key_path, args.container_listen),
-                        args.jev_model
-                            .clone()
-                            .context("TypeSafe requested model required")?,
-                        args.jev_min_confidence.unwrap_or(0.85),
-                        args.jev_allow_local_http,
-                        jev_trust.clone(),
-                    )?;
-                    #[cfg(not(unix))]
-                    let client = JevClient::new_with_trust(
-                        args.jev_url.as_deref().context("TypeSafe URL required")?,
-                        secrets.last().cloned().unwrap_or_default(),
-                        args.jev_model
-                            .clone()
-                            .context("TypeSafe requested model required")?,
-                        args.jev_min_confidence.unwrap_or(0.85),
-                        args.jev_allow_local_http,
-                        jev_trust.clone(),
-                    )?;
-                    Some(JevBackend::typesafe(client, source))
-                }
-                SelectedJev::RustRules(source) => {
-                    let catalogue = args
-                        .jev_rules_catalog
-                        .as_deref()
-                        .map(RuleCatalog::from_private_file)
-                        .transpose()?
-                        .unwrap_or_default();
-                    Some(JevBackend::rust_rules(catalogue, source))
-                }
-                SelectedJev::Local(source) => {
-                    let key = args
-                        .jev_local_key_file
-                        .as_deref()
-                        .map(|path| read_gateway_secret_file(path, args.container_listen))
-                        .transpose()?;
-                    if let Some(key) = &key {
-                        validate_credential_separation(key, secrets.iter().map(String::as_str))?;
-                        secrets.push(key.clone());
-                    }
-                    Some(
-                        JevBackend::local_openai_with_trust_and_timeout(
-                            args.jev_local_url
-                                .as_deref()
-                                .context("Local Jev URL required")?,
-                            key,
-                            args.jev_local_model
-                                .clone()
-                                .context("Local requested model required")?,
-                            args.jev_allow_local_http,
-                            source,
-                            jev_trust.clone(),
-                            args.jev_local_timeout_seconds
-                                .unwrap_or(DEFAULT_JEV_TIMEOUT_SECONDS),
-                        )?
-                        .with_local_disable_thinking(args.jev_local_disable_thinking),
-                    )
-                }
-            };
+            let (jev, secrets) = build_gateway_jev(&args, selected_jev, &jev_trust)?;
             let redactor = Redactor::new(vec![]).union(&Redactor::new(secrets));
             if let Some(backend) = &jev {
                 backend.validate_redaction(&redactor)?;

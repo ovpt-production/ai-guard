@@ -65,6 +65,17 @@ spec:
         - ports:
             - port: "3306"
               protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            app: gateway
+      toPorts:
+        - ports:
+            - port: "8787"
+              protocol: TCP
+            - port: "8788"
+              protocol: TCP
+            - port: "8443"
+              protocol: TCP
 ---
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy

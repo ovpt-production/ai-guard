@@ -1,6 +1,6 @@
-# Opt-in durable MySQL 8.4 TLS backend for ai-guard on Kubernetes clusters
-# without a block-RWO CSI StorageClass (compatible with owned MySQL + OIDC).
-# PSS restricted compliant (non-root UID 999, drop ALL, RuntimeDefault seccomp).
+# Durable MySQL 8.4.13 strict TLS backend for ai-guard Active-Standby HA (`GAP-AIG-HA-01`).
+# PSS restricted compliant (non-root UID 999, drop ALL, RuntimeDefault seccomp,
+# readOnlyRootFilesystem, bounded emptyDir.sizeLimit, VAP ovpt-pod-runtime-hardening).
 apiVersion: v1
 kind: Service
 metadata:
@@ -43,6 +43,16 @@ spec:
       # direct disk I/O + buffer pool mmap) stays on hardened runc per Mandat 299 §3 B4.
       automountServiceAccountToken: false
       enableServiceLinks: false
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: NotIn
+                    values:
+                      - qa-worker-03
       securityContext:
         runAsNonRoot: true
         runAsUser: 999
@@ -52,7 +62,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: mysql
-          image: docker.io/library/mysql:8.4.4@sha256:6b21a5256f7509a29f029f9506253257825a7243440d096d6b99a2c4f6934d89
+          image: docker.io/library/mysql:8.4.13@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea
           imagePullPolicy: IfNotPresent
           args:
             - "--require-secure-transport=ON"
@@ -60,12 +70,22 @@ spec:
             - "--ssl-cert=/run/mysql-tls/tls.crt"
             - "--ssl-key=/run/mysql-tls/tls.key"
             - "--innodb-flush-method=fsync"
+            - "--innodb-flush-log-at-trx-commit=1"
+            - "--innodb-buffer-pool-size=128M"
+            - "--performance-schema=OFF"
+            - "--max-connections=64"
             - "--skip-name-resolve"
             - "--socket=/var/run/mysqld/mysqld.sock"
             - "--pid-file=/var/run/mysqld/mysqld.pid"
           env:
             - name: MYSQL_ROOT_PASSWORD_FILE
               value: "/run/mysql-secrets/root-password"
+            - name: MYSQL_DATABASE
+              value: "ai_guard_ha"
+            - name: MYSQL_USER
+              value: "aiguard_ha"
+            - name: MYSQL_PASSWORD_FILE
+              value: "/run/mysql-secrets/user-password"
           ports:
             - name: mysql-tls
               containerPort: 3306
@@ -76,12 +96,39 @@ spec:
               drop: ["ALL"]
           resources:
             requests:
-              cpu: "250m"
-              memory: "512Mi"
+              cpu: "25m"
+              memory: "256Mi"
             limits:
               cpu: "1000m"
-              memory: "1Gi"
+              memory: "640Mi"
               ephemeral-storage: "512Mi"
+          startupProbe:
+            exec:
+              command:
+                - mysqladmin
+                - ping
+                - --socket=/var/run/mysqld/mysqld.sock
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 36
+          readinessProbe:
+            exec:
+              command:
+                - mysqladmin
+                - ping
+                - --socket=/var/run/mysqld/mysqld.sock
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            exec:
+              command:
+                - mysqladmin
+                - ping
+                - --socket=/var/run/mysqld/mysqld.sock
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
           volumeMounts:
             - name: mysql-data
               mountPath: /var/lib/mysql
@@ -110,11 +157,11 @@ spec:
         - name: mysql-tls
           secret:
             secretName: ai-guard-mysql-tls
-            defaultMode: 256
+            defaultMode: 288
         - name: mysql-secrets
           secret:
             secretName: ai-guard-mysql-credentials
-            defaultMode: 256
+            defaultMode: 288
   volumeClaimTemplates:
     - metadata:
         name: mysql-data
