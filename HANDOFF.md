@@ -4,6 +4,15 @@
 - **Version courante** : `26.12.29` (CalVer `M325` / `OVPT-VERSION-1`)
 - **Archive historique pré-purge (lecture seule scellée)** : `/Volumes/Home/MacStudioData/archives-ro-m326-pre-purge/ai-guard/HANDOFF.md` (`509 KiB`, `SHA256SUMS` vérifié)
 
+## Intervention 1 janvier 2027 — owner-bind ateliers persistants
+
+- **Branche** : `cursor/fix-settle-execution-workspace-owner-ae0d`
+- **SHA de départ** : `6d82968765ea76ef5618b4a5cf70bf0c1341870c`
+- **Constat** : un contexte Administration `SettleExecution` listait l'atelier d'un autre principal (`internal_ui_endpoint` compris) parce que `is_admin` levait `required_owner`.
+- **Correctif** : `can_cross_owner` exige `ManageMemberships` ; `can_admin_write` ne retient plus `SettleExecution` ni `StopSession`.
+- **Preuves** : reproduction `RED` sur le listage cross-owner ; après correctif, `m311_` `8/8` `PASS` dont `settle_execution_and_approve_launch_cannot_cross_owner_persistent_workspaces`.
+- **Hors périmètre** : Kill-Switch data-workspace, `can_sync_skills` de `enterprise_governance.rs`, campagne `cargo test --locked` complète (`NOT_RUN` ici).
+
 ## État courant (M326 Clean-Slate)
 
 - **Branche de pré-staging Vague 2A** : `feat/m326-clean-slate-ai-guard`
