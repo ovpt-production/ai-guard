@@ -1,5 +1,14 @@
 # AI-Guard — Handoff (M326 Clean-Slate)
 
+## Lot courant — 2027-01-01T18:32:00Z
+
+- Branche `cursor/fix-delegated-governance-write-cf79`, départ `6d82968765ea76ef5618b4a5cf70bf0c1341870c`.
+- Correctif : `ApproveEgress` et `SettleExecution` ne confèrent plus `has_enterprise_governance_write` ni `AdminEmergencyContain`.
+- Preuve RED : membership `ApproveEgress` seul et `SettleExecution` seul → `POST /api/v1/human/admin/providers` `201`.
+- Preuve GREEN : mêmes memberships → `403` sur providers, workspace-policy et contain tenant ; `ManageMemberships` conserve `201`/`200` et contain `428` sans MFA.
+- Commandes : `cargo test --locked --offline --lib enterprise_governance` PASS `5/5` ; `cargo test --locked --offline --lib m321_write_auth_tests` PASS `1/1`.
+- Hors périmètre : `StopSession` comme autorité de contain ; mock front AUI-3562.
+
 - **Produit** : `ai-guard` (`agentsandbox` — dépôt **PUBLIC**, licence Apache-2.0)
 - **Version courante** : `26.12.29` (CalVer `M325` / `OVPT-VERSION-1`)
 - **Archive historique pré-purge (lecture seule scellée)** : `/Volumes/Home/MacStudioData/archives-ro-m326-pre-purge/ai-guard/HANDOFF.md` (`509 KiB`, `SHA256SUMS` vérifié)

@@ -3673,6 +3673,10 @@ mod cld040_tests;
 mod workload_collision_tests;
 
 #[cfg(test)]
+#[path = "human/enterprise_governance_auth_tests.rs"]
+mod enterprise_governance_auth_tests;
+
+#[cfg(test)]
 mod admission_tests {
     use super::*;
     use crate::api::read_execution_tests::{human_get, local_identity_state};

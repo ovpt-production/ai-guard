@@ -126,9 +126,7 @@ pub(crate) struct StoredEnterpriseWorkspacePolicyWriteV1 {
 pub(crate) fn has_enterprise_governance_write(scope: &AuthorizedScopeV1) -> bool {
     scope.mode() == ContextModeV1::Administration
         && (scope.has_capability(HumanCapabilityV1::ManageMemberships)
-            || scope.has_capability(HumanCapabilityV1::ManageGrants)
-            || scope.has_capability(HumanCapabilityV1::ApproveEgress)
-            || scope.has_capability(HumanCapabilityV1::SettleExecution))
+            || scope.has_capability(HumanCapabilityV1::ManageGrants))
 }
 
 fn prepare_enterprise_event(redactor: &Redactor, event: Event) -> anyhow::Result<(Event, String)> {
@@ -345,5 +343,51 @@ impl Store {
             audit_event_id,
             audit_hash: stored.hash,
         })
+    }
+}
+
+#[cfg(test)]
+mod enterprise_governance_write_auth_tests {
+    use super::*;
+    use crate::identity::{MembershipV1, PrincipalRefV1, authorize_context};
+
+    fn administration_scope(capabilities: &[HumanCapabilityV1]) -> AuthorizedScopeV1 {
+        let principal = PrincipalRefV1::HumanLocal {
+            installation_id: "909d9572-f1a2-4a53-ad8b-a741030a2b18".into(),
+            account_id: "290a1a3b-8538-49ef-a830-25df6fa19030".into(),
+        };
+        let membership = MembershipV1 {
+            version: 1,
+            membership_id: "11111111-1111-4111-8111-111111111111".into(),
+            principal: principal.clone(),
+            tenant_id: "tenant-a".into(),
+            organization_scope: "org-a".into(),
+            revision: 1,
+            active: true,
+            capabilities: capabilities.iter().copied().collect(),
+        };
+        authorize_context(&principal, &membership, ContextModeV1::Administration, 1).unwrap()
+    }
+
+    #[test]
+    fn approve_egress_and_settle_execution_do_not_confer_enterprise_governance_write() {
+        assert!(
+            !has_enterprise_governance_write(&administration_scope(&[
+                HumanCapabilityV1::ApproveEgress
+            ])),
+            "ApproveEgress is limited to egress grant and policy routes"
+        );
+        assert!(
+            !has_enterprise_governance_write(&administration_scope(&[
+                HumanCapabilityV1::SettleExecution
+            ])),
+            "SettleExecution is limited to execution-settlement routes"
+        );
+        assert!(has_enterprise_governance_write(&administration_scope(&[
+            HumanCapabilityV1::ManageMemberships
+        ])));
+        assert!(has_enterprise_governance_write(&administration_scope(&[
+            HumanCapabilityV1::ManageGrants
+        ])));
     }
 }

@@ -51,7 +51,6 @@ impl M321WriteAuth {
             Self::AdminEmergencyContain => {
                 scope.mode() == ContextModeV1::Administration
                     && (scope.has_capability(HumanCapabilityV1::StopSession)
-                        || scope.has_capability(HumanCapabilityV1::ApproveEgress)
                         || has_enterprise_governance_write(scope))
             }
             Self::AdminEmergencyRevoke => {
@@ -734,5 +733,54 @@ impl Store {
             self.commit_checked(tx)?;
             Ok(out)
         }
+    }
+}
+
+#[cfg(test)]
+mod m321_write_auth_tests {
+    use super::*;
+    use crate::identity::{MembershipV1, PrincipalRefV1, authorize_context};
+
+    fn administration_scope(capabilities: &[HumanCapabilityV1]) -> AuthorizedScopeV1 {
+        let principal = PrincipalRefV1::HumanLocal {
+            installation_id: "909d9572-f1a2-4a53-ad8b-a741030a2b18".into(),
+            account_id: "290a1a3b-8538-49ef-a830-25df6fa19030".into(),
+        };
+        let membership = MembershipV1 {
+            version: 1,
+            membership_id: "11111111-1111-4111-8111-111111111111".into(),
+            principal: principal.clone(),
+            tenant_id: "tenant-a".into(),
+            organization_scope: "org-a".into(),
+            revision: 1,
+            active: true,
+            capabilities: capabilities.iter().copied().collect(),
+        };
+        authorize_context(&principal, &membership, ContextModeV1::Administration, 1).unwrap()
+    }
+
+    #[test]
+    fn approve_egress_and_settle_execution_do_not_confer_emergency_contain() {
+        assert!(
+            !M321WriteAuth::AdminEmergencyContain
+                .permits(&administration_scope(&[HumanCapabilityV1::ApproveEgress])),
+            "ApproveEgress must not unlock tenant emergency containment"
+        );
+        assert!(
+            !M321WriteAuth::AdminEmergencyContain
+                .permits(&administration_scope(&[HumanCapabilityV1::SettleExecution])),
+            "SettleExecution must not unlock tenant emergency containment"
+        );
+        assert!(
+            M321WriteAuth::AdminEmergencyContain.permits(&administration_scope(&[
+                HumanCapabilityV1::ManageMemberships
+            ]))
+        );
+        assert!(
+            M321WriteAuth::AdminEmergencyContain.permits(&administration_scope(&[
+                HumanCapabilityV1::StopSession,
+                HumanCapabilityV1::ReadTenantMetadata
+            ]))
+        );
     }
 }
