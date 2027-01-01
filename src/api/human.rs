@@ -16,6 +16,8 @@ mod brokers;
 /// Proposed owned (formats 14/15) human broker registry projection, served on
 /// its own path because its page shape is not the legacy page's.
 mod brokers_owned;
+#[cfg(all(test, unix))]
+mod delegated_governance_auth_tests;
 pub(super) mod enterprise_governance;
 pub(super) mod ephemeral_sandboxes;
 #[cfg(test)]
@@ -673,6 +675,35 @@ impl VerifiedHuman {
         match &self.source {
             HumanProofSource::Local(_) => None,
             HumanProofSource::Oidc(proof) => proof.authorized_data_workspaces.as_ref(),
+        }
+    }
+    #[cfg(test)]
+    pub(super) fn oidc_for_test(
+        principal: PrincipalRefV1,
+        authorized_data_workspaces: Option<super::oidc::AuthorizedDataWorkspacesV1>,
+    ) -> Self {
+        Self {
+            credential: HumanAuthenticationProof {
+                principal: principal.clone(),
+                credential_id: "test-oidc-auth".to_owned(),
+                revision: 1,
+                expires_at: None,
+            },
+            source: HumanProofSource::Oidc(Box::new(super::oidc::OidcHumanProof {
+                principal,
+                authentication_id: "test-oidc-auth".to_owned(),
+                generation: 1,
+                digest: [0u8; 32],
+                expires_at: i64::MAX / 2,
+                deadline: Instant::now() + Duration::from_secs(300),
+                ceiling: HumanCapabilityV1::ALL.into_iter().collect(),
+                mapping_revision: "test-rev".to_owned(),
+                authorized_data_workspaces,
+                mfa_verified_at: None,
+            })),
+            digest: [0u8; 32],
+            redactor: Redactor::new(vec![]),
+            _owned_usage: None,
         }
     }
 }

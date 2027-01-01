@@ -306,6 +306,7 @@ fn router_for_service(
     timeouts: Timeouts,
     service: &'static str,
 ) -> anyhow::Result<Router> {
+    crate::tls::ensure_crypto_provider();
     let state = Ingress {
         origin: upstream_origin(upstream)?,
         client: reqwest::Client::builder()

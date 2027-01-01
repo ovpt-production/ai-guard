@@ -52,6 +52,7 @@ impl Client {
     /// public roots and a sensitive bearer header.
     pub(super) fn build(gateway: &str, ca: Option<&PrivateFile>, token: &str) -> Result<Self> {
         let origin = origin(gateway)?;
+        crate::tls::ensure_crypto_provider();
         let mut builder = reqwest::Client::builder()
             .https_only(origin.scheme() == "https")
             .http1_only()

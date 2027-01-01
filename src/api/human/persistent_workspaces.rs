@@ -11,8 +11,15 @@
 //! - Tenant, principal, and capabilities come strictly from verified Rust human auth +
 //!   `X-AI-Guard-Context` (never headers, query parameters, or JSON bodies).
 //! - Standard users only see and act on workspaces where `owner_principal_id` matches
-//!   their canonical principal; `Administration` mode extends both to the whole tenant.
+//!   their canonical principal. Tenant-wide listing requires an `Administration`
+//!   context holding `ReadTenantMetadata` or `ManageMemberships`; cross-owner
+//!   readiness, start, pause, kill, skills-sync, and UI-ticket issuance require
+//!   `Administration` holding `ManageMemberships`. `SettleExecution`, `StopSession`,
+//!   `ApproveLaunch`, and other administration capabilities do not lift the owner bind.
 //!   Pause and kill require `StopSession` in every mode.
+//! - Data-workspace Kill-Switch is a tenant-admin control: `Administration` plus
+//!   `ManageMemberships` and `StopSession`. Personal `StopSession` and other
+//!   Administration openers cannot fire it.
 //! - Re-verifies active human context (`verify_still_active`) BEFORE executing any
 //!   mutating action (PNC-G4), and forwards Kill-Switch revocations directly to
 //!   `KillSwitchCoordinator` so live WebSockets/SSE drop immediately.
@@ -113,6 +120,16 @@ struct HumanWorkspaceCaller {
     is_admin: bool,
     can_stop: bool,
     can_admin_write: bool,
+    can_inventory_tenant_workspaces: bool,
+    can_cross_owner: bool,
+}
+
+fn owner_bind(caller: &HumanWorkspaceCaller) -> Option<String> {
+    if caller.can_cross_owner {
+        None
+    } else {
+        Some(caller.principal_id.clone())
+    }
 }
 
 fn canonical_human_principal_id(principal: &PrincipalRefV1) -> ApiResult<String> {
@@ -178,11 +195,17 @@ async fn resolve_caller_with_profile(
         let principal_id = canonical_human_principal_id(scope.principal())?;
         let is_admin = scope.mode() == ContextModeV1::Administration;
         let can_stop = scope.has_capability(HumanCapabilityV1::StopSession);
+        let can_manage_memberships = scope.has_capability(HumanCapabilityV1::ManageMemberships);
+        // AUD-P5-AIGUARD-014: ApproveLaunch/SettleExecution/StopSession open a
+        // scoped Administration context without tenant-wide authority. Tenant
+        // inventory listing requires ReadTenantMetadata or ManageMemberships;
+        // cross-owner actions require ManageMemberships.
+        let can_inventory_tenant_workspaces = is_admin
+            && (scope.has_capability(HumanCapabilityV1::ReadTenantMetadata)
+                || can_manage_memberships);
+        let can_cross_owner = is_admin && can_manage_memberships;
         let can_admin_write = is_admin
-            && (scope.has_capability(HumanCapabilityV1::ManageMemberships)
-                || scope.has_capability(HumanCapabilityV1::ManageGrants)
-                || scope.has_capability(HumanCapabilityV1::StopSession)
-                || scope.has_capability(HumanCapabilityV1::SettleExecution));
+            && (can_manage_memberships || scope.has_capability(HumanCapabilityV1::ManageGrants));
         if require_stop && !can_stop {
             return Err(failure(
                 StatusCode::FORBIDDEN,
@@ -226,6 +249,8 @@ async fn resolve_caller_with_profile(
                 is_admin,
                 can_stop,
                 can_admin_write,
+                can_inventory_tenant_workspaces,
+                can_cross_owner,
             },
         ))
     };
@@ -379,7 +404,7 @@ async fn list_workspaces(
             can_start,
         }));
     };
-    let owner_filter = if caller.is_admin {
+    let owner_filter = if caller.can_inventory_tenant_workspaces {
         None
     } else {
         Some(caller.principal_id)
@@ -543,11 +568,7 @@ async fn workspace_readiness(
             "review_permissions",
         ));
     };
-    let required_owner = if caller.is_admin {
-        None
-    } else {
-        Some(caller.principal_id)
-    };
+    let required_owner = owner_bind(&caller);
     let ks = Arc::clone(state.kill_switch());
     let allowed = proof.authorized_data_workspaces().cloned();
     let readiness = tokio::task::spawn_blocking(move || {
@@ -608,11 +629,7 @@ async fn start_workspace(
     };
     // PNC-G4: verify active human context BEFORE mutating.
     verify_still_active(&state, &proof, &headers, &context).await?;
-    let required_owner = if caller.is_admin {
-        None
-    } else {
-        Some(caller.principal_id.clone())
-    };
+    let required_owner = owner_bind(&caller);
     let actor_id = caller.principal_id;
     let ks = Arc::clone(state.kill_switch());
     let allowed = proof.authorized_data_workspaces().cloned();
@@ -675,11 +692,7 @@ async fn sync_workspace_skills(
     };
     // PNC-G4: verify active human context BEFORE mutating.
     verify_still_active(&state, &proof, &headers, &context).await?;
-    let required_owner = if caller.is_admin {
-        None
-    } else {
-        Some(caller.principal_id.clone())
-    };
+    let required_owner = owner_bind(&caller);
     let actor_id = caller.principal_id;
     let ks = Arc::clone(state.kill_switch());
     let allowed = proof.authorized_data_workspaces().cloned();
@@ -734,11 +747,7 @@ async fn pause_workspace(
     };
     // PNC-G4: verify active human context BEFORE mutating.
     verify_still_active(&state, &proof, &headers, &context).await?;
-    let required_owner = if caller.is_admin {
-        None
-    } else {
-        Some(caller.principal_id.clone())
-    };
+    let required_owner = owner_bind(&caller);
     let actor_id = caller.principal_id;
     let reason = req.reason.unwrap_or_else(|| "dashboard_pause".to_owned());
     let allowed = proof.authorized_data_workspaces().cloned();
@@ -793,11 +802,7 @@ async fn kill_workspace(
     };
     // PNC-G4: verify active human context BEFORE mutating.
     verify_still_active(&state, &proof, &headers, &context).await?;
-    let required_owner = if caller.is_admin {
-        None
-    } else {
-        Some(caller.principal_id.clone())
-    };
+    let required_owner = owner_bind(&caller);
     let actor_id = caller.principal_id;
     let reason = req
         .reason
@@ -862,11 +867,7 @@ async fn issue_ui_ticket(
         ));
     };
     verify_still_active(&state, &proof, &headers, &context).await?;
-    let required_owner = if caller.is_admin {
-        None
-    } else {
-        Some(caller.principal_id.clone())
-    };
+    let required_owner = owner_bind(&caller);
     let actor_id = caller.principal_id;
     let ks = Arc::clone(state.kill_switch());
     let allowed = proof.authorized_data_workspaces().cloned();
@@ -903,11 +904,11 @@ async fn kill_data_workspace(
 ) -> ApiResult<Json<DataWorkspaceKillSwitchResponseV1>> {
     let data_workspace_id = parse_workspace_id(&data_workspace_raw)?;
     let (context, caller) = resolve_caller(&state, &proof, &headers, true).await?;
-    if !caller.is_admin {
+    if !caller.can_cross_owner {
         return Err(failure(
             StatusCode::FORBIDDEN,
             "permission_denied",
-            "An Administration context with StopSession is required to trigger a workspace Kill-Switch.",
+            "An Administration context with ManageMemberships and StopSession is required to trigger a workspace Kill-Switch.",
             "review_permissions",
         ));
     }
@@ -1104,7 +1105,7 @@ mod m311_personal_workspace_and_bootstrap_tests {
         }
     }
 
-    fn build_aifm_service(
+    pub(super) fn build_aifm_service(
         dir: &Path,
         tenant_a: Uuid,
         tenant_b: Uuid,
@@ -1187,7 +1188,7 @@ mod m311_personal_workspace_and_bootstrap_tests {
         (svc, redactor)
     }
 
-    fn owned_startup_with_redactor(
+    pub(super) fn owned_startup_with_redactor(
         fixture: &NativeFixture,
         extra: &Redactor,
     ) -> crate::human_authority::startup::HumanOwnedStartupBundle {
@@ -1213,7 +1214,7 @@ mod m311_personal_workspace_and_bootstrap_tests {
         crate::human_authority::startup::HumanOwnedStartupBundle::open_native_sqlite(req).unwrap()
     }
 
-    async fn send_json(
+    pub(super) async fn send_json(
         router: &Router,
         method: axum::http::Method,
         uri: &str,
@@ -1248,7 +1249,7 @@ mod m311_personal_workspace_and_bootstrap_tests {
         (status, json)
     }
 
-    fn context_id(identity: &Value, mode: &str) -> String {
+    pub(super) fn context_id(identity: &Value, mode: &str) -> String {
         identity["contexts"]
             .as_array()
             .unwrap()
@@ -2086,3 +2087,7 @@ mod m311_personal_workspace_and_bootstrap_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "persistent_workspaces_authz_tests.rs"]
+mod persistent_workspaces_authz_tests;

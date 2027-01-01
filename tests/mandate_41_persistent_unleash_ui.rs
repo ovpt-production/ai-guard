@@ -3029,7 +3029,7 @@ async fn start_m41_mock_k8s(
         },
     };
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    agentsandbox::tls::ensure_crypto_provider();
     let ca_key = dir.join("k8s-ca.key");
     let ca_crt = dir.join("k8s-ca.crt");
     let srv_key = dir.join("k8s-srv.key");

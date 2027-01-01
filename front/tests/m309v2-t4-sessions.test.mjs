@@ -428,7 +428,7 @@ test("P1 AUI-4398: ps-revoke, pw-kill, dws-kill and ephemeral-kill freeze inputs
       killPersistentWorkspace: () => wsPending.promise,
       killDataWorkspace: () => dwsPending.promise,
     },
-    { mode: "administration" },
+    { mode: "administration", capabilitiesExtra: ["stop_session", "manage_memberships"] },
   );
   try {
     // 1. ps-revoke-dialog with removeVolume=true (switch to isolated sub-tab per R2-V1-AUI-1598)

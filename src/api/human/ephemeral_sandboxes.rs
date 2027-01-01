@@ -6,7 +6,8 @@
 //! - Tenant, principal, and capabilities come strictly from verified Rust human auth +
 //!   `X-AI-Guard-Context` (never headers, query parameters, or JSON bodies).
 //! - A mission carries no human owner: only an `Administration` context holding
-//!   `StopSession` may kill one (the tenant-wide rule of persistent sessions).
+//!   `ManageMemberships` and `StopSession` may kill one. Personal `StopSession`
+//!   and other Administration openers stay denied.
 //! - Re-verifies active human context (`verify_still_active`) BEFORE executing any
 //!   emergency stop (PNC-G4), and forwards revocations directly to `KillSwitchCoordinator`.
 
@@ -99,7 +100,10 @@ async fn resolve_caller(
         let principal_id = canonical_human_principal_id(scope.principal())?;
         let is_admin = scope.mode() == ContextModeV1::Administration;
         if require_stop {
-            if !is_admin || !scope.has_capability(HumanCapabilityV1::StopSession) {
+            if !is_admin
+                || !scope.has_capability(HumanCapabilityV1::ManageMemberships)
+                || !scope.has_capability(HumanCapabilityV1::StopSession)
+            {
                 return Err(failure(
                     StatusCode::FORBIDDEN,
                     "permission_denied",

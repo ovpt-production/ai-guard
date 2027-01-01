@@ -253,6 +253,11 @@ doctor:
 	else \
 	  printf '  [KO]   Rust      : absent -> installez rustup : https://rustup.rs\n'; issues=$$((issues + 1)); \
 	fi; \
+	if command -v cmake >/dev/null 2>&1; then \
+	  printf '  [OK]   CMake     : %s\n' "$$(cmake --version | head -n 1)"; \
+	else \
+	  printf '  [WARN] CMake     : absent (recommandé pour compiler aws-lc-sys / TLS hybride -> `brew install cmake` sur macOS ou `apt install cmake` sur Linux)\n'; \
+	fi; \
 	if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then \
 	  printf '  [OK]   Node/npm  : %s / npm %s\n' "$$(node --version)" "$$(npm --version)"; \
 	else \

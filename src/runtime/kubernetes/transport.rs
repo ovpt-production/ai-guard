@@ -61,6 +61,7 @@ impl Transport {
 
     #[cfg(test)]
     pub(crate) fn new_test_loopback(endpoint: String) -> Self {
+        crate::tls::ensure_crypto_provider();
         let client = Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -828,6 +829,7 @@ fn transport_error(error: reqwest::Error) -> KubernetesError {
 }
 
 fn build_pinned_client(credentials: &KubernetesCredentials) -> KubernetesResult<Client> {
+    crate::tls::ensure_crypto_provider();
     let certificates = crate::tls::certificates(credentials.ca_file().bytes())
         .map_err(|_| KubernetesError::InvalidCredentials)?;
     let mut builder = Client::builder()
@@ -912,6 +914,7 @@ impl StandaloneTokenReviewTransport {
         {
             return Err(KubernetesError::InvalidCredentials);
         }
+        crate::tls::ensure_crypto_provider();
         let certificates =
             crate::tls::certificates(ca_pem).map_err(|_| KubernetesError::InvalidCredentials)?;
         let mut builder = Client::builder()

@@ -119,6 +119,7 @@ pub(super) fn prepare(
     let mut authorization = header::HeaderValue::from_str(&format!("Bearer {bearer}"))
         .map_err(|_| HeldCreateClientError::InvalidConfiguration)?;
     authorization.set_sensitive(true);
+    crate::tls::ensure_crypto_provider();
     let mut builder = reqwest::Client::builder()
         .https_only(origin.scheme() == "https")
         .http1_only()

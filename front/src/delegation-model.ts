@@ -48,9 +48,24 @@ export function workspaceStopAvailable(context: HumanContext | null): boolean {
   return context !== null && holds(context, "stop_session");
 }
 
-/** Tenant-wide data-workspace Kill-Switch requires Administration mode + StopSession (AUD-P5-AIGUARD-022). */
+/** Ephemeral sandbox kill requires Administration mode + ManageMemberships + StopSession. */
+export function ephemeralSandboxStopAvailable(context: HumanContext | null): boolean {
+  return (
+    context !== null
+    && context.mode === "administration"
+    && holds(context, "manage_memberships")
+    && holds(context, "stop_session")
+  );
+}
+
+/** Tenant-wide data-workspace Kill-Switch requires Administration mode + ManageMemberships + StopSession. */
 export function dataWorkspaceKillSwitchAvailable(context: HumanContext | null): boolean {
-  return context !== null && context.mode === "administration" && holds(context, "stop_session");
+  return (
+    context !== null
+    && context.mode === "administration"
+    && holds(context, "manage_memberships")
+    && holds(context, "stop_session")
+  );
 }
 
 export interface CapabilityChoice {

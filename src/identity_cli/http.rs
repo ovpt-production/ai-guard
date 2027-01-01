@@ -423,6 +423,7 @@ fn build_http_with_read_timeout(
     trust: &ClientTrust,
     read_timeout: ReadTimeout,
 ) -> Result<reqwest::Client> {
+    crate::tls::ensure_crypto_provider();
     trust
         .apply_to_client(reqwest::Client::builder())
         .map_err(|_| anyhow::anyhow!("gateway CA configuration is invalid or unavailable"))?

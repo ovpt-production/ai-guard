@@ -836,17 +836,18 @@ async fn c17_session_stop_survives_concurrent_write_epoch_contention() -> anyhow
     Ok(())
 }
 
-/// OPUS-030: a Mode 2 mission carries no human owner, so stopping an
-/// ephemeral sandbox takes an administration context holding `stop_session`;
-/// pausing or killing a persistent workspace takes `stop_session` in every
-/// mode. Another administration capability alone, or a personal
-/// `stop_session` on a mission, is refused `403 permission_denied`. This
-/// gateway has no AIFM service: an admitted stop reaches `404 not_found`.
+/// OPUS-030: tenant-wide destructive controls (ephemeral sandbox kill and
+/// data-workspace Kill-Switch) require an administration context holding BOTH
+/// `ManageMemberships` and `StopSession`; pausing or killing a persistent
+/// workspace takes `stop_session` in every mode. Another administration
+/// capability alone, personal `stop_session`, or `ManageMemberships` without
+/// `stop_session` is refused `403 permission_denied`. This gateway has no AIFM
+/// service: an admitted stop reaches `404 not_found`.
 #[tokio::test]
 async fn opus_030_ownerless_stops_require_stop_session_at_tenant_scope() -> anyhow::Result<()> {
     let fixture = NativeBrokerFixture::with_activated(FollowUp::ExecutionLifecycle)?;
     let local = fixture.local.as_ref().expect("ExecutionLifecycle local");
-    // Administration without `stop_session`.
+    // Administration without `stop_session` or `ManageMemberships`.
     let settler = local.a_settler.as_ref().expect("settler");
     let operator = &local.a_administrator;
     let stopper = &local.a_unshared_stopper;
@@ -866,9 +867,37 @@ async fn opus_030_ownerless_stops_require_stop_session_at_tenant_scope() -> anyh
         ("settler", settler, admin, &data_workspace_kill, denied),
         ("stopper", stopper, personal, &sandbox_kill, denied),
         ("stopper", stopper, personal, &data_workspace_kill, denied),
-        ("operator", operator, admin, &sandbox_kill, admitted),
+        ("operator", operator, admin, &sandbox_kill, denied),
         ("operator", operator, admin, &workspace_kill, admitted),
-        ("operator", operator, admin, &data_workspace_kill, admitted),
+        ("operator", operator, admin, &data_workspace_kill, denied),
+        (
+            "membership-admin-no-stop",
+            &local.a_membership_admin_no_stop,
+            admin,
+            &sandbox_kill,
+            denied,
+        ),
+        (
+            "membership-admin-no-stop",
+            &local.a_membership_admin_no_stop,
+            admin,
+            &data_workspace_kill,
+            denied,
+        ),
+        (
+            "membership-admin",
+            &local.a_membership_admin,
+            admin,
+            &sandbox_kill,
+            admitted,
+        ),
+        (
+            "membership-admin",
+            &local.a_membership_admin,
+            admin,
+            &data_workspace_kill,
+            admitted,
+        ),
         ("stopper", stopper, personal, &workspace_kill, admitted),
     ] {
         let context = offered_context(&human, caller, TENANT_A, mode).await;
@@ -917,5 +946,85 @@ async fn opus_030_ownerless_stops_require_stop_session_at_tenant_scope() -> anyh
         StatusCode::OK,
         "Administration context with ReadTenantMetadata must list ephemeral sandboxes: {admin_body}"
     );
+    Ok(())
+}
+
+/// Data-workspace Kill-Switch and ephemeral sandbox kill both require
+/// `Administration` + `ManageMemberships` + `StopSession`. Personal
+/// `StopSession` plus any other Administration opener (`ApproveLaunch`,
+/// `SettleExecution`, `ReadTenantMetadata`) or `ManageMemberships` without
+/// `StopSession` must be refused `403`. This gateway has no AIFM service, so an
+/// admitted call reaches `404 not_found`.
+#[tokio::test]
+async fn data_workspace_kill_switch_requires_manage_memberships_and_stop_session()
+-> anyhow::Result<()> {
+    let fixture = NativeBrokerFixture::with_activated(FollowUp::LocalSessions)?;
+    let local = fixture.local.as_ref().expect("LocalSessions");
+    let human = crate::api::gateway_router(fixture.state.clone());
+    let id = uuid::Uuid::new_v4();
+    let dws_path = format!("/api/v1/human/data-workspaces/{id}/kill-switch");
+    let eph_path = format!("/api/v1/human/ephemeral-sandboxes/{id}/kill");
+    let denied = (StatusCode::FORBIDDEN, "permission_denied");
+    let admitted = (StatusCode::NOT_FOUND, "not_found");
+    let cases = [
+        (
+            "approver+stop",
+            &local.a_approver_stopper,
+            "administration",
+            denied,
+        ),
+        (
+            "settler+stop",
+            &local.a_settler_stopper,
+            "administration",
+            denied,
+        ),
+        (
+            "tenant-metadata+stop",
+            &local.a_administrator,
+            "administration",
+            denied,
+        ),
+        (
+            "memberships-no-stop",
+            &local.a_membership_admin_no_stop,
+            "administration",
+            denied,
+        ),
+        (
+            "personal-stop",
+            &local.a_unshared_stopper,
+            "personal",
+            denied,
+        ),
+        (
+            "membership-admin+stop",
+            &local.a_membership_admin,
+            "administration",
+            admitted,
+        ),
+    ];
+    for (name, caller, mode, (status, code)) in cases {
+        let context = offered_context(&human, caller, TENANT_A, mode).await;
+        for (path, body) in [
+            (&dws_path, json!({ "remove_volumes": true })),
+            (&eph_path, json!({})),
+        ] {
+            let (actual, response) = call(
+                &human,
+                "POST",
+                path,
+                &caller.bearer,
+                Some(&context),
+                Some(body),
+            )
+            .await;
+            assert_eq!(actual, status, "{name} {mode} {path}: {response}");
+            assert_eq!(
+                response["error"]["code"], code,
+                "{name} {mode} {path}: {response}"
+            );
+        }
+    }
     Ok(())
 }

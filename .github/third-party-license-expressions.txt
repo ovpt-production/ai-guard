@@ -19,6 +19,8 @@ BSD-2-Clause OR Apache-2.0 OR MIT
 BSD-3-Clause
 CDLA-Permissive-2.0
 ISC
+ISC AND (Apache-2.0 OR ISC)
+ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)
 MIT
 MIT AND BSD-3-Clause
 MIT OR Apache-2.0

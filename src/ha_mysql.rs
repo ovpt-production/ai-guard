@@ -1655,6 +1655,7 @@ pub async fn run_ha_supervisor(
     let (role_tx, role_rx) = watch::channel(HaTarget::Unavailable);
     let (proxy_stop_tx, proxy_stop_rx) = watch::channel(false);
     let last_mysql_ok_ms = Arc::new(AtomicI64::new(chrono::Utc::now().timestamp_millis()));
+    crate::tls::ensure_crypto_provider();
     let http_client = reqwest::Client::builder()
         .no_proxy()
         .timeout(PEER_PROBE_TIMEOUT)

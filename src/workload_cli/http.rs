@@ -71,6 +71,7 @@ pub(super) struct Client {
 
 impl Client {
     pub fn new(control: &Control, material: &Material) -> Result<Self> {
+        crate::tls::ensure_crypto_provider();
         let mut builder = reqwest::Client::builder()
             .https_only(control.gateway.scheme() == "https")
             .http1_only()

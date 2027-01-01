@@ -3123,6 +3123,7 @@ fn dashboard_router_with_bounds(
             && upstream.path() == "/",
         "invalid gateway upstream"
     );
+    crate::tls::ensure_crypto_provider();
     let s = DashboardState {
         upstream,
         viewer_token,

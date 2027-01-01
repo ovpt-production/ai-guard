@@ -14,6 +14,7 @@
 use super::*;
 use crate::audit::human::enterprise_governance::has_enterprise_governance_write;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 
 pub(crate) const M321_BATCH_APPROVAL_KIND: &str = "m321.approvals.batch_decided";
@@ -25,6 +26,31 @@ pub(crate) const M321_SUITE_EMERGENCY_REVOKE_KIND: &str = "m321.suite.emergency_
 pub(crate) const M321_SUITE_SKILLS_SYNC_KIND: &str = "m321.suite.skills_synced";
 pub(crate) const M321_MFA_STEP_UP_KIND: &str = "m321.auth.mfa_step_up";
 
+/// Tenant-wide review of personal egress unlock requests. `ApproveLaunch` opens
+/// a scoped Administration context and is not sufficient.
+pub(crate) fn m321_can_review_tenant_personal_egress(scope: &AuthorizedScopeV1) -> bool {
+    scope.mode() == ContextModeV1::Administration
+        && (scope.has_capability(HumanCapabilityV1::ApproveEgress)
+            || scope.has_capability(HumanCapabilityV1::ReadTenantMetadata))
+}
+
+fn m321_canonical_owner_principal_id(principal: &PrincipalRefV1) -> anyhow::Result<String> {
+    match principal {
+        PrincipalRefV1::HumanLocal {
+            installation_id,
+            account_id,
+        } => Ok(format!("local:{installation_id}:{account_id}")),
+        PrincipalRefV1::HumanOidc { issuer, subject } => {
+            let issuer_hash = hex::encode(&Sha256::digest(issuer.as_bytes())[..16]);
+            let subject_hash = hex::encode(&Sha256::digest(subject.as_bytes())[..16]);
+            Ok(format!("oidc:{issuer_hash}:{subject_hash}"))
+        }
+        PrincipalRefV1::LegacyControl { .. } | PrincipalRefV1::TrustedControl { .. } => {
+            Err(IdentityFailureV1::PermissionDenied.into())
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum M321WriteAuth {
     /// Any authenticated active human context (Personal or Administration).
@@ -33,7 +59,7 @@ pub(crate) enum M321WriteAuth {
     AdminApproveLaunch,
     /// Administration context holding enterprise governance write authority.
     AdminGovernanceWrite,
-    /// Administration context holding StopSession or org-admin governance write authority.
+    /// Administration context holding org-admin containment authority (ManageMemberships or StopSession + governance write).
     AdminEmergencyContain,
     /// Administration context holding org-admin revocation authority (ManageMemberships or StopSession + governance write).
     AdminEmergencyRevoke,
@@ -48,13 +74,7 @@ impl M321WriteAuth {
                     && scope.has_capability(HumanCapabilityV1::ApproveLaunch)
             }
             Self::AdminGovernanceWrite => has_enterprise_governance_write(scope),
-            Self::AdminEmergencyContain => {
-                scope.mode() == ContextModeV1::Administration
-                    && (scope.has_capability(HumanCapabilityV1::StopSession)
-                        || scope.has_capability(HumanCapabilityV1::ApproveEgress)
-                        || has_enterprise_governance_write(scope))
-            }
-            Self::AdminEmergencyRevoke => {
+            Self::AdminEmergencyContain | Self::AdminEmergencyRevoke => {
                 scope.mode() == ContextModeV1::Administration
                     && (scope.has_capability(HumanCapabilityV1::ManageMemberships)
                         || (scope.has_capability(HumanCapabilityV1::StopSession)
@@ -523,8 +543,16 @@ impl Store {
             |tx: &CheckedTransaction<'_>| -> anyhow::Result<Vec<PersonalUnlockRequestItemV1>> {
                 identity::require_human_read(tx)?;
                 let current = identity::revalidate_scope_checked(tx, scope, &self.tenant_id)?;
-                let is_admin = current.mode() == ContextModeV1::Administration;
-                if !is_admin && owner_principal_id_filter.is_none() {
+                let can_review_tenant = m321_can_review_tenant_personal_egress(&current);
+                let caller_id = m321_canonical_owner_principal_id(current.principal())?;
+                let caller_key = current.principal().key()?;
+                if owner_principal_id_filter.is_none() && !can_review_tenant {
+                    return Err(IdentityFailureV1::PermissionDenied.into());
+                }
+                if let Some(expected_owner) = owner_principal_id_filter
+                    && !can_review_tenant
+                    && expected_owner != caller_id
+                {
                     return Err(IdentityFailureV1::PermissionDenied.into());
                 }
                 let resolved = load_resolved_request_ids(tx)?;
@@ -549,6 +577,14 @@ impl Store {
                         .get("owner_principal_id")
                         .and_then(Value::as_str)
                         .unwrap_or("");
+                    let row_pk = ev
+                        .data
+                        .get("principal_key")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if !can_review_tenant && row_owner != caller_id && row_pk != caller_key {
+                        continue;
+                    }
                     if let Some(expected_owner) = owner_principal_id_filter
                         && row_owner != expected_owner
                     {

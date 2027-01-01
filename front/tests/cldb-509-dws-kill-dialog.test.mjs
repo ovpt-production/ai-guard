@@ -96,7 +96,7 @@ async function openDataWorkspaceKillDialog(locale) {
   const effectiveCtx = {
     ...baseCtx,
     mode: "administration",
-    capabilities: [...baseCtx.capabilities, "stop_session"],
+    capabilities: [...baseCtx.capabilities, "stop_session", "manage_memberships"],
     operations,
   };
 
