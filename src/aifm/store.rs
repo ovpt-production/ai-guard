@@ -2980,10 +2980,13 @@ impl AifmStore {
             ));
         }
 
-        // 6. Verify non-expiration.
-        if checkpoint
-            .approval_expires_at
-            .is_some_and(|exp| now_unix >= exp)
+        // 6. Verify non-expiration and chronological approval validity.
+        if req.approved_at <= 0
+            || req.expires_at <= 0
+            || req.expires_at <= req.approved_at
+            || checkpoint
+                .approval_expires_at
+                .is_some_and(|exp| now_unix >= exp)
             || now_unix >= req.expires_at
         {
             let audit_seq = append_audit_event_tx(
@@ -4997,6 +5000,106 @@ impl AifmStore {
             for item in rows {
                 out.push(item.map_err(|_| {
                     AifmStoreError::Unavailable("read ephemeral sandbox id failed".into())
+                })?);
+            }
+            out
+        };
+        let mut ops = Vec::with_capacity(op_ids.len());
+        for op_id in op_ids {
+            if let Some(row) = load_operation_tx(&tx, &op_id)? {
+                ops.push(row);
+            }
+        }
+        ops.sort_by(|a, b| {
+            b.created_at
+                .cmp(&a.created_at)
+                .then_with(|| b.operation_id.cmp(&a.operation_id))
+        });
+        Ok(ops)
+    }
+
+    /// List all non-terminal or pending-cleanup mission operations for dashboard
+    /// reconciliation and accurate global active counts beyond the 100-row display page.
+    pub fn list_active_mission_operations_for_human_reconcile(
+        &self,
+        installation_id: Uuid,
+        tenant_id: Uuid,
+        data_workspace_filter: Option<Uuid>,
+        limit: usize,
+    ) -> Result<Vec<MissionOperationRow>, AifmStoreError> {
+        let bounded = i64::try_from(limit.clamp(1, 1000)).unwrap_or(1000);
+        let mut conn = self
+            .db
+            .lock()
+            .map_err(|_| AifmStoreError::Unavailable("AIFM store mutex poisoned".into()))?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Deferred)
+            .map_err(|_| {
+                AifmStoreError::Unavailable("begin ephemeral sandbox reconcile tx".into())
+            })?;
+        let op_ids: Vec<String> = if let Some(dws_id) = data_workspace_filter {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT operation_id FROM mission_operations
+                     WHERE installation_id = ?1
+                       AND tenant_id = ?2
+                       AND data_workspace_id = ?3
+                       AND (quota_held = 1 OR terminal = 0 OR ((cancel_requested = 1 OR remove_requested = 1) AND cleanup_confirmed = 0))
+                     ORDER BY created_at DESC, rowid DESC
+                     LIMIT ?4",
+                )
+                .map_err(|_| {
+                    AifmStoreError::Unavailable("prepare ephemeral sandbox reconcile list failed".into())
+                })?;
+            let rows = stmt
+                .query_map(
+                    params![
+                        installation_id.to_string(),
+                        tenant_id.to_string(),
+                        dws_id.to_string(),
+                        bounded
+                    ],
+                    |row| row.get::<_, String>(0),
+                )
+                .map_err(|_| {
+                    AifmStoreError::Unavailable(
+                        "query ephemeral sandbox reconcile list failed".into(),
+                    )
+                })?;
+            let mut out = Vec::new();
+            for item in rows {
+                out.push(item.map_err(|_| {
+                    AifmStoreError::Unavailable("read ephemeral sandbox reconcile id failed".into())
+                })?);
+            }
+            out
+        } else {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT operation_id FROM mission_operations
+                     WHERE installation_id = ?1
+                       AND tenant_id = ?2
+                       AND (quota_held = 1 OR terminal = 0 OR ((cancel_requested = 1 OR remove_requested = 1) AND cleanup_confirmed = 0))
+                     ORDER BY created_at DESC, rowid DESC
+                     LIMIT ?3",
+                )
+                .map_err(|_| {
+                    AifmStoreError::Unavailable("prepare ephemeral sandbox reconcile list failed".into())
+                })?;
+            let rows = stmt
+                .query_map(
+                    params![installation_id.to_string(), tenant_id.to_string(), bounded],
+                    |row| row.get::<_, String>(0),
+                )
+                .map_err(|_| {
+                    AifmStoreError::Unavailable(
+                        "query ephemeral sandbox reconcile list failed".into(),
+                    )
+                })?;
+            let mut out = Vec::new();
+            for item in rows {
+                out.push(item.map_err(|_| {
+                    AifmStoreError::Unavailable("read ephemeral sandbox reconcile id failed".into())
                 })?);
             }
             out
@@ -7229,8 +7332,8 @@ impl AifmStore {
     }
 
     /// Accepted UI proxy traffic keeps the workspace awake: AIFM compares `last_active_at`
-    /// with `idle_sleep_secs`, throttling writes to `max(30, min(60, idle_sleep_secs / 3))`
-    /// seconds so short thresholds keep >= 2/3 accuracy while preserving OPUS-035 write bounds.
+    /// with `idle_sleep_secs`, throttling writes to `min(60, max(1, idle_sleep_secs / 3))`
+    /// seconds so all thresholds (including 60s) keep >= 2/3 accuracy while preserving OPUS-035 write bounds.
     pub fn touch_persistent_workspace_activity(
         &self,
         session: &VerifiedUiProxySessionV1,
@@ -7243,7 +7346,7 @@ impl AifmStore {
         conn.execute(
             "UPDATE persistent_workspaces SET last_active_at = ?1
              WHERE workspace_id = ?2 AND installation_id = ?3 AND tenant_id = ?4
-               AND generation = ?5 AND state = 'RUNNING' AND last_active_at <= ?1 - MAX(30, MIN(60, idle_sleep_secs / 3))",
+               AND generation = ?5 AND state = 'RUNNING' AND last_active_at <= ?1 - MIN(60, MAX(1, idle_sleep_secs / 3))",
             params![
                 now_unix,
                 session.workspace_id.to_string(),

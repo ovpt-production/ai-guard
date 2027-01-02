@@ -69,6 +69,11 @@ function isExpiredCursorError(error: unknown): boolean {
   return error instanceof HumanApiError && error.status === 400 && error.code === "invalid_cursor";
 }
 
+function serverFilterKey(filter?: UsageServerFilterV1): string {
+  if (!filter) return "";
+  return `${filter.period ?? ""}|${filter.ws?.trim() ?? ""}|${filter.trace?.trim() ?? ""}`;
+}
+
 function navPositionKey(nav: UsageNavigationState): string {
   const currentCursor = nav.cursors[nav.cursors.length - 1] ?? null;
   return `${nav.limit}:${nav.cursors.length}:${currentCursor ?? ""}`;
@@ -270,7 +275,26 @@ export function UsageView({
   const [quotaArrived, setQuotaArrived] = useState(false);
   const [pageArrived, setPageArrived] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<{
+    message: string;
+    format: "json" | "csv";
+    filter: UsageServerFilterV1;
+  } | null>(null);
+  const setError = (
+    next:
+      | string
+      | { kind: "export"; message: string; format: "json" | "csv"; filter: UsageServerFilterV1 }
+      | null,
+  ) => {
+    if (next === null) {
+      setExportError(null);
+    } else if (typeof next === "string") {
+      setExportError({ message: next, format: "csv", filter: { period: periodFilter } });
+    } else {
+      setExportError({ message: next.message, format: next.format, filter: next.filter });
+    }
+  };
   const [cursorExpired, setCursorExpired] = useState(false);
   const [failedTargetNav, setFailedTargetNav] = useState<UsageNavigationState | null>(null);
 
@@ -311,7 +335,13 @@ export function UsageView({
     const effectivePeriod = appliedFilter?.period ?? periodFilter;
     const effectiveWs = appliedFilter !== undefined ? (appliedFilter.ws?.trim() || undefined) : (wsFilter.trim() || undefined);
     const effectiveTrace = appliedFilter !== undefined ? (appliedFilter.trace?.trim() || undefined) : (traceFilter.trim() || undefined);
+    const effectiveFilter: UsageServerFilterV1 = {
+      period: effectivePeriod,
+      ...(effectiveWs ? { ws: effectiveWs } : {}),
+      ...(effectiveTrace ? { trace: effectiveTrace } : {}),
+    };
     setExportingFormat(format);
+    setError(null);
     try {
       const blob = await api.usageExport({
         period: effectivePeriod,
@@ -319,6 +349,7 @@ export function UsageView({
         trace: effectiveTrace,
         format,
       });
+      setError(null);
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -330,7 +361,7 @@ export function UsageView({
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (err) {
       const message = err instanceof Error && err.message.trim() ? err.message : t("m321.usage.exportError");
-      setError(message);
+      setError({ kind: "export", message, format, filter: effectiveFilter });
     } finally {
       setExportingFormat(null);
     }
@@ -467,7 +498,7 @@ export function UsageView({
         pagesRef.current?.focus();
       }
       setCursorExpired(expired);
-      setError(firstErr);
+      setListError(firstErr);
       setLoading(false);
     },
     [api, canUsage, contextKey],
@@ -479,7 +510,8 @@ export function UsageView({
       prevContextKeyRef.current = contextKey;
       setQuota(null);
       setLast(null);
-      setError(null);
+      setListError(null);
+      setExportError(null);
       setCursorExpired(false);
       setFailedTargetNav(null);
     }
@@ -516,6 +548,19 @@ export function UsageView({
         limit: fromUrl.limit ?? INITIAL_USAGE_NAVIGATION.limit,
         cursors: [null] as (string | null)[],
       };
+      const restoredPeriod = fromUrl.period ?? "30d";
+      const restoredWs = fromUrl.ws ?? "";
+      const restoredTrace = fromUrl.trace ?? "";
+      const restoredFilter: UsageServerFilterV1 | undefined =
+        fromUrl.period || fromUrl.ws || fromUrl.trace
+          ? {
+              period: restoredPeriod,
+              ...(restoredWs ? { ws: restoredWs } : {}),
+              ...(restoredTrace ? { trace: restoredTrace } : {}),
+            }
+          : undefined;
+      const filterChanged =
+        serverFilterKey(restoredFilter) !== serverFilterKey(activeServerFilterRef.current);
       const changed = navPositionKey(target) !== navPositionKey(navRef.current);
       if (changed || (navigationPropRef.current !== undefined && navPositionKey(target) !== navPositionKey(navigationPropRef.current))) {
         navRef.current = target;
@@ -526,7 +571,12 @@ export function UsageView({
         onNavigationChangeRef.current?.({ limit: target.limit, cursors: target.cursors });
       }
       setSort(fromUrl.sort);
-      if (changed) {
+      setPeriodFilter(restoredPeriod);
+      setWsFilter(restoredWs);
+      setTraceFilter(restoredTrace);
+      activeServerFilterRef.current = restoredFilter;
+      setActiveServerFilter(restoredFilter);
+      if (changed || filterChanged) {
         void load(target, "navigate", true, false);
       }
     };
@@ -696,14 +746,14 @@ export function UsageView({
 
       {loading && !hasConfirmedViewData ? <TableSkeleton data-testid="usage-loading" rows={3} /> : null}
 
-      {error !== null ? (
+      {listError !== null ? (
         <div
           role={loading ? "status" : "alert"}
           data-testid="usage-error-banner"
           className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-5 py-4 text-sm text-[var(--rose-ink)]"
         >
           <div className="space-y-0.5">
-            <span>{loading ? t("loading") : error || t("unavailable")}</span>
+            <span>{loading ? t("loading") : listError || t("unavailable")}</span>
             {!loading && failedTargetNav ? (
               <p className="text-xs font-medium">
                 {t("usageNavFailedNotice")} ({t("usagePageLabel")} {failedTargetNav.cursors.length})
@@ -728,6 +778,29 @@ export function UsageView({
               data-testid="usage-allocations-retry"
               loading={loading}
               onClick={handleRetry}
+            >
+              {t("retry")}
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      {exportError !== null ? (
+        <div
+          role={exportingFormat ? "status" : "alert"}
+          data-testid={listError === null ? "usage-error-banner" : "usage-export-error-banner"}
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-5 py-4 text-sm text-[var(--rose-ink)]"
+        >
+          <div className="space-y-0.5">
+            <span>{exportingFormat ? t("loading") : exportError.message}</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              data-testid={listError === null ? "usage-allocations-retry" : "usage-export-retry"}
+              loading={exportingFormat !== null}
+              onClick={() => void handleUsageExport(exportError.format, exportError.filter)}
             >
               {t("retry")}
             </Button>
@@ -1057,7 +1130,9 @@ export function UsageView({
                                       size="sm"
                                       variant="ghost"
                                       data-testid={`m321-usage-open-supervision-${alloc.attempt_id}`}
-                                      onClick={() => onNavigate(`/supervision?q=${encodeURIComponent(alloc.worker_id)}`)}
+                                      onClick={() =>
+                                        onNavigate(`/supervision?dk=worker&di=${encodeURIComponent(alloc.worker_id)}`)
+                                      }
                                     >
                                       <ExternalLink className="h-3 w-3" aria-hidden="true" />
                                       <span>{t("m321.bridge.openInSupervision")}</span>

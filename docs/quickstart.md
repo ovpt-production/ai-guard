@@ -38,7 +38,13 @@ make doctor
 make quickstart
 ```
 
-*(Si vos ports `4000` ou `8787` sont déjà utilisés par une autre application, passez simplement `make quickstart DASHBOARD_PORT=14009 GATEWAY_PORT=18789`.)*
+*(Si vos ports `4000` ou `8787` sont déjà utilisés par une autre application, conservez les mêmes ports sur tout le parcours — soit en les exportant dans votre shell via `export DASHBOARD_PORT=14009 GATEWAY_PORT=18789`, soit en les passant sur chaque commande :)*
+
+```sh
+make quickstart DASHBOARD_PORT=14009 GATEWAY_PORT=18789
+make demo DASHBOARD_PORT=14009 GATEWAY_PORT=18789
+make test-quick DASHBOARD_PORT=14009 GATEWAY_PORT=18789
+```
 
 Ce que fait `make quickstart` automatiquement :
 1. Vérifie les prérequis (`make doctor`) et les ports (`check-ports`).
@@ -59,6 +65,8 @@ Pour vous connecter dans le navigateur :
 ```sh
 make demo
 ```
+
+*(Si vous avez choisi des ports personnalisés à l'étape 2 sans `export`, répétez `DASHBOARD_PORT=14009 GATEWAY_PORT=18789` sur `make demo`, `make test-quick`, `make status` et `make verify-audit`.)*
 
 Vous allez voir en direct :
 - `[1/5]` Santé Gateway & Dashboard (`OK`)

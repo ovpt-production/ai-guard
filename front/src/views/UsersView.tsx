@@ -354,7 +354,7 @@ export function UsersView({
       }
     } catch (err) {
       if (!(err instanceof HumanSuperseded) && !controller.signal.aborted) {
-        const msg = err instanceof Error ? err.message : t("unavailable");
+        const msg = err instanceof Error ? err.message : translateMessage(localeRef.current, "unavailable");
         const isExpiredCursor =
           position.cursors.length > 1 &&
           err instanceof HumanApiError &&
@@ -380,7 +380,7 @@ export function UsersView({
     } finally {
       if (!controller.signal.aborted) setLoading(false);
     }
-  }, [api, position, t]);
+  }, [api, position]);
 
   useEffect(() => {
     void load();

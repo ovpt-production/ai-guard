@@ -1527,8 +1527,20 @@ async fn suite_approvals_feed(
             let hour: i64 = s.get(11..13)?.parse().ok()?;
             let minute: i64 = s.get(14..16)?.parse().ok()?;
             let second: i64 = s.get(17..19)?.parse().ok()?;
-            if !(1..=12).contains(&month)
-                || !(1..=31).contains(&day)
+            let is_leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+            let max_day = match month {
+                1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+                4 | 6 | 9 | 11 => 30,
+                2 => {
+                    if is_leap {
+                        29
+                    } else {
+                        28
+                    }
+                }
+                _ => return None,
+            };
+            if !(1..=max_day).contains(&day)
                 || !(0..=23).contains(&hour)
                 || !(0..=59).contains(&minute)
                 || !(0..=60).contains(&second)
@@ -1578,8 +1590,13 @@ async fn suite_approvals_feed(
             let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
             let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
             let days = era * 146_097 + doe - 719_468;
-            let utc_secs = days * 86_400 + hour * 3600 + minute * 60 + second - offset_secs;
-            Some((utc_secs, nanos))
+            let (base_sec, subsec_nanos) = if second == 60 {
+                (59, 1_000_000_000u32 + nanos)
+            } else {
+                (second, nanos)
+            };
+            let utc_secs = days * 86_400 + hour * 3600 + minute * 60 + base_sec - offset_secs;
+            Some((utc_secs, subsec_nanos))
         };
         let rank = |p: &str| match p {
             "high" => 0u8,
@@ -1601,13 +1618,13 @@ async fn suite_approvals_feed(
             })
             .then_with(|| {
                 match (
-                    parse_rfc3339_utc(&b.created_at),
                     parse_rfc3339_utc(&a.created_at),
+                    parse_rfc3339_utc(&b.created_at),
                 ) {
-                    (Some(tb), Some(ta)) => tb.cmp(&ta),
+                    (Some(ta), Some(tb)) => tb.cmp(&ta),
                     (Some(_), None) => std::cmp::Ordering::Less,
                     (None, Some(_)) => std::cmp::Ordering::Greater,
-                    (None, None) => b.created_at.cmp(&a.created_at),
+                    (None, None) => a.created_at.cmp(&b.created_at),
                 }
             })
     });
@@ -3572,14 +3589,22 @@ async fn admin_usage_export(
                     )
                     .map_err(store_failure)?
             };
-            let progressed = next_page.after_attempt_id.as_deref() != Some(next_after.as_str());
+            if next_page.page.items.is_empty() && !next_page.page.has_more {
+                page.page.has_more = false;
+                break;
+            }
+            let progressed = next_page
+                .after_attempt_id
+                .as_deref()
+                .is_some_and(|after| after > next_after.as_str());
+            if !progressed {
+                page.page.has_more = true;
+                break;
+            }
             page.page.items.extend(next_page.page.items);
             page.page.has_more = next_page.page.has_more;
             page.after_attempt_id = next_page.after_attempt_id;
             pages_fetched += 1;
-            if !progressed {
-                break;
-            }
         }
         reauthenticate(&state, &proof)?;
         context.ensure_valid().map_err(state_failure)?;
@@ -3664,14 +3689,18 @@ async fn admin_usage_export(
                 );
                 csv.push('\n');
             }
-            let resp = Response::builder()
+            let mut builder = Response::builder()
                 .status(StatusCode::OK)
                 .header(header::CONTENT_TYPE, "text/csv; charset=utf-8")
                 .header(header::CACHE_CONTROL, "no-store")
                 .header(
                     header::CONTENT_DISPOSITION,
                     format!("attachment; filename=\"ai-guard-usage-{period}.csv\""),
-                )
+                );
+            if truncated {
+                builder = builder.header("x-export-truncated", "true");
+            }
+            let resp = builder
                 .body(Body::from(csv))
                 .map_err(|_| invalid_m321_request())?;
             return Ok(resp);
@@ -3683,7 +3712,7 @@ async fn admin_usage_export(
             "workspace": ws_filter.unwrap_or_else(|| "all".to_owned()),
             "requests_total": requests_total,
             "tokens_total": 0,
-            "estimated_cost_eur": 0.0,
+            "estimated_cost_eur": null,
             "blocked_count": blocked_count,
             "truncated": truncated,
             "exported_at": exported_at,

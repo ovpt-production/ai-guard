@@ -1048,6 +1048,7 @@ struct DiscoveredModelEntry {
     id: String,
     display_name: String,
     provider: String,
+    provider_declared: bool,
     capabilities: Vec<String>,
     context_window: u32,
     status: String,
@@ -1071,6 +1072,7 @@ fn suggested_xai_models_catalog() -> Vec<DiscoveredModelEntry> {
             id: (*id).to_owned(),
             display_name: (*id).to_owned(),
             provider: "xAI (Grok)".to_owned(),
+            provider_declared: true,
             capabilities: vec!["text".into(), "streaming".into(), "tools".into()],
             context_window: 200_000,
             status: "active".to_owned(),
@@ -1086,6 +1088,7 @@ fn sovereign_active_models_catalog() -> Vec<DiscoveredModelEntry> {
         id: DEFAULT_ENTERPRISE_MODEL_ID.to_owned(),
         display_name: "Astra 6.3".to_owned(),
         provider: "OVPT Cloud (C14)".to_owned(),
+        provider_declared: true,
         capabilities: vec![
             "text".into(),
             "streaming".into(),
@@ -1169,14 +1172,15 @@ fn parse_discovered_models_payload(payload: &Value) -> ParsedModelsCatalog {
                     id.to_owned()
                 }
             });
-        let provider = item
+        let declared_provider = item
             .get("provider")
             .or_else(|| item.get("owned_by"))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))
-            .map(str::to_owned)
-            .unwrap_or_else(|| "OVPT Cloud (C14)".to_owned());
+            .map(str::to_owned);
+        let provider_declared = declared_provider.is_some();
+        let provider = declared_provider.unwrap_or_else(|| "OVPT Cloud (C14)".to_owned());
         let declared_capabilities = item
             .get("capabilities")
             .and_then(Value::as_array)
@@ -1217,6 +1221,7 @@ fn parse_discovered_models_payload(payload: &Value) -> ParsedModelsCatalog {
             id: id.to_owned(),
             display_name,
             provider,
+            provider_declared,
             capabilities,
             context_window,
             status,
@@ -1353,18 +1358,30 @@ async fn list_models(
             value.zeroize();
         }
     }
-    let (source, has_live, truncated, total_discovered) = match (&live, &xai_live) {
-        (Some(catalog), _) => (
+    let (source, has_live, truncated, omitted_discovered) = match (&live, &xai_live) {
+        (Some(c14), Some(xai)) => (
+            "c14_gateway_live",
+            true,
+            c14.truncated || xai.truncated,
+            c14.total_discovered
+                .saturating_sub(c14.entries.len())
+                .saturating_add(xai.total_discovered.saturating_sub(xai.entries.len())),
+        ),
+        (Some(catalog), None) => (
             "c14_gateway_live",
             true,
             catalog.truncated,
-            catalog.total_discovered,
+            catalog
+                .total_discovered
+                .saturating_sub(catalog.entries.len()),
         ),
         (None, Some(catalog)) => (
             "xai_gateway_live",
             true,
             catalog.truncated,
-            catalog.total_discovered,
+            catalog
+                .total_discovered
+                .saturating_sub(catalog.entries.len()),
         ),
         (None, None) => ("sovereign_catalog_fallback", false, false, 0),
     };
@@ -1383,10 +1400,18 @@ async fn list_models(
         }
     }
     if let Some(live_catalog) = xai_live {
-        for entry in live_catalog.entries {
+        for mut entry in live_catalog.entries {
+            if !entry.provider_declared {
+                entry.provider = "xAI (Grok)".to_owned();
+            }
             merged.insert(entry.id.to_ascii_lowercase(), entry);
         }
     }
+    let live_kept_count = merged
+        .values()
+        .filter(|entry| entry.model_source == "live_discovered")
+        .count();
+    let total_discovered = live_kept_count.saturating_add(omitted_discovered);
     let mixed_with_builtin = has_live
         && merged
             .values()
@@ -1430,6 +1455,7 @@ async fn list_models(
     models.sort_by(|a, b| {
         b.is_default
             .cmp(&a.is_default)
+            .then_with(|| a.id.to_ascii_lowercase().cmp(&b.id.to_ascii_lowercase()))
             .then_with(|| a.id.cmp(&b.id))
     });
 

@@ -26,7 +26,13 @@ make doctor
 make quickstart
 ```
 
-*(If port `4000` or `8787` is busy, override cleanly: `make quickstart DASHBOARD_PORT=14009 GATEWAY_PORT=18789`.)*
+*(If port `4000` or `8787` is busy, keep the same ports across the full walkthrough — either export them in your shell with `export DASHBOARD_PORT=14009 GATEWAY_PORT=18789`, or repeat them on each follow-up command:)*
+
+```sh
+make quickstart DASHBOARD_PORT=14009 GATEWAY_PORT=18789
+make demo DASHBOARD_PORT=14009 GATEWAY_PORT=18789
+make test-quick DASHBOARD_PORT=14009 GATEWAY_PORT=18789
+```
 
 `make quickstart` automatically:
 1. Runs `make doctor` and port preflight checks.
@@ -44,6 +50,8 @@ Open `http://127.0.0.1:4000`, read your private `0600` credential file from the 
 ```sh
 make demo
 ```
+
+*(If you chose custom ports in Step 2 without exporting them in your shell, repeat `DASHBOARD_PORT=14009 GATEWAY_PORT=18789` on `make demo`, `make test-quick`, `make status`, and `make verify-audit`.)*
 
 You will see:
 - `[1/5]` Gateway & Dashboard `/healthz` (`OK`)

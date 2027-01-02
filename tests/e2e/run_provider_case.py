@@ -415,6 +415,7 @@ def require_run_summary(summary, *, changes):
         isinstance(cleanup, dict) and cleanup.get("state") == "removed"
         and type(exit_code) is int and exit_code == 0
         and summary.get("timed_out") is False
+        and summary.get("oom_killed") in (None, False)
         and summary.get("output_captured") is False
         and type(changed_files) is int and changed_files == changes
         and summary.get("postprocessing_error") is None
@@ -464,16 +465,29 @@ def observed_worker_image(status, worker, args, session, model):
 def matched_tty_summary(status, worker, session):
     """Match the durable CLI result to the inspected worker before joining facts."""
     summary = status.get("result")
-    volume = worker["attempt"].get("volume_name")
-    exit_code = worker["last_observation"].get("exit_code")
-    if (
+    attempt = worker.get("attempt") if isinstance(worker, dict) else None
+    observation = worker.get("last_observation") if isinstance(worker, dict) else None
+    if not isinstance(attempt, dict) or not isinstance(observation, dict):
+        return None
+    volume = attempt.get("volume_name")
+    exit_code = observation.get("exit_code")
+    oom_killed = observation.get("oom_killed")
+    cleanup_removed = worker.get("cleanup_removed")
+    if not (
         isinstance(summary, dict) and summary.get("session_id") == session
         and isinstance(volume, str) and volume and summary.get("volume") == volume
         and type(exit_code) is int and -(1 << 63) <= exit_code < (1 << 63)
         and type(summary.get("exit_code")) is int and summary["exit_code"] == exit_code
     ):
-        return summary
-    return None
+        return None
+    cleanup = summary.get("cleanup")
+    if isinstance(cleanup, dict) and cleanup.get("state") == "removed" and cleanup_removed is not True:
+        return None
+    if oom_killed is True and (exit_code == 0 or summary.get("oom_killed") is False):
+        return None
+    if type(summary.get("oom_killed")) is bool and type(oom_killed) is bool and summary["oom_killed"] != oom_killed:
+        return None
+    return summary
 
 
 def tty_terminal_result(worker, summary):
@@ -920,6 +934,11 @@ def run_case(args, evidence, report, config):
         if tty_summary is None:
             raise CaseError("terminal CLI result does not match the session, worker volume and exit code")
         require_run_summary(tty_summary, changes=0)
+        terminal_facts = report.get("tty_terminal_result") or {}
+        if terminal_facts.get("oom_killed") is not False:
+            raise CaseError("terminal worker inspection did not prove oom_killed=false")
+        if terminal_facts.get("cleanup_removed") is not True:
+            raise CaseError("terminal worker inspection did not prove cleanup_removed=true")
         report["cleanup"] = "removed"
 
     report["stage"] = "workspace_export"

@@ -354,7 +354,7 @@ pub(crate) fn corroborates_terminal_sample(
         return false;
     };
     let parse = |value: &str| chrono::DateTime::parse_from_rfc3339(value).ok();
-    let Some(finished) = acknowledged.finished_at.as_deref().and_then(parse) else {
+    let Some(_finished) = acknowledged.finished_at.as_deref().and_then(parse) else {
         return false;
     };
     let Some(original_sample) = parse(&acknowledged.observed_at) else {
@@ -365,7 +365,10 @@ pub(crate) fn corroborates_terminal_sample(
     };
     let mut comparison = observed.clone();
     comparison.observed_at.clone_from(&acknowledged.observed_at);
-    finished <= original_sample && original_sample <= later_sample && &comparison == acknowledged
+    // Runtime `finished_at` and broker `observed_at` come from distinct clocks
+    // (see docs/engineering/USAGE_METERING.md), so corroborate monotonic broker
+    // sampling (`original_sample <= later_sample`) plus identical runtime facts.
+    original_sample <= later_sample && &comparison == acknowledged
 }
 
 fn immutable_worker(left: &WorkerV1, right: &WorkerV1) -> anyhow::Result<()> {

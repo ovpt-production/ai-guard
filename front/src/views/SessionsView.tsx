@@ -34,6 +34,7 @@ import type {
 } from "../persistent-sessions-model.ts";
 import {
   formatWorkspaceResourcesSummary,
+  isPersistentWorkspaceExpired,
   type PersistentWorkspaceRecordV1,
 } from "../persistent-workspaces-model.ts";
 import type {
@@ -469,6 +470,9 @@ export function SessionsView({
   const psBusyId = psBusyAction?.sessionId ?? null;
   const [psLastExec, setPsLastExec] = useState<PersistentSessionExecResultV1 | null>(null);
   const [psLastCheckpoint, setPsLastCheckpoint] = useState<PersistentSessionCheckpointReceiptV1 | null>(null);
+  const [psCheckpointsBySessionId, setPsCheckpointsBySessionId] = useState<
+    Record<string, PersistentSessionCheckpointReceiptV1>
+  >({});
   const [psInspectRecord, setPsInspectRecord] = useState<PersistentSessionRecordV1 | null>(null);
   const [psStopTarget, setPsStopTarget] = useState<PersistentSessionRecordV1 | null>(null);
   const [psRevokeTarget, setPsRevokeTarget] = useState<PersistentSessionRecordV1 | null>(null);
@@ -1246,6 +1250,7 @@ export function SessionsView({
         setPsRevokeTarget(null);
         setPsLastExec(null);
         setPsLastCheckpoint(null);
+        setPsCheckpointsBySessionId({});
       }
       setPsLoading(false);
     });
@@ -1440,6 +1445,7 @@ export function SessionsView({
   };
 
   const handleOpenWorkspaceUi = (ws: PersistentWorkspaceRecordV1) => {
+    if (isPersistentWorkspaceExpired(ws)) return;
     // UX-01 / PISTE-GUARD-04: Never submit a cross-origin POST form to /_exchange.
     // Navigate via History API to the dedicated same-origin launch flow /workspaces/:id/launch
     // which auto-wakes PAUSED/STOPPED workspaces and hands off safely via /_auth/launch.
@@ -1752,6 +1758,7 @@ export function SessionsView({
       } else if (action === "checkpoint") {
         const receipt = await api.checkpointPersistentSession(record.session_id);
         setPsLastCheckpoint(receipt);
+        setPsCheckpointsBySessionId((prev) => ({ ...prev, [record.session_id]: receipt }));
         toast.success(t("SessionsView.verified_checkpoint_saved_4a83f1"));
       } else if (action === "stop") {
         await api.stopPersistentSession(record.session_id, false);
@@ -1888,6 +1895,8 @@ export function SessionsView({
       toast.error(msg);
       return;
     }
+    const intentGen = ++launchIntentGenRef.current;
+    setResumingPrep(false);
     setLaunchBusy(true);
     setLaunchError(null);
     try {
@@ -1907,16 +1916,18 @@ export function SessionsView({
           ...(channel ? { conversation: channel } : {}),
         });
       });
+      if (intentGen !== launchIntentGenRef.current) return;
       if (phase !== "prepared") throw new Error(launchFailureText());
       setPrepareReceipt(launchJourney.preparation);
       setNowMs(Date.now());
       toast.success(t("SessionsView.session_preparation_validate_8e03cd"));
     } catch (err) {
+      if (intentGen !== launchIntentGenRef.current) return;
       const msg = err instanceof Error ? err.message : t("unavailable");
       setLaunchError(msg);
       toast.error(msg);
     } finally {
-      setLaunchBusy(false);
+      if (intentGen === launchIntentGenRef.current) setLaunchBusy(false);
     }
   };
 
@@ -2768,9 +2779,10 @@ export function SessionsView({
               <tbody>
                 {visibleWorkspaces.map((ws) => {
                   const busy = wsReadFailed || wsBusyIds.has(ws.workspace_id);
+                  const expired = isPersistentWorkspaceExpired(ws);
                   const openableState = ws.state === "RUNNING" || ws.state === "PAUSED" || ws.state === "STOPPED";
-                  const canOpen = Boolean(ws.ui_origin) && openableState;
-                  const canPause = canStop && ws.state === "RUNNING";
+                  const canOpen = Boolean(ws.ui_origin) && openableState && !expired;
+                  const canPause = canStop && ws.state === "RUNNING" && !expired;
                   const canKill = canStop && ws.state !== "KILLED";
                   const dataWsLabel =
                     (ws.data_workspace_id ? wsLabelById.get(ws.data_workspace_id) : undefined) ??
@@ -2805,8 +2817,12 @@ export function SessionsView({
                         {ws.owner_display_name}
                       </td>
                       <td data-label={t("status")}>
-                        <Badge data-testid={`sessions-badge-item-2-${ws.workspace_id}`} tone={persistentWorkspaceStateTone(ws.state)} dot>
-                          {persistentWorkspaceStateLabel(ws.state, locale)}
+                        <Badge
+                          data-testid={`sessions-badge-item-2-${ws.workspace_id}`}
+                          tone={expired && ws.state !== "KILLED" ? "rose" : persistentWorkspaceStateTone(ws.state)}
+                          dot={!(expired && ws.state !== "KILLED")}
+                        >
+                          {expired && ws.state !== "KILLED" ? t("expired") : persistentWorkspaceStateLabel(ws.state, locale)}
                         </Badge>
                       </td>
                       <td
@@ -2834,6 +2850,16 @@ export function SessionsView({
                                   ? t("SessionsView.open_7cb767")
                                   : t("SessionsView.wake_and_open_1ad975")}
                               </span>
+                            </Button>
+                          ) : expired && openableState ? (
+                            <Button
+                              variant="primary"
+                              size="sm"
+                              disabled
+                              data-testid={`pw-open-ui-${ws.workspace_id}`}
+                            >
+                              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>{t("expired")}</span>
                             </Button>
                           ) : openableState ? (
                             <span
@@ -4746,33 +4772,54 @@ export function SessionsView({
               }
             : { who: "", what: "", decisionLabel: "", decisionTone: "neutral", reason: "" }
         }
-        techEntries={
+        techEntries={(() => {
+          if (!psInspectRecord) return [];
+          const inspectCheckpoint = psCheckpointsBySessionId[psInspectRecord.session_id];
+          return [
+            {
+              label: t("EgressView.session_id_918d36"),
+              value: psInspectRecord.session_id,
+            },
+            {
+              label: t("SessionsView.container_name_ae3664"),
+              value: psInspectRecord.container_name,
+            },
+            {
+              label: t("SessionsView.workspace_volume_55ed93"),
+              value: psInspectRecord.workspace_volume,
+            },
+            {
+              label: t("SessionsView.schema_version_1f47a0"),
+              value: psInspectRecord.schema_version,
+            },
+            {
+              label: "CPU (mCPU)",
+              value: String(psInspectRecord.hardening.cpus_millicores),
+            },
+            ...(inspectCheckpoint
+              ? [
+                  {
+                    label: t("SessionsView.checkpoint_id"),
+                    value: inspectCheckpoint.checkpoint_id,
+                  },
+                  {
+                    label: t("SessionsView.checkpoint_sha256"),
+                    value: inspectCheckpoint.sha256,
+                  },
+                ]
+              : []),
+          ];
+        })()}
+        rawJson={
           psInspectRecord
-            ? [
-                {
-                  label: t("EgressView.session_id_918d36"),
-                  value: psInspectRecord.session_id,
-                },
-                {
-                  label: t("SessionsView.container_name_ae3664"),
-                  value: psInspectRecord.container_name,
-                },
-                {
-                  label: t("SessionsView.workspace_volume_55ed93"),
-                  value: psInspectRecord.workspace_volume,
-                },
-                {
-                  label: t("SessionsView.schema_version_1f47a0"),
-                  value: psInspectRecord.schema_version,
-                },
-                {
-                  label: "CPU (mCPU)",
-                  value: String(psInspectRecord.hardening.cpus_millicores),
-                },
-              ]
-            : []
+            ? psCheckpointsBySessionId[psInspectRecord.session_id]
+              ? {
+                  ...psInspectRecord,
+                  latest_checkpoint: psCheckpointsBySessionId[psInspectRecord.session_id],
+                }
+              : psInspectRecord
+            : undefined
         }
-        rawJson={psInspectRecord ?? undefined}
       />
 
       <PersistentSessionWizardModal

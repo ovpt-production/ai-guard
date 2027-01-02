@@ -184,6 +184,11 @@ export function ApprovalsView({
   const [batchBusy, setBatchBusy] = useState(false);
   const [egressPending, setEgressPending] = useState<EgressAttemptItemV1[]>([]);
   const [egressLoading, setEgressLoading] = useState(false);
+  const [egressError, setEgressError] = useState<string | null>(null);
+  const [egressLoadedAt, setEgressLoadedAt] = useState<string | null>(null);
+  const egressLoadSeqRef = useRef(0);
+  const knownEgressIdsRef = useRef<Set<string>>(new Set());
+  const skipNextUrlWriteRef = useRef(false);
   const [suiteFeed, setSuiteFeed] = useState<SuiteApprovalsFeedResponseV1 | null>(null);
   const [suiteLoading, setSuiteLoading] = useState(false);
   const [suiteError, setSuiteError] = useState<string | null>(null);
@@ -210,46 +215,130 @@ export function ApprovalsView({
     };
   }, []);
 
+  const urlInspectId =
+    inspectItem?.approval_id ??
+    (inspectLookupState === "loading" || inspectLookupState === "missing" || inspectLookupState === "error"
+      ? requestedInspectId
+      : null);
+  const urlSyncStateRef = useRef({
+    workspace: workspaceFilter,
+    inspectId: urlInspectId,
+    tab: activeTab,
+  });
+  urlSyncStateRef.current = {
+    workspace: workspaceFilter,
+    inspectId: urlInspectId,
+    tab: activeTab,
+  };
+
   useEffect(() => {
-    const urlInspectId =
-      inspectItem?.approval_id ??
-      (inspectLookupState === "loading" || inspectLookupState === "missing" || inspectLookupState === "error"
-        ? requestedInspectId
-        : null);
+    if (skipNextUrlWriteRef.current) {
+      skipNextUrlWriteRef.current = false;
+      return;
+    }
     writeApprovalsUrlParams(workspaceFilter, urlInspectId, activeTab);
-  }, [workspaceFilter, inspectItem, inspectLookupState, requestedInspectId, activeTab]);
+  }, [workspaceFilter, urlInspectId, activeTab]);
+
+  useEffect(() => {
+    if (
+      typeof window === "undefined" ||
+      window.location.protocol === "about:" ||
+      typeof window.addEventListener !== "function"
+    ) {
+      return;
+    }
+    const onPopState = () => {
+      const next = readApprovalsUrlParams();
+      const prev = urlSyncStateRef.current;
+      const tabChanged = next.tab !== prev.tab;
+      const workspaceChanged = next.workspace !== prev.workspace;
+      const inspectChanged = next.inspectId !== prev.inspectId;
+      if (!tabChanged && !workspaceChanged && !inspectChanged) return;
+      skipNextUrlWriteRef.current = true;
+      if (tabChanged) setActiveTab(next.tab);
+      if (workspaceChanged) setWorkspaceFilter(next.workspace);
+      if (inspectChanged) {
+        if (!next.inspectId) {
+          setInspectItem(null);
+          setRequestedInspectId(null);
+          setInspectLookupState("idle");
+        } else {
+          const matched = itemsRef.current.find((i) => i.approval_id === next.inspectId);
+          if (matched) {
+            setInspectItem(matched);
+            setRequestedInspectId(null);
+            setInspectLookupState("found");
+          } else {
+            setInspectItem(null);
+            setRequestedInspectId(next.inspectId);
+            setInspectLookupState("loading");
+          }
+        }
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
 
   // M321 (LEV-04): Load pending egress requests & consolidated Suite Approvals Feed in parallel when permitted.
   const loadUnifiedQueues = useCallback(async () => {
+    const tasks: Promise<void>[] = [];
     if (canReadEgress && typeof api.egressAttempts === "function") {
-      setEgressLoading(true);
-      try {
-        const res = await api.egressAttempts({ outcome: "review", limit: 50 });
-        if (mountedRef.current) setEgressPending(res.items);
-      } catch {
-        // Optional queue; fail silently without disturbing critical approvals
-      } finally {
-        if (mountedRef.current) setEgressLoading(false);
-      }
+      tasks.push(
+        (async () => {
+          const seq = ++egressLoadSeqRef.current;
+          setEgressLoading(true);
+          try {
+            const res = await api.egressAttempts({ outcome: "review", limit: 50 });
+            if (mountedRef.current && seq === egressLoadSeqRef.current) {
+              const prevEgressIds = knownEgressIdsRef.current;
+              const nextEgressIds = new Set(res.items.map((entry) => entry.attempt_id));
+              knownEgressIdsRef.current = nextEgressIds;
+              setEgressPending(res.items);
+              setEgressError(null);
+              setEgressLoadedAt(new Date().toISOString());
+              setSelectedIds((prev) => {
+                if (prev.size === 0) return prev;
+                const next = new Set<string>();
+                for (const id of prev) {
+                  if (nextEgressIds.has(id) || !prevEgressIds.has(id)) next.add(id);
+                }
+                return next.size === prev.size ? prev : next;
+              });
+            }
+          } catch (err) {
+            if (mountedRef.current && seq === egressLoadSeqRef.current && !(err instanceof HumanSuperseded)) {
+              setEgressError(err instanceof Error && err.message.trim() ? err.message : "");
+            }
+          } finally {
+            if (mountedRef.current && seq === egressLoadSeqRef.current) setEgressLoading(false);
+          }
+        })(),
+      );
     }
     if (typeof api.suiteApprovalsFeed === "function") {
-      const seq = ++suiteLoadSeqRef.current;
-      setSuiteLoading(true);
-      try {
-        const feed = await api.suiteApprovalsFeed();
-        if (mountedRef.current && seq === suiteLoadSeqRef.current) {
-          setSuiteFeed(feed);
-          setSuiteError(null);
-          setSuiteLoadedAt(new Date().toISOString());
-        }
-      } catch (err) {
-        if (mountedRef.current && seq === suiteLoadSeqRef.current && !(err instanceof HumanSuperseded)) {
-          setSuiteError(err instanceof Error && err.message.trim() ? err.message : "");
-        }
-      } finally {
-        if (mountedRef.current && seq === suiteLoadSeqRef.current) setSuiteLoading(false);
-      }
+      tasks.push(
+        (async () => {
+          const seq = ++suiteLoadSeqRef.current;
+          setSuiteLoading(true);
+          try {
+            const feed = await api.suiteApprovalsFeed();
+            if (mountedRef.current && seq === suiteLoadSeqRef.current) {
+              setSuiteFeed(feed);
+              setSuiteError(null);
+              setSuiteLoadedAt(new Date().toISOString());
+            }
+          } catch (err) {
+            if (mountedRef.current && seq === suiteLoadSeqRef.current && !(err instanceof HumanSuperseded)) {
+              setSuiteError(err instanceof Error && err.message.trim() ? err.message : "");
+            }
+          } finally {
+            if (mountedRef.current && seq === suiteLoadSeqRef.current) setSuiteLoading(false);
+          }
+        })(),
+      );
     }
+    await Promise.all(tasks);
   }, [api, canReadEgress]);
 
   useEffect(() => {
@@ -291,7 +380,9 @@ export function ApprovalsView({
           ttl_minutes: explicitTtl ?? (Object.keys(itemKinds).length > 0 ? batchTtlMinutes : undefined),
           item_kinds: Object.keys(itemKinds).length > 0 ? itemKinds : undefined,
         });
-        if (res.succeeded.length === 0) {
+        const requestedIds = new Set(ids);
+        const confirmedSucceeded = res.succeeded.filter((entry) => requestedIds.has(entry.id));
+        if (confirmedSucceeded.length === 0) {
           const failureReason = res.failed.map((entry) => entry.error).find((msg) => Boolean(msg));
           toast.error(failureReason ?? t("unavailable"));
           await Promise.all([loadRef.current(true), loadUnifiedQueues()]);
@@ -299,12 +390,12 @@ export function ApprovalsView({
         }
         toast.success(
           t("m321.approvals.batchSuccess", {
-            ok: String(res.succeeded.length),
+            ok: String(confirmedSucceeded.length),
             failed: String(res.failed.length),
             auditId: res.batch_audit_event_id,
           }),
         );
-        const succeededIds = new Set(res.succeeded.map((entry) => entry.id));
+        const succeededIds = new Set(confirmedSucceeded.map((entry) => entry.id));
         setSelectedIds((prev) => {
           const next = new Set<string>();
           for (const id of prev) {
@@ -336,7 +427,7 @@ export function ApprovalsView({
           ttl_minutes: ttlMinutes,
           item_kinds: { [attempt.attempt_id]: "egress_request" },
         });
-        if (res.succeeded.length === 0) {
+        if (!res.succeeded.some((entry) => entry.id === attempt.attempt_id)) {
           const failureReason = res.failed.map((entry) => entry.error).find((msg) => Boolean(msg));
           toast.error(failureReason ?? t("unavailable"));
           await loadUnifiedQueues();
@@ -388,7 +479,7 @@ export function ApprovalsView({
           ttl_minutes: item.kind.includes("egress") ? 60 : undefined,
           item_kinds: { [item.id]: item.kind },
         });
-        if (res.succeeded.length === 0) {
+        if (!res.succeeded.some((entry) => entry.id === item.id)) {
           const failureReason = res.failed.map((entry) => entry.error).find((msg) => Boolean(msg));
           toast.error(failureReason ?? t("unavailable"));
           await Promise.all([loadRef.current(true), loadUnifiedQueues()]);
@@ -527,6 +618,7 @@ export function ApprovalsView({
             setInspectLookupState("missing");
           }
         }
+        const prevCriticalIds = new Set(itemsRef.current.map((i) => i.approval_id));
         itemsRef.current = resolvedItems;
         malformedCountRef.current = page.malformed_count;
         setItems(resolvedItems);
@@ -537,7 +629,9 @@ export function ApprovalsView({
           );
           const next = new Set<string>();
           for (const id of prev) {
-            if (pendingIds.has(id)) next.add(id);
+            if (pendingIds.has(id) || (!prevCriticalIds.has(id) && knownEgressIdsRef.current.has(id))) {
+              next.add(id);
+            }
           }
           return next.size === prev.size ? prev : next;
         });
@@ -1029,13 +1123,55 @@ export function ApprovalsView({
       {/* M321 (LEV-04): Tab 2 — Network Requests with 1-click temporary TTL authorization */}
       {activeTab === "egress" ? (
         <section className="space-y-3" data-testid="m321-approvals-egress-panel">
+          {egressError !== null ? (
+            <div
+              role="alert"
+              data-testid="approvals-egress-error-alert"
+              className="rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-4 py-3 text-xs text-[var(--rose-ink)] flex flex-wrap items-center justify-between gap-2"
+            >
+              <div>
+                <span>{egressError || t("unavailable")}</span>
+                {egressLoadedAt ? (
+                  <>
+                    {" · "}
+                    <RelativeTime iso={egressLoadedAt} />
+                  </>
+                ) : null}
+              </div>
+              <Button
+                data-testid="approvals-btn-egress-retry"
+                size="sm"
+                variant="secondary"
+                loading={egressLoading}
+                onClick={() => void loadUnifiedQueues()}
+              >
+                {t("retry")}
+              </Button>
+            </div>
+          ) : null}
           {egressLoading && egressPending.length === 0 ? (
             <TableSkeleton data-testid="approvals-loading" rows={3} />
-          ) : filteredEgressPending.length === 0 ? (
+          ) : egressError !== null && filteredEgressPending.length === 0 ? null : egressPending.length === 0 ? (
             <EmptyState data-testid="approvals-empty-tab-egress"
               icon={<GlobeLock className="h-6 w-6 text-[var(--emerald-solid)]" />}
               title={t("m321.approvals.tabEgress", { count: "0" })}
               description={t("noApprovalsDesc")}
+            />
+          ) : filteredEgressPending.length === 0 ? (
+            <EmptyState data-testid="approvals-empty-egress-no-match"
+              icon={<Search className="h-6 w-6 text-[var(--ink-muted)]" />}
+              title={t("ApprovalsView.no_matching_requests")}
+              description={t("ApprovalsView.no_matching_requests_desc", { count: String(egressPending.length) })}
+              action={
+                <Button
+                  data-testid="approvals-btn-clear-egress-search"
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => setSearchQuery("")}
+                >
+                  {t("ApprovalsView.clear_search_filter")}
+                </Button>
+              }
             />
           ) : (
             <div className="space-y-3">
@@ -1158,8 +1294,9 @@ export function ApprovalsView({
           {suiteLoading && !suiteFeed ? (
             <TableSkeleton data-testid="approvals-loading-2" rows={3} />
           ) : (() => {
+            const suiteItems = suiteFeed?.items ?? [];
             const suiteNeedle = searchQuery.trim().toLowerCase();
-            const filteredSuiteItems = (suiteFeed?.items ?? []).filter((sItem) => {
+            const filteredSuiteItems = suiteItems.filter((sItem) => {
               if (!suiteNeedle) return true;
               const hay = `${sItem.title} ${sItem.actor ?? ""} ${sItem.workspace ?? ""} ${sItem.app ?? ""} ${sItem.kind ?? ""}`.toLowerCase();
               return hay.includes(suiteNeedle);
@@ -1167,12 +1304,31 @@ export function ApprovalsView({
             if (suiteError !== null && filteredSuiteItems.length === 0) {
               return null;
             }
-            if (!suiteFeed || filteredSuiteItems.length === 0) {
+            if (!suiteFeed || suiteItems.length === 0) {
               return (
                 <EmptyState data-testid="approvals-empty-suite-empty"
                   icon={<Inbox className="h-6 w-6 text-[var(--emerald-solid)]" />}
                   title={t("m321.approvals.suiteEmpty")}
                   description={t("noApprovalsDesc")}
+                />
+              );
+            }
+            if (filteredSuiteItems.length === 0) {
+              return (
+                <EmptyState data-testid="approvals-empty-suite-no-match"
+                  icon={<Search className="h-6 w-6 text-[var(--ink-muted)]" />}
+                  title={t("ApprovalsView.no_matching_requests")}
+                  description={t("ApprovalsView.no_matching_requests_desc", { count: String(suiteItems.length) })}
+                  action={
+                    <Button
+                      data-testid="approvals-btn-clear-suite-search"
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setSearchQuery("")}
+                    >
+                      {t("ApprovalsView.clear_search_filter")}
+                    </Button>
+                  }
                 />
               );
             }

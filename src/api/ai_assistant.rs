@@ -111,6 +111,8 @@ struct ChatEnvelope {
 
 #[derive(Deserialize)]
 struct ChatChoice {
+    #[serde(default)]
+    finish_reason: Option<String>,
     message: ChatMessage,
 }
 
@@ -510,6 +512,10 @@ impl AiAssistantClient {
             return Err(AiAssistantError::InvalidResponse);
         };
         if choice.message.role != "assistant"
+            || choice
+                .finish_reason
+                .as_deref()
+                .is_some_and(|reason| reason != "stop")
             || choice.message.tool_calls.is_some()
             || choice.message.function_call.is_some()
             || choice.message.refusal.is_some()

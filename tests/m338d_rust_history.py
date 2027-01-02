@@ -48,38 +48,45 @@ def project(work, path, keep, inserts=None):
 SUPPORT = []
 DEPS_NEEDED = ['anyhow', 'axum', 'chrono', 'rusqlite', 'serde', 'serde_json', 'serde_urlencoded', 'tempfile', 'uuid']
 SPANS = {'src/model.rs': [(1, 2), (19, 61), (106, 195)],
- 'src/identity/access.rs': [(6, 11), (128, 150), (178, 216), (317, 320)],
+ 'src/identity/access.rs': [(6, 11), (128, 154), (182, 220), (321, 324)],
  'src/identity/types.rs': [(333, 351), (518, 541)],
  'src/identity/registry_search.rs': [(4, 55), (61, 77)],
  'src/guard_v1/wire.rs': [(942, 947)],
- 'src/api/human.rs': [(1836, 2025), (3280, 3370)],
- 'src/audit/human.rs': [(802, 808), (810, 846), (1017, 1028)],
+ 'src/api/human.rs': [(1836, 2025), (3280, 3415)],
+ 'src/audit/human.rs': [(802, 808), (810, 862), (1037, 1048)],
  'src/audit/human/enterprise_governance.rs': [(24, 31), (62, 92)],
  'src/api/human/enterprise_governance.rs': [(43, 43),
                                             (49, 56),
                                             (333, 343),
                                             (540, 574),
-                                            (1046, 1102),
-                                            (1125, 1233),
-                                            (1356, 1393),
-                                            (1414, 1448)],
- 'src/persistent_session/mod.rs': [(67, 67), (232, 253), (295, 337), (528, 546), (571, 599), (739, 761)],
+                                            (1046, 1105),
+                                            (1128, 1238),
+                                            (1361, 1418),
+                                            (1439, 1474)],
+ 'src/persistent_session/mod.rs': [(67, 67),
+                                   (232, 253),
+                                   (295, 337),
+                                   (528, 546),
+                                   (571, 599),
+                                   (739, 761)],
  'src/persistent_session/pagination.rs': [(11, 285)],
- 'src/persistent_session/store.rs': [(816, 855), (1879, 1989), (1151, 1168)],
+ 'src/persistent_session/store.rs': [(830, 869), (2002, 2112), (1274, 1291)],
  'src/api/human/persistent_sessions.rs': [(467, 539), (551, 562)]}
 ADAPTERS = {'src/identity/types.rs': {352: '}'},
  'src/audit/human.rs': {801: 'fn '
                              'project(payload:String,kind:&str,resource_id:String,received_at:String,actor_display_name:Option<String>,filter:&Selection)->anyhow::Result<HumanEventItemV1>{',
-                        847: 'Ok(item)}'},
- 'src/api/human/enterprise_governance.rs': {1355: 'fn '
-                                                  'merged_catalog(live:Option<ParsedModelsCatalog>,policy:EnterpriseWorkspacePolicyV1,read_receipt:HumanReadReceiptV1)->EnterpriseModelsResponseV1{let xai_configured=false;let xai_live:Option<ParsedModelsCatalog>=None;',
-                                            1449: 'body}'},
- 'src/persistent_session/store.rs': {815: 'impl SessionRows{',
-                                     856: '}',
-                                     1150: 'impl SessionRows{pub(super) fn '
+                        863: 'Ok(item)}'},
+ 'src/api/human/enterprise_governance.rs': {1360: 'fn '
+                                                  'merged_catalog(live:Option<ParsedModelsCatalog>,policy:EnterpriseWorkspacePolicyV1,read_receipt:HumanReadReceiptV1)->EnterpriseModelsResponseV1{let '
+                                                  'xai_configured=false;let '
+                                                  'xai_live:Option<ParsedModelsCatalog>=None;',
+                                            1475: 'body}'},
+ 'src/persistent_session/store.rs': {829: 'impl SessionRows{',
+                                     870: '}',
+                                     1273: 'impl SessionRows{pub(super) fn '
                                            'set_history_reason(&self,session_id:Uuid,terminal_state:PersistentSessionStateV1,reason:&str,now_ms:i64)->Result<(),PersistentSessionError>{let '
                                            'tx=self.conn.lock().unwrap();',
-                                     1169: 'Ok(())}}'},
+                                     1292: 'Ok(())}}'},
  'src/api/human/persistent_sessions.rs': {550: 'fn '
                                                'options(query:PersistentSessionPageQuery)->ApiResult<(usize,usize,usize)>{',
                                           563: 'Ok((active_limit,history_limit,max_bytes))}'}}
@@ -164,7 +171,8 @@ def main():
             args.extend(["--extern",dep+"="+extern(dep)])
         subprocess.run(args,cwd=work,env=env,check=True)
         status=subprocess.run([binary,"--test-threads=1","--format","pretty"],cwd=work,env=env)
-        if LLVM: measure(work,binary,env)
+        if LLVM:
+            measure(work, binary, env)
         return status.returncode
 
 

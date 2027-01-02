@@ -468,6 +468,20 @@ impl PersistentSessionStore {
         tenant_store.mark_terminated(session_id, terminal_state, reason, actor_id, now_ms)
     }
 
+    /// Atomically confirm in SQLite that the session is still active and due for
+    /// expiration at `now_ms`, appending `expire_requested` before container teardown.
+    pub(super) fn begin_expire_if_due(
+        &self,
+        tenant_id: &str,
+        session_id: Uuid,
+        now_ms: i64,
+    ) -> Result<Option<&'static str>, PersistentSessionError> {
+        let tenant_store = self
+            .open_existing_tenant(tenant_id)?
+            .ok_or(PersistentSessionError::NotFound(session_id))?;
+        tenant_store.begin_expire_if_due(session_id, now_ms)
+    }
+
     pub fn append_audit(
         &self,
         session_id: Option<Uuid>,
@@ -894,21 +908,37 @@ impl TenantPersistentSessionStore {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| PersistentSessionError::Store(e.to_string()))?;
-        let prev_count: i64 = tx
+        let (state_str, prev_count): (String, i64) = tx
             .query_row(
-                "SELECT exec_count FROM persistent_sessions WHERE session_id = ?1 AND tenant_id = ?2",
+                "SELECT state, exec_count FROM persistent_sessions WHERE session_id = ?1 AND tenant_id = ?2",
                 params![session_id.to_string(), &self.tenant_id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| PersistentSessionError::Store(e.to_string()))?
+            .ok_or(PersistentSessionError::NotFound(session_id))?;
+        let current_state = PersistentSessionStateV1::parse(&state_str)?;
+        if current_state != PersistentSessionStateV1::Running {
+            return Err(PersistentSessionError::InvalidState {
+                from: current_state.as_str(),
+                operation: "exec",
+            });
+        }
+        let next_count = prev_count.saturating_add(1);
+        let changed = tx
+            .execute(
+                "UPDATE persistent_sessions
+                 SET exec_count = ?1, last_activity_at_ms = MAX(last_activity_at_ms, ?2)
+                 WHERE session_id = ?3 AND tenant_id = ?4 AND state = 'running'",
+                params![next_count, now_ms, session_id.to_string(), &self.tenant_id],
             )
             .map_err(|e| PersistentSessionError::Store(e.to_string()))?;
-        let next_count = prev_count.saturating_add(1);
-        tx.execute(
-            "UPDATE persistent_sessions
-             SET exec_count = ?1, last_activity_at_ms = MAX(last_activity_at_ms, ?2)
-             WHERE session_id = ?3 AND tenant_id = ?4",
-            params![next_count, now_ms, session_id.to_string(), &self.tenant_id],
-        )
-        .map_err(|e| PersistentSessionError::Store(e.to_string()))?;
+        if changed == 0 {
+            return Err(PersistentSessionError::InvalidState {
+                from: self.current_state(&tx, session_id)?.as_str(),
+                operation: "exec",
+            });
+        }
         let safe_prog: String = program.chars().take(64).collect();
         let safe_workdir: String = workdir.chars().take(128).collect();
         append_audit_in_tx(
@@ -943,6 +973,31 @@ impl TenantPersistentSessionStore {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| PersistentSessionError::Store(e.to_string()))?;
+        let safe_prog: String = program.chars().take(64).collect();
+        let detail = format!(
+            "seq={exec_seq} program={safe_prog} exit_code={exit_code} duration_ms={duration_ms}"
+        );
+        let seq_prefix = format!("seq={exec_seq} ");
+        let existing_detail: Option<String> = tx
+            .query_row(
+                "SELECT detail FROM persistent_session_audit
+                 WHERE session_id = ?1 AND tenant_id = ?2
+                   AND event_kind = 'exec_completed'
+                   AND substr(detail, 1, length(?3)) = ?3
+                 LIMIT 1",
+                params![session_id.to_string(), &self.tenant_id, &seq_prefix],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| PersistentSessionError::Store(e.to_string()))?;
+        if let Some(existing) = existing_detail {
+            if existing == detail {
+                return Ok(());
+            }
+            return Err(PersistentSessionError::Store(format!(
+                "conflicting exec_completed receipt for seq={exec_seq}"
+            )));
+        }
         tx.execute(
             "UPDATE persistent_sessions
              SET last_activity_at_ms = MAX(last_activity_at_ms, ?1)
@@ -950,16 +1005,13 @@ impl TenantPersistentSessionStore {
             params![now_ms, session_id.to_string(), &self.tenant_id],
         )
         .map_err(|e| PersistentSessionError::Store(e.to_string()))?;
-        let safe_prog: String = program.chars().take(64).collect();
         append_audit_in_tx(
             &tx,
             Some(session_id),
             &self.tenant_id,
             actor_id,
             "exec_completed",
-            &format!(
-                "seq={exec_seq} program={safe_prog} exit_code={exit_code} duration_ms={duration_ms}"
-            ),
+            &detail,
             now_ms,
         )?;
         tx.commit()
@@ -1125,6 +1177,61 @@ impl TenantPersistentSessionStore {
         Ok(())
     }
 
+    fn begin_expire_if_due(
+        &self,
+        session_id: Uuid,
+        now_ms: i64,
+    ) -> Result<Option<&'static str>, PersistentSessionError> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| PersistentSessionError::Store("lock poisoned".into()))?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| PersistentSessionError::Store(e.to_string()))?;
+        let row: Option<(String, i64, i64, i64)> = tx
+            .query_row(
+                "SELECT state, last_activity_at_ms, expires_at_ms, idle_timeout_secs
+                 FROM persistent_sessions
+                 WHERE session_id = ?1 AND tenant_id = ?2",
+                params![session_id.to_string(), &self.tenant_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()
+            .map_err(|e| PersistentSessionError::Store(e.to_string()))?;
+        let Some((state_str, last_activity_at_ms, expires_at_ms, idle_timeout_secs)) = row else {
+            return Ok(None);
+        };
+        let state = PersistentSessionStateV1::parse(&state_str)?;
+        if !state.is_active() {
+            return Ok(None);
+        }
+        let idle_deadline =
+            last_activity_at_ms.saturating_add(idle_timeout_secs.saturating_mul(1_000));
+        let reason = if now_ms >= expires_at_ms {
+            Some("absolute_ttl_expired")
+        } else if now_ms >= idle_deadline {
+            Some("idle_timeout_expired")
+        } else {
+            None
+        };
+        let Some(reason) = reason else {
+            return Ok(None);
+        };
+        append_audit_in_tx(
+            &tx,
+            Some(session_id),
+            &self.tenant_id,
+            "system:reaper",
+            "expire_requested",
+            reason,
+            now_ms,
+        )?;
+        tx.commit()
+            .map_err(|e| PersistentSessionError::Store(e.to_string()))?;
+        Ok(Some(reason))
+    }
+
     fn mark_terminated(
         &self,
         session_id: Uuid,
@@ -1147,6 +1254,22 @@ impl TenantPersistentSessionStore {
         ) && !self.current_state(&tx, session_id)?.is_active()
         {
             return Ok(false);
+        }
+        if terminal_state == PersistentSessionStateV1::Expired && reason == "idle_timeout_expired" {
+            let (last_activity_at_ms, expires_at_ms, idle_timeout_secs): (i64, i64, i64) = tx
+                .query_row(
+                    "SELECT last_activity_at_ms, expires_at_ms, idle_timeout_secs
+                     FROM persistent_sessions
+                     WHERE session_id = ?1 AND tenant_id = ?2",
+                    params![session_id.to_string(), &self.tenant_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .map_err(|e| PersistentSessionError::Store(e.to_string()))?;
+            let idle_deadline =
+                last_activity_at_ms.saturating_add(idle_timeout_secs.saturating_mul(1_000));
+            if now_ms < expires_at_ms && now_ms < idle_deadline {
+                return Ok(false);
+            }
         }
         let safe_reason: String = reason
             .chars()

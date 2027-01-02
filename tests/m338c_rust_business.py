@@ -45,7 +45,7 @@ def project(work, path, keep, inserts=None):
 
 def sources(work):
     project(work, "src/aifm/model.rs", [(1,897)])
-    project(work, "src/aifm/warm_pool.rs", [(1,2514)])
+    project(work, "src/aifm/warm_pool.rs", [(1,2522)])
     project(work, "src/runtime/kubernetes/runtime_class.rs", [(25,29)])
     project(work, "src/guard_v1/wire.rs", [(942,947)])
     project(work, "src/aifm/persistent_workspaces.rs",
@@ -67,12 +67,12 @@ def sources(work):
         320:"Ok(body)}",
     })
     project(work, "src/api/human/m321_suite.rs",
-            [(58,58),(618,630),(704,744),(993,1001),(3435,3463),(3472,3518),(3587,3666),(3680,3691)], {
+            [(58,58),(618,630),(704,744),(993,1001),(3452,3480),(3489,3535),(3612,3691),(3709,3720)], {
                 703:"fn batch(req: BatchDecideRequestV1)->ApiResult<(Vec<String>,String,String)>{",
                 745:"Ok((unique_ids,batch_id,normalized_decision.to_owned()))}",
-                3471:"fn export(query:UsageExportQueryV1,page:Page)->ApiResult<Value>{",
-                3667:"return Ok(Value::String(csv))}",
-                3692:"Ok(payload)}",
+                3488:"fn export(query:UsageExportQueryV1,page:Page)->ApiResult<Value>{",
+                3692:"return Ok(Value::String(csv))}",
+                3721:"Ok(payload)}",
             })
     project(work, "src/audit/human/m321_suite.rs",
             [(20,22),(24,24),(110,124),(133,146),(158,214),(284,388),(563,659),(688,722)], {

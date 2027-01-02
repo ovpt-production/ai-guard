@@ -239,6 +239,8 @@ impl JsonTransport {
         if let Some(key) = self.key() {
             request = request.bearer_auth(key.as_str());
         }
+        let mut phase = TransportPhase::Send;
+        let mut http_status: Option<u16> = None;
         let exchange = async {
             let mut response = request
                 .send()
@@ -256,6 +258,8 @@ impl JsonTransport {
                     }),
                 });
             }
+            phase = TransportPhase::ResponseBody;
+            http_status = Some(status.as_u16());
             if response
                 .content_length()
                 .is_some_and(|bytes| bytes > MAX_BODY as u64)
@@ -278,17 +282,18 @@ impl JsonTransport {
             Ok(bytes)
         };
         if let Some(limit) = timeout_override {
-            tokio::time::timeout(limit, exchange)
-                .await
-                .map_err(|_| BackendFailure {
+            match tokio::time::timeout(limit, exchange).await {
+                Ok(result) => result,
+                Err(_) => Err(BackendFailure {
                     error: JevError::TransportUnavailable,
                     diagnostic: Some(TransportDiagnostic {
                         hop: DiagnosticHop::ConfiguredEndpoint,
-                        phase: TransportPhase::Send,
+                        phase,
                         kind: TransportKind::Timeout,
-                        http_status: None,
+                        http_status,
                     }),
-                })?
+                }),
+            }
         } else {
             exchange.await
         }

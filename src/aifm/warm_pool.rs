@@ -1610,12 +1610,15 @@ impl WarmPoolManager {
         let within_slo = admission_latency_ms <= self.config.target_admission_latency_ms;
         receipt.admission_latency_ms = admission_latency_ms;
         receipt.within_slo = within_slo;
-        update_durable_admission_latency_if_present(
+        let latency_persist_res = update_durable_admission_latency_if_present(
             guard.db.as_mut(),
             &pod_uid,
             admission_latency_ms,
-        )?;
+        );
 
+        // Once the durable binding committed AND `specialize(&receipt)` succeeded,
+        // keep in-memory state and tenant quota usage synchronized with SQLite even
+        // if updating the post-specialization latency metric fails.
         if let Some(record) = guard.pods.get_mut(&pod_uid) {
             record.ever_bound_tenant = Some(binding.tenant_id);
             record.state = WarmPodStateV1::Bound {
@@ -1642,6 +1645,7 @@ impl WarmPoolManager {
                 "warm_pool_specialized_over_slo"
             },
         );
+        latency_persist_res?;
         Ok(receipt)
     }
 
@@ -1970,6 +1974,10 @@ impl WarmPoolManager {
                 }
             }
         };
+
+        if now_ms < term_ts {
+            return Err(WarmPoolError::InvalidTimestamp);
+        }
 
         update_durable_termination_if_present(
             guard.db.as_mut(),

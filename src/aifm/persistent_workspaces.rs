@@ -1142,10 +1142,10 @@ pub fn workspace_checkpoint_archive(workspace_id: Uuid, at: i64, checkpoint_id: 
     format!("ws-{workspace_id}-{at}-{checkpoint_id}.tar.gz")
 }
 
-/// Deterministic hardened container/Pod name (`aig-pw-ws-<workspace12>`).
+/// Deterministic hardened container/Pod name (`aig-pw-ws-<workspace32>`).
 pub fn workspace_workload_name(workspace_id: Uuid) -> String {
     let w = workspace_id.simple().to_string();
-    format!("aig-pw-ws-{}", &w[..12])
+    format!("aig-pw-ws-{w}")
 }
 
 /// OPUS-033: `https://{workspace}.<suffix>` gives every workspace its own browser origin.

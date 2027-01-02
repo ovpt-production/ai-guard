@@ -600,7 +600,6 @@ function writePersistedThemeFallback(theme: "light" | "dark"): void {
   if (typeof document !== "undefined") {
     document.documentElement.dataset.theme = theme;
     document.documentElement.dataset.themePreference = theme;
-    document.documentElement.style.colorScheme = theme;
     const meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
     if (meta) meta.setAttribute("content", theme);
     try {
@@ -690,7 +689,8 @@ function WorkspaceApp() {
     const initial = persisted ?? (dark ? "dark" : "light");
     if (typeof document !== "undefined") {
       document.documentElement.dataset.theme = initial;
-      document.documentElement.style.colorScheme = initial;
+      const meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
+      if (meta) meta.setAttribute("content", initial);
     }
     return undefined;
   }, []);

@@ -350,6 +350,8 @@ export function WorkspacesView({
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<{ raw: string | null } | null>(null);
   const [busyActionById, setBusyActionById] = useState<Record<string, WorkspaceBusyAction>>({});
+  const busyActionByIdRef = useRef<Record<string, WorkspaceBusyAction>>({});
+  const [, setExpiryTick] = useState(0);
   const [syncReceiptById, setSyncReceiptById] = useState<Record<string, SyncReceiptEntry>>({});
   const [pauseTarget, setPauseTarget] = useState<WorkspaceWithStorageMib | null>(null);
   const [inspectTargetId, setInspectTargetId] = useState<string | null>(null);
@@ -437,16 +439,18 @@ export function WorkspacesView({
     }
   }, []);
 
-  const loadWorkspaces = useCallback(async () => {
+  const loadWorkspaces = useCallback(async (): Promise<WorkspaceWithStorageMib[] | null> => {
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
     const startEpoch = listMutationEpochRef.current;
     setLoading(true);
     setLoadError(null);
+    let loadedList: WorkspaceWithStorageMib[] | null = null;
     try {
       const list = await api.listPersistentWorkspaces(controller.signal);
       if (!controller.signal.aborted && mountedRef.current && startEpoch === listMutationEpochRef.current) {
+        loadedList = list;
         setWorkspaces(list);
         setServerPermissions({
           ...(typeof list.can_sync_skills === "boolean" ? { canSyncSkills: list.can_sync_skills } : {}),
@@ -460,8 +464,12 @@ export function WorkspacesView({
         setLoadError({ raw: err instanceof Error && err.message.trim() ? err.message : null });
       }
     } finally {
-      if (!controller.signal.aborted && mountedRef.current) setLoading(false);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        if (mountedRef.current) setLoading(false);
+      }
     }
+    return loadedList;
   }, [api]);
 
   useEffect(() => {
@@ -470,6 +478,14 @@ export function WorkspacesView({
   }, [loadWorkspaces, refreshSignal]);
 
   const setBusyAction = (id: string, action: WorkspaceBusyAction | null) => {
+    if (action === null) {
+      if (id in busyActionByIdRef.current) {
+        const { [id]: _removed, ...rest } = busyActionByIdRef.current;
+        busyActionByIdRef.current = rest;
+      }
+    } else {
+      busyActionByIdRef.current = { ...busyActionByIdRef.current, [id]: action };
+    }
     setBusyActionById((prev) => {
       if (action === null) {
         if (!(id in prev)) return prev;
@@ -481,22 +497,34 @@ export function WorkspacesView({
   };
 
   const handlePause = async (ws: WorkspaceWithStorageMib) => {
-    if (busyActionById[ws.workspace_id]) return;
+    if (busyActionByIdRef.current[ws.workspace_id]) return;
     setBusyAction(ws.workspace_id, "pause");
     try {
       const updated = await api.pausePersistentWorkspace(ws.workspace_id, "dashboard_pause");
       listMutationEpochRef.current += 1;
-      abortRef.current?.abort();
+      if (abortRef.current) {
+        abortRef.current.abort();
+        abortRef.current = null;
+      }
       if (!mountedRef.current) return;
+      setLoading(false);
       setWorkspaces((prev) =>
         prev.map((item) =>
           item.workspace_id === updated.workspace_id ? { ...item, ...updated } : item,
         ),
       );
-      toast.success(
-        t("WorkspacesView.workspace_put_to_sleep_3ce32b"),
-        t("WorkspacesView.your_files_in_workspace_work_3b23ae"),
-      );
+      if (updated.state === "PAUSED") {
+        toast.success(
+          t("WorkspacesView.workspace_put_to_sleep_3ce32b"),
+          t("WorkspacesView.your_files_in_workspace_work_3b23ae"),
+        );
+      } else {
+        toast.info(
+          t("WorkspacesView.pause_pending_title"),
+          t("WorkspacesView.pause_pending_body"),
+        );
+        void loadWorkspaces();
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("unavailable"));
       void loadWorkspaces();
@@ -508,7 +536,7 @@ export function WorkspacesView({
 
   // AUI-3225: Inspect res.status honestly; never claim completion or date a "successful update".
   const handleSyncSkills = async (ws: WorkspaceWithStorageMib) => {
-    if (busyActionById[ws.workspace_id]) return;
+    if (busyActionByIdRef.current[ws.workspace_id]) return;
     setBusyAction(ws.workspace_id, "sync");
     try {
       const res = await api.syncPersistentWorkspaceSkills(ws.workspace_id);
@@ -560,12 +588,35 @@ export function WorkspacesView({
   const selectedWorkspaceMissing =
     Boolean(selectedWorkspaceId) && hasLoaded && selectedWorkspace === null;
 
+  useEffect(() => {
+    const nowMs = Date.now();
+    let nextDelayMs: number | null = null;
+    for (const w of workspaces) {
+      if (typeof w.expires_at === "number" && Number.isFinite(w.expires_at) && w.expires_at > 0) {
+        const delay = w.expires_at * 1000 - nowMs;
+        if (delay > 0 && (nextDelayMs === null || delay < nextDelayMs)) {
+          nextDelayMs = delay;
+        }
+      }
+    }
+    if (nextDelayMs === null || nextDelayMs > 2_147_483_647) return;
+    const timer = setTimeout(() => {
+      if (mountedRef.current) setExpiryTick((n) => n + 1);
+    }, Math.max(10, Math.ceil(nextDelayMs)));
+    return () => clearTimeout(timer);
+  }, [workspaces]);
+
+  const renderNowMs = Date.now();
+  const expirySignature = workspaces
+    .map((w) => (isPersistentWorkspaceExpired(w, renderNowMs) ? "1" : "0"))
+    .join("");
+
   const isWorkspaceActive = (w: WorkspaceWithStorageMib): boolean =>
-    (w.state === "RUNNING" || w.state === "PROVISIONING") && !isPersistentWorkspaceExpired(w);
+    (w.state === "RUNNING" || w.state === "PROVISIONING") && !isPersistentWorkspaceExpired(w, renderNowMs);
   const isWorkspacePaused = (w: WorkspaceWithStorageMib): boolean =>
-    w.state === "PAUSED" && !isPersistentWorkspaceExpired(w);
+    w.state === "PAUSED" && !isPersistentWorkspaceExpired(w, renderNowMs);
   const isWorkspaceOther = (w: WorkspaceWithStorageMib): boolean =>
-    isPersistentWorkspaceExpired(w) || w.state === "STOPPED" || w.state === "KILLED" || w.state === "ERROR";
+    isPersistentWorkspaceExpired(w, renderNowMs) || w.state === "STOPPED" || w.state === "KILLED" || w.state === "ERROR";
 
   const filteredWorkspaces = useMemo(() => {
     const term = search.trim().toLowerCase();
@@ -580,7 +631,7 @@ export function WorkspacesView({
         .toLowerCase()
         .includes(term);
     });
-  }, [workspaces, search, statusFilter]);
+  }, [workspaces, search, statusFilter, expirySignature]);
 
   const wsStatusCounts = useMemo(
     () => ({
@@ -589,7 +640,7 @@ export function WorkspacesView({
       paused: workspaces.filter(isWorkspacePaused).length,
       other: workspaces.filter(isWorkspaceOther).length,
     }),
-    [workspaces],
+    [workspaces, expirySignature],
   );
 
   // M321 (LEV-09) / M338-AIG-D002: Consume inbound `?inspect=` deep-link and re-arm once cleared.
@@ -616,41 +667,91 @@ export function WorkspacesView({
     let ok = 0;
     let failed = 0;
     const processedIds = new Set<string>();
+    const pendingPauseIds = new Set<string>();
+    const reservedIds: string[] = [];
     const chosen = workspaces.filter((w) => selectedWsIds.has(w.workspace_id));
+    const eligible: WorkspaceWithStorageMib[] = [];
+    const actionNowMs = Date.now();
     for (const ws of chosen) {
-      const expired = isPersistentWorkspaceExpired(ws);
+      const expired = isPersistentWorkspaceExpired(ws, actionNowMs);
       if (kind === "sync") {
         if (ws.state === "KILLED" || expired) continue;
-        try {
-          await api.syncPersistentWorkspaceSkills(ws.workspace_id, "bulk_aifm_sync");
-          ok += 1;
-          processedIds.add(ws.workspace_id);
-        } catch {
-          failed += 1;
-        }
-      } else {
-        if (ws.state !== "RUNNING" || expired) continue;
-        try {
-          await api.pausePersistentWorkspace(ws.workspace_id, "bulk_pause");
-          ok += 1;
-          processedIds.add(ws.workspace_id);
-        } catch {
-          failed += 1;
-        }
+      } else if (ws.state !== "RUNNING" || expired) {
+        continue;
       }
+      if (busyActionByIdRef.current[ws.workspace_id]) continue;
+      setBusyAction(ws.workspace_id, kind);
+      reservedIds.push(ws.workspace_id);
+      eligible.push(ws);
     }
-    listMutationEpochRef.current += 1;
-    abortRef.current?.abort();
-    setBulkBusy(false);
-    setSelectedWsIds((prev) => {
-      const remaining = new Set<string>();
-      for (const id of prev) {
-        if (!processedIds.has(id)) remaining.add(id);
+    try {
+      for (const ws of eligible) {
+        if (kind === "sync") {
+          try {
+            await api.syncPersistentWorkspaceSkills(ws.workspace_id, "bulk_aifm_sync");
+            ok += 1;
+            processedIds.add(ws.workspace_id);
+          } catch {
+            failed += 1;
+          }
+        } else {
+          try {
+            const updated = await api.pausePersistentWorkspace(ws.workspace_id, "bulk_pause");
+            if (updated.state === "PAUSED") {
+              ok += 1;
+              processedIds.add(ws.workspace_id);
+            } else {
+              pendingPauseIds.add(ws.workspace_id);
+            }
+          } catch {
+            failed += 1;
+          }
+        }
       }
-      return remaining;
-    });
-    toast.success(t("m321.gov.bulkDone", { ok: String(ok), failed: String(failed) }));
-    await loadWorkspaces();
+      listMutationEpochRef.current += 1;
+      if (abortRef.current) {
+        abortRef.current.abort();
+        abortRef.current = null;
+      }
+      if (mountedRef.current) setLoading(false);
+      const reloaded = await loadWorkspaces();
+      if (kind === "pause" && pendingPauseIds.size > 0 && reloaded) {
+        for (const id of Array.from(pendingPauseIds)) {
+          if (reloaded.find((w) => w.workspace_id === id)?.state === "PAUSED") {
+            pendingPauseIds.delete(id);
+            ok += 1;
+            processedIds.add(id);
+          }
+        }
+      }
+      if (mountedRef.current) {
+        setSelectedWsIds((prev) => {
+          const remaining = new Set<string>();
+          for (const id of prev) {
+            if (!processedIds.has(id)) remaining.add(id);
+          }
+          return remaining;
+        });
+        if (pendingPauseIds.size > 0) {
+          toast.info(
+            t("WorkspacesView.bulk_pause_pending", {
+              ok: String(ok),
+              pending: String(pendingPauseIds.size),
+              failed: String(failed),
+            }),
+          );
+        } else if (ok === 0 && failed > 0) {
+          toast.error(t("m321.gov.bulkDone", { ok: String(ok), failed: String(failed) }));
+        } else {
+          toast.success(t("m321.gov.bulkDone", { ok: String(ok), failed: String(failed) }));
+        }
+      }
+    } finally {
+      for (const id of reservedIds) {
+        setBusyAction(id, null);
+      }
+      if (mountedRef.current) setBulkBusy(false);
+    }
   };
 
   const totalFleetPages = Math.max(1, Math.ceil(filteredWorkspaces.length / WORKSPACES_PAGE_SIZE));
@@ -684,8 +785,12 @@ export function WorkspacesView({
     try {
       const ws = await api.ensurePersonalWorkspace();
       listMutationEpochRef.current += 1;
-      abortRef.current?.abort();
+      if (abortRef.current) {
+        abortRef.current.abort();
+        abortRef.current = null;
+      }
       if (!mountedRef.current) return;
+      setLoading(false);
       setWorkspaces((prev) =>
         prev.some((item) => item.workspace_id === ws.workspace_id)
           ? prev.map((item) => (item.workspace_id === ws.workspace_id ? { ...item, ...ws } : item))
@@ -711,7 +816,7 @@ export function WorkspacesView({
   }, [updateUrlParam]);
 
   const handleKillConfirm = async () => {
-    if (!killTarget || busyActionById[killTarget.workspace_id]) return;
+    if (!killTarget || busyActionByIdRef.current[killTarget.workspace_id]) return;
     if (typeof api.killPersistentWorkspace !== "function") {
       toast.error(t("unavailable"));
       setKillTarget(null);
@@ -756,7 +861,7 @@ export function WorkspacesView({
         onConfirm={() => {
           if (pauseTarget) void handlePause(pauseTarget);
         }}
-        loading={pauseTarget !== null && busyActionById[pauseTarget.workspace_id] === "pause"}
+        loading={pauseTarget !== null && Boolean(busyActionById[pauseTarget.workspace_id])}
         dataTestId="ws-pause-dialog"
         title={
           t("WorkspacesView.put_workspace_to_sleep_8ccdec", { v0: stripBidiControls(pauseTarget?.label ?? "") })

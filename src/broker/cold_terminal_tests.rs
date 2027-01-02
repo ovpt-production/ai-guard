@@ -305,13 +305,32 @@ async fn retained_terminal_checker_matches_real_facts_and_rejects_divergent_clon
         "real retained terminal facts and the central Worker agree"
     );
 
+    // M338-AIG-E-METRAGE-009 / USAGE_METERING.md: runtime `finished_at` and host
+    // `observed_at` come from distinct clocks; an acknowledged observation sampled
+    // before `finished_at` still corroborates a later sample with identical facts,
+    // whereas missing `finished_at` or a backwards observer clock must conflict.
+    let mut skewed_observer = worker.clone();
+    {
+        let observation = skewed_observer.last_observation.as_mut().unwrap();
+        let finished =
+            chrono::DateTime::parse_from_rfc3339(observation.finished_at.as_deref().unwrap())
+                .unwrap();
+        observation.observed_at = (finished - chrono::Duration::milliseconds(1)).to_rfc3339();
+    }
+    assert_eq!(
+        check_retained_terminal(facts(&scope, &intent, &checkpoint), &skewed_observer),
+        Ok(()),
+        "observer clock behind runtime clock still corroborates identical terminal facts"
+    );
+
     let mut worker_variants = Vec::new();
-    let mut early = worker.clone();
-    let observation = early.last_observation.as_mut().unwrap();
-    let finished =
-        chrono::DateTime::parse_from_rfc3339(observation.finished_at.as_deref().unwrap()).unwrap();
-    observation.observed_at = (finished - chrono::Duration::milliseconds(1)).to_rfc3339();
-    worker_variants.push(("terminal acknowledgement sampled before finish", early));
+    let mut missing_finish = worker.clone();
+    missing_finish
+        .last_observation
+        .as_mut()
+        .unwrap()
+        .finished_at = None;
+    worker_variants.push(("terminal acknowledgement missing finish", missing_finish));
     let mut changed = worker.clone();
     changed.state = WorkerStateV1::Running;
     worker_variants.push(("nonterminal state", changed));

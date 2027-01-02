@@ -28,6 +28,7 @@ LEGACY_SEMVER_TAG_RE = re.compile(
     r"^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$"
 )
 VALID_RELEASE_TAG_RE = CALVER_TAG_RE
+OCI_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 ACCEPTED_MANIFEST_SCHEMAS = ("ovpt.release.v1", "ovpt.release-manifest.v1")
 CONVENTIONAL_RE = re.compile(
     r"^(?P<type>[a-zA-Z]+)(?:\((?P<scope>[^)]+)\))?(?P<bang>!)?:\s*(?P<desc>.+)$"
@@ -287,9 +288,15 @@ def _registry_link(img: dict[str, Any]) -> str:
     return f"[{label}]({url})" if url else label
 
 
+def _md_cell(value: Any) -> str:
+    return str(value).replace("|", r"\|").replace("\r", " ").replace("\n", " ")
+
+
 def _full_image_ref(img: dict[str, Any], tag: str) -> str:
     registry = str(img.get("registry", "")).lower()
     repo = str(img.get("repository", "")).strip()
+    if not repo:
+        raise SystemExit("Inventaire d’images invalide : nom de dépôt (repository) vide.")
     digest = str(img.get("digest", "")).strip()
     base = f"ghcr.io/{repo}" if registry == "ghcr" else repo
     if digest:
@@ -311,10 +318,16 @@ def render(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
 
     images = manifest_cfg.get("images", [])
     if not isinstance(images, list) or not all(
-        isinstance(item, dict) and isinstance(item.get("service"), str) and item["service"].strip()
+        isinstance(item, dict)
+        and isinstance(item.get("service"), str)
+        and item["service"].strip()
+        and isinstance(item.get("repository"), str)
+        and item["repository"].strip()
         for item in images
     ):
-        raise SystemExit("Inventaire d’images invalide : un nom de service est requis par image.")
+        raise SystemExit(
+            "Inventaire d’images invalide : un nom de service et un dépôt (repository) non vides sont requis par image."
+        )
 
     tag = args.tag.strip()
     if not _valid_calver(tag):
@@ -405,14 +418,26 @@ def render(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
         high_unfix = int(scout.get("high_unfixed", 0))
         med = int(scout.get("medium", 0))
         gate = str(scout.get("gate") or ("PASS" if crit == 0 and high_fix == 0 else "FAIL"))
-        digest = str(obs.get("digest", cfg_img.get("digest", "")) or "").strip()
+        raw_digest = obs.get("digest") if isinstance(obs, dict) and "digest" in obs else cfg_img.get("digest")
+        if raw_digest is None or (isinstance(raw_digest, str) and not raw_digest.strip()):
+            digest = ""
+        elif isinstance(raw_digest, str) and OCI_DIGEST_RE.fullmatch(raw_digest.strip()):
+            digest = raw_digest.strip()
+        else:
+            raise SystemExit(
+                f"Digest d’image OCI invalide pour le service {svc!r} (attendu sha256:<64 hex>) : {raw_digest!r}"
+            )
         platforms = string_list(
             obs.get("platforms") or cfg_img.get("platforms") or ["linux/amd64"], "platforms"
         )
         registry = str(cfg_img.get("registry", "dockerhub")).lower()
         repo = str(cfg_img.get("repository", "")).strip()
         if registry == "ghcr" and repo.lower().startswith("ghcr.io/"):
-            repo = repo.split("/", 1)[1]
+            repo = repo.split("/", 1)[1].strip()
+        if not repo or any(ch.isspace() for ch in repo):
+            raise SystemExit(
+                f"Inventaire d’images invalide : dépôt (repository) vide ou invalide pour le service {svc!r}."
+            )
         url = "" if cfg_img.get("url") is None else str(cfg_img["url"]).strip()
         if not url and registry == "dockerhub" and repo:
             url = f"https://hub.docker.com/r/{repo}"
@@ -475,15 +500,22 @@ def render(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
                     }
                 )
 
-    # The same installer cannot have two measured sizes, even without local assets.
+    # The same installer cannot have two measured sizes or two SHA-256 digests, even without local assets.
     declared_sizes: dict[tuple[str, str], str] = {}
+    declared_digests: dict[tuple[str, str], str] = {}
     for entry in binaries_in:
-        if not entry.get("name") or entry.get("size_bytes") is None:
+        if not entry.get("name"):
             continue
         key = (str(entry["name"]), str(entry.get("platform", "")))
-        amount = str(entry["size_bytes"]).strip().lstrip("0") or "0"
-        if declared_sizes.setdefault(key, amount) != amount:
-            raise SystemExit(f"Tailles incompatibles pour le même installateur : {key[0]}")
+        if entry.get("size_bytes") is not None:
+            amount = str(entry["size_bytes"]).strip().lstrip("0") or "0"
+            if declared_sizes.setdefault(key, amount) != amount:
+                raise SystemExit(f"Tailles incompatibles pour le même installateur : {key[0]}")
+        raw_sha = entry.get("sha256")
+        if raw_sha is not None and str(raw_sha).strip():
+            sha_norm = str(raw_sha).strip().lower()
+            if declared_digests.setdefault(key, sha_norm) != sha_norm:
+                raise SystemExit(f"Empreintes SHA-256 incompatibles pour le même installateur : {key[0]}")
 
     # A local asset and a listed installer bearing the same name describe one file.
     by_name = {asset["name"]: asset for asset in assets_out}
@@ -602,7 +634,7 @@ def render(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
         ]
     )
 
-    pending_images = sum(not image["digest"] for image in images_out)
+    pending_images = sum(not OCI_DIGEST_RE.fullmatch(image["digest"]) for image in images_out)
     sec_num = 2
     if images_out:
         lines.extend(
@@ -614,10 +646,11 @@ def render(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
             ]
         )
         for img in images_out:
-            dg = f"`{img['digest']}`" if img["digest"] else "`<pending-dry-run>`"
-            plats = ", ".join(f"`{p}`" for p in img["platforms"])
+            svc_cell = _md_cell(img["service"])
+            dg = f"`{_md_cell(img['digest'])}`" if img["digest"] else "`<pending-dry-run>`"
+            plats = ", ".join(f"`{_md_cell(p)}`" for p in img["platforms"])
             lines.append(
-                f"| `{img['service']}` | {_registry_link(img)} | `{tag}` | {dg} | {plats} |"
+                f"| `{svc_cell}` | {_md_cell(_registry_link(img))} | `{_md_cell(tag)}` | {dg} | {plats} |"
             )
         label = "références provisoires" if pending_images else "épinglé par digest"
         lines.extend(["", f"### Déploiement rapide ({label})", "```bash"])
@@ -637,10 +670,11 @@ def render(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
         )
         for b in binaries_in:
             sz = _human_size(int(b["size_bytes"])) if b.get("size_bytes") is not None else "Non mesurée"
-            name = str(b.get("name", "")).replace("|", r"\|")
-            platform = str(b.get("platform", "")).replace("|", r"\|")
+            name = _md_cell(b.get("name", ""))
+            platform = _md_cell(b.get("platform", ""))
+            sha_cell = _md_cell(b.get("sha256", ""))
             lines.append(
-                f"| `{name}` | `{platform}` | `{sz}` | `{b.get('sha256', '')}` |"
+                f"| `{name}` | `{platform}` | `{sz}` | `{sha_cell}` |"
             )
         lines.extend(["", "---", ""])
         sec_num += 1
@@ -662,8 +696,9 @@ def render(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
     )
     for img in images_out:
         sc = img["scout"]
+        svc_cell = _md_cell(img["service"])
         lines.append(
-            f"| Image `{img['service']}` | `{sc['critical']}` | `{sc['high_fixable']}` | `{sc['high_unfixed']}` | `{sc['medium']}` | `{sc['gate']}` |"
+            f"| Image `{svc_cell}` | `{sc['critical']}` | `{sc['high_fixable']}` | `{sc['high_unfixed']}` | `{sc['medium']}` | `{_md_cell(sc['gate'])}` |"
         )
     lines.append(
         f"| Dépendances code (lockfiles) | `{deps_crit}` | `{deps_high_fix}` | `{deps_high_unfix}` | `{deps_med}` | `{deps_gate}` |"

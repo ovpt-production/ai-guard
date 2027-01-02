@@ -22,7 +22,11 @@ RELEASE_WF_PATH = REPO_ROOT / ".github" / "workflows" / "release.yaml"
 OCI_WF_PATH = REPO_ROOT / ".github" / "workflows" / "publish-oci-control.yaml"
 
 CANONICAL_SCRIPT_SHA256 = (
-    "8f9239478c7499820b6b592ffe96314603a70bb247bec29c4c4a447a81c6d3ab"
+    "8748081b236865cf1d58a8366c2239ce17fb6ee6f5f36d39ad6c77c024dd84eb"
+)
+EXPECTED_DOTGH_SHA40 = "c50cdd96a401bcbefa29c44e14a4067869df3484"
+EXPECTED_RESOLVER_SHA256 = (
+    "31d39c4d1971279b733d6f2934eaed15a6e57ee25343a370032c0599002edfeb"
 )
 EXPECTED_RELEASE_LINUX_RUNNER = (
     "${{ vars.CI_RELEASE_RUNS_ON && !github.event.pull_request.head.repo.fork "
@@ -1300,7 +1304,7 @@ class TestOvptReleasePipeline(unittest.TestCase):
         self.assertTrue(resolver_path.is_file(), "Missing .github/scripts/resolve_oci_tags.py")
         self.assertEqual(
             _sha256(resolver_path),
-            "d6088f78fb8205f61bf413c80dce9f00b7853ef58e6ebd5d51aa418ab1533c66",
+            EXPECTED_RESOLVER_SHA256,
         )
         spec = importlib.util.spec_from_file_location("aiguard_resolve_oci_tags", resolver_path)
         assert spec and spec.loader
@@ -1328,13 +1332,15 @@ class TestOvptReleasePipeline(unittest.TestCase):
 
         pub_wf = OCI_WF_PATH.read_text(encoding="utf-8")
         self.assertIn("fetch-tags: true", pub_wf)
-        self.assertIn("cd449c3e71d67086abc4f2a4c79dd528fbec1427", pub_wf)
+        self.assertIn(EXPECTED_DOTGH_SHA40, pub_wf)
+        self.assertIn(EXPECTED_RESOLVER_SHA256, pub_wf)
         self.assertNotIn("startsWith(github.ref, 'refs/tags/v')", pub_wf)
 
         rel_wf = RELEASE_WF_PATH.read_text(encoding="utf-8")
         self.assertIn("wait_for_green_ci", rel_wf)
         self.assertIn("CI_WAIT_TIMEOUT_SECONDS", rel_wf)
-        self.assertIn("cd449c3e71d67086abc4f2a4c79dd528fbec1427", rel_wf)
+        self.assertIn(EXPECTED_DOTGH_SHA40, rel_wf)
+        self.assertIn(EXPECTED_RESOLVER_SHA256, rel_wf)
         self.assertIn("SOURCE_CANDIDATES_CSV", rel_wf)
         sign_pos = rel_wf.index("Sign and verify promoted OCI digests via pinned Cosign")
         latest_pos = rel_wf.index("Promote :latest on GHCR & Docker Hub (stable PROD post-Cosign verify PASS only)")

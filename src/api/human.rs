@@ -3288,9 +3288,53 @@ fn apply_server_event_filters(key: &QueryKey, items: &mut Vec<HumanEventItemV1>)
         .as_deref()
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
         .map(|d| d.with_timezone(&chrono::Utc));
-    let q_lower = key.search_q.as_deref().map(str::to_lowercase);
+    let normalize_text = |raw: &str| -> String {
+        let lower = raw.to_lowercase();
+        let mut out = String::with_capacity(lower.len());
+        let mut iter = lower.chars().peekable();
+        while let Some(ch) = iter.next() {
+            let composed = match (ch, iter.peek().copied()) {
+                ('a', Some('\u{0300}')) => Some('à'),
+                ('a', Some('\u{0301}')) => Some('á'),
+                ('a', Some('\u{0302}')) => Some('â'),
+                ('a', Some('\u{0303}')) => Some('ã'),
+                ('a', Some('\u{0308}')) => Some('ä'),
+                ('a', Some('\u{030a}')) => Some('å'),
+                ('c', Some('\u{0327}')) => Some('ç'),
+                ('e', Some('\u{0300}')) => Some('è'),
+                ('e', Some('\u{0301}')) => Some('é'),
+                ('e', Some('\u{0302}')) => Some('ê'),
+                ('e', Some('\u{0308}')) => Some('ë'),
+                ('i', Some('\u{0300}')) => Some('ì'),
+                ('i', Some('\u{0301}')) => Some('í'),
+                ('i', Some('\u{0302}')) => Some('î'),
+                ('i', Some('\u{0308}')) => Some('ï'),
+                ('n', Some('\u{0303}')) => Some('ñ'),
+                ('o', Some('\u{0300}')) => Some('ò'),
+                ('o', Some('\u{0301}')) => Some('ó'),
+                ('o', Some('\u{0302}')) => Some('ô'),
+                ('o', Some('\u{0303}')) => Some('õ'),
+                ('o', Some('\u{0308}')) => Some('ö'),
+                ('u', Some('\u{0300}')) => Some('ù'),
+                ('u', Some('\u{0301}')) => Some('ú'),
+                ('u', Some('\u{0302}')) => Some('û'),
+                ('u', Some('\u{0308}')) => Some('ü'),
+                ('y', Some('\u{0301}')) => Some('ý'),
+                ('y', Some('\u{0308}')) => Some('ÿ'),
+                _ => None,
+            };
+            if let Some(c) = composed {
+                iter.next();
+                out.push(c);
+            } else {
+                out.push(ch);
+            }
+        }
+        out
+    };
+    let q_lower = key.search_q.as_deref().map(normalize_text);
     let trace_lower = key.trace.as_deref().map(str::to_ascii_lowercase);
-    let ws_lower = key.ws.as_deref().map(str::to_lowercase);
+    let ws_lower = key.ws.as_deref().map(normalize_text);
     let decision_filter = key.decision.as_deref();
 
     items.retain(|item| {
@@ -3305,9 +3349,10 @@ fn apply_server_event_filters(key: &QueryKey, items: &mut Vec<HumanEventItemV1>)
                 return false;
             }
         }
-        if (from_dt.is_some() || to_dt.is_some())
-            && let Ok(ts) = chrono::DateTime::parse_from_rfc3339(&m.received_at)
-        {
+        if from_dt.is_some() || to_dt.is_some() {
+            let Ok(ts) = chrono::DateTime::parse_from_rfc3339(&m.received_at) else {
+                return false;
+            };
             let utc = ts.with_timezone(&chrono::Utc);
             if from_dt.is_some_and(|f| utc < f) || to_dt.is_some_and(|t| utc > t) {
                 return false;
@@ -3317,10 +3362,10 @@ fn apply_server_event_filters(key: &QueryKey, items: &mut Vec<HumanEventItemV1>)
             let matches_ws = m
                 .data_workspace_slug
                 .as_deref()
-                .is_some_and(|s| s.to_lowercase().contains(ws))
+                .is_some_and(|s| normalize_text(s).contains(ws))
                 || m.data_workspace_id
                     .as_deref()
-                    .is_some_and(|s| s.to_lowercase().contains(ws));
+                    .is_some_and(|s| normalize_text(s).contains(ws));
             if !matches_ws {
                 return false;
             }
@@ -3330,7 +3375,6 @@ fn apply_server_event_filters(key: &QueryKey, items: &mut Vec<HumanEventItemV1>)
                 || m.trace_id
                     .as_deref()
                     .is_some_and(|s| s.to_ascii_lowercase().contains(tr))
-                || m.resource.resource_id.to_ascii_lowercase().contains(tr)
                 || item
                     .content
                     .as_ref()
@@ -3341,8 +3385,8 @@ fn apply_server_event_filters(key: &QueryKey, items: &mut Vec<HumanEventItemV1>)
             }
         }
         if let Some(q) = &q_lower {
-            let haystack = format!(
-                "{} {} {} {} {} {} {} {}",
+            let haystack = normalize_text(&format!(
+                "{} {} {} {} {} {} {} {} {} {}",
                 m.kind,
                 m.source,
                 m.id,
@@ -3353,14 +3397,15 @@ fn apply_server_event_filters(key: &QueryKey, items: &mut Vec<HumanEventItemV1>)
                     .unwrap_or(""),
                 m.data_workspace_slug.as_deref().unwrap_or(""),
                 m.actor_display_name.as_deref().unwrap_or(""),
-                m.resource_display_name.as_deref().unwrap_or("")
-            )
-            .to_lowercase();
+                m.resource_display_name.as_deref().unwrap_or(""),
+                m.reason.as_deref().unwrap_or(""),
+                m.host.as_deref().unwrap_or("")
+            ));
             let content_matches = item
                 .content
                 .as_ref()
                 .and_then(|c| serde_json::to_string(c).ok())
-                .is_some_and(|s| s.to_lowercase().contains(q));
+                .is_some_and(|s| normalize_text(&s).contains(q));
             if !haystack.contains(q) && !content_matches {
                 return false;
             }
@@ -4023,6 +4068,8 @@ mod admission_tests {
                 data_workspace_slug: None,
                 decision: Some(crate::model::Outcome::Allow),
                 trace_id: None,
+                reason: None,
+                host: None,
             },
             content: None,
         };

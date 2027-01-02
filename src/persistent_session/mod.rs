@@ -1245,6 +1245,8 @@ impl PersistentSessionManager {
             Ok(output) => output,
             Err(err) => {
                 let duration_ms = started.elapsed().as_millis() as u64;
+                let completed_at_ms =
+                    now_ms.saturating_add(i64::try_from(duration_ms).unwrap_or(i64::MAX));
                 let reason = match &err {
                     PersistentSessionError::ExecTimedOut { .. } => "timed_out",
                     _ => "engine_error",
@@ -1259,7 +1261,7 @@ impl PersistentSessionManager {
                     caller_principal_id,
                     "exec_unconfirmed",
                     &detail,
-                    now_ms,
+                    completed_at_ms,
                 ) {
                     crate::observability::gateway_warn_with(
                         &format!(
@@ -1273,6 +1275,7 @@ impl PersistentSessionManager {
             }
         };
         let duration_ms = started.elapsed().as_millis() as u64;
+        let completed_at_ms = now_ms.saturating_add(i64::try_from(duration_ms).unwrap_or(i64::MAX));
 
         self.store.record_exec_completed(
             &rec.tenant_id,
@@ -1282,7 +1285,7 @@ impl PersistentSessionManager {
             &argv[0],
             output.exit_code,
             duration_ms,
-            now_ms,
+            completed_at_ms,
         )?;
         Ok(PersistentSessionExecResultV1 {
             session_id,
@@ -2148,7 +2151,7 @@ impl PersistentSessionManager {
             } else {
                 None
             };
-            if let Some(reason) = reason {
+            if reason.is_some() {
                 let mut on_err = |err: PersistentSessionError| {
                     crate::observability::gateway_warn_with(
                         &format!(
@@ -2162,18 +2165,22 @@ impl PersistentSessionManager {
                         first_err = Some(err);
                     }
                 };
-                // Audit-BEFORE-effect: record `expire_requested` BEFORE container teardown.
-                if let Err(err) = self.store.append_audit(
-                    Some(rec.session_id),
-                    &rec.tenant_id,
-                    "system:reaper",
-                    "expire_requested",
-                    reason,
-                    now_ms,
-                ) {
-                    on_err(err);
+                // Audit-BEFORE-effect: atomically re-verify live state & inactivity
+                // under BEGIN IMMEDIATE and record `expire_requested` BEFORE container teardown.
+                let Some(reason) =
+                    (match self
+                        .store
+                        .begin_expire_if_due(&rec.tenant_id, rec.session_id, now_ms)
+                    {
+                        Ok(reason) => reason,
+                        Err(err) => {
+                            on_err(err);
+                            continue;
+                        }
+                    })
+                else {
                     continue;
-                }
+                };
                 if let Err(err) = self.remove_container_verified(&rec.container_name) {
                     on_err(err);
                     continue;
