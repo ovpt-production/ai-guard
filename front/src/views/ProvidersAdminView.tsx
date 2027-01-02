@@ -490,6 +490,7 @@ export function ProvidersAdminView({
   const togglingRef = useRef(false);
   const providersAbortRef = useRef<AbortController | null>(null);
   const modelsAbortRef = useRef<AbortController | null>(null);
+  const modelsMutationEpochRef = useRef(0);
   const localeRef = useRef(locale);
   localeRef.current = locale;
   const initialUrlSyncedRef = useRef(false);
@@ -592,15 +593,22 @@ export function ProvidersAdminView({
     modelsAbortRef.current?.abort();
     const controller = new AbortController();
     modelsAbortRef.current = controller;
+    const startEpoch = modelsMutationEpochRef.current;
     setModelsLoading(true);
     setModelsError(null);
     try {
       const res = await api.enterpriseModels(controller.signal);
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || startEpoch !== modelsMutationEpochRef.current) return;
       setModelsData(res);
       setModelsStale(false);
     } catch (err) {
-      if (controller.signal.aborted || err instanceof HumanSuperseded) return;
+      if (
+        controller.signal.aborted ||
+        startEpoch !== modelsMutationEpochRef.current ||
+        err instanceof HumanSuperseded
+      ) {
+        return;
+      }
       setModelsError(err);
       if (isAccessRevokedError(err) || isStorageUnavailableError(err)) {
         setModelsData(null);
@@ -609,7 +617,9 @@ export function ProvidersAdminView({
         setModelsStale(true);
       }
     } finally {
-      if (!controller.signal.aborted) setModelsLoading(false);
+      if (!controller.signal.aborted && startEpoch === modelsMutationEpochRef.current) {
+        setModelsLoading(false);
+      }
     }
   }, [api]);
 
@@ -998,6 +1008,8 @@ export function ProvidersAdminView({
           allowed: nextAllowed,
           set_as_default: setAsDefault,
         });
+        modelsMutationEpochRef.current += 1;
+        modelsAbortRef.current?.abort();
         setModelsData((prev) =>
           prev
             ? {
@@ -1385,7 +1397,7 @@ export function ProvidersAdminView({
                         <label className="inline-flex items-center gap-2 text-[var(--ovpt-text-primary)] font-medium">
                           <ToggleSwitch
                             checked={model.allowed_by_policy}
-                            disabled={isModelBusy || model.is_default || togglingProviderId !== null || saving}
+                            disabled={togglingModelId !== null || model.is_default || togglingProviderId !== null || saving}
                             onCheckedChange={(checked) => void handleToggleModelInPolicy(model, checked, false)}
                             aria-label={`${t("m321.gov.allowInPolicy")} — ${model.display_name}`}
                             data-testid={`m321-model-toggle-${model.id}`}

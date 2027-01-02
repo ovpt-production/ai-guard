@@ -324,6 +324,8 @@ export function SupervisionView({
         setDetail(null);
         setPendingUrlDetail(null);
       } else {
+        setDetail(null);
+        setUrlDetailMissing(false);
         setPendingUrlDetail(next.detail);
       }
     };
@@ -1083,6 +1085,22 @@ export function SupervisionView({
               onClick={() => {
                 setSearch("");
                 onSearchChange?.("");
+                if (typeof window !== "undefined" && window.location.protocol !== "about:") {
+                  try {
+                    const params = new URLSearchParams(window.location.search);
+                    if (params.has("q")) {
+                      params.delete("q");
+                      const qs = params.toString();
+                      window.history.replaceState(
+                        window.history.state,
+                        "",
+                        `${window.location.pathname}${qs ? `?${qs}` : ""}`,
+                      );
+                    }
+                  } catch {
+                    // Ignore in opaque-origin test harnesses
+                  }
+                }
               }}
             >
               {t("resetFilters")}

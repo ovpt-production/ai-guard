@@ -100,37 +100,67 @@ export function PersistentSessionWizardModal({
   const launchingRef = useRef(false);
   const [created, setCreated] = useState<PersistentSessionRecordV1 | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const errorRef = useRef<HTMLDivElement>(null);
   const stepHeadingRef = useRef<HTMLHeadingElement>(null);
   const prevStepRef = useRef<1 | 2 | 3>(1);
 
   const imageProblem = useMemo(() => persistentImageRefProblem(imageRef), [imageRef]);
 
-  const openedCatalog = useRef<string | null>(null);
+  const imageRefRef = useRef(imageRef);
+  imageRefRef.current = imageRef;
+  const prevCatalogValuesRef = useRef<Set<string>>(new Set());
+  const wasOpenRef = useRef(false);
   useEffect(() => {
     if (!open) {
-      openedCatalog.current = null;
+      wasOpenRef.current = false;
+      prevCatalogValuesRef.current = new Set();
       prevStepRef.current = 1;
       return;
     }
-    const catalogKey = JSON.stringify([
-      imageOptions.map((option) => option.value).sort(),
-      providerOptions.map((option) => option.value).sort(),
-    ]);
-    if (openedCatalog.current === catalogKey) return;
-    openedCatalog.current = catalogKey;
-    launchingRef.current = false;
-    prevStepRef.current = 1;
-    setStep(1);
-    setCreated(null);
-    setError(null);
-    setImageRef(imageOptions[0]?.value ?? DEFAULT_FALLBACK_IMAGE);
-    // AUI-1527: Reset all duration & hardening parameters on reopen so cancelled drafts never leak.
-    setTtlSecs("3600");
-    setIdleSecs("900");
-    setMemoryMb("512");
-    setCpuMillis("1000");
-    setPidsLimit("128");
+    const availableValues = new Set(imageOptions.map((option) => option.value));
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      prevCatalogValuesRef.current = availableValues;
+      launchingRef.current = false;
+      prevStepRef.current = 1;
+      setStep(1);
+      setCreated(null);
+      setError(null);
+      setImageRef(imageOptions[0]?.value ?? DEFAULT_FALLBACK_IMAGE);
+      // AUI-1527: Reset all duration & hardening parameters on reopen so cancelled drafts never leak.
+      setTtlSecs("3600");
+      setIdleSecs("900");
+      setMemoryMb("512");
+      setCpuMillis("1000");
+      setPidsLimit("128");
+      return;
+    }
+    // M338-AIG-D018 + FIAB-716: Keep draft when adding/reordering catalog options if current choice remains valid;
+    // reset to step 1 if the selected catalog image was removed from the catalog.
+    const currentImage = imageRefRef.current;
+    if (prevCatalogValuesRef.current.has(currentImage) && !availableValues.has(currentImage)) {
+      launchingRef.current = false;
+      prevStepRef.current = 1;
+      setStep(1);
+      setCreated(null);
+      setError(null);
+      setImageRef(imageOptions[0]?.value ?? DEFAULT_FALLBACK_IMAGE);
+      setTtlSecs("3600");
+      setIdleSecs("900");
+      setMemoryMb("512");
+      setCpuMillis("1000");
+      setPidsLimit("128");
+    } else if (!currentImage.trim()) {
+      setImageRef(imageOptions[0]?.value ?? DEFAULT_FALLBACK_IMAGE);
+    }
+    prevCatalogValuesRef.current = availableValues;
   }, [imageOptions, open, providerOptions]);
+
+  useEffect(() => {
+    if (open && error) {
+      errorRef.current?.focus();
+    }
+  }, [open, error]);
 
   // AUI-1529: Move keyboard focus to the newly displayed step heading on step transitions.
   useEffect(() => {
@@ -477,16 +507,18 @@ export function PersistentSessionWizardModal({
                 {t("PersistentSessionWizardModal.cpu_caps_shared_compute_capa_180896")}
               </p>
             </div>
+          </div>
+        ) : null}
 
-            {error ? (
-              <div
-                role="alert"
-                data-testid="ps-wizard-inline-error"
-                className="rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-3.5 py-2.5 text-xs text-[var(--rose-ink)]"
-              >
-                {error}
-              </div>
-            ) : null}
+        {step !== 3 && error ? (
+          <div
+            ref={errorRef}
+            tabIndex={-1}
+            role="alert"
+            data-testid="ps-wizard-inline-error"
+            className="rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-3.5 py-2.5 text-xs text-[var(--rose-ink)] focus:outline-none"
+          >
+            {error}
           </div>
         ) : null}
 

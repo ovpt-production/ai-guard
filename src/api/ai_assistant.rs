@@ -354,7 +354,29 @@ impl AiAssistantClient {
 
     /// Public safe provider label (never exposes endpoint URL, IP, path, or credentials).
     pub fn provider_label(&self) -> String {
-        format!("{} ({})", self.provider_kind, self.model)
+        let full = format!("{} ({})", self.provider_kind, self.model);
+        if full.encode_utf16().count() <= 128 {
+            return full;
+        }
+        let prefix = format!("{} (", self.provider_kind);
+        let suffix = "…)";
+        let budget =
+            128_usize.saturating_sub(prefix.encode_utf16().count() + suffix.encode_utf16().count());
+        let mut used = 0;
+        let mut end = 0;
+        for (idx, ch) in self.model.char_indices() {
+            let units = ch.len_utf16();
+            if used + units > budget {
+                break;
+            }
+            used += units;
+            end = idx + ch.len_utf8();
+        }
+        format!("{prefix}{}{suffix}", &self.model[..end])
+    }
+
+    pub fn is_local_provider(&self) -> bool {
+        self.provider_kind == "local-openai"
     }
 
     pub fn model(&self) -> &str {

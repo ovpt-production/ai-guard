@@ -104,9 +104,11 @@ class InteractiveProof:
     def passed(self):
         return (
             self.stage == "complete"
+            and type(self.receipts) is int
             and self.receipts == 2
+            and type(self.cli_exit_status) is int
             and self.cli_exit_status == 0
-            and self.termios_restored
+            and self.termios_restored is True
         )
 
 

@@ -597,14 +597,14 @@ export function EphemeralSandboxesPanel({
                           </Badge>
                         ) : null}
                       </div>
-                      <p className="mt-0.5 text-xs text-[var(--ink-secondary)] flex flex-wrap items-center gap-1.5">
+                      <div className="mt-0.5 text-xs text-[var(--ink-secondary)] flex flex-wrap items-center gap-1.5">
                         <span>
                           {translateMessage(locale, "EphemeralSandboxesPanel.generation_policy_v_47b662", { v0: sb.generation, v1: sb.policy_generation })}
                         </span>
                         <span aria-hidden="true">·</span>
                         <span>{translateMessage(locale, "EphemeralSandboxesPanel.last_signal_da5e38")}</span>
                         <RelativeTime iso={new Date(sb.observed_at * 1000).toISOString()} />
-                      </p>
+                      </div>
                     </div>
                   </div>
 

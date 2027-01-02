@@ -284,11 +284,13 @@ impl Store {
                 let resolved = load_resolved_request_ids(tx)?;
 
                 // 1. Personal unlock requests — STRICTLY owned by caller.
+                // Apply owner filtering BEFORE bounding the returned window so newer requests
+                // from other principals cannot hide an older personal request.
                 let mut requests = Vec::new();
                 {
                     let mut stmt = tx.prepare(
-                    "SELECT id, payload, received_at FROM events WHERE kind = ?1 ORDER BY seq DESC LIMIT 200",
-                )?;
+                        "SELECT id, payload, received_at FROM events WHERE kind = ?1 ORDER BY seq DESC",
+                    )?;
                     let rows = stmt.query_map([M321_PERSONAL_EGRESS_REQUEST_KIND], |r| {
                         Ok((
                             r.get::<_, String>(0)?,
@@ -379,6 +381,9 @@ impl Store {
                             resolved_at,
                             audit_event_id: ev_id,
                         });
+                        if requests.len() >= 200 {
+                            break;
+                        }
                     }
                 }
 
@@ -386,8 +391,8 @@ impl Store {
                 let mut blocks = Vec::new();
                 {
                     let mut stmt = tx.prepare(
-                    "SELECT id, kind, payload, received_at FROM events WHERE kind IN ('control.guard_v1.evaluate', 'egress.decision', 'egress.direct_drop', 'control.egress.decision', 'network.egress.denied') ORDER BY seq DESC LIMIT 500",
-                )?;
+                        "SELECT id, kind, payload, received_at FROM events WHERE kind IN ('control.guard_v1.evaluate', 'egress.decision', 'egress.direct_drop', 'control.egress.decision', 'network.egress.denied') ORDER BY seq DESC",
+                    )?;
                     let rows = stmt.query_map([], |r| {
                         Ok((
                             r.get::<_, String>(0)?,
@@ -557,8 +562,8 @@ impl Store {
                 }
                 let resolved = load_resolved_request_ids(tx)?;
                 let mut stmt = tx.prepare(
-                "SELECT id, payload, received_at FROM events WHERE kind = ?1 ORDER BY seq DESC LIMIT 200",
-            )?;
+                    "SELECT id, payload, received_at FROM events WHERE kind = ?1 ORDER BY seq DESC",
+                )?;
                 let rows = stmt.query_map([M321_PERSONAL_EGRESS_REQUEST_KIND], |r| {
                     Ok((
                         r.get::<_, String>(0)?,
@@ -647,6 +652,9 @@ impl Store {
                         resolved_at: None,
                         audit_event_id: ev_id,
                     });
+                    if items.len() >= 200 {
+                        break;
+                    }
                 }
                 Ok(items)
             };
@@ -678,7 +686,7 @@ impl Store {
                 return Err(IdentityFailureV1::PermissionDenied.into());
             }
             let mut stmt = tx.prepare(
-                "SELECT id, hash, payload FROM events WHERE kind = ?1 ORDER BY seq DESC LIMIT 500",
+                "SELECT id, hash, payload FROM events WHERE kind = ?1 ORDER BY seq DESC",
             )?;
             let rows = stmt.query_map([M321_SUITE_PROVISION_WORKSPACE_KIND], |r| {
                 Ok((

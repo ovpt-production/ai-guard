@@ -267,6 +267,9 @@ export function WorkspaceLaunchView({
           if (signal.aborted) return;
           const readiness = await api.persistentWorkspaceReadiness(resolvedId, signal);
           if (signal.aborted) return;
+          if (Date.now() - startedAt >= maxWaitMs) {
+            break;
+          }
 
           if (readiness.state === "KILLED") {
             setOutcome("killed");

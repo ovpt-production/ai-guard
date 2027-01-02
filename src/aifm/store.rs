@@ -4923,6 +4923,98 @@ impl AifmStore {
         Ok(ops)
     }
 
+    /// List Mode 2 ephemeral mission operations for the human dashboard, prioritizing
+    /// quota-holding (active/pending) operations before filling remaining slots with recent ended rows.
+    pub fn list_mission_operations_for_human_dashboard(
+        &self,
+        installation_id: Uuid,
+        tenant_id: Uuid,
+        data_workspace_filter: Option<Uuid>,
+        limit: usize,
+    ) -> Result<Vec<MissionOperationRow>, AifmStoreError> {
+        let bounded = i64::try_from(limit.clamp(1, 200)).unwrap_or(100);
+        let mut conn = self
+            .db
+            .lock()
+            .map_err(|_| AifmStoreError::Unavailable("AIFM store mutex poisoned".into()))?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Deferred)
+            .map_err(|_| AifmStoreError::Unavailable("begin ephemeral sandbox list tx".into()))?;
+        let op_ids: Vec<String> = if let Some(dws_id) = data_workspace_filter {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT operation_id FROM mission_operations
+                     WHERE installation_id = ?1
+                       AND tenant_id = ?2
+                       AND data_workspace_id = ?3
+                     ORDER BY (quota_held = 1 OR terminal = 0 OR ((cancel_requested = 1 OR remove_requested = 1) AND cleanup_confirmed = 0)) DESC, created_at DESC, rowid DESC
+                     LIMIT ?4",
+                )
+                .map_err(|_| {
+                    AifmStoreError::Unavailable("prepare ephemeral sandbox list failed".into())
+                })?;
+            let rows = stmt
+                .query_map(
+                    params![
+                        installation_id.to_string(),
+                        tenant_id.to_string(),
+                        dws_id.to_string(),
+                        bounded
+                    ],
+                    |row| row.get::<_, String>(0),
+                )
+                .map_err(|_| {
+                    AifmStoreError::Unavailable("query ephemeral sandbox list failed".into())
+                })?;
+            let mut out = Vec::new();
+            for item in rows {
+                out.push(item.map_err(|_| {
+                    AifmStoreError::Unavailable("read ephemeral sandbox id failed".into())
+                })?);
+            }
+            out
+        } else {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT operation_id FROM mission_operations
+                     WHERE installation_id = ?1
+                       AND tenant_id = ?2
+                     ORDER BY (quota_held = 1 OR terminal = 0 OR ((cancel_requested = 1 OR remove_requested = 1) AND cleanup_confirmed = 0)) DESC, created_at DESC, rowid DESC
+                     LIMIT ?3",
+                )
+                .map_err(|_| {
+                    AifmStoreError::Unavailable("prepare ephemeral sandbox list failed".into())
+                })?;
+            let rows = stmt
+                .query_map(
+                    params![installation_id.to_string(), tenant_id.to_string(), bounded],
+                    |row| row.get::<_, String>(0),
+                )
+                .map_err(|_| {
+                    AifmStoreError::Unavailable("query ephemeral sandbox list failed".into())
+                })?;
+            let mut out = Vec::new();
+            for item in rows {
+                out.push(item.map_err(|_| {
+                    AifmStoreError::Unavailable("read ephemeral sandbox id failed".into())
+                })?);
+            }
+            out
+        };
+        let mut ops = Vec::with_capacity(op_ids.len());
+        for op_id in op_ids {
+            if let Some(row) = load_operation_tx(&tx, &op_id)? {
+                ops.push(row);
+            }
+        }
+        ops.sort_by(|a, b| {
+            b.created_at
+                .cmp(&a.created_at)
+                .then_with(|| b.operation_id.cmp(&a.operation_id))
+        });
+        Ok(ops)
+    }
+
     /// Fetch one Mode 2 ephemeral mission operation scoped to `(installation_id, tenant_id)`.
     pub fn get_mission_operation_for_tenant(
         &self,
@@ -7137,8 +7229,8 @@ impl AifmStore {
     }
 
     /// Accepted UI proxy traffic keeps the workspace awake: AIFM compares `last_active_at`
-    /// with `idle_sleep_secs`, so one write per `min(60, idle_sleep_secs / 2)` seconds
-    /// keeps it below the threshold.
+    /// with `idle_sleep_secs`, throttling writes to `max(30, min(60, idle_sleep_secs / 3))`
+    /// seconds so short thresholds keep >= 2/3 accuracy while preserving OPUS-035 write bounds.
     pub fn touch_persistent_workspace_activity(
         &self,
         session: &VerifiedUiProxySessionV1,
@@ -7151,7 +7243,7 @@ impl AifmStore {
         conn.execute(
             "UPDATE persistent_workspaces SET last_active_at = ?1
              WHERE workspace_id = ?2 AND installation_id = ?3 AND tenant_id = ?4
-               AND generation = ?5 AND state = 'RUNNING' AND last_active_at <= ?1 - MIN(60, idle_sleep_secs / 2)",
+               AND generation = ?5 AND state = 'RUNNING' AND last_active_at <= ?1 - MAX(30, MIN(60, idle_sleep_secs / 3))",
             params![
                 now_unix,
                 session.workspace_id.to_string(),
@@ -8338,6 +8430,149 @@ fn verify_audit_chain_conn(conn: &Connection) -> Result<u64> {
     }
 
     Ok(count)
+}
+
+#[cfg(test)]
+impl AifmStore {
+    pub(crate) fn m338d_insert_running_workspace_for_test(
+        &self,
+        workspace_id: Uuid,
+        installation_id: Uuid,
+        tenant_id: Uuid,
+        generation: u64,
+        last_active_at: i64,
+        idle_sleep_secs: u64,
+    ) {
+        let conn = self.db.lock().unwrap();
+        let req_json = serde_json::to_string(&PersistentWorkspaceResourcesV1::default()).unwrap();
+        conn.execute(
+            "INSERT INTO persistent_workspaces (
+                workspace_id, installation_id, tenant_id, owner_principal_id,
+                owner_display_name, label, state, generation, runtime_kind,
+                image_digest, image_ref, volume_name, workload_name, ui_base_path,
+                resources_json, idle_sleep_secs, ttl_secs, c14_relay_config_json,
+                proxy_hmac_key_hex, created_at, updated_at, last_active_at, expires_at
+             ) VALUES (
+                ?1, ?2, ?3, 'owner-1', 'Owner', 'ws', 'RUNNING', ?4, 'kubernetes',
+                'sha256:0000', 'img:v1', 'vol-1', 'wl-1', '/ui',
+                ?5, ?6, 3600, '{}', '00', 100, 100, ?7, 1000
+             )",
+            params![
+                workspace_id.to_string(),
+                installation_id.to_string(),
+                tenant_id.to_string(),
+                generation as i64,
+                req_json,
+                idle_sleep_secs as i64,
+                last_active_at,
+            ],
+        )
+        .unwrap();
+    }
+
+    pub(crate) fn m338d_workspace_last_active_at_for_test(&self, workspace_id: Uuid) -> i64 {
+        let conn = self.db.lock().unwrap();
+        conn.query_row(
+            "SELECT last_active_at FROM persistent_workspaces WHERE workspace_id = ?1",
+            params![workspace_id.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+
+    pub(crate) fn m338d_insert_mission_op_for_test(
+        &self,
+        op_id: Uuid,
+        installation_id: Uuid,
+        tenant_id: Uuid,
+        created_at: i64,
+        quota_held: bool,
+    ) {
+        let conn = self.db.lock().unwrap();
+        let mission_id = Uuid::new_v4();
+        let attempt_id = Uuid::new_v4();
+        let digest = format!("sha256:{}", "a".repeat(64));
+        let req = MissionOperationRequestV1 {
+            schema_version: crate::aifm::model::MISSION_OPERATION_REQUEST_V1.into(),
+            operation_id: op_id,
+            mission: crate::aifm::model::MissionAssignmentV1 {
+                mission_id,
+                tenant_id,
+                project_id: Uuid::new_v4(),
+                run_id: Uuid::new_v4(),
+                attempt_id,
+                generation: 1,
+                workflow: "m338d-test".into(),
+                revision: 1,
+                installation_id,
+                policy_digest: digest.clone(),
+                image_digest: digest.clone(),
+                expires_at: 10000,
+                data_workspace_id: None,
+                data_workspace_slug: None,
+            },
+            workflow_digest: digest,
+            expected_policy_generation: 1,
+            profile: "demo".into(),
+            source_commit: "a".repeat(40),
+        };
+        let req_json = serde_json::to_string(&req).unwrap();
+        conn.execute(
+            "INSERT INTO mission_operations (
+                operation_id, installation_id, tenant_id, mission_id, attempt_id, admission_id,
+                request_sha256, request_json, state, accepted, generation,
+                policy_generation, cluster_id, namespace, job_name, last_request_id,
+                last_request_action, cancel_requested, remove_requested, delete_accepted,
+                terminal, resources_absent, cleanup_confirmed, quota_held,
+                created_at, observed_at, expires_at
+             ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6,
+                ?7, ?8, ?9, 1, 1,
+                1, 'lab', 'ns', ?14, ?10,
+                'create', 0, 0, 0,
+                ?11, ?11, ?11, ?12,
+                ?13, ?13, 10000
+             )",
+            params![
+                op_id.to_string(),
+                installation_id.to_string(),
+                tenant_id.to_string(),
+                mission_id.to_string(),
+                attempt_id.to_string(),
+                Uuid::new_v4().to_string(),
+                "a".repeat(64),
+                req_json,
+                if quota_held {
+                    MissionOperationStateV1::PodObserved.as_str()
+                } else {
+                    MissionOperationStateV1::Removed.as_str()
+                },
+                Uuid::new_v4().to_string(),
+                i64::from(!quota_held),
+                i64::from(quota_held),
+                created_at,
+                format!("job-{}", op_id.simple()),
+            ],
+        )
+        .unwrap();
+    }
+
+    pub(crate) fn m338d_mark_suspended_for_approval_for_test(&self, op_id: Uuid) {
+        let conn = self.db.lock().unwrap();
+        conn.execute(
+            "UPDATE mission_operations
+             SET state = 'suspended_for_approval',
+                 accepted = 0,
+                 delete_accepted = 1,
+                 resources_absent = 1,
+                 cleanup_confirmed = 1,
+                 quota_held = 0,
+                 terminal = 0
+             WHERE operation_id = ?1",
+            params![op_id.to_string()],
+        )
+        .unwrap();
+    }
 }
 
 #[cfg(test)]

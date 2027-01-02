@@ -39,7 +39,7 @@ import {
   type SkillsSyncReceiptKind,
 } from "../persistent-workspaces-model.ts";
 import { workspaceStopAvailable } from "../delegation-model.ts";
-import { formatCount, stripBidiControls } from "../human-display.ts";
+import { formatBytesShort, formatCount, stripBidiControls } from "../human-display.ts";
 import { formatControlErrorForLocale } from "../human-messages.ts";
 import { useI18n } from "../i18n/index.tsx";
 import { Card } from "../ui/Card.tsx";
@@ -113,6 +113,9 @@ function formatPvcCapacity(ws: WorkspaceWithStorageMib, locale: "fr" | "en"): st
 function formatUsedBytes(bytes: number, locale: "fr" | "en"): string {
   if (!Number.isFinite(bytes) || bytes <= 0) {
     return translateMessage(locale, "WorkspacesView.0_mib_7c2665");
+  }
+  if (bytes < 1024 * 1024) {
+    return formatBytesShort(bytes, locale);
   }
   const mib = bytes / (1024 * 1024);
   if (mib < 1024) {
@@ -349,16 +352,41 @@ export function WorkspacesView({
   const [busyActionById, setBusyActionById] = useState<Record<string, WorkspaceBusyAction>>({});
   const [syncReceiptById, setSyncReceiptById] = useState<Record<string, SyncReceiptEntry>>({});
   const [pauseTarget, setPauseTarget] = useState<WorkspaceWithStorageMib | null>(null);
-  const [inspectTarget, setInspectTarget] = useState<WorkspaceWithStorageMib | null>(null);
+  const [inspectTargetId, setInspectTargetId] = useState<string | null>(null);
+  const inspectTarget = useMemo(
+    () => (inspectTargetId ? (workspaces.find((w) => w.workspace_id === inspectTargetId) ?? null) : null),
+    [workspaces, inspectTargetId],
+  );
+  const setInspectTarget = useCallback((ws: WorkspaceWithStorageMib | null) => {
+    setInspectTargetId(ws ? ws.workspace_id : null);
+  }, []);
   const [killTarget, setKillTarget] = useState<WorkspaceWithStorageMib | null>(null);
   const [killReason, setKillReason] = useState("");
   const [killRemoveVolume, setKillRemoveVolume] = useState(false);
   const [creatingPersonal, setCreatingPersonal] = useState(false);
   const creatingPersonalRef = useRef(false);
+  const mountedRef = useRef(true);
+  const listMutationEpochRef = useRef(0);
   const [otherLoadMoreActivated, setOtherLoadMoreActivated] = useState(false);
   const otherCardRefs = useRef<Array<HTMLDivElement | null>>([]);
   const pendingFocusOtherIndexRef = useRef<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const resolveAccessibleTab = useCallback(
+    (tab: "primary" | "sessions" | "blocks"): "primary" | "sessions" | "blocks" => {
+      if (tab === "sessions" && canUseSessionsTab) return "sessions";
+      if (tab === "blocks" && !isAdmin) return "blocks";
+      return "primary";
+    },
+    [canUseSessionsTab, isAdmin],
+  );
 
   // AUI-3214: Switch to sessions tab when autoOpenWizard is requested in either admin or authorized personal mode.
   useEffect(() => {
@@ -371,12 +399,10 @@ export function WorkspacesView({
   useEffect(() => {
     if (routeSnapshot.key === lastSyncedUrlKeyRef.current) return;
     lastSyncedUrlKeyRef.current = routeSnapshot.key;
-    const nextTab =
-      routeSnapshot.tab === "sessions" && canUseSessionsTab ? "sessions" : "primary";
-    setActiveTab(nextTab);
+    setActiveTab(resolveAccessibleTab(routeSnapshot.tab));
     setSearch(routeSnapshot.q);
     setFleetPage(1);
-  }, [routeSnapshot.key, routeSnapshot.tab, routeSnapshot.q, canUseSessionsTab]);
+  }, [routeSnapshot.key, routeSnapshot.tab, routeSnapshot.q, resolveAccessibleTab]);
 
   // AUI-3221: Sync tab & search on browser Back/Forward (`popstate`) when reading window.location.search.
   useEffect(() => {
@@ -384,13 +410,13 @@ export function WorkspacesView({
     const onPopState = () => {
       const next = readRouteSnapshot();
       lastSyncedUrlKeyRef.current = next.key;
-      setActiveTab(next.tab === "sessions" && canUseSessionsTab ? "sessions" : "primary");
+      setActiveTab(resolveAccessibleTab(next.tab));
       setSearch(next.q);
       setFleetPage(1);
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, [routeQuery, canUseSessionsTab]);
+  }, [routeQuery, resolveAccessibleTab]);
 
   const updateUrlParam = useCallback((key: string, value: string | null) => {
     if (typeof window === "undefined" || !window.history?.replaceState) return;
@@ -415,11 +441,12 @@ export function WorkspacesView({
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
+    const startEpoch = listMutationEpochRef.current;
     setLoading(true);
     setLoadError(null);
     try {
       const list = await api.listPersistentWorkspaces(controller.signal);
-      if (!controller.signal.aborted) {
+      if (!controller.signal.aborted && mountedRef.current && startEpoch === listMutationEpochRef.current) {
         setWorkspaces(list);
         setServerPermissions({
           ...(typeof list.can_sync_skills === "boolean" ? { canSyncSkills: list.can_sync_skills } : {}),
@@ -429,11 +456,11 @@ export function WorkspacesView({
         setLastLoadedAt(new Date().toISOString());
       }
     } catch (err) {
-      if (!controller.signal.aborted && !(err instanceof HumanSuperseded)) {
+      if (!controller.signal.aborted && mountedRef.current && startEpoch === listMutationEpochRef.current && !(err instanceof HumanSuperseded)) {
         setLoadError({ raw: err instanceof Error && err.message.trim() ? err.message : null });
       }
     } finally {
-      if (!controller.signal.aborted) setLoading(false);
+      if (!controller.signal.aborted && mountedRef.current) setLoading(false);
     }
   }, [api]);
 
@@ -458,6 +485,9 @@ export function WorkspacesView({
     setBusyAction(ws.workspace_id, "pause");
     try {
       const updated = await api.pausePersistentWorkspace(ws.workspace_id, "dashboard_pause");
+      listMutationEpochRef.current += 1;
+      abortRef.current?.abort();
+      if (!mountedRef.current) return;
       setWorkspaces((prev) =>
         prev.map((item) =>
           item.workspace_id === updated.workspace_id ? { ...item, ...updated } : item,
@@ -530,12 +560,19 @@ export function WorkspacesView({
   const selectedWorkspaceMissing =
     Boolean(selectedWorkspaceId) && hasLoaded && selectedWorkspace === null;
 
+  const isWorkspaceActive = (w: WorkspaceWithStorageMib): boolean =>
+    (w.state === "RUNNING" || w.state === "PROVISIONING") && !isPersistentWorkspaceExpired(w);
+  const isWorkspacePaused = (w: WorkspaceWithStorageMib): boolean =>
+    w.state === "PAUSED" && !isPersistentWorkspaceExpired(w);
+  const isWorkspaceOther = (w: WorkspaceWithStorageMib): boolean =>
+    isPersistentWorkspaceExpired(w) || w.state === "STOPPED" || w.state === "KILLED" || w.state === "ERROR";
+
   const filteredWorkspaces = useMemo(() => {
     const term = search.trim().toLowerCase();
     return workspaces.filter((ws) => {
-      if (statusFilter === "active" && ws.state !== "RUNNING" && ws.state !== "PROVISIONING") return false;
-      if (statusFilter === "paused" && ws.state !== "PAUSED") return false;
-      if (statusFilter === "other" && ws.state !== "STOPPED" && ws.state !== "KILLED" && ws.state !== "ERROR") {
+      if (statusFilter === "active" && !isWorkspaceActive(ws)) return false;
+      if (statusFilter === "paused" && !isWorkspacePaused(ws)) return false;
+      if (statusFilter === "other" && !isWorkspaceOther(ws)) {
         return false;
       }
       if (!term) return true;
@@ -548,24 +585,28 @@ export function WorkspacesView({
   const wsStatusCounts = useMemo(
     () => ({
       all: workspaces.length,
-      active: workspaces.filter((w) => w.state === "RUNNING" || w.state === "PROVISIONING").length,
-      paused: workspaces.filter((w) => w.state === "PAUSED").length,
-      other: workspaces.filter((w) => w.state === "STOPPED" || w.state === "KILLED" || w.state === "ERROR").length,
+      active: workspaces.filter(isWorkspaceActive).length,
+      paused: workspaces.filter(isWorkspacePaused).length,
+      other: workspaces.filter(isWorkspaceOther).length,
     }),
     [workspaces],
   );
 
-  // M321 (LEV-09): Consume inbound `?inspect=` deep-link by opening the workspace inspection drawer.
+  // M321 (LEV-09) / M338-AIG-D002: Consume inbound `?inspect=` deep-link and re-arm once cleared.
   const inboundInspectConsumedRef = useRef<string | null>(null);
   useEffect(() => {
-    const target = inboundInspect?.trim();
-    if (!target || !hasLoaded || inboundInspectConsumedRef.current === target) return;
+    const target = inboundInspect?.trim() ?? "";
+    if (!target) {
+      inboundInspectConsumedRef.current = null;
+      return;
+    }
+    if (!hasLoaded || inboundInspectConsumedRef.current === target) return;
     const hit = workspaces.find(
       (w) => w.workspace_id === target || w.data_workspace_slug === target || w.label === target,
     );
     if (hit) {
       inboundInspectConsumedRef.current = target;
-      setInspectTarget(hit);
+      setInspectTargetId(hit.workspace_id);
     }
   }, [hasLoaded, inboundInspect, workspaces]);
 
@@ -574,21 +615,40 @@ export function WorkspacesView({
     setBulkBusy(true);
     let ok = 0;
     let failed = 0;
+    const processedIds = new Set<string>();
     const chosen = workspaces.filter((w) => selectedWsIds.has(w.workspace_id));
     for (const ws of chosen) {
-      try {
-        if (kind === "sync") {
+      const expired = isPersistentWorkspaceExpired(ws);
+      if (kind === "sync") {
+        if (ws.state === "KILLED" || expired) continue;
+        try {
           await api.syncPersistentWorkspaceSkills(ws.workspace_id, "bulk_aifm_sync");
-        } else if (ws.state === "RUNNING") {
-          await api.pausePersistentWorkspace(ws.workspace_id, "bulk_pause");
+          ok += 1;
+          processedIds.add(ws.workspace_id);
+        } catch {
+          failed += 1;
         }
-        ok += 1;
-      } catch {
-        failed += 1;
+      } else {
+        if (ws.state !== "RUNNING" || expired) continue;
+        try {
+          await api.pausePersistentWorkspace(ws.workspace_id, "bulk_pause");
+          ok += 1;
+          processedIds.add(ws.workspace_id);
+        } catch {
+          failed += 1;
+        }
       }
     }
+    listMutationEpochRef.current += 1;
+    abortRef.current?.abort();
     setBulkBusy(false);
-    setSelectedWsIds(new Set());
+    setSelectedWsIds((prev) => {
+      const remaining = new Set<string>();
+      for (const id of prev) {
+        if (!processedIds.has(id)) remaining.add(id);
+      }
+      return remaining;
+    });
     toast.success(t("m321.gov.bulkDone", { ok: String(ok), failed: String(failed) }));
     await loadWorkspaces();
   };
@@ -623,6 +683,9 @@ export function WorkspacesView({
     setCreatingPersonal(true);
     try {
       const ws = await api.ensurePersonalWorkspace();
+      listMutationEpochRef.current += 1;
+      abortRef.current?.abort();
+      if (!mountedRef.current) return;
       setWorkspaces((prev) =>
         prev.some((item) => item.workspace_id === ws.workspace_id)
           ? prev.map((item) => (item.workspace_id === ws.workspace_id ? { ...item, ...ws } : item))
@@ -631,13 +694,13 @@ export function WorkspacesView({
       setHasLoaded(true);
       onOpenWorkspaceLaunch(ws.workspace_id);
     } catch (err) {
-      if (!(err instanceof HumanSuperseded)) {
+      if (mountedRef.current && !(err instanceof HumanSuperseded)) {
         toast.error(formatControlErrorForLocale(err, locale, t("unavailable")));
         void loadWorkspaces();
       }
     } finally {
       creatingPersonalRef.current = false;
-      setCreatingPersonal(false);
+      if (mountedRef.current) setCreatingPersonal(false);
     }
   }, [api, loadWorkspaces, locale, onOpenWorkspaceLaunch, t, toast]);
 
@@ -903,7 +966,7 @@ export function WorkspacesView({
         <p className="font-semibold">
           {t("WorkspacesView.refresh_failed_displayed_dat_9bc6d8")}
         </p>
-        <p className="text-xs">
+        <div className="text-xs">
           {errorMessage}
           {lastLoadedAt ? (
             <>
@@ -912,7 +975,7 @@ export function WorkspacesView({
               <RelativeTime iso={lastLoadedAt} />
             </>
           ) : null}
-        </p>
+        </div>
       </div>
       <Button data-testid="workspaces-btn-retry" variant="secondary" size="sm" onClick={() => void loadWorkspaces()} loading={loading}>
         {t("retry")}
@@ -971,6 +1034,21 @@ export function WorkspacesView({
                 : effectiveAifmMode2Enabled === false
                   ? t("WorkspacesView.persistent_unleash_workspace_dfb8d8")
                   : t("WorkspacesView.no_personal_workspace_is_ini_a94bae");
+
+    const renderCreateOpenUnleashButton = () => (
+      <Button
+        variant="primary"
+        size="lg"
+        loading={creatingPersonal}
+        disabled={creatingPersonal || loading}
+        onClick={() => void handleCreateAndOpenUnleash()}
+        data-testid="workspace-create-open-unleash-btn"
+        className="min-h-11 px-6"
+      >
+        <ExternalLink className="h-4 w-4" aria-hidden="true" />
+        <span>{t("WorkspacesView.open_my_secure_workspace_2b911a")}</span>
+      </Button>
+    );
 
     return (
       <div className="w-full space-y-6" data-testid="user-workspaces-view">
@@ -1237,6 +1315,9 @@ export function WorkspacesView({
                             <ExternalLink className="h-4 w-4" aria-hidden="true" />
                             <span>{openInfo.label}</span>
                           </Button>
+                          {!hasOpenableWorkspace && effectiveAifmMode2Enabled !== false
+                            ? renderCreateOpenUnleashButton()
+                            : null}
 
                           {primaryWs.state === "RUNNING" && !openInfo.expired && canPause ? (
                             <Button
@@ -1389,20 +1470,7 @@ export function WorkspacesView({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-3">
-                      <Button
-                        variant="primary"
-                        size="lg"
-                        loading={creatingPersonal}
-                        disabled={creatingPersonal || loading}
-                        onClick={() => void handleCreateAndOpenUnleash()}
-                        data-testid="workspace-create-open-unleash-btn"
-                        className="min-h-11 px-6"
-                      >
-                        <ExternalLink className="h-4 w-4" aria-hidden="true" />
-                        <span>
-                          {t("WorkspacesView.open_my_secure_workspace_2b911a")}
-                        </span>
-                      </Button>
+                      {renderCreateOpenUnleashButton()}
                       <Button data-testid="workspaces-btn-refresh-2"
                         variant="secondary"
                         size="lg"

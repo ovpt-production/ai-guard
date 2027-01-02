@@ -47,6 +47,9 @@ export function OvptFileUpload({
         continue;
       }
       accepted.push(file);
+      if (!multiple) {
+        break;
+      }
     }
     if (accepted.length > 0) {
       onFilesSelected(accepted);

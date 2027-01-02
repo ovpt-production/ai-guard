@@ -1148,7 +1148,11 @@ impl TenantPersistentSessionStore {
         {
             return Ok(false);
         }
-        let safe_reason: String = reason.chars().take(256).collect();
+        let safe_reason: String = reason
+            .chars()
+            .filter(|&c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'))
+            .take(256)
+            .collect();
         tx.execute(
             "UPDATE persistent_sessions
              SET state = ?1, termination_reason = ?2, terminated_at_ms = ?3

@@ -1135,6 +1135,7 @@ fn parse_discovered_models_payload(payload: &Value) -> ParsedModelsCatalog {
             truncated: false,
         };
     };
+    let mut seen_ids = std::collections::HashSet::new();
     let mut total_discovered = 0usize;
     let mut truncated = false;
     for item in entries {
@@ -1146,6 +1147,9 @@ fn parse_discovered_models_payload(payload: &Value) -> ParsedModelsCatalog {
         else {
             continue;
         };
+        if !seen_ids.insert(id.to_ascii_lowercase()) {
+            continue;
+        }
         total_discovered += 1;
         if out.len() >= MODELS_DISCOVERY_LIMIT {
             truncated = true;
@@ -1196,13 +1200,19 @@ fn parse_discovered_models_payload(payload: &Value) -> ParsedModelsCatalog {
             .filter(|v| *v >= 1024);
         let context_window_declared = declared_context_window.is_some();
         let context_window = declared_context_window.unwrap_or(200_000);
-        let status = item
+        let status = match item
             .get("status")
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|s| matches!(*s, "active" | "deprecated" | "preview"))
-            .unwrap_or("active")
-            .to_owned();
+            .filter(|s| !s.is_empty())
+        {
+            None => "active",
+            Some(s) if s.eq_ignore_ascii_case("active") => "active",
+            Some(s) if s.eq_ignore_ascii_case("deprecated") => "deprecated",
+            Some(s) if s.eq_ignore_ascii_case("preview") => "preview",
+            Some(_) => "inactive",
+        }
+        .to_owned();
         out.push(DiscoveredModelEntry {
             id: id.to_owned(),
             display_name,
@@ -1360,21 +1370,21 @@ async fn list_models(
     };
     let mut merged: BTreeMap<String, DiscoveredModelEntry> = BTreeMap::new();
     for entry in sovereign_active_models_catalog() {
-        merged.insert(entry.id.clone(), entry);
+        merged.insert(entry.id.to_ascii_lowercase(), entry);
     }
     if xai_configured {
         for entry in suggested_xai_models_catalog() {
-            merged.entry(entry.id.clone()).or_insert(entry);
+            merged.entry(entry.id.to_ascii_lowercase()).or_insert(entry);
         }
     }
     if let Some(live_catalog) = live {
         for entry in live_catalog.entries {
-            merged.insert(entry.id.clone(), entry);
+            merged.insert(entry.id.to_ascii_lowercase(), entry);
         }
     }
     if let Some(live_catalog) = xai_live {
         for entry in live_catalog.entries {
-            merged.insert(entry.id.clone(), entry);
+            merged.insert(entry.id.to_ascii_lowercase(), entry);
         }
     }
     let mixed_with_builtin = has_live
@@ -1600,6 +1610,31 @@ async fn put_workspace_policy(
         Ok(Json(response))
     })
     .await
+}
+
+#[cfg(test)]
+pub(crate) fn m338d_merge_discovered_models(
+    payload: &Value,
+    default_model_id: &str,
+) -> (Vec<(String, String, bool)>, usize, bool) {
+    let parsed = parse_discovered_models_payload(payload);
+    let total = parsed.total_discovered;
+    let truncated = parsed.truncated;
+    let mut merged: BTreeMap<String, DiscoveredModelEntry> = BTreeMap::new();
+    for entry in sovereign_active_models_catalog() {
+        merged.insert(entry.id.to_ascii_lowercase(), entry);
+    }
+    for entry in parsed.entries {
+        merged.insert(entry.id.to_ascii_lowercase(), entry);
+    }
+    let rows = merged
+        .into_values()
+        .map(|entry| {
+            let is_default = entry.id.eq_ignore_ascii_case(default_model_id);
+            (entry.id, entry.status, is_default)
+        })
+        .collect();
+    (rows, total, truncated)
 }
 
 #[cfg(test)]

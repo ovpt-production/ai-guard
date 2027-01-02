@@ -541,6 +541,7 @@ export function SessionsView({
   const [prepareReceipt, setPrepareReceipt] = useState<SessionPrepareReceipt | null>(null);
   const [launchReceipt, setLaunchReceipt] = useState<SessionLaunchReceipt | null>(null);
   const [launchBusy, setLaunchBusy] = useState(false);
+  const launchIntentGenRef = useRef(0);
   const [launchJourney] = useState(() => new SessionLaunchJourney());
   const deadline = useRef<{ id: string; expiresAt: string } | null>(null);
   const [launchError, setLaunchError] = useState<string | null>(null);
@@ -591,6 +592,8 @@ export function SessionsView({
   const [sendingMsg, setSendingMsg] = useState(false);
   const pendingMessages = useRef(new Map<string, SessionMessageJourney>());
   const [lastReceipt, setLastReceipt] = useState<SessionMessageReceipt | null>(null);
+  const lastReceiptOpIdRef = useRef<string | null>(null);
+  const receiptGenRef = useRef(0);
   const [rereadingReceipt, setRereadingReceipt] = useState(false);
   const [receiptReadError, setReceiptReadError] = useState<string | null>(null);
 
@@ -651,6 +654,17 @@ export function SessionsView({
       const next = readSessionsUrlParams();
       setWsDataWorkspaceFilter(next.ws);
       setPsSearch(next.psQ);
+      if (next.subtab && !(embedded && next.subtab === "workspaces")) {
+        setAdminFamily(next.subtab);
+      } else if (workspacesFeatureEnabled && typeof api.listEphemeralSandboxes === "function") {
+        setAdminFamily("ephemeral");
+      } else if (!embedded && workspacesFeatureEnabled && typeof api.listPersistentWorkspaces === "function") {
+        setAdminFamily("workspaces");
+      } else if (persistentEnabled && typeof api.persistentSessions === "function") {
+        setAdminFamily("isolated");
+      } else {
+        setAdminFamily("nominative");
+      }
       if (next.session) {
         pendingUrlSessionRef.current = next.session;
         setSelectedSessionId(next.session);
@@ -688,7 +702,7 @@ export function SessionsView({
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, [persistentSessions, unleashWorkspaces]);
+  }, [api, embedded, persistentEnabled, persistentSessions, unleashWorkspaces, workspacesFeatureEnabled]);
 
   const abortRef = useRef<AbortController | null>(null);
   // UX-13: Stale-while-revalidate flag so background refreshes after exec/checkpoint
@@ -715,7 +729,10 @@ export function SessionsView({
     setPsActiveNext(null);
     setPsHistoryNext(null);
     setPsPageError(null);
+    receiptGenRef.current += 1;
+    lastReceiptOpIdRef.current = null;
     setLastReceipt(null);
+    setRereadingReceipt(false);
     setReceiptReadError(null);
     setWsLoadedOnce(false);
   }, [context.id]);
@@ -1915,11 +1932,13 @@ export function SessionsView({
       );
       return;
     }
+    const intentGen = ++launchIntentGenRef.current;
     setResumingPrep(true);
     setResumePrepError(null);
     setLaunchError(null);
     try {
       const receipt = await api.sessionPreparation(opId);
+      if (intentGen !== launchIntentGenRef.current) return;
       launchJourney.resumePreparation(receipt);
       setPrepareReceipt(receipt);
       setLaunchReceipt(null);
@@ -1934,13 +1953,14 @@ export function SessionsView({
         );
       }
     } catch (err) {
+      if (intentGen !== launchIntentGenRef.current) return;
       const isNotFound = err instanceof HumanApiError && err.status === 404;
       const msg = isNotFound
         ? t("SessionsView.no_preparation_found_for_thi_ccade2")
         : (err instanceof Error && err.message.trim()) || t("unavailable");
       setResumePrepError(msg);
     } finally {
-      setResumingPrep(false);
+      if (intentGen === launchIntentGenRef.current) setResumingPrep(false);
     }
   };
 
@@ -2000,6 +2020,8 @@ export function SessionsView({
       toast.error(msg);
       return;
     }
+    launchIntentGenRef.current += 1;
+    setResumingPrep(false);
     setLaunchBusy(true);
     setLaunchError(null);
     try {
@@ -2023,6 +2045,16 @@ export function SessionsView({
       const prep = launchJourney.preparation;
       setPrepareReceipt(prep);
       setNowMs(Date.now());
+      // M338-AIG-D011: Share the exact expiry guard from handleLaunch before emitting a first launch confirmation.
+      const expiredNow =
+        Number.isFinite(Date.parse(prep.expires_at)) &&
+        preparationExpired(prep, Date.now());
+      if (expiredNow && !launchJourney.launchUnknown) {
+        const msg = t("SessionsView.this_preparation_has_expired_174097");
+        setLaunchError(msg);
+        toast.error(msg);
+        return;
+      }
       const launchPhase = await launchJourney.launch(prep.operation_id, (operation_id) =>
         api.sessionLaunch({
           version: 1,
@@ -2118,6 +2150,9 @@ export function SessionsView({
         return;
       }
       const receipt = messageJourney.receipt;
+      receiptGenRef.current += 1;
+      lastReceiptOpIdRef.current = receipt?.operation_id ?? null;
+      setRereadingReceipt(false);
       setLastReceipt(receipt);
       setInstructionDrafts((current) => {
         if (current.get(sentKey) !== sentEntry) return current;
@@ -2152,20 +2187,24 @@ export function SessionsView({
     }
   };
 
-  // AUI-1595: Re-read correlated message receipt status via GET /messages/{operation_id} without ever resending.
+  // AUI-1595 / M338-AIG-D012: Re-read correlated message receipt status via GET /messages/{operation_id} without ever overwriting a newer receipt.
   const handleRereadMessageReceipt = async () => {
     if (!lastReceipt || rereadingReceipt || typeof api.sessionMessageReceipt !== "function") return;
+    const expectedOpId = lastReceipt.operation_id;
+    const readGen = ++receiptGenRef.current;
     setRereadingReceipt(true);
     setReceiptReadError(null);
     try {
-      const updated = await api.sessionMessageReceipt(lastReceipt.operation_id);
+      const updated = await api.sessionMessageReceipt(expectedOpId);
+      if (readGen !== receiptGenRef.current || lastReceiptOpIdRef.current !== expectedOpId) return;
       setLastReceipt(updated);
       refreshConversation((n) => n + 1);
     } catch (err) {
+      if (readGen !== receiptGenRef.current || lastReceiptOpIdRef.current !== expectedOpId) return;
       const msg = (err instanceof Error && err.message.trim()) || t("unavailable");
       setReceiptReadError(msg);
     } finally {
-      setRereadingReceipt(false);
+      if (readGen === receiptGenRef.current) setRereadingReceipt(false);
     }
   };
 
@@ -2613,23 +2652,48 @@ export function SessionsView({
                 >
                   {t("EphemeralSandboxesPanel.all_a2dc89", { v0: unleashWorkspaces.length })}
                 </button>
-                {wsOptions.map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    aria-pressed={wsDataWorkspaceFilter === opt.id}
-                    data-testid={`pw-ws-filter-${opt.slug ?? opt.id}`}
-                    onClick={() => setWsDataWorkspaceFilter(opt.id)}
-                    className={cn(
+                {(() => {
+                  const slugCounts = new Map<string, number>();
+                  for (const item of wsOptions) {
+                    const key = item.slug ?? item.id;
+                    slugCounts.set(key, (slugCounts.get(key) ?? 0) + 1);
+                  }
+                  return wsOptions.map((opt) => {
+                    const collides = (slugCounts.get(opt.slug ?? opt.id) ?? 0) > 1;
+                    const btnClass = cn(
                       "min-h-8 rounded-full border px-3 py-1 text-xs font-medium cursor-pointer transition-colors tabular-nums",
                       wsDataWorkspaceFilter === opt.id
                         ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-ink)]"
                         : "border-[var(--ovpt-border)] bg-[var(--ovpt-surface)] text-[var(--ovpt-text-secondary)] hover:text-[var(--ovpt-text-primary)]",
-                    )}
-                  >
-                    {opt.label} ({opt.count})
-                  </button>
-                ))}
+                    );
+                    if (collides) {
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          aria-pressed={wsDataWorkspaceFilter === opt.id}
+                          data-testid={`pw-ws-filter-${opt.slug ?? opt.id}-${opt.id}`}
+                          onClick={() => setWsDataWorkspaceFilter(opt.id)}
+                          className={btnClass}
+                        >
+                          {opt.label} ({opt.count})
+                        </button>
+                      );
+                    }
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={wsDataWorkspaceFilter === opt.id}
+                        data-testid={`pw-ws-filter-${opt.slug ?? opt.id}`}
+                        onClick={() => setWsDataWorkspaceFilter(opt.id)}
+                        className={btnClass}
+                      >
+                        {opt.label} ({opt.count})
+                      </button>
+                    );
+                  });
+                })()}
                 {hasMixedDataWorkspaces ? (
                   <button
                     type="button"

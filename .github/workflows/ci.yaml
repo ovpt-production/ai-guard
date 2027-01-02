@@ -57,6 +57,11 @@ jobs:
         run: |
           flock -w 600 "${RUNNER_TOOL_CACHE:-$RUNNER_TEMP}/.aiguard-rustup.lock" rustc --version
           cargo fetch --locked --target host-tuple
+      - name: Setup Node for M338 Rust-to-TypeScript wire contract harnesses
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.22.2'
+          package-manager-cache: false
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
       - name: Clippy all targets (default and SQLite-only features)
@@ -70,6 +75,30 @@ jobs:
           python3 -B tests/e2e/test_run_provider_broker.py BrokerRecipeTests
       - name: Rust unit tests and provider matrix regressions
         run: cargo test --locked --offline --lib --bins --example provider-matrix --example third_party_notices --no-fail-fast
+      - name: M338 SQL, Python & Rust business/observation contract regressions (Editions C & D)
+        shell: bash
+        run: |
+          set -euo pipefail
+          RUSTC="$(rustup which rustc)"
+          export RUSTC
+          python3 -B -m unittest tests/m338c_sql_contract.py -v
+          python3 -B tests/m338c_rust_business.py
+          python3 -B tests/m338c_rust_observations.py
+          python3 -B tests/m338d_rust_activity.py
+          python3 -B tests/m338d_rust_catalog.py
+          python3 -B tests/m338d_rust_workspaces.py
+          python3 -B tests/m338d_rust_usage.py
+          python3 -B tests/m338d_rust_history.py
+          if python3 -B -m pytest --version >/dev/null 2>&1; then
+            PYTEST_PY="python3"
+          else
+            python3 -m venv "$RUNNER_TEMP/m338-pytest"
+            "$RUNNER_TEMP/m338-pytest/bin/pip" install --quiet --disable-pip-version-check --only-binary=:all: 'pytest==8.3.5'
+            PYTEST_PY="$RUNNER_TEMP/m338-pytest/bin/python"
+          fi
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 "$PYTEST_PY" -B -m pytest --assert=plain --disable-warnings -p no:cacheprovider --tb=short -q \
+            tests/test_m338d_py_recettes.py \
+            tests/test_m338d_py_versions.py
       - name: Check release archives with the operator CLI
         run: cargo test --locked --offline --test release_workflow_guard
       - name: OVPT release pipeline zero-AI contract unit tests
@@ -131,6 +160,11 @@ jobs:
         run: |
           flock -w 600 "${RUNNER_TOOL_CACHE:-$RUNNER_TEMP}/.aiguard-rustup.lock" rustc --version
           cargo fetch --locked --target host-tuple
+      - name: Setup Node for M338 Rust-to-TypeScript wire contract harnesses
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.22.2'
+          package-manager-cache: false
       - name: SQLite-only feature profile unit tests (CDX-GUARD-025)
         run: cargo test --locked --offline --no-default-features --lib --no-fail-fast
 
@@ -211,6 +245,11 @@ jobs:
         run: |
           flock -w 600 "${RUNNER_TOOL_CACHE:-$RUNNER_TEMP}/.aiguard-rustup.lock" rustc --version
           cargo fetch --locked --target host-tuple
+      - name: Setup Node for M338 Rust-to-TypeScript wire contract harnesses
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.22.2'
+          package-manager-cache: false
       - name: Run full Rust integration test shard (${{ matrix.shard }}/4)
         shell: bash
         run: |
@@ -302,8 +341,18 @@ jobs:
         run: |
           npm run build
           npm run typecheck:e2e
+      - name: Prepare pinned Rust toolchain for Rust-contract frontend tests
+        working-directory: .
+        run: |
+          flock -w 600 "${RUNNER_TOOL_CACHE:-$RUNNER_TEMP}/.aiguard-rustup.lock" rustc --version
+          printf 'RUSTC=%s\n' "$(rustup which rustc)" >> "$GITHUB_ENV"
       - name: Test with V8 branch and line coverage ratchet
         run: npm run test:coverage
+      - name: M338 locale parity and SQL expression/domain/combination contracts
+        working-directory: .
+        run: |
+          python3 -B -m unittest tests/m338b_locale_parity.py -v
+          node --test tests/m338c_sql_domains.test.mjs tests/m338c_sql_expressions.test.mjs tests/m338c_sql_combinations.test.mjs
 
   frontend-wire-and-e2e:
     # AUD-GUARD-004 & AUD-GUARD-008: verify Rust<->Frontend wire parity and real Playwright Approvals E2E
@@ -370,6 +419,11 @@ jobs:
             echo "=== Running ${check_script} ==="
             "$RUNNER_TEMP/pw-venv/bin/python" -B "$check_script"
           done
+          echo "=== Running M338-AIG-NAV001 browser retry contract ==="
+          M338_DIST="$PWD/front/dist" \
+          M338_CHROMIUM="$CHROMIUM_PATH" \
+          M338_PLAYWRIGHT="$PWD/front/node_modules/playwright/index.js" \
+          node --test --test-reporter=tap tests/m338d_browser_retry.mjs
       - name: Run Rust-captured frontend wire checks
         run: node front/tests/run_rust_wire.mjs all
       - name: Run real Playwright Approvals E2E against live loopback gateway + GuardPort v1.1

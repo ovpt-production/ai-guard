@@ -18,7 +18,7 @@ mod brokers;
 mod brokers_owned;
 #[cfg(all(test, unix))]
 mod delegated_governance_auth_tests;
-pub(super) mod enterprise_governance;
+pub(crate) mod enterprise_governance;
 pub(super) mod ephemeral_sandboxes;
 #[cfg(test)]
 pub(super) mod event_read_test_hook;
@@ -27,7 +27,7 @@ pub(super) mod m321_suite;
 pub(super) mod owned_session_actions;
 pub(super) mod persistent_sessions;
 pub(super) mod persistent_workspaces;
-pub(super) mod policy_tools;
+pub(crate) mod policy_tools;
 mod recent;
 mod session_targets;
 mod summary;
@@ -1985,20 +1985,27 @@ impl PageQuery {
             Some(d) if matches!(d.as_str(), "allow" | "deny" | "review" | "none") => Some(d),
             _ => return Err(invalid_request()),
         };
-        let from_ts = match clean_opt(&self.from_ts, 64)? {
-            None => None,
+        let (from_ts, from_dt) = match clean_opt(&self.from_ts, 64)? {
+            None => (None, None),
             Some(ts) => {
-                chrono::DateTime::parse_from_rfc3339(&ts).map_err(|_| invalid_request())?;
-                Some(ts)
+                let dt =
+                    chrono::DateTime::parse_from_rfc3339(&ts).map_err(|_| invalid_request())?;
+                (Some(ts), Some(dt))
             }
         };
-        let to_ts = match clean_opt(&self.to_ts, 64)? {
-            None => None,
+        let (to_ts, to_dt) = match clean_opt(&self.to_ts, 64)? {
+            None => (None, None),
             Some(ts) => {
-                chrono::DateTime::parse_from_rfc3339(&ts).map_err(|_| invalid_request())?;
-                Some(ts)
+                let dt =
+                    chrono::DateTime::parse_from_rfc3339(&ts).map_err(|_| invalid_request())?;
+                (Some(ts), Some(dt))
             }
         };
+        if let (Some(from_dt), Some(to_dt)) = (from_dt, to_dt)
+            && from_dt > to_dt
+        {
+            return Err(invalid_request());
+        }
         let trace = clean_opt(&self.trace, 128)?;
         let ws = clean_opt(&self.ws, 128)?;
         Ok(QueryKey {
@@ -3281,9 +3288,9 @@ fn apply_server_event_filters(key: &QueryKey, items: &mut Vec<HumanEventItemV1>)
         .as_deref()
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
         .map(|d| d.with_timezone(&chrono::Utc));
-    let q_lower = key.search_q.as_deref().map(str::to_ascii_lowercase);
+    let q_lower = key.search_q.as_deref().map(str::to_lowercase);
     let trace_lower = key.trace.as_deref().map(str::to_ascii_lowercase);
-    let ws_lower = key.ws.as_deref().map(str::to_ascii_lowercase);
+    let ws_lower = key.ws.as_deref().map(str::to_lowercase);
     let decision_filter = key.decision.as_deref();
 
     items.retain(|item| {
@@ -3310,17 +3317,19 @@ fn apply_server_event_filters(key: &QueryKey, items: &mut Vec<HumanEventItemV1>)
             let matches_ws = m
                 .data_workspace_slug
                 .as_deref()
-                .is_some_and(|s| s.to_ascii_lowercase().contains(ws))
+                .is_some_and(|s| s.to_lowercase().contains(ws))
                 || m.data_workspace_id
                     .as_deref()
-                    .is_some_and(|s| s.to_ascii_lowercase().contains(ws))
-                || m.resource.resource_id.to_ascii_lowercase().contains(ws);
+                    .is_some_and(|s| s.to_lowercase().contains(ws));
             if !matches_ws {
                 return false;
             }
         }
         if let Some(tr) = &trace_lower {
             let matches_trace = m.id.to_ascii_lowercase().contains(tr)
+                || m.trace_id
+                    .as_deref()
+                    .is_some_and(|s| s.to_ascii_lowercase().contains(tr))
                 || m.resource.resource_id.to_ascii_lowercase().contains(tr)
                 || item
                     .content
@@ -3333,7 +3342,7 @@ fn apply_server_event_filters(key: &QueryKey, items: &mut Vec<HumanEventItemV1>)
         }
         if let Some(q) = &q_lower {
             let haystack = format!(
-                "{} {} {} {} {} {}",
+                "{} {} {} {} {} {} {} {}",
                 m.kind,
                 m.source,
                 m.id,
@@ -3342,14 +3351,16 @@ fn apply_server_event_filters(key: &QueryKey, items: &mut Vec<HumanEventItemV1>)
                     .as_ref()
                     .map(crate::model::Outcome::as_str)
                     .unwrap_or(""),
-                m.data_workspace_slug.as_deref().unwrap_or("")
+                m.data_workspace_slug.as_deref().unwrap_or(""),
+                m.actor_display_name.as_deref().unwrap_or(""),
+                m.resource_display_name.as_deref().unwrap_or("")
             )
-            .to_ascii_lowercase();
+            .to_lowercase();
             let content_matches = item
                 .content
                 .as_ref()
                 .and_then(|c| serde_json::to_string(c).ok())
-                .is_some_and(|s| s.to_ascii_lowercase().contains(q));
+                .is_some_and(|s| s.to_lowercase().contains(q));
             if !haystack.contains(q) && !content_matches {
                 return false;
             }
@@ -3696,6 +3707,17 @@ fn stream_frame(
 }
 
 #[cfg(test)]
+pub(crate) fn m338d_parse_and_filter_events(
+    query_str: &str,
+    mut items: Vec<HumanEventItemV1>,
+) -> Result<Vec<String>, ()> {
+    let query: PageQuery = serde_urlencoded::from_str(query_str).map_err(|_| ())?;
+    let key = query.key(Traversal::Events).map_err(|_| ())?;
+    apply_server_event_filters(&key, &mut items);
+    Ok(items.into_iter().map(|i| i.metadata.id).collect())
+}
+
+#[cfg(test)]
 #[path = "human_cld040_tests.rs"]
 mod cld040_tests;
 
@@ -3978,5 +4000,59 @@ mod admission_tests {
 
         let (missing_status, _) = guard_decision_change_failure(IdentityFailureV1::NotFound.into());
         assert_eq!(missing_status, StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn m338_aig_b020_b021_apply_server_event_filters_actor_and_unicode_case_fold() {
+        let sample = HumanEventItemV1 {
+            metadata: HumanEventMetadataV1 {
+                id: "ev-1".into(),
+                timestamp: "2027-01-01T10:00:00Z".into(),
+                received_at: "2027-01-01T10:00:00Z".into(),
+                kind: "command.completed".into(),
+                source: "fixture".into(),
+                provenance: "observed".into(),
+                coverage: "native".into(),
+                resource: ResourceRefV1 {
+                    kind: ResourceKindV1::Session,
+                    resource_id: "Équipe-RD".into(),
+                },
+                actor_display_name: Some("Bureau Nord".into()),
+                resource_display_name: Some("Atelier Compta".into()),
+                data_workspace_id: None,
+                data_workspace_slug: None,
+                decision: Some(crate::model::Outcome::Allow),
+                trace_id: None,
+            },
+            content: None,
+        };
+        let make_key = |q: &str| QueryKey {
+            q: None,
+            search_q: Some(q.into()),
+            decision: None,
+            from_ts: None,
+            to_ts: None,
+            trace: None,
+            ws: None,
+            traversal: Traversal::Events,
+            limit: 50,
+            view: HumanReadViewV1::Metadata,
+            resource: None,
+        };
+
+        // B020: Actor display name matches in metadata view.
+        let mut by_actor = vec![sample.clone()];
+        apply_server_event_filters(&make_key("bureau nord"), &mut by_actor);
+        assert_eq!(by_actor.len(), 1);
+
+        // B021: Lower-case accented French query matches upper-case accented resource_id.
+        let mut by_accent = vec![sample.clone()];
+        apply_server_event_filters(&make_key("équipe-rd"), &mut by_accent);
+        assert_eq!(by_accent.len(), 1);
+
+        // Negative witness: unrelated search still filters out the event.
+        let mut by_miss = vec![sample];
+        apply_server_event_filters(&make_key("inexistant"), &mut by_miss);
+        assert!(by_miss.is_empty());
     }
 }

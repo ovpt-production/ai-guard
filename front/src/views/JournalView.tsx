@@ -424,10 +424,17 @@ export function JournalView({
   const suspendedByTab = useRef(false);
   const [search, setSearch] = useState(() => inboundQuery?.trim() ?? "");
   const [serverQ, setServerQ] = useState(() => inboundQuery?.trim() ?? "");
-  const [serverTrace, setServerTrace] = useState("");
+  const [serverTrace, setServerTrace] = useState(() => {
+    if (typeof window === "undefined") return "";
+    return new URLSearchParams(window.location.search).get("trace")?.trim() ?? "";
+  });
   const [serverWs, setServerWs] = useState("");
   const [serverSearchResults, setServerSearchResults] = useState<HumanEvent[] | null>(null);
+  const [serverNextCursor, setServerNextCursor] = useState<string | null>(null);
   const [serverSearching, setServerSearching] = useState(false);
+  const [serverLoadingMore, setServerLoadingMore] = useState(false);
+  const serverSearchSeqRef = useRef(0);
+  const serverSearchAbortRef = useRef<AbortController | null>(null);
   const [integrityChecking, setIntegrityChecking] = useState(false);
   const [integrityBanner, setIntegrityBanner] = useState<{ valid: boolean; text: string } | null>(null);
   const [decisionFilter, setDecisionFilter] = useState<JournalDecisionFilter>(initialUrl.decision);
@@ -922,11 +929,11 @@ export function JournalView({
         signal,
       );
       if (signal.aborted) return;
-      let addedCount = 0;
+      const existingIds = new Set(eventsRef.current.map((e) => e.metadata.id));
+      const addedCount = page.items.filter((e) => !existingIds.has(e.metadata.id)).length;
       setList((prev) => {
         const seen = new Set(prev.events.map((e) => e.metadata.id));
         const older = page.items.filter((e) => !seen.has(e.metadata.id));
-        addedCount = older.length;
         if (!older.length) return prev;
         // A live update may have evicted rows between the displayed tail and this cursor.
         if (prev.trimmed) {
@@ -1226,6 +1233,13 @@ export function JournalView({
   const handleLimitResource = useCallback((ev: HumanEvent, resIdx: number) => {
     pendingScopeFocusRef.current = "scope";
     setSelectedEvent(null);
+    serverSearchSeqRef.current += 1;
+    serverSearchAbortRef.current?.abort();
+    serverSearchAbortRef.current = null;
+    setServerSearching(false);
+    setServerLoadingMore(false);
+    setServerSearchResults(null);
+    setServerNextCursor(null);
     setScope({
       resource: ev.metadata.resource,
       display_name: ev.metadata.resource_display_name,
@@ -1856,37 +1870,66 @@ export function JournalView({
             data-testid="m321-journal-server-submit"
             onClick={async () => {
               if (typeof api.events !== "function") return;
+              serverSearchAbortRef.current?.abort();
+              const controller = new AbortController();
+              serverSearchAbortRef.current = controller;
+              const seq = ++serverSearchSeqRef.current;
               setServerSearching(true);
               try {
-                const page = await api.events({
-                  view: "metadata",
+                const baseQuery = {
+                  view: "metadata" as const,
                   limit: 50,
                   resource: scope?.resource,
                   q: serverQ.trim() || undefined,
                   trace: serverTrace.trim() || undefined,
                   ws: serverWs.trim() || undefined,
                   decision: decisionFilter !== "all" ? decisionFilter : undefined,
-                });
-                setServerSearchResults(page.items);
+                };
+                const collected: HumanEvent[] = [];
+                let cursor: string | null = null;
+                let hasMore = false;
+                for (let pageIdx = 0; pageIdx < 5; pageIdx += 1) {
+                  const page = await api.events(
+                    cursor ? { ...baseQuery, cursor } : baseQuery,
+                    controller.signal,
+                  );
+                  if (seq !== serverSearchSeqRef.current || controller.signal.aborted) return;
+                  collected.push(...page.items);
+                  cursor = page.has_more && page.next_cursor ? page.next_cursor : null;
+                  hasMore = Boolean(cursor);
+                  if (collected.length > 0 || !hasMore) break;
+                }
+                if (seq !== serverSearchSeqRef.current || controller.signal.aborted) return;
+                setServerSearchResults(collected);
+                setServerNextCursor(cursor);
               } catch (err) {
+                if (seq !== serverSearchSeqRef.current || controller.signal.aborted || err instanceof HumanSuperseded) return;
                 toast.error(err instanceof Error ? err.message : t("unavailable"));
               } finally {
-                setServerSearching(false);
+                if (seq === serverSearchSeqRef.current) {
+                  setServerSearching(false);
+                }
               }
             }}
           >
             <Search className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{t("m321.journal.applyServerFilter")}</span>
           </Button>
-          {serverSearchResults !== null ? (
+          {serverSearchResults !== null || serverSearching ? (
             <Button data-testid="journal-btn-reset-server-filter"
               size="sm"
               variant="ghost"
               onClick={() => {
+                serverSearchSeqRef.current += 1;
+                serverSearchAbortRef.current?.abort();
+                serverSearchAbortRef.current = null;
+                setServerSearching(false);
+                setServerLoadingMore(false);
                 setServerQ("");
                 setServerTrace("");
                 setServerWs("");
                 setServerSearchResults(null);
+                setServerNextCursor(null);
               }}
             >
               {t("m321.journal.resetServerFilter")}
@@ -1951,7 +1994,7 @@ export function JournalView({
             </div>
             {serverSearchResults.length > 0 ? (
               <ul className="divide-y divide-[var(--ovpt-border)] rounded-xl border border-[var(--ovpt-border)] bg-[var(--ovpt-surface-elevated)]">
-                {serverSearchResults.slice(0, 15).map((ev, itemIdx) => (
+                {serverSearchResults.map((ev, itemIdx) => (
                   <li key={ev.metadata.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
                     <div className="min-w-0">
                       <span className="font-semibold text-[var(--ovpt-text-primary)]">
@@ -1971,6 +2014,43 @@ export function JournalView({
                   </li>
                 ))}
               </ul>
+            ) : null}
+            {serverNextCursor ? (
+              <div className="flex justify-end">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  loading={serverLoadingMore}
+                  data-testid="m321-journal-server-more"
+                  onClick={async () => {
+                    if (typeof api.events !== "function" || !serverNextCursor || serverLoadingMore) return;
+                    const seq = serverSearchSeqRef.current;
+                    setServerLoadingMore(true);
+                    try {
+                      const page = await api.events({
+                        view: "metadata",
+                        limit: 50,
+                        cursor: serverNextCursor,
+                        resource: scope?.resource,
+                        q: serverQ.trim() || undefined,
+                        trace: serverTrace.trim() || undefined,
+                        ws: serverWs.trim() || undefined,
+                        decision: decisionFilter !== "all" ? decisionFilter : undefined,
+                      });
+                      if (seq !== serverSearchSeqRef.current) return;
+                      setServerSearchResults((prev) => [...(prev ?? []), ...page.items]);
+                      setServerNextCursor(page.has_more && page.next_cursor ? page.next_cursor : null);
+                    } catch (err) {
+                      if (seq !== serverSearchSeqRef.current || err instanceof HumanSuperseded) return;
+                      toast.error(err instanceof Error ? err.message : t("unavailable"));
+                    } finally {
+                      if (seq === serverSearchSeqRef.current) setServerLoadingMore(false);
+                    }
+                  }}
+                >
+                  {t("m321.journal.loadMoreServerResults")}
+                </Button>
+              </div>
             ) : null}
           </div>
         ) : null}

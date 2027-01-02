@@ -410,9 +410,9 @@ export function EgressAttemptsPanel({
                       <p className="text-xs text-[var(--ovpt-text-secondary)]">
                         {humanEgressReason(item.reason, locale)}
                       </p>
-                      <p className="text-xs text-[var(--ovpt-text-secondary)]">
+                      <div className="text-xs text-[var(--ovpt-text-secondary)]">
                         {formatEgressScopeLabel(item.session_label, locale)} · <RelativeTime iso={item.observed_at} />
-                      </p>
+                      </div>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 shrink-0">

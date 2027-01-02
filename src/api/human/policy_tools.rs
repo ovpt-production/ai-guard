@@ -659,15 +659,41 @@ fn build_known_hosts() -> Vec<CatalogKnownHostV1> {
     hosts
 }
 
+fn format_configured_worker_image_label(trimmed: &str) -> String {
+    let full = format!("Image configurée ({trimmed})");
+    if full.encode_utf16().count() <= 160 {
+        return full;
+    }
+    let prefix = "Image configurée (";
+    let suffix = "…)";
+    let budget =
+        160_usize.saturating_sub(prefix.encode_utf16().count() + suffix.encode_utf16().count());
+    let mut used = 0;
+    let mut end = 0;
+    for (idx, ch) in trimmed.char_indices() {
+        let units = ch.len_utf16();
+        if used + units > budget {
+            break;
+        }
+        used += units;
+        end = idx + ch.len_utf8();
+    }
+    format!("{prefix}{}{suffix}", &trimmed[..end])
+}
+
 fn build_worker_images(configured: &[String]) -> Vec<CatalogWorkerImageV1> {
+    const MAX_CATALOG_WORKER_IMAGES: usize = 64;
     let mut seen = HashSet::new();
     let mut items = Vec::new();
     for image in configured {
+        if items.len() >= MAX_CATALOG_WORKER_IMAGES {
+            break;
+        }
         let trimmed = image.trim();
         if !trimmed.is_empty() && trimmed.len() <= 256 && seen.insert(trimmed.to_owned()) {
             items.push(CatalogWorkerImageV1 {
                 image: trimmed.to_owned(),
-                label: format!("Image configurée ({trimmed})"),
+                label: format_configured_worker_image_label(trimmed),
                 source: "configured",
             });
         }
@@ -679,6 +705,9 @@ fn build_worker_images(configured: &[String]) -> Vec<CatalogWorkerImageV1> {
         ),
         ("agentsandbox-worker:local", "Worker local par défaut"),
     ] {
+        if items.len() >= MAX_CATALOG_WORKER_IMAGES {
+            break;
+        }
         if seen.insert(image.to_owned()) {
             items.push(CatalogWorkerImageV1 {
                 image: image.to_owned(),
@@ -692,7 +721,9 @@ fn build_worker_images(configured: &[String]) -> Vec<CatalogWorkerImageV1> {
 
 fn build_ai_providers(state: &GatewayState, xai_configured: bool) -> Vec<CatalogAiProviderV1> {
     let mut local_models = Vec::new();
-    if let Some(assistant) = &state.ai_assistant {
+    if let Some(assistant) = &state.ai_assistant
+        && assistant.is_local_provider()
+    {
         local_models.push(assistant.model().to_owned());
     }
     if let Some(model) = state
@@ -3135,4 +3166,14 @@ pub(super) async fn explain(
 
     ensure_redacted_json(&store_redactor, &response)?;
     Ok(Json(response))
+}
+
+#[cfg(test)]
+pub(crate) fn m338d_build_worker_images(
+    configured: &[String],
+) -> Vec<(String, String, &'static str)> {
+    build_worker_images(configured)
+        .into_iter()
+        .map(|item| (item.image, item.label, item.source))
+        .collect()
 }

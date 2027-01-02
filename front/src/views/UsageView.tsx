@@ -85,9 +85,17 @@ function formatWorkerRef(workerId: string | undefined): string {
   return `Worker · ${compact.slice(0, 4)}…${compact.slice(-4)}`;
 }
 
-function readInitialUsageUrl(): { limit: UsagePageSize | null; sort: UsageSortState } {
+interface InitialUsageUrlState {
+  limit: UsagePageSize | null;
+  sort: UsageSortState;
+  period: "7d" | "30d" | "90d" | "custom" | null;
+  ws: string | null;
+  trace: string | null;
+}
+
+function readInitialUsageUrl(): InitialUsageUrlState {
   if (typeof window === "undefined" || window.location?.protocol === "about:") {
-    return { limit: null, sort: null };
+    return { limit: null, sort: null, period: null, ws: null, trace: null };
   }
   const params = new URLSearchParams(window.location.search ?? "");
   const rawLimit = Number(params.get("limit"));
@@ -104,7 +112,14 @@ function readInitialUsageUrl(): { limit: UsagePageSize | null; sort: UsageSortSt
       sort = { field, descending: dir === "desc" };
     }
   }
-  return { limit, sort };
+  const rawPeriod = params.get("period");
+  const period =
+    rawPeriod === "7d" || rawPeriod === "30d" || rawPeriod === "90d" || rawPeriod === "custom"
+      ? rawPeriod
+      : null;
+  const ws = params.get("ws")?.trim() || null;
+  const trace = params.get("trace")?.trim() || null;
+  return { limit, sort, period, ws, trace };
 }
 
 function readUsageHistoryPosition(
@@ -132,12 +147,26 @@ function readUsageHistoryPosition(
   }
 }
 
-function buildUsageUrl(limit: UsagePageSize, sort: UsageSortState): string {
+function buildUsageUrl(
+  limit: UsagePageSize,
+  sort: UsageSortState,
+  filter?: UsageServerFilterV1,
+): string {
   const params = new URLSearchParams(window.location.search ?? "");
   if (limit !== INITIAL_USAGE_NAVIGATION.limit) params.set("limit", String(limit));
   else params.delete("limit");
   if (sort) params.set("sort", `${sort.field}:${sort.descending ? "desc" : "asc"}`);
   else params.delete("sort");
+  if (filter) {
+    if (filter.period) params.set("period", filter.period);
+    else params.delete("period");
+    const ws = filter.ws?.trim();
+    if (ws) params.set("ws", ws);
+    else params.delete("ws");
+    const trace = filter.trace?.trim();
+    if (trace) params.set("trace", trace);
+    else params.delete("trace");
+  }
   const qs = params.toString();
   return `${window.location.pathname}${qs ? `?${qs}` : ""}`;
 }
@@ -148,6 +177,7 @@ function writeUsageUrl(
   contextKey: string,
   cursors: readonly (string | null)[],
   push = false,
+  filter?: UsageServerFilterV1,
 ): void {
   if (typeof window === "undefined" || window.location?.protocol === "about:") return;
   try {
@@ -161,7 +191,7 @@ function writeUsageUrl(
       ...prevState,
       usagePosition: { contextKey, limit, cursors: [...cursors] } satisfies StoredUsageHistoryPosition,
     };
-    method.call(window.history, nextState, "", buildUsageUrl(limit, sort));
+    method.call(window.history, nextState, "", buildUsageUrl(limit, sort, filter));
   } catch {
     // Ignore in opaque-origin test harnesses
   }
@@ -255,46 +285,52 @@ export function UsageView({
   sortRef.current = sort;
 
   // M321 (LEV-21 / LEV-07): Server-side filters & standardized JSON/CSV export
-  const [periodFilter, setPeriodFilter] = useState<"7d" | "30d" | "90d" | "custom">("30d");
+  const [periodFilter, setPeriodFilter] = useState<"7d" | "30d" | "90d" | "custom">(
+    () => readInitialUsageUrl().period ?? "30d",
+  );
   const [wsFilter, setWsFilter] = useState<string>(() => {
     if (inboundWs?.trim()) return inboundWs.trim();
-    if (typeof window !== "undefined") return new URLSearchParams(window.location.search).get("ws") ?? "";
-    return "";
+    return readInitialUsageUrl().ws ?? "";
   });
-  const [traceFilter, setTraceFilter] = useState<string>(() => {
-    if (typeof window !== "undefined") return new URLSearchParams(window.location.search).get("trace") ?? "";
-    return "";
-  });
+  const [traceFilter, setTraceFilter] = useState<string>(() => readInitialUsageUrl().trace ?? "");
   const [activeServerFilter, setActiveServerFilter] = useState<UsageServerFilterV1 | undefined>(() => {
-    const wsInit = inboundWs?.trim() || (typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("ws")?.trim() : "") || "";
-    const trInit = (typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("trace")?.trim() : "") || "";
-    return wsInit || trInit ? { period: "30d", ...(wsInit ? { ws: wsInit } : {}), ...(trInit ? { trace: trInit } : {}) } : undefined;
+    const fromUrl = readInitialUsageUrl();
+    const periodInit = fromUrl.period;
+    const wsInit = inboundWs?.trim() || fromUrl.ws || "";
+    const trInit = fromUrl.trace || "";
+    return periodInit || wsInit || trInit
+      ? { period: periodInit ?? "30d", ...(wsInit ? { ws: wsInit } : {}), ...(trInit ? { trace: trInit } : {}) }
+      : undefined;
   });
   const activeServerFilterRef = useRef<UsageServerFilterV1 | undefined>(activeServerFilter);
   activeServerFilterRef.current = activeServerFilter;
   const [exportingFormat, setExportingFormat] = useState<"json" | "csv" | null>(null);
 
-  const handleUsageExport = async (format: "json" | "csv") => {
+  const handleUsageExport = async (format: "json" | "csv", appliedFilter?: UsageServerFilterV1) => {
     if (exportingFormat || typeof api.usageExport !== "function") return;
+    const effectivePeriod = appliedFilter?.period ?? periodFilter;
+    const effectiveWs = appliedFilter !== undefined ? (appliedFilter.ws?.trim() || undefined) : (wsFilter.trim() || undefined);
+    const effectiveTrace = appliedFilter !== undefined ? (appliedFilter.trace?.trim() || undefined) : (traceFilter.trim() || undefined);
     setExportingFormat(format);
     try {
       const blob = await api.usageExport({
-        period: periodFilter,
-        ws: wsFilter.trim() || undefined,
-        trace: traceFilter.trim() || undefined,
+        period: effectivePeriod,
+        ws: effectiveWs,
+        trace: effectiveTrace,
         format,
       });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `ai-guard-usage-${periodFilter}.${format}`;
+      a.download = `ai-guard-usage-${effectivePeriod}.${format}`;
       a.rel = "noopener";
       document.body.appendChild(a);
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch {
-      // Handled by client error surface
+    } catch (err) {
+      const message = err instanceof Error && err.message.trim() ? err.message : t("m321.usage.exportError");
+      setError(message);
     } finally {
       setExportingFormat(null);
     }
@@ -383,7 +419,7 @@ export function UsageView({
             setLocalNav(to);
             onNavigationChangeRef.current?.({ limit: to.limit, cursors: to.cursors });
             if (pushHistory && changed) {
-              writeUsageUrl(to.limit, sortRef.current, contextKey, to.cursors, true);
+              writeUsageUrl(to.limit, sortRef.current, contextKey, to.cursors, true, activeServerFilterRef.current);
             }
           } else {
             const controlledProp = navigationPropRef.current;
@@ -466,8 +502,8 @@ export function UsageView({
   }, [api, contextKey, load]);
 
   useEffect(() => {
-    writeUsageUrl(activeNav.limit, sort, contextKey, activeNav.cursors, false);
-  }, [activeNav.cursors, activeNav.limit, contextKey, sort]);
+    writeUsageUrl(activeNav.limit, sort, contextKey, activeNav.cursors, false, activeServerFilter);
+  }, [activeNav.cursors, activeNav.limit, activeServerFilter, contextKey, sort]);
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.addEventListener !== "function") return;
@@ -759,6 +795,7 @@ export function UsageView({
                       };
                       activeServerFilterRef.current = nextFilter;
                       setActiveServerFilter(nextFilter);
+                      writeUsageUrl(activeNav.limit, sortRef.current, contextKey, [null], true, nextFilter);
                       void load({ limit: activeNav.limit, cursors: [null] }, "navigate", true, false);
                     }}
                     className={`rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer ${
@@ -799,6 +836,7 @@ export function UsageView({
                   };
                   activeServerFilterRef.current = nextFilter;
                   setActiveServerFilter(nextFilter);
+                  writeUsageUrl(activeNav.limit, sortRef.current, contextKey, [null], true, nextFilter);
                   void load({ limit: activeNav.limit, cursors: [null] }, "navigate", true, false);
                 }}
               >
@@ -812,7 +850,7 @@ export function UsageView({
                 variant="secondary"
                 loading={exportingFormat === "json"}
                 data-testid="m321-usage-export-json"
-                onClick={() => void handleUsageExport("json")}
+                onClick={() => void handleUsageExport("json", activeServerFilter ?? { period: periodFilter })}
               >
                 <Download className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{t("m321.usage.exportJson")}</span>
@@ -822,7 +860,7 @@ export function UsageView({
                 variant="secondary"
                 loading={exportingFormat === "csv"}
                 data-testid="m321-usage-export-csv"
-                onClick={() => void handleUsageExport("csv")}
+                onClick={() => void handleUsageExport("csv", activeServerFilter ?? { period: periodFilter })}
               >
                 <Download className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{t("m321.usage.exportCsv")}</span>
@@ -1019,7 +1057,7 @@ export function UsageView({
                                       size="sm"
                                       variant="ghost"
                                       data-testid={`m321-usage-open-supervision-${alloc.attempt_id}`}
-                                      onClick={() => onNavigate("supervision")}
+                                      onClick={() => onNavigate(`/supervision?q=${encodeURIComponent(alloc.worker_id)}`)}
                                     >
                                       <ExternalLink className="h-3 w-3" aria-hidden="true" />
                                       <span>{t("m321.bridge.openInSupervision")}</span>
@@ -1028,7 +1066,7 @@ export function UsageView({
                                       size="sm"
                                       variant="ghost"
                                       data-testid={`m321-usage-open-journal-${alloc.attempt_id}`}
-                                      onClick={() => onNavigate("journal")}
+                                      onClick={() => onNavigate(`/audit?trace=${encodeURIComponent(alloc.attempt_id)}`)}
                                     >
                                       <span>{t("m321.bridge.openInJournal")}</span>
                                     </Button>

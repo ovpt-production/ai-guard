@@ -366,7 +366,11 @@ pub(super) fn apply_worker_transition(
             worker.quota_held = false;
         }
         WorkerTransitionV1::CleanupResult { removed, error } => {
-            conflict(worker.state == WorkerStateV1::Terminal && !worker.quota_held)?;
+            conflict(
+                worker.state == WorkerStateV1::Terminal
+                    && !worker.quota_held
+                    && worker.cleanup_removed != Some(true),
+            )?;
             invalid((*removed && error.is_none()) || (!*removed && error.is_some()))?;
             if let Some(error) = error {
                 bounded(error, 1024)?;
@@ -628,4 +632,12 @@ pub(super) fn classify_observation(
             .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
         duration,
     )
+}
+
+#[cfg(test)]
+pub(crate) fn m338d_apply_worker_transition(
+    worker: &mut WorkerV1,
+    mutation: &WorkerMutationV1,
+) -> anyhow::Result<(Option<RuntimeObservationV1>, Option<AllocationV1>)> {
+    apply_worker_transition(worker, mutation)
 }

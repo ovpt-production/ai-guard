@@ -186,6 +186,9 @@ export function ApprovalsView({
   const [egressLoading, setEgressLoading] = useState(false);
   const [suiteFeed, setSuiteFeed] = useState<SuiteApprovalsFeedResponseV1 | null>(null);
   const [suiteLoading, setSuiteLoading] = useState(false);
+  const [suiteError, setSuiteError] = useState<string | null>(null);
+  const [suiteLoadedAt, setSuiteLoadedAt] = useState<string | null>(null);
+  const suiteLoadSeqRef = useRef(0);
   const [suiteActiveIdx, setSuiteActiveIdx] = useState(0);
   const [suiteBusyId, setSuiteBusyId] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -230,14 +233,21 @@ export function ApprovalsView({
       }
     }
     if (typeof api.suiteApprovalsFeed === "function") {
+      const seq = ++suiteLoadSeqRef.current;
       setSuiteLoading(true);
       try {
         const feed = await api.suiteApprovalsFeed();
-        if (mountedRef.current) setSuiteFeed(feed);
-      } catch {
-        // Graceful degradation when suite feed unavailable
+        if (mountedRef.current && seq === suiteLoadSeqRef.current) {
+          setSuiteFeed(feed);
+          setSuiteError(null);
+          setSuiteLoadedAt(new Date().toISOString());
+        }
+      } catch (err) {
+        if (mountedRef.current && seq === suiteLoadSeqRef.current && !(err instanceof HumanSuperseded)) {
+          setSuiteError(err instanceof Error && err.message.trim() ? err.message : "");
+        }
       } finally {
-        if (mountedRef.current) setSuiteLoading(false);
+        if (mountedRef.current && seq === suiteLoadSeqRef.current) setSuiteLoading(false);
       }
     }
   }, [api, canReadEgress]);
@@ -281,6 +291,12 @@ export function ApprovalsView({
           ttl_minutes: explicitTtl ?? (Object.keys(itemKinds).length > 0 ? batchTtlMinutes : undefined),
           item_kinds: Object.keys(itemKinds).length > 0 ? itemKinds : undefined,
         });
+        if (res.succeeded.length === 0) {
+          const failureReason = res.failed.map((entry) => entry.error).find((msg) => Boolean(msg));
+          toast.error(failureReason ?? t("unavailable"));
+          await Promise.all([loadRef.current(true), loadUnifiedQueues()]);
+          return;
+        }
         toast.success(
           t("m321.approvals.batchSuccess", {
             ok: String(res.succeeded.length),
@@ -288,8 +304,15 @@ export function ApprovalsView({
             auditId: res.batch_audit_event_id,
           }),
         );
-        setSelectedIds(new Set());
-        if (!explicitReason) setBatchReason("");
+        const succeededIds = new Set(res.succeeded.map((entry) => entry.id));
+        setSelectedIds((prev) => {
+          const next = new Set<string>();
+          for (const id of prev) {
+            if (!succeededIds.has(id)) next.add(id);
+          }
+          return next;
+        });
+        if (!explicitReason && res.failed.length === 0) setBatchReason("");
         onSuiteResolved?.("approval_batch_decided", res.batch_id);
         await Promise.all([loadRef.current(true), loadUnifiedQueues()]);
       } catch (err) {
@@ -313,6 +336,12 @@ export function ApprovalsView({
           ttl_minutes: ttlMinutes,
           item_kinds: { [attempt.attempt_id]: "egress_request" },
         });
+        if (res.succeeded.length === 0) {
+          const failureReason = res.failed.map((entry) => entry.error).find((msg) => Boolean(msg));
+          toast.error(failureReason ?? t("unavailable"));
+          await loadUnifiedQueues();
+          return;
+        }
         toast.success(
           t("m321.approvals.quickTempSuccess", {
             host: attempt.destination,
@@ -352,13 +381,19 @@ export function ApprovalsView({
       if (suiteBusyId) return;
       setSuiteBusyId(item.id);
       try {
-        await api.approvalsBatchDecide({
+        const res = await api.approvalsBatchDecide({
           ids: [item.id],
           decision,
           reason: `Suite Inbox ${decision} (${item.kind})`,
           ttl_minutes: item.kind.includes("egress") ? 60 : undefined,
           item_kinds: { [item.id]: item.kind },
         });
+        if (res.succeeded.length === 0) {
+          const failureReason = res.failed.map((entry) => entry.error).find((msg) => Boolean(msg));
+          toast.error(failureReason ?? t("unavailable"));
+          await Promise.all([loadRef.current(true), loadUnifiedQueues()]);
+          return;
+        }
         toast.success(t("approvalRecorded"));
         onSuiteResolved?.("suite_approval_decided", item.id);
         await Promise.all([loadRef.current(true), loadUnifiedQueues()]);
@@ -495,6 +530,21 @@ export function ApprovalsView({
         itemsRef.current = resolvedItems;
         malformedCountRef.current = page.malformed_count;
         setItems(resolvedItems);
+        setSelectedIds((prev) => {
+          if (prev.size === 0) return prev;
+          const pendingIds = new Set(
+            resolvedItems.filter((i) => i.status === "pending").map((i) => i.approval_id),
+          );
+          const next = new Set<string>();
+          for (const id of prev) {
+            if (pendingIds.has(id)) next.add(id);
+          }
+          return next.size === prev.size ? prev : next;
+        });
+        setInspectItem((prev) => {
+          if (!prev) return null;
+          return resolvedItems.find((i) => i.approval_id === prev.approval_id) ?? null;
+        });
         setMalformedCount(page.malformed_count);
         setNextPageCursor(resolvedNextCursor);
         setHasLoaded(true);
@@ -1004,9 +1054,9 @@ export function ApprovalsView({
                         <Badge data-testid={`approvals-badge-item-${attempt.attempt_id}`} tone="neutral">{attempt.protocol.toUpperCase()}</Badge>
                         <Badge data-testid={`approvals-badge-item-2-${attempt.attempt_id}`} tone="amber">{attempt.reason}</Badge>
                       </div>
-                      <p className="text-xs text-[var(--ink-secondary)]">
+                      <div className="text-xs text-[var(--ink-secondary)]">
                         {attempt.session_label} · <RelativeTime iso={attempt.observed_at} />
-                      </p>
+                      </div>
                     </div>
                   </div>
                   {canConfigureEgress ? (
@@ -1078,17 +1128,57 @@ export function ApprovalsView({
             </div>
           </div>
 
+          {suiteError !== null ? (
+            <div
+              role="alert"
+              data-testid="approvals-suite-error-alert"
+              className="rounded-xl border border-[var(--rose-border)] bg-[var(--rose-bg)] px-4 py-3 text-xs text-[var(--rose-ink)] flex flex-wrap items-center justify-between gap-2"
+            >
+              <div>
+                <span>{suiteError || t("unavailable")}</span>
+                {suiteLoadedAt ? (
+                  <>
+                    {" · "}
+                    <RelativeTime iso={suiteLoadedAt} />
+                  </>
+                ) : null}
+              </div>
+              <Button
+                data-testid="approvals-btn-suite-retry"
+                size="sm"
+                variant="secondary"
+                loading={suiteLoading}
+                onClick={() => void loadUnifiedQueues()}
+              >
+                {t("retry")}
+              </Button>
+            </div>
+          ) : null}
+
           {suiteLoading && !suiteFeed ? (
             <TableSkeleton data-testid="approvals-loading-2" rows={3} />
-          ) : !suiteFeed || suiteFeed.items.length === 0 ? (
-            <EmptyState data-testid="approvals-empty-suite-empty"
-              icon={<Inbox className="h-6 w-6 text-[var(--emerald-solid)]" />}
-              title={t("m321.approvals.suiteEmpty")}
-              description={t("noApprovalsDesc")}
-            />
-          ) : (
+          ) : (() => {
+            const suiteNeedle = searchQuery.trim().toLowerCase();
+            const filteredSuiteItems = (suiteFeed?.items ?? []).filter((sItem) => {
+              if (!suiteNeedle) return true;
+              const hay = `${sItem.title} ${sItem.actor ?? ""} ${sItem.workspace ?? ""} ${sItem.app ?? ""} ${sItem.kind ?? ""}`.toLowerCase();
+              return hay.includes(suiteNeedle);
+            });
+            if (suiteError !== null && filteredSuiteItems.length === 0) {
+              return null;
+            }
+            if (!suiteFeed || filteredSuiteItems.length === 0) {
+              return (
+                <EmptyState data-testid="approvals-empty-suite-empty"
+                  icon={<Inbox className="h-6 w-6 text-[var(--emerald-solid)]" />}
+                  title={t("m321.approvals.suiteEmpty")}
+                  description={t("noApprovalsDesc")}
+                />
+              );
+            }
+            return (
             <div className="space-y-3">
-              {suiteFeed.items.map((sItem, idx) => {
+              {filteredSuiteItems.map((sItem, idx) => {
                 const isLocal = !sItem.app || sItem.app === "ai-guard";
                 const appId = sItem.app === "hector" || sItem.app === "unleash" ? sItem.app : null;
                 const peerHref = appId
@@ -1099,7 +1189,7 @@ export function ApprovalsView({
                       return: typeof window !== "undefined" ? window.location.href : undefined,
                     })
                   : null;
-                const isFocused = idx === Math.min(suiteActiveIdx, suiteFeed.items.length - 1);
+                const isFocused = idx === Math.min(suiteActiveIdx, filteredSuiteItems.length - 1);
                 return (
                   <Card
                     key={`${sItem.app ?? "ai-guard"}-${sItem.id}`}
@@ -1121,10 +1211,10 @@ export function ApprovalsView({
                         {sItem.workspace ? <Badge data-testid={`approvals-badge-item-4-${idx}`} tone="neutral">{sItem.workspace}</Badge> : null}
                         <span className="text-sm font-semibold text-[var(--ink)]">{sItem.title}</span>
                       </div>
-                      <p className="text-xs text-[var(--ink-secondary)]">
+                      <div className="text-xs text-[var(--ink-secondary)]">
                         {sItem.actor ? `${sItem.actor} · ` : ""}
                         <RelativeTime iso={sItem.created_at} />
-                      </p>
+                      </div>
                     </div>
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
                       {isLocal ? (
@@ -1163,7 +1253,8 @@ export function ApprovalsView({
                 );
               })}
             </div>
-          )}
+            );
+          })()}
         </section>
       ) : null}
 
@@ -1427,7 +1518,7 @@ export function ApprovalsView({
                   setSelectedIds(allChecked ? new Set() : new Set(decidable.map((i) => i.approval_id)));
                 }}
               >
-                {t("m321.approvals.selectAll", { count: String(pendingItems.filter((i) => i.can_decide).length) })}
+                {t("m321.approvals.selectAll", { count: String(Math.min(50, pendingItems.filter((i) => i.can_decide).length)) })}
               </Button>
             ) : null}
           </div>
@@ -1624,10 +1715,10 @@ export function ApprovalsView({
                           <div className="space-y-0.5">
                             <RelativeTime iso={item.requested_at} className="text-xs text-[var(--ink-muted)]" />
                             {recordedDecidedAt ? (
-                              <p className="text-[11px] text-[var(--ink-secondary)]">
+                              <div className="text-[11px] text-[var(--ink-secondary)]">
                                 {t("ApprovalsView.decided_e1b8df")}
                                 <RelativeTime iso={recordedDecidedAt} />
-                              </p>
+                              </div>
                             ) : null}
                           </div>
                         </td>

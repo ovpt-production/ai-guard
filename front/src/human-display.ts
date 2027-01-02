@@ -71,6 +71,20 @@ export function formatPerSecond(nsStr: string, locale: Locale): string {
   return fraction ? whole + (translateMessage(locale, "charts.QuotaGaugeChart.msg_8d494d")) + fraction : whole;
 }
 
+/** Exact BigInt vCPU·s formatter preserving full millicore-nanosecond precision without truncation (M338-AIG-B017). */
+export function formatVcpuSecondsExact(cpuMillicoreNs: string, locale: Locale): string {
+  try {
+    const raw = BigInt(cpuMillicoreNs);
+    const scale = 1_000_000_000_000n;
+    const whole = formatGroupedInteger(String(raw / scale), locale);
+    const fraction = String(raw % scale).padStart(12, "0").replace(/0+$/, "");
+    if (!fraction) return `${whole} vCPU·s`;
+    return `${whole}${translateMessage(locale, "charts.QuotaGaugeChart.msg_8d494d")}${fraction} vCPU·s`;
+  } catch {
+    return `${formatPerSecond(cpuMillicoreNs, locale)} mCPU·s`;
+  }
+}
+
 /** Exact vCPU·s formatting from millicore-nanoseconds without float loss (AUI-3390). */
 export function formatVcpuSeconds(cpuMillicoreNs: string, locale: Locale): string {
   try {

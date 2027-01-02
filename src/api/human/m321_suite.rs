@@ -1507,7 +1507,80 @@ async fn suite_approvals_feed(
     }
 
     // Sort by urgency (high -> normal -> low), then expires_at ascending, then created_at descending
+    // using canonical UTC instants so mixed RFC 3339 offsets compare accurately.
     all_items.sort_by(|a, b| {
+        let parse_rfc3339_utc = |raw: &str| -> Option<(i64, u32)> {
+            let s = raw.trim();
+            let b = s.as_bytes();
+            if b.len() < 20
+                || b[4] != b'-'
+                || b[7] != b'-'
+                || !matches!(b[10], b'T' | b't' | b' ')
+                || b[13] != b':'
+                || b[16] != b':'
+            {
+                return None;
+            }
+            let year: i64 = s.get(0..4)?.parse().ok()?;
+            let month: i64 = s.get(5..7)?.parse().ok()?;
+            let day: i64 = s.get(8..10)?.parse().ok()?;
+            let hour: i64 = s.get(11..13)?.parse().ok()?;
+            let minute: i64 = s.get(14..16)?.parse().ok()?;
+            let second: i64 = s.get(17..19)?.parse().ok()?;
+            if !(1..=12).contains(&month)
+                || !(1..=31).contains(&day)
+                || !(0..=23).contains(&hour)
+                || !(0..=59).contains(&minute)
+                || !(0..=60).contains(&second)
+            {
+                return None;
+            }
+            let mut idx = 19usize;
+            let mut nanos: u32 = 0;
+            if b.get(idx) == Some(&b'.') {
+                idx += 1;
+                let frac_start = idx;
+                while idx < b.len() && b[idx].is_ascii_digit() {
+                    idx += 1;
+                }
+                if idx == frac_start {
+                    return None;
+                }
+                let mut scale: u32 = 100_000_000;
+                for &digit in &b[frac_start..idx] {
+                    if scale == 0 {
+                        break;
+                    }
+                    nanos += u32::from(digit - b'0') * scale;
+                    scale /= 10;
+                }
+            }
+            let tz = s.get(idx..)?;
+            let offset_secs: i64 = if tz.eq_ignore_ascii_case("Z") {
+                0
+            } else {
+                let tb = tz.as_bytes();
+                if tb.len() != 6 || tb[3] != b':' || !matches!(tb[0], b'+' | b'-') {
+                    return None;
+                }
+                let oh: i64 = tz.get(1..3)?.parse().ok()?;
+                let om: i64 = tz.get(4..6)?.parse().ok()?;
+                if !(0..=23).contains(&oh) || !(0..=59).contains(&om) {
+                    return None;
+                }
+                let sign = if tb[0] == b'-' { -1 } else { 1 };
+                sign * (oh * 3600 + om * 60)
+            };
+            // Howard Hinnant civil-from-days (days since 1970-01-01).
+            let y = year - i64::from(month <= 2);
+            let era = if y >= 0 { y } else { y - 399 } / 400;
+            let yoe = y - era * 400;
+            let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+            let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+            let days = era * 146_097 + doe - 719_468;
+            let utc_secs = days * 86_400 + hour * 3600 + minute * 60 + second - offset_secs;
+            Some((utc_secs, nanos))
+        };
         let rank = |p: &str| match p {
             "high" => 0u8,
             "normal" => 1u8,
@@ -1516,12 +1589,27 @@ async fn suite_approvals_feed(
         rank(&a.priority)
             .cmp(&rank(&b.priority))
             .then_with(|| match (&a.expires_at, &b.expires_at) {
-                (Some(x), Some(y)) => x.cmp(y),
+                (Some(x), Some(y)) => match (parse_rfc3339_utc(x), parse_rfc3339_utc(y)) {
+                    (Some(tx), Some(ty)) => tx.cmp(&ty),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => x.cmp(y),
+                },
                 (Some(_), None) => std::cmp::Ordering::Less,
                 (None, Some(_)) => std::cmp::Ordering::Greater,
                 (None, None) => std::cmp::Ordering::Equal,
             })
-            .then_with(|| b.created_at.cmp(&a.created_at))
+            .then_with(|| {
+                match (
+                    parse_rfc3339_utc(&b.created_at),
+                    parse_rfc3339_utc(&a.created_at),
+                ) {
+                    (Some(tb), Some(ta)) => tb.cmp(&ta),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => b.created_at.cmp(&a.created_at),
+                }
+            })
     });
 
     let total_pending: usize = sources.iter().map(|s| s.total_pending).sum();
@@ -3381,58 +3469,53 @@ async fn admin_usage_export(
     query: Result<Query<UsageExportQueryV1>, QueryRejection>,
 ) -> ApiResult<Response> {
     let Query(query) = query.map_err(|_| invalid_m321_request())?;
-    let period = query
-        .period
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| matches!(*s, "7d" | "30d" | "90d" | "custom"))
-        .unwrap_or("30d")
-        .to_owned();
-    let format = query
-        .format
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| matches!(*s, "json" | "csv"))
-        .unwrap_or("json")
-        .to_owned();
-    let from_dt = match query
-        .from_ts
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    let clean_opt = |raw: &Option<String>, max: usize| -> ApiResult<Option<String>> {
+        match raw.as_deref().map(str::trim) {
+            None | Some("") => Ok(None),
+            Some(s)
+                if s.len() <= max
+                    && !s.chars().any(|c| {
+                        c.is_control() || crate::guard_v1::wire::is_forbidden_bidi_char(c)
+                    }) =>
+            {
+                Ok(Some(s.to_owned()))
+            }
+            _ => Err(invalid_m321_request()),
+        }
+    };
+    let period = match clean_opt(&query.period, 16)? {
+        None => "30d".to_owned(),
+        Some(p) if matches!(p.as_str(), "7d" | "30d" | "90d" | "custom") => p,
+        _ => return Err(invalid_m321_request()),
+    };
+    let format = match clean_opt(&query.format, 16)? {
+        None => "json".to_owned(),
+        Some(f) if matches!(f.as_str(), "json" | "csv") => f,
+        _ => return Err(invalid_m321_request()),
+    };
+    let from_dt = match clean_opt(&query.from_ts, 64)? {
         Some(s) => Some(
-            DateTime::parse_from_rfc3339(s)
+            DateTime::parse_from_rfc3339(&s)
                 .map_err(|_| invalid_m321_request())?
                 .with_timezone(&Utc),
         ),
         None => None,
     };
-    let to_dt = match query
-        .to_ts
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    let to_dt = match clean_opt(&query.to_ts, 64)? {
         Some(s) => Some(
-            DateTime::parse_from_rfc3339(s)
+            DateTime::parse_from_rfc3339(&s)
                 .map_err(|_| invalid_m321_request())?
                 .with_timezone(&Utc),
         ),
         None => None,
     };
-    let ws_filter = query
-        .ws
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))
-        .map(str::to_owned);
-    let trace_filter = query
-        .trace
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))
-        .map(str::to_owned);
+    if let (Some(f), Some(t)) = (from_dt, to_dt)
+        && f > t
+    {
+        return Err(invalid_m321_request());
+    }
+    let ws_filter = clean_opt(&query.ws, 128)?;
+    let trace_filter = clean_opt(&query.trace, 128)?;
     let selected = headers.clone();
 
     run_human(&state, &proof, Some(&selected), move |state, proof| {
@@ -3453,7 +3536,7 @@ async fn admin_usage_export(
             &context.authorization_version,
         )
         .map_err(store_failure)?;
-        let page = if let Some(owned) = &state.owned_human {
+        let mut page = if let Some(owned) = &state.owned_human {
             let source = owned_context_source(&state, &proof, &tenant)?;
             owned.usage(source, store, &scope, &frame, None, 100, &proof.redactor)?
         } else {
@@ -3461,9 +3544,47 @@ async fn admin_usage_export(
                 .human_usage(&scope, &frame, None, 100, &proof.redactor)
                 .map_err(store_failure)?
         };
+        const MAX_EXPORT_PAGES: usize = 500;
+        let mut pages_fetched: usize = 1;
+        while page.page.has_more && pages_fetched < MAX_EXPORT_PAGES {
+            let Some(next_after) = page.after_attempt_id.clone() else {
+                break;
+            };
+            let next_page = if let Some(owned) = &state.owned_human {
+                let source = owned_context_source(&state, &proof, &tenant)?;
+                owned.usage(
+                    source,
+                    store,
+                    &scope,
+                    &frame,
+                    Some(next_after.as_str()),
+                    100,
+                    &proof.redactor,
+                )?
+            } else {
+                store
+                    .human_usage(
+                        &scope,
+                        &frame,
+                        Some(next_after.as_str()),
+                        100,
+                        &proof.redactor,
+                    )
+                    .map_err(store_failure)?
+            };
+            let progressed = next_page.after_attempt_id.as_deref() != Some(next_after.as_str());
+            page.page.items.extend(next_page.page.items);
+            page.page.has_more = next_page.page.has_more;
+            page.after_attempt_id = next_page.after_attempt_id;
+            pages_fetched += 1;
+            if !progressed {
+                break;
+            }
+        }
         reauthenticate(&state, &proof)?;
         context.ensure_valid().map_err(state_failure)?;
 
+        let truncated = page.page.has_more;
         let mut filtered_items = page.page.items;
         if let Some(ws) = &ws_filter {
             let ws_l = ws.to_ascii_lowercase();
@@ -3483,19 +3604,35 @@ async fn admin_usage_export(
                     || it.worker_id.to_ascii_lowercase().contains(&tr_l)
             });
         }
-        if from_dt.is_some() || to_dt.is_some() {
+        let effective_from_dt = from_dt.or_else(|| {
+            if to_dt.is_some() {
+                return None;
+            }
+            let days = match period.as_str() {
+                "7d" => 7,
+                "30d" => 30,
+                "90d" => 90,
+                _ => return None,
+            };
+            Some(Utc::now() - chrono::TimeDelta::days(days))
+        });
+        if effective_from_dt.is_some() || to_dt.is_some() {
             filtered_items.retain(|it| {
-                let Ok(ts) = DateTime::parse_from_rfc3339(&it.started_at) else {
-                    return true;
+                let (Ok(_), Ok(finished)) = (
+                    DateTime::parse_from_rfc3339(&it.started_at),
+                    DateTime::parse_from_rfc3339(&it.finished_at),
+                ) else {
+                    return false;
                 };
-                let utc = ts.with_timezone(&Utc);
-                from_dt.is_none_or(|f| utc >= f) && to_dt.is_none_or(|t| utc <= t)
+                let utc = finished.with_timezone(&Utc);
+                effective_from_dt.is_none_or(|f| utc >= f) && to_dt.is_none_or(|t| utc <= t)
             });
         }
 
         let exported_at = Utc::now().to_rfc3339();
         let requests_total = filtered_items.len() as u64;
-        let blocked_count = filtered_items.iter().filter(|i| !i.billable).count() as u64;
+        // Terminal worker allocations are non-billable observations, not blocked guard/egress requests.
+        let blocked_count = 0u64;
 
         if format == "csv" {
             let mut csv = String::from(
@@ -3548,6 +3685,7 @@ async fn admin_usage_export(
             "tokens_total": 0,
             "estimated_cost_eur": 0.0,
             "blocked_count": blocked_count,
+            "truncated": truncated,
             "exported_at": exported_at,
             "items": filtered_items,
         });
