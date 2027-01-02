@@ -52,36 +52,37 @@ SPANS = {'src/model.rs': [(1, 2), (19, 61), (106, 195)],
  'src/identity/types.rs': [(333, 351), (518, 541)],
  'src/identity/registry_search.rs': [(4, 55), (61, 77)],
  'src/guard_v1/wire.rs': [(942, 947)],
- 'src/api/human.rs': [(1805, 1994), (3249, 3339)],
+ 'src/api/human.rs': [(1836, 2025), (3280, 3370)],
  'src/audit/human.rs': [(802, 808), (810, 846), (1017, 1028)],
- 'src/audit/human/enterprise_governance.rs': [(21, 28), (51, 81)],
- 'src/api/human/enterprise_governance.rs': [(38, 38),
-                                            (239, 249),
-                                            (425, 459),
-                                            (914, 952),
-                                            (974, 1082),
-                                            (1167, 1188),
-                                            (1209, 1243)],
+ 'src/audit/human/enterprise_governance.rs': [(24, 31), (62, 92)],
+ 'src/api/human/enterprise_governance.rs': [(43, 43),
+                                            (49, 56),
+                                            (333, 343),
+                                            (540, 574),
+                                            (1046, 1102),
+                                            (1125, 1233),
+                                            (1356, 1393),
+                                            (1414, 1448)],
  'src/persistent_session/mod.rs': [(67, 67), (232, 253), (295, 337), (528, 546), (571, 599), (739, 761)],
  'src/persistent_session/pagination.rs': [(11, 285)],
  'src/persistent_session/store.rs': [(816, 855), (1879, 1989), (1151, 1168)],
- 'src/api/human/persistent_sessions.rs': [(461, 533), (545, 556)]}
+ 'src/api/human/persistent_sessions.rs': [(467, 539), (551, 562)]}
 ADAPTERS = {'src/identity/types.rs': {352: '}'},
  'src/audit/human.rs': {801: 'fn '
                              'project(payload:String,kind:&str,resource_id:String,received_at:String,actor_display_name:Option<String>,filter:&Selection)->anyhow::Result<HumanEventItemV1>{',
                         847: 'Ok(item)}'},
- 'src/api/human/enterprise_governance.rs': {1166: 'fn '
-                                                  'merged_catalog(live:Option<ParsedModelsCatalog>,policy:EnterpriseWorkspacePolicyV1,read_receipt:HumanReadReceiptV1)->EnterpriseModelsResponseV1{',
-                                            1244: 'body}'},
+ 'src/api/human/enterprise_governance.rs': {1355: 'fn '
+                                                  'merged_catalog(live:Option<ParsedModelsCatalog>,policy:EnterpriseWorkspacePolicyV1,read_receipt:HumanReadReceiptV1)->EnterpriseModelsResponseV1{let xai_configured=false;let xai_live:Option<ParsedModelsCatalog>=None;',
+                                            1449: 'body}'},
  'src/persistent_session/store.rs': {815: 'impl SessionRows{',
                                      856: '}',
                                      1150: 'impl SessionRows{pub(super) fn '
                                            'set_history_reason(&self,session_id:Uuid,terminal_state:PersistentSessionStateV1,reason:&str,now_ms:i64)->Result<(),PersistentSessionError>{let '
                                            'tx=self.conn.lock().unwrap();',
                                      1169: 'Ok(())}}'},
- 'src/api/human/persistent_sessions.rs': {544: 'fn '
+ 'src/api/human/persistent_sessions.rs': {550: 'fn '
                                                'options(query:PersistentSessionPageQuery)->ApiResult<(usize,usize,usize)>{',
-                                          557: 'Ok((active_limit,history_limit,max_bytes))}'}}
+                                          563: 'Ok((active_limit,history_limit,max_bytes))}'}}
 MODULES = {}
 
 def sources(work):

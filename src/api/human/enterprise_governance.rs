@@ -1374,7 +1374,7 @@ async fn list_models(
     }
     if xai_configured {
         for entry in suggested_xai_models_catalog() {
-            merged.entry(entry.id.clone()).or_insert(entry);
+            merged.entry(entry.id.to_ascii_lowercase()).or_insert(entry);
         }
     }
     if let Some(live_catalog) = live {
@@ -1384,7 +1384,7 @@ async fn list_models(
     }
     if let Some(live_catalog) = xai_live {
         for entry in live_catalog.entries {
-            merged.insert(entry.id.clone(), entry);
+            merged.insert(entry.id.to_ascii_lowercase(), entry);
         }
     }
     let mixed_with_builtin = has_live

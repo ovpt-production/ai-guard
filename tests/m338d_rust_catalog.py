@@ -49,17 +49,17 @@ SUPPORT = []
 DEPS_NEEDED = ['anyhow', 'serde', 'serde_json']
 SPANS = {'src/build_identity.rs': [(1, 536)],
  'src/api.rs': [(655, 658), (667, 678), (708, 717), (748, 756)],
- 'src/api/ai_assistant.rs': [(24, 39), (248, 257), (349, 383), (455, 500)],
- 'src/api/human/policy_tools.rs': [(180, 195), (651, 771), (980, 984), (991, 992)]}
+ 'src/api/ai_assistant.rs': [(24, 39), (248, 257), (350, 384), (456, 501)],
+ 'src/api/human/policy_tools.rs': [(180, 195), (662, 796), (1026, 1030), (1037, 1038)]}
 ADAPTERS = {'src/api.rs': {654: 'impl GatewayState {', 757: '}'},
  'src/api/ai_assistant.rs': {247: 'fn validate_model(config:&Config)->anyhow::Result<()>{',
                              258: 'Ok(())}',
-                             348: 'impl AiAssistantClient {',
-                             501: '}'},
- 'src/api/human/policy_tools.rs': {979: 'fn render_features(state:&GatewayState)->Features{Features{',
-                                   985: '}}',
-                                   990: 'fn render_catalog(state:&GatewayState)->Catalog{Catalog{',
-                                   993: '}}'},
+                             349: 'impl AiAssistantClient {',
+                             502: '}'},
+ 'src/api/human/policy_tools.rs': {1025: 'fn render_features(state:&GatewayState)->Features{Features{',
+                                   1031: '}}',
+                                   1036: 'fn render_catalog(state:&GatewayState)->Catalog{let xai_configured=false;Catalog{',
+                                   1039: '}}'},
  'src/build_identity.rs': {537: 'pub fn compiler_pair(s:Option<&str>, p:&str)->bool{version_matches(s,p)} pub '
                                 'fn calendar(s:&str)->bool{valid_calver_version(s)} pub fn '
                                 'accepted(s:&str)->bool{valid_version(s)}'}}
@@ -210,6 +210,9 @@ struct GatewayState {
 }
 include!("src/api.rs");
 include!("src/api/ai_assistant.rs");
+mod enterprise_governance {
+    pub const XAI_SUGGESTED_MODELS: &[&str] = &[];
+}
 mod catalog {
     use super::*;
     include!("src/api/human/policy_tools.rs");

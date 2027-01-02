@@ -67,21 +67,21 @@ def sources(work):
         320:"Ok(body)}",
     })
     project(work, "src/api/human/m321_suite.rs",
-            [(58,58),(617,629),(703,743),(992,1000),(3388,3416),(3425,3471),(3540,3619),(3633,3644)], {
-                702:"fn batch(req: BatchDecideRequestV1)->ApiResult<(Vec<String>,String,String)>{",
-                744:"Ok((unique_ids,batch_id,normalized_decision.to_owned()))}",
-                3424:"fn export(query:UsageExportQueryV1,page:Page)->ApiResult<Value>{",
-                3620:"return Ok(Value::String(csv))}",
-                3645:"Ok(payload)}",
+            [(58,58),(618,630),(704,744),(993,1001),(3435,3463),(3472,3518),(3587,3666),(3680,3691)], {
+                703:"fn batch(req: BatchDecideRequestV1)->ApiResult<(Vec<String>,String,String)>{",
+                745:"Ok((unique_ids,batch_id,normalized_decision.to_owned()))}",
+                3471:"fn export(query:UsageExportQueryV1,page:Page)->ApiResult<Value>{",
+                3667:"return Ok(Value::String(csv))}",
+                3692:"Ok(payload)}",
             })
     project(work, "src/audit/human/m321_suite.rs",
-            [(19,21),(23,23),(90,104),(113,126),(138,194),(264,368),(535,623),(652,686)], {
-                263:"fn history(tx:&Connection,owner_principal_id:&str,principal_key:&str)->anyhow::Result<Vec<PersonalUnlockRequestItemV1>>{",
-                369:"Ok(requests)}",
-                534:"fn pending(tx:&Connection,owner_principal_id_filter:Option<&str>)->anyhow::Result<Vec<PersonalUnlockRequestItemV1>>{",
-                624:"}",
-                651:"fn find_receipt(tx:&Connection,idempotency_key:&str,slug:&str)->anyhow::Result<Option<StoredProvisionedWorkspaceReceiptV1>>{",
-                687:"}",
+            [(20,22),(24,24),(110,124),(133,146),(158,214),(284,388),(563,659),(688,722)], {
+                283:"fn history(tx:&Connection,owner_principal_id:&str,principal_key:&str)->anyhow::Result<Vec<PersonalUnlockRequestItemV1>>{",
+                389:"Ok(requests)}",
+                562:"fn pending(tx:&Connection,owner_principal_id_filter:Option<&str>)->anyhow::Result<Vec<PersonalUnlockRequestItemV1>>{let can_review_tenant=true;let caller_id=\"\";let caller_key=\"\";",
+                660:"}",
+                687:"fn find_receipt(tx:&Connection,idempotency_key:&str,slug:&str)->anyhow::Result<Option<StoredProvisionedWorkspaceReceiptV1>>{",
+                723:"}",
             })
 
 
