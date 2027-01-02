@@ -259,6 +259,15 @@ function parseEgress(value: unknown): PersistentEgressModeV1 {
   throw new HumanContractError();
 }
 
+function boundedMultilineText(value: unknown, max: number): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= max &&
+    !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value)
+  );
+}
+
 export function parsePersistentSessionRecord(value: unknown): PersistentSessionRecordV1 {
   closed(value, [
     "schema_version",
@@ -298,7 +307,7 @@ export function parsePersistentSessionRecord(value: unknown): PersistentSessionR
       nonNegInt(value.idle_timeout_secs) &&
       nonNegInt(value.exec_count) &&
       nonNegInt(value.checkpoint_count) &&
-      (value.termination_reason === null || boundedText(value.termination_reason, 512)) &&
+      (value.termination_reason === null || boundedMultilineText(value.termination_reason, 512)) &&
       (value.terminated_at_ms === null || typeof value.terminated_at_ms === "number"),
   );
   return {

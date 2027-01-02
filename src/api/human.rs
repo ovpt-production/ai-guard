@@ -18,7 +18,7 @@ mod brokers;
 mod brokers_owned;
 #[cfg(all(test, unix))]
 mod delegated_governance_auth_tests;
-pub(super) mod enterprise_governance;
+pub(crate) mod enterprise_governance;
 pub(super) mod ephemeral_sandboxes;
 #[cfg(test)]
 pub(super) mod event_read_test_hook;
@@ -27,7 +27,7 @@ pub(super) mod m321_suite;
 pub(super) mod owned_session_actions;
 pub(super) mod persistent_sessions;
 pub(super) mod persistent_workspaces;
-pub(super) mod policy_tools;
+pub(crate) mod policy_tools;
 mod recent;
 mod session_targets;
 mod summary;
@@ -1985,20 +1985,27 @@ impl PageQuery {
             Some(d) if matches!(d.as_str(), "allow" | "deny" | "review" | "none") => Some(d),
             _ => return Err(invalid_request()),
         };
-        let from_ts = match clean_opt(&self.from_ts, 64)? {
-            None => None,
+        let (from_ts, from_dt) = match clean_opt(&self.from_ts, 64)? {
+            None => (None, None),
             Some(ts) => {
-                chrono::DateTime::parse_from_rfc3339(&ts).map_err(|_| invalid_request())?;
-                Some(ts)
+                let dt =
+                    chrono::DateTime::parse_from_rfc3339(&ts).map_err(|_| invalid_request())?;
+                (Some(ts), Some(dt))
             }
         };
-        let to_ts = match clean_opt(&self.to_ts, 64)? {
-            None => None,
+        let (to_ts, to_dt) = match clean_opt(&self.to_ts, 64)? {
+            None => (None, None),
             Some(ts) => {
-                chrono::DateTime::parse_from_rfc3339(&ts).map_err(|_| invalid_request())?;
-                Some(ts)
+                let dt =
+                    chrono::DateTime::parse_from_rfc3339(&ts).map_err(|_| invalid_request())?;
+                (Some(ts), Some(dt))
             }
         };
+        if let (Some(from_dt), Some(to_dt)) = (from_dt, to_dt)
+            && from_dt > to_dt
+        {
+            return Err(invalid_request());
+        }
         let trace = clean_opt(&self.trace, 128)?;
         let ws = clean_opt(&self.ws, 128)?;
         Ok(QueryKey {
@@ -3313,14 +3320,16 @@ fn apply_server_event_filters(key: &QueryKey, items: &mut Vec<HumanEventItemV1>)
                 .is_some_and(|s| s.to_lowercase().contains(ws))
                 || m.data_workspace_id
                     .as_deref()
-                    .is_some_and(|s| s.to_lowercase().contains(ws))
-                || m.resource.resource_id.to_lowercase().contains(ws);
+                    .is_some_and(|s| s.to_lowercase().contains(ws));
             if !matches_ws {
                 return false;
             }
         }
         if let Some(tr) = &trace_lower {
             let matches_trace = m.id.to_ascii_lowercase().contains(tr)
+                || m.trace_id
+                    .as_deref()
+                    .is_some_and(|s| s.to_ascii_lowercase().contains(tr))
                 || m.resource.resource_id.to_ascii_lowercase().contains(tr)
                 || item
                     .content
@@ -3698,6 +3707,17 @@ fn stream_frame(
 }
 
 #[cfg(test)]
+pub(crate) fn m338d_parse_and_filter_events(
+    query_str: &str,
+    mut items: Vec<HumanEventItemV1>,
+) -> Result<Vec<String>, ()> {
+    let query: PageQuery = serde_urlencoded::from_str(query_str).map_err(|_| ())?;
+    let key = query.key(Traversal::Events).map_err(|_| ())?;
+    apply_server_event_filters(&key, &mut items);
+    Ok(items.into_iter().map(|i| i.metadata.id).collect())
+}
+
+#[cfg(test)]
 #[path = "human_cld040_tests.rs"]
 mod cld040_tests;
 
@@ -4002,6 +4022,7 @@ mod admission_tests {
                 data_workspace_id: None,
                 data_workspace_slug: None,
                 decision: Some(crate::model::Outcome::Allow),
+                trace_id: None,
             },
             content: None,
         };

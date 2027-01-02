@@ -61,3 +61,5 @@ pub mod workspace;
 
 #[cfg(test)]
 mod m338_tests;
+#[cfg(test)]
+mod m338d_tests;

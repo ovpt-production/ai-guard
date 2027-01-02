@@ -253,6 +253,7 @@ export function UsersView({
   const [idpGroupInput, setIdpGroupInput] = useState("/ovpt/ws/finance/admin");
   const [idpPreview, setIdpPreview] = useState<IdpMappingPreviewResponseV1 | null>(null);
   const [idpPreviewLoading, setIdpPreviewLoading] = useState(false);
+  const idpPreviewSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -753,7 +754,11 @@ export function UsersView({
             <input
               type="text"
               value={idpGroupInput}
-              onChange={(e) => setIdpGroupInput(e.target.value)}
+              onChange={(e) => {
+                idpPreviewSeqRef.current += 1;
+                setIdpGroupInput(e.target.value);
+                setIdpPreview(null);
+              }}
               placeholder={t("m321.lev18.idpPreviewGroupPlaceholder")}
               data-testid="m321-idp-group-input"
               className="min-h-[38px] flex-1 min-w-[220px] rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-3 font-mono text-xs text-[var(--ovpt-text-primary)]"
@@ -765,14 +770,18 @@ export function UsersView({
               data-testid="m321-idp-preview-btn"
               onClick={async () => {
                 if (typeof api.suiteIdpMappingPreview !== "function") return;
+                const seq = ++idpPreviewSeqRef.current;
+                const submittedGroup = idpGroupInput.trim();
                 setIdpPreviewLoading(true);
                 try {
-                  const res = await api.suiteIdpMappingPreview({ group: idpGroupInput.trim() });
+                  const res = await api.suiteIdpMappingPreview({ group: submittedGroup });
+                  if (seq !== idpPreviewSeqRef.current) return;
                   setIdpPreview(res);
                 } catch (err) {
+                  if (seq !== idpPreviewSeqRef.current) return;
                   toast.error(err instanceof Error ? err.message : t("unavailable"));
                 } finally {
-                  setIdpPreviewLoading(false);
+                  if (seq === idpPreviewSeqRef.current) setIdpPreviewLoading(false);
                 }
               }}
             >

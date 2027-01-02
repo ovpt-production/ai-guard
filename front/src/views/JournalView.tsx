@@ -929,11 +929,11 @@ export function JournalView({
         signal,
       );
       if (signal.aborted) return;
-      let addedCount = 0;
+      const existingIds = new Set(eventsRef.current.map((e) => e.metadata.id));
+      const addedCount = page.items.filter((e) => !existingIds.has(e.metadata.id)).length;
       setList((prev) => {
         const seen = new Set(prev.events.map((e) => e.metadata.id));
         const older = page.items.filter((e) => !seen.has(e.metadata.id));
-        addedCount = older.length;
         if (!older.length) return prev;
         // A live update may have evicted rows between the displayed tail and this cursor.
         if (prev.trimmed) {
@@ -1233,6 +1233,13 @@ export function JournalView({
   const handleLimitResource = useCallback((ev: HumanEvent, resIdx: number) => {
     pendingScopeFocusRef.current = "scope";
     setSelectedEvent(null);
+    serverSearchSeqRef.current += 1;
+    serverSearchAbortRef.current?.abort();
+    serverSearchAbortRef.current = null;
+    setServerSearching(false);
+    setServerLoadingMore(false);
+    setServerSearchResults(null);
+    setServerNextCursor(null);
     setScope({
       resource: ev.metadata.resource,
       display_name: ev.metadata.resource_display_name,

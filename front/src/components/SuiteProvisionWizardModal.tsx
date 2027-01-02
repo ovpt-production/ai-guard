@@ -96,9 +96,13 @@ export function SuiteProvisionWizardModal({
     if (!groupTouched) setIdpGroup(derived ? `/ovpt/ws/${derived}/member` : "");
   }
 
-  function toggleApp(app: SuiteProvisionWorkspaceInputV1["apps"][number]) {
+  function setAppSelected(app: SuiteProvisionWorkspaceInputV1["apps"][number], selected: boolean) {
     setApps((prev) =>
-      prev.includes(app) ? prev.filter((item) => item !== app) : [...prev, app],
+      selected
+        ? prev.includes(app)
+          ? prev
+          : [...prev, app]
+        : prev.filter((item) => item !== app),
     );
   }
 
@@ -260,7 +264,9 @@ export function SuiteProvisionWizardModal({
               value={slug}
               onChange={(e) => {
                 setSlugTouched(true);
-                setSlug(slugifyWorkspaceName(e.target.value));
+                const nextSlug = slugifyWorkspaceName(e.target.value);
+                setSlug(nextSlug);
+                if (!groupTouched) setIdpGroup(nextSlug ? `/ovpt/ws/${nextSlug}/member` : "");
               }}
               data-testid="m321-provision-slug"
               className="w-full rounded-lg border border-[var(--ovpt-border-control)] bg-[var(--ovpt-surface)] px-3 py-2 font-mono text-sm text-[var(--ovpt-text-primary)]"
@@ -291,9 +297,15 @@ export function SuiteProvisionWizardModal({
             </span>
             <Combobox
               value={securityProfile}
-              onChange={(nextValue) =>
-                setSecurityProfile(nextValue as SuiteProvisionWorkspaceInputV1["security_profile"])
-              }
+              onChange={(nextValue) => {
+                const raw =
+                  typeof nextValue === "string"
+                    ? nextValue
+                    : ((nextValue as unknown as { target?: { value?: string } })?.target?.value ?? "");
+                if (raw === "standard" || raw === "strict" || raw === "airgap") {
+                  setSecurityProfile(raw);
+                }
+              }}
               options={[
                 { value: "standard", label: t("m321.lev18.profileStandard") },
                 { value: "strict", label: t("m321.lev18.profileStrict") },
@@ -322,7 +334,8 @@ export function SuiteProvisionWizardModal({
                 <ToggleSwitch
                   data-testid={`suite-provision-wizard-input-checkbox-item-${itemIdx}`}
                   checked={apps.includes(app)}
-                  onCheckedChange={() => toggleApp(app)}
+                  onCheckedChange={(checked) => setAppSelected(app, checked)}
+                  onChange={(e) => setAppSelected(app, Boolean(e?.target?.checked))}
                   disabled={busy}
                   aria-label={app}
                 />

@@ -784,7 +784,7 @@ function WorkspaceApp() {
     byApp: Partial<Record<OvptAppId, number>>;
   }>({ total: 0, byApp: {} });
   const [simulatorTarget, setSimulatorTarget] = useState<string | null>(null);
-  const [journalInboundQuery, setJournalInboundQuery] = useState<string | null>(null);
+  const [journalInboundQuery, setJournalInboundQuery] = useState<{ contextId: string; query: string } | null>(null);
   const [emergencyContainOpen, setEmergencyContainOpen] = useState(false);
   const [emergencyContainTarget, setEmergencyContainTarget] = useState<{
     kind: EmergencyContainInputV1["target_kind"];
@@ -1781,11 +1781,23 @@ function WorkspaceApp() {
 
   const handleOpenJournalWithQuery = useCallback(
     (query?: string) => {
-      setJournalInboundQuery(query?.trim() || null);
+      const trimmed = query?.trim() || "";
+      const activeCtxId = contextRef.current?.id ?? "";
+      setJournalInboundQuery(trimmed && activeCtxId ? { contextId: activeCtxId, query: trimmed } : null);
       navigateRoute("journal", { pushHistory: true });
     },
     [navigateRoute],
   );
+
+  // M338-AIG-D015 / M338-AIG-D016: Clear transient simulator target and journal query when leaving their destination view or switching context.
+  useEffect(() => {
+    if (route.view !== "simulator") {
+      setSimulatorTarget(null);
+    }
+    if (route.view !== "journal" && route.view !== "journal_event") {
+      setJournalInboundQuery(null);
+    }
+  }, [route.view, context?.id]);
 
   // M311 Chantier E: 1-click direct Unleash handoff from a personal context card.
   const handleOpenUnleashDirect = useCallback(
@@ -3391,7 +3403,7 @@ function WorkspaceApp() {
               capabilities={runtimeCaps}
               syncUrl
               standalone
-              initialTarget={simulatorTarget ?? route.query.domain ?? inboundSuiteCtx?.domain ?? null}
+              initialTarget={route.query.domain ?? simulatorTarget ?? inboundSuiteCtx?.domain ?? null}
               onSimulated={() =>
                 setSimulatedContextIds((prev) => {
                   const next = new Set(prev);
@@ -3475,7 +3487,7 @@ function WorkspaceApp() {
               api={api}
               context={context}
               refreshSignal={refreshSignal}
-              inboundQuery={journalInboundQuery}
+              inboundQuery={journalInboundQuery?.contextId === context.id ? journalInboundQuery.query : null}
               onOpenSimulator={handleOpenFullSimulator}
               onNavigate={(v) => navigateByName(v)}
             />

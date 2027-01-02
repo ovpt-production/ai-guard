@@ -210,11 +210,20 @@ pub fn parse_redacted_capture(
     } else {
         bytes.len()
     };
-    let events = String::from_utf8_lossy(&bytes[..end])
-        .lines()
-        .flat_map(|line| parse_redacted_line(provider, line, context, redactor))
-        .take(MAX_EVENTS_PER_CAPTURE)
-        .collect();
+    let slice = bytes[..end].strip_suffix(b"\n").unwrap_or(&bytes[..end]);
+    let events = if slice.is_empty() {
+        Vec::new()
+    } else {
+        slice
+            .split(|&byte| byte == b'\n')
+            .filter_map(|line| {
+                let line = line.strip_suffix(b"\r").unwrap_or(line);
+                std::str::from_utf8(line).ok()
+            })
+            .flat_map(|line| parse_redacted_line(provider, line, context, redactor))
+            .take(MAX_EVENTS_PER_CAPTURE)
+            .collect()
+    };
     NormalizedCapture {
         events,
         unterminated_final_line_omitted: omitted,

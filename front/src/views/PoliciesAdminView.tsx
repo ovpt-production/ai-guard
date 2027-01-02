@@ -305,6 +305,7 @@ export function PoliciesAdminView({
   const savingRef = useRef(false);
   const syncingWsIdsRef = useRef<Set<string>>(new Set());
   const policyAbortRef = useRef<AbortController | null>(null);
+  const policyMutationEpochRef = useRef(0);
   const modelsAbortRef = useRef<AbortController | null>(null);
   const workspacesAbortRef = useRef<AbortController | null>(null);
   const isDirtyRef = useRef(false);
@@ -332,11 +333,12 @@ export function PoliciesAdminView({
       policyAbortRef.current?.abort();
       const controller = new AbortController();
       policyAbortRef.current = controller;
+      const startEpoch = policyMutationEpochRef.current;
       setPolicyLoading(true);
       setPolicyError(null);
       try {
         const res = await api.enterpriseWorkspacePolicy(controller.signal);
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || startEpoch !== policyMutationEpochRef.current) return;
         const previousPolicy = prevServerPolicyRef.current;
         prevServerPolicyRef.current = res.policy;
         setPolicyResp(res);
@@ -351,7 +353,13 @@ export function PoliciesAdminView({
           setServerUpdatedNotice(true);
         }
       } catch (err) {
-        if (controller.signal.aborted || err instanceof HumanSuperseded) return;
+        if (
+          controller.signal.aborted ||
+          startEpoch !== policyMutationEpochRef.current ||
+          err instanceof HumanSuperseded
+        ) {
+          return;
+        }
         setPolicyError(err);
         if (isAccessRevokedError(err) || isStorageUnavailableError(err)) {
           prevServerPolicyRef.current = null;
@@ -362,7 +370,9 @@ export function PoliciesAdminView({
           setPolicyStale(true);
         }
       } finally {
-        if (!controller.signal.aborted) setPolicyLoading(false);
+        if (!controller.signal.aborted && startEpoch === policyMutationEpochRef.current) {
+          setPolicyLoading(false);
+        }
       }
     },
     [api, hydrateDraftFromPolicy],
@@ -643,6 +653,8 @@ export function PoliciesAdminView({
         default_model_id: draft.defaultModelId,
         aifm_skills_auto_sync: draft.autoSyncSkills,
       });
+      policyMutationEpochRef.current += 1;
+      policyAbortRef.current?.abort();
       prevServerPolicyRef.current = res.policy;
       setPolicyResp((prev) =>
         prev
@@ -671,8 +683,10 @@ export function PoliciesAdminView({
     }
   };
 
-  const handleForceSkillsSync = async (workspaceId: string) => {
-    if (!canForceSkillsSync || syncingWsIdsRef.current.has(workspaceId)) return;
+  const handleForceSkillsSync = async (
+    workspaceId: string,
+  ): Promise<"scheduled" | "queued" | "recorded" | "busy" | "failed"> => {
+    if (!canForceSkillsSync || syncingWsIdsRef.current.has(workspaceId)) return "busy";
     syncingWsIdsRef.current.add(workspaceId);
     setSyncingWsIds((prev) => ({ ...prev, [workspaceId]: true }));
     try {
@@ -683,8 +697,12 @@ export function PoliciesAdminView({
       }));
       const outcome = describeSkillsSyncOutcome(res.status, localeRef.current);
       toast.success(outcome.toastTitle, outcome.toastBody);
+      if (res.status === "scheduled_for_running_workspace") return "scheduled";
+      if (res.status === "queued_for_next_start") return "queued";
+      return "recorded";
     } catch (err) {
       toast.error(formatErrorForLocale(err, localeRef.current, t("unavailable")));
+      return "failed";
     } finally {
       syncingWsIdsRef.current.delete(workspaceId);
       setSyncingWsIds((prev) => {
@@ -1401,14 +1419,19 @@ export function PoliciesAdminView({
                     let ok = 0;
                     let failed = 0;
                     for (const ws of targets) {
-                      try {
-                        await handleForceSkillsSync(ws.workspace_id);
-                        ok += 1;
-                      } catch {
+                      const outcome = await handleForceSkillsSync(ws.workspace_id);
+                      if (outcome === "failed") {
                         failed += 1;
+                      } else if (outcome !== "busy") {
+                        ok += 1;
                       }
                     }
-                    toast.success(t("m321.gov.bulkDone", { ok: String(ok), failed: String(failed) }));
+                    const summary = t("m321.gov.bulkDone", { ok: String(ok), failed: String(failed) });
+                    if (failed > 0) {
+                      toast.error(summary);
+                    } else {
+                      toast.success(summary);
+                    }
                   }}
                 >
                   <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />

@@ -3997,17 +3997,17 @@ impl AifmService {
                 items: Vec::new(),
             });
         }
-        let initial_rows = self.store.list_mission_operations_for_tenant(
+        let initial_rows = self.store.list_mission_operations_for_human_dashboard(
             self.installation_id,
             tenant_id,
             data_workspace_filter,
             100,
         )?;
-        // Reconcile active missions (up to 16) and any operation with pending delete/cancel
+        // Reconcile active missions (up to 16, rotating across refreshes so older active
+        // operations are never starved) and any operation with pending delete/cancel
         // against K8s so live `RUNNING`/`AWAITING_APPROVAL`/`DESTROYED` states and
         // `residual_pods == 0` reflect confirmed cluster observation, never guesses.
         let mut reconciled_any = false;
-        let mut live_reconcile_count = 0usize;
         let synthetic_reader = AifmMachineIdentity {
             credential_id: "human_dashboard:reconcile".to_owned(),
             principal_id: Uuid::new_v4(),
@@ -4016,14 +4016,36 @@ impl AifmService {
             role: AifmMachineRole::Read,
             mtls_allowed_identities: Vec::new(),
         };
-        for row in &initial_rows {
+        static ACTIVE_RECONCILE_CURSOR: std::sync::atomic::AtomicUsize =
+            std::sync::atomic::AtomicUsize::new(0);
+        let mut active_indices = Vec::new();
+        for (idx, row) in initial_rows.iter().enumerate() {
             let needs_cleanup_reconcile =
                 (row.cancel_requested || row.remove_requested) && !row.cleanup_confirmed;
-            let needs_active_reconcile = !row.terminal && live_reconcile_count < 16;
-            if needs_cleanup_reconcile || needs_active_reconcile {
-                if !needs_cleanup_reconcile {
-                    live_reconcile_count += 1;
-                }
+            if needs_cleanup_reconcile {
+                let _ = self
+                    .get_mission_operation(
+                        &synthetic_reader,
+                        self.installation_id,
+                        row.operation_id,
+                    )
+                    .await;
+                reconciled_any = true;
+            } else if !row.terminal {
+                active_indices.push(idx);
+            }
+        }
+        let active_len = active_indices.len();
+        if active_len > 0 {
+            let budget = active_len.min(16);
+            let start = if active_len > 16 {
+                ACTIVE_RECONCILE_CURSOR.fetch_add(budget, std::sync::atomic::Ordering::Relaxed)
+                    % active_len
+            } else {
+                0
+            };
+            for offset in 0..budget {
+                let row = &initial_rows[active_indices[(start + offset) % active_len]];
                 let _ = self
                     .get_mission_operation(
                         &synthetic_reader,
@@ -4035,7 +4057,7 @@ impl AifmService {
             }
         }
         let rows = if reconciled_any {
-            self.store.list_mission_operations_for_tenant(
+            self.store.list_mission_operations_for_human_dashboard(
                 self.installation_id,
                 tenant_id,
                 data_workspace_filter,
@@ -9028,6 +9050,13 @@ fn ensure_checkpoint_disk_headroom(path: &Path, required_bytes: u64) -> std::io:
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+impl AifmService {
+    pub(crate) fn m338d_store_for_test(&self) -> &AifmStore {
+        &self.store
+    }
 }
 
 #[cfg(test)]

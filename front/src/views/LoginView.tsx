@@ -228,6 +228,8 @@ export function LoginView({
         : { kind: "none" },
   );
   const mountedRef = useRef(true);
+  const ssoCheckInFlightRef = useRef(false);
+  const restoreRetryFocusRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -288,7 +290,15 @@ export function LoginView({
     }
   };
 
-  const checkSso = async () => {
+  const checkSso = async (fromRetry = false) => {
+    if (ssoCheckInFlightRef.current) return;
+    ssoCheckInFlightRef.current = true;
+    if (fromRetry && typeof document !== "undefined") {
+      const retryBtn = document.querySelector('[data-testid="login-sso-retry"]');
+      restoreRetryFocusRef.current = Boolean(retryBtn && document.activeElement === retryBtn);
+    } else if (!fromRetry) {
+      restoreRetryFocusRef.current = false;
+    }
     setSsoState({ kind: "loading" });
     const candidate = new OidcSession();
     try {
@@ -318,8 +328,20 @@ export function LoginView({
       if (!mountedRef.current) return;
       setSsoState({ kind: "unavailable" });
       setShowLocalForm(true);
+    } finally {
+      ssoCheckInFlightRef.current = false;
     }
   };
+
+  useEffect(() => {
+    if (completingSso || ssoState.kind !== "unavailable" || !restoreRetryFocusRef.current) return;
+    restoreRetryFocusRef.current = false;
+    if (typeof document === "undefined") return;
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== document.documentElement) return;
+    const retryBtn = document.querySelector<HTMLElement>('[data-testid="login-sso-retry"]');
+    retryBtn?.focus();
+  }, [completingSso, ssoState.kind]);
 
   useEffect(() => {
     // AUI-1664: Never probe/start another SSO flow while callback redemption is in progress.
@@ -493,7 +515,7 @@ export function LoginView({
         {!completingSso && ssoState.kind === "unavailable" ? (
           <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--ovpt-warn-border)] bg-[var(--ovpt-warn-bg)] px-3.5 py-2.5 text-xs text-[var(--ovpt-warn-ink)]">
             <span>{t("ssoUnavailable")}</span>
-            <Button variant="ghost" size="sm" onClick={() => void checkSso()} data-testid="login-sso-retry">
+            <Button variant="ghost" size="sm" onClick={() => void checkSso(true)} data-testid="login-sso-retry">
               {t("retry")}
             </Button>
           </div>

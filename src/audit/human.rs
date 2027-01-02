@@ -832,6 +832,7 @@ impl Store {
                         data_workspace_id,
                         data_workspace_slug,
                         decision: event.decision.as_ref().map(|d| d.outcome.clone()),
+                        trace_id: event.trace_id,
                     },
                     content: None,
                 };
@@ -843,7 +844,9 @@ impl Store {
                         data: event.data,
                     });
                 }
-                let item = mask(&redactor, &item)?;
+                let raw_trace_id = item.metadata.trace_id.clone();
+                let mut item = mask(&redactor, &item)?;
+                item.metadata.trace_id = raw_trace_id.map(|t| redactor.text(&t));
                 let size = serde_json::to_vec(&item)?.len();
                 if bytes
                     .checked_add(size)

@@ -74,27 +74,56 @@ export function Combobox({
     [options, value],
   );
 
-  // AUI-4318: Detect homonymous options (same label, hint, and badge) and derive a stable short disambiguator.
-  const duplicateSignatureKeys = useMemo(() => {
-    const counts = new Map<string, number>();
+  // AUI-4318 / M338-AIG-D032: Detect homonymous options (same label, hint, and badge) and derive a stable distinct disambiguator.
+  const disambiguatorMap = useMemo(() => {
+    const groups = new Map<string, ComboboxOption[]>();
     for (const opt of options) {
       const sig = `${comparable(opt.label)}|${comparable(opt.hint ?? "")}|${comparable(opt.badge ?? "")}`;
-      counts.set(sig, (counts.get(sig) ?? 0) + 1);
+      const list = groups.get(sig);
+      if (list) list.push(opt);
+      else groups.set(sig, [opt]);
     }
-    const dups = new Set<string>();
-    for (const [sig, count] of counts) {
-      if (count > 1) dups.add(sig);
+    const map = new Map<string, string>();
+    for (const group of groups.values()) {
+      if (group.length < 2) continue;
+      const nonEmpty = group.map((opt) => opt.value.trim()).filter(Boolean);
+      const uniqueValues = new Set(nonEmpty);
+      const maxLen = nonEmpty.reduce((m, s) => Math.max(m, s.length), 0);
+      let prefixLen = 8;
+      let chosen: Map<string, string> | null = null;
+      while (prefixLen + 5 < maxLen) {
+        const candidate = new Map<string, string>();
+        const seen = new Set<string>();
+        let collides = false;
+        for (const raw of uniqueValues) {
+          const shortRef =
+            raw.length > prefixLen + 4
+              ? `${raw.slice(0, prefixLen)}…${raw.slice(-4)}`
+              : raw;
+          if (seen.has(shortRef)) {
+            collides = true;
+            break;
+          }
+          seen.add(shortRef);
+          candidate.set(raw, `#${shortRef}`);
+        }
+        if (!collides) {
+          chosen = candidate;
+          break;
+        }
+        prefixLen += 4;
+      }
+      for (const raw of uniqueValues) {
+        map.set(raw, chosen?.get(raw) ?? `#${raw}`);
+      }
     }
-    return dups;
+    return map;
   }, [options]);
 
   const disambiguatorFor = (opt: ComboboxOption): string | null => {
-    const sig = `${comparable(opt.label)}|${comparable(opt.hint ?? "")}|${comparable(opt.badge ?? "")}`;
-    if (!duplicateSignatureKeys.has(sig)) return null;
     const raw = opt.value.trim();
     if (!raw) return null;
-    const shortRef = raw.length > 12 ? `${raw.slice(0, 8)}…${raw.slice(-4)}` : raw;
-    return `#${shortRef}`;
+    return disambiguatorMap.get(raw) ?? null;
   };
 
   const filtered = useMemo(() => {

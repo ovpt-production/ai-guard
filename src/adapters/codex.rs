@@ -216,19 +216,19 @@ fn item(record: &Value, phase: &str, context: &AdapterContext) -> Mapping {
             let Some(items) = item.get("items").and_then(Value::as_array) else {
                 return Mapping::Unrecognized;
             };
-            let items: Vec<_> = items
-                .iter()
-                .filter_map(|entry| {
-                    let step = text(entry, "text")?;
-                    let done = entry.get("completed")?.as_bool()?;
-                    Some(json!({"text":step,"completed":done}))
-                })
-                .take(MAX_COLLECTION_ITEMS)
-                .collect();
-            Mapping::Events(vec![emit(
-                "plan.declared",
-                json!({"provider_item_id":id,"items":items,"reported_phase":phase}),
-            )])
+            let mut valid = items.iter().filter_map(|entry| {
+                let step = text(entry, "text")?;
+                let done = entry.get("completed")?.as_bool()?;
+                Some(json!({"text":step,"completed":done}))
+            });
+            let selected: Vec<_> = valid.by_ref().take(MAX_COLLECTION_ITEMS).collect();
+            let truncated = valid.next().is_some();
+            let mut data = json!({"provider_item_id":id,"items":selected,"reported_phase":phase});
+            if truncated {
+                data["items_truncated"] = json!(true);
+                data["adapter_payload_truncated"] = json!(true);
+            }
+            Mapping::Events(vec![emit("plan.declared", data)])
         }
         "collab_tool_call" => collab(item, &id, status, completed, context),
         "error" => match text(item, "message") {

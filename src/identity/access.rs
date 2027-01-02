@@ -145,11 +145,11 @@ pub struct HumanEventMetadataV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_workspace_slug: Option<String>,
     pub decision: Option<crate::model::Outcome>,
+    #[serde(skip)]
+    pub trace_id: Option<String>,
 }
 
-/// Produce a bounded human-friendly display label for a tenant identifier.
-/// A UUID tenant has no human name: it stays intact so presentation layers recognise it as opaque
-/// and fall back to the organisation name instead of showing a disguised identifier.
+/// Produce a bounded human-friendly display label for a tenant identifier (UUIDs stay intact).
 pub(crate) fn format_tenant_display_name(tenant_id: &str) -> String {
     if uuid::Uuid::parse_str(tenant_id).is_ok() {
         return tenant_id.to_owned();

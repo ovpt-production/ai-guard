@@ -409,12 +409,14 @@ def session_checkpoints(config):
 
 def require_run_summary(summary, *, changes):
     cleanup = summary.get("cleanup") if isinstance(summary, dict) else None
+    exit_code = summary.get("exit_code") if isinstance(summary, dict) else None
+    changed_files = summary.get("changed_files") if isinstance(summary, dict) else None
     if not (
         isinstance(cleanup, dict) and cleanup.get("state") == "removed"
-        and summary.get("exit_code") == 0
+        and type(exit_code) is int and exit_code == 0
         and summary.get("timed_out") is False
         and summary.get("output_captured") is False
-        and summary.get("changed_files") == changes
+        and type(changed_files) is int and changed_files == changes
         and summary.get("postprocessing_error") is None
         and summary.get("transport_stop_reason") is None
         and summary.get("control_deadline") is None

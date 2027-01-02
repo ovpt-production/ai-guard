@@ -352,7 +352,14 @@ export function WorkspacesView({
   const [busyActionById, setBusyActionById] = useState<Record<string, WorkspaceBusyAction>>({});
   const [syncReceiptById, setSyncReceiptById] = useState<Record<string, SyncReceiptEntry>>({});
   const [pauseTarget, setPauseTarget] = useState<WorkspaceWithStorageMib | null>(null);
-  const [inspectTarget, setInspectTarget] = useState<WorkspaceWithStorageMib | null>(null);
+  const [inspectTargetId, setInspectTargetId] = useState<string | null>(null);
+  const inspectTarget = useMemo(
+    () => (inspectTargetId ? (workspaces.find((w) => w.workspace_id === inspectTargetId) ?? null) : null),
+    [workspaces, inspectTargetId],
+  );
+  const setInspectTarget = useCallback((ws: WorkspaceWithStorageMib | null) => {
+    setInspectTargetId(ws ? ws.workspace_id : null);
+  }, []);
   const [killTarget, setKillTarget] = useState<WorkspaceWithStorageMib | null>(null);
   const [killReason, setKillReason] = useState("");
   const [killRemoveVolume, setKillRemoveVolume] = useState(false);
@@ -585,17 +592,21 @@ export function WorkspacesView({
     [workspaces],
   );
 
-  // M321 (LEV-09): Consume inbound `?inspect=` deep-link by opening the workspace inspection drawer.
+  // M321 (LEV-09) / M338-AIG-D002: Consume inbound `?inspect=` deep-link and re-arm once cleared.
   const inboundInspectConsumedRef = useRef<string | null>(null);
   useEffect(() => {
-    const target = inboundInspect?.trim();
-    if (!target || !hasLoaded || inboundInspectConsumedRef.current === target) return;
+    const target = inboundInspect?.trim() ?? "";
+    if (!target) {
+      inboundInspectConsumedRef.current = null;
+      return;
+    }
+    if (!hasLoaded || inboundInspectConsumedRef.current === target) return;
     const hit = workspaces.find(
       (w) => w.workspace_id === target || w.data_workspace_slug === target || w.label === target,
     );
     if (hit) {
       inboundInspectConsumedRef.current = target;
-      setInspectTarget(hit);
+      setInspectTargetId(hit.workspace_id);
     }
   }, [hasLoaded, inboundInspect, workspaces]);
 
@@ -955,7 +966,7 @@ export function WorkspacesView({
         <p className="font-semibold">
           {t("WorkspacesView.refresh_failed_displayed_dat_9bc6d8")}
         </p>
-        <p className="text-xs">
+        <div className="text-xs">
           {errorMessage}
           {lastLoadedAt ? (
             <>
@@ -964,7 +975,7 @@ export function WorkspacesView({
               <RelativeTime iso={lastLoadedAt} />
             </>
           ) : null}
-        </p>
+        </div>
       </div>
       <Button data-testid="workspaces-btn-retry" variant="secondary" size="sm" onClick={() => void loadWorkspaces()} loading={loading}>
         {t("retry")}

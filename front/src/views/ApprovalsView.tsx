@@ -530,6 +530,21 @@ export function ApprovalsView({
         itemsRef.current = resolvedItems;
         malformedCountRef.current = page.malformed_count;
         setItems(resolvedItems);
+        setSelectedIds((prev) => {
+          if (prev.size === 0) return prev;
+          const pendingIds = new Set(
+            resolvedItems.filter((i) => i.status === "pending").map((i) => i.approval_id),
+          );
+          const next = new Set<string>();
+          for (const id of prev) {
+            if (pendingIds.has(id)) next.add(id);
+          }
+          return next.size === prev.size ? prev : next;
+        });
+        setInspectItem((prev) => {
+          if (!prev) return null;
+          return resolvedItems.find((i) => i.approval_id === prev.approval_id) ?? null;
+        });
         setMalformedCount(page.malformed_count);
         setNextPageCursor(resolvedNextCursor);
         setHasLoaded(true);

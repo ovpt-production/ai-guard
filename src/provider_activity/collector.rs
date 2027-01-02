@@ -477,6 +477,11 @@ impl ActivityCollector {
             return Admission::Dropped;
         }
         if self.unavailable_locked(&state) {
+            if reason == "unterminated_final_record" {
+                let counts = Self::counts(&mut state, ActivityChannel::Stdout);
+                counts.records += 1;
+                counts.invalid += 1;
+            }
             return Admission::Unavailable;
         }
         let counts = Self::counts(&mut state, ActivityChannel::Stdout);
@@ -553,6 +558,13 @@ impl ActivityCollector {
                 .any(|event| event["data"]["provider_reported_loss"] == true)
         {
             counts.declared_losses = counts.declared_losses.saturating_add(1);
+        }
+        let adapter_omitted: u64 = events
+            .iter()
+            .filter_map(|event| event["data"]["omitted_events"].as_u64())
+            .sum();
+        if adapter_omitted > 0 {
+            counts.dropped = counts.dropped.saturating_add(adapter_omitted);
         }
         if state.budget_exhausted || !matches!(state.coverage, CoverageFinalization::Open) {
             Self::counts(&mut state, channel).dropped += 1;

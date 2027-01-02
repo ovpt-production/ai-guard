@@ -3772,11 +3772,14 @@ impl MysqlAuditStore {
                                 data_workspace_id,
                                 data_workspace_slug,
                                 decision: event.decision.as_ref().map(|d| d.outcome.clone()),
+                                trace_id: event.trace_id,
                             },
                             content: None,
                         };
-                        let item: HumanEventItemV1 =
+                        let raw_trace_id = item.metadata.trace_id.clone();
+                        let mut item: HumanEventItemV1 =
                             serde_json::from_value(transient.value(&serde_json::to_value(&item)?))?;
+                        item.metadata.trace_id = raw_trace_id.map(|t| transient.text(&t));
                         let size = serde_json::to_vec(&item)?.len();
                         if bytes.checked_add(size).is_none_or(|total| {
                             total > HUMAN_MAX_PAGE_BYTES - HUMAN_PAGE_ENVELOPE_RESERVE
@@ -3865,12 +3868,15 @@ impl MysqlAuditStore {
                                     data_workspace_id,
                                     data_workspace_slug,
                                     decision: event.decision.as_ref().map(|d| d.outcome.clone()),
+                                    trace_id: event.trace_id,
                                 },
                                 content: None,
                             };
-                            let item: HumanEventItemV1 = serde_json::from_value(
+                            let raw_trace_id = item.metadata.trace_id.clone();
+                            let mut item: HumanEventItemV1 = serde_json::from_value(
                                 transient.value(&serde_json::to_value(&item)?),
                             )?;
+                            item.metadata.trace_id = raw_trace_id.map(|t| transient.text(&t));
                             let size = serde_json::to_vec(&item)?.len();
                             if bytes.checked_add(size).is_none_or(|total| {
                                 total > HUMAN_MAX_PAGE_BYTES - HUMAN_PAGE_ENVELOPE_RESERVE

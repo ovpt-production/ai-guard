@@ -185,7 +185,8 @@ export function EgressGrantsPanel({
       : ["all", "active", "pending", "expired", "revoke_requested", "revoked"];
 
   const mayBeTruncated = grants.length >= serverLimit;
-  const isFilteredEmpty = statusFilter !== "all" && visibleGrants.length === 0;
+  const hasSearchQuery = searchQuery.trim().length > 0;
+  const isFilteredEmpty = (statusFilter !== "all" || hasSearchQuery) && visibleGrants.length === 0;
   const hasOtherModeGrantsOnly =
     mode === "revocations" && statusFilter === "all" && baseGrants.length === 0 && grants.length > 0;
 
@@ -316,7 +317,9 @@ export function EgressGrantsPanel({
             className="[&_p]:text-balance"
             icon={mode === "grants" ? <Clock className="h-6 w-6" /> : <ShieldOff className="h-6 w-6" />}
             title={
-              t("egress.EgressGrantsPanel.no_grants_matching_status_493923", { v0: humanEgressStatus(statusFilter, locale) })
+              hasSearchQuery
+                ? t("egress.EgressGrantsPanel.no_grants_matching_search", { v0: searchQuery.trim() })
+                : t("egress.EgressGrantsPanel.no_grants_matching_status_493923", { v0: humanEgressStatus(statusFilter, locale) })
             }
             description={
               baseGrants.length > 0
@@ -337,9 +340,16 @@ export function EgressGrantsPanel({
                 variant="secondary"
                 size="sm"
                 data-testid="egress-grants-reset-filter-btn"
-                onClick={() => setStatusFilter("all")}
+                onClick={() => {
+                  if (hasSearchQuery) setSearchQuery("");
+                  else setStatusFilter("all");
+                }}
               >
-                <span>{t("egress.EgressGrantsPanel.clear_status_filter_64e5ce")}</span>
+                <span>
+                  {hasSearchQuery
+                    ? t("egress.EgressGrantsPanel.clear_search_filter")
+                    : t("egress.EgressGrantsPanel.clear_status_filter_64e5ce")}
+                </span>
               </Button>
             }
           />
@@ -419,7 +429,7 @@ export function EgressGrantsPanel({
                       </Badge>
                     </div>
 
-                    <p className="text-xs text-[var(--ink-secondary)]">
+                    <div className="text-xs text-[var(--ink-secondary)]">
                       {t("egressApproverLabel")}:{" "}
                       <span className="font-medium text-[var(--ink)]">
                         {humanEgressOwnerLabel(grant.approver_display_name, locale)}
@@ -438,7 +448,7 @@ export function EgressGrantsPanel({
                           · {t("egressRevokedAtLabel")}: <RelativeTime iso={grant.revoked_at} />
                         </>
                       ) : null}
-                    </p>
+                    </div>
 
                     {tempGrantUnitaryUnavailable ? (
                       <p
