@@ -386,8 +386,11 @@ async fn list_workspaces(
     }
     let (_context, caller) = resolve_caller(&state, &proof, &headers, false).await?;
     let _ = caller.can_stop;
-    let can_sync_skills = !caller.is_admin || caller.can_admin_write;
-    let can_start = !caller.is_admin || caller.can_admin_write;
+    let can_control_listed = !caller.is_admin
+        || (caller.can_admin_write
+            && (!caller.can_inventory_tenant_workspaces || caller.can_cross_owner));
+    let can_sync_skills = can_control_listed;
+    let can_start = can_control_listed;
     let Some(service) = state.aifm.as_ref().cloned() else {
         return Ok(Json(HumanPersistentWorkspaceListResponseV1 {
             schema_version: PERSISTENT_WORKSPACE_SCHEMA_V1.to_owned(),

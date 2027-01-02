@@ -110,6 +110,7 @@ struct WorkspaceAuthzPersonas {
     settler_stop: String,
     approver: String,
     auditor: String,
+    grants_auditor: String,
     tenant_admin: String,
 }
 
@@ -151,6 +152,16 @@ fn provision_personas(fixture: &NativeFixture) -> WorkspaceAuthzPersonas {
                 HumanCapabilityV1::ReadMetadata,
                 HumanCapabilityV1::ReadTenantMetadata,
                 HumanCapabilityV1::ReadConfiguration,
+            ]),
+        ),
+        grants_auditor: provision_local_member(
+            fixture,
+            "Grants Inventory Admin",
+            "cc",
+            BTreeSet::from([
+                HumanCapabilityV1::ReadMetadata,
+                HumanCapabilityV1::ReadTenantMetadata,
+                HumanCapabilityV1::ManageGrants,
             ]),
         ),
         tenant_admin: provision_local_member(
@@ -366,6 +377,8 @@ async fn assert_manage_memberships_admin_can_list_and_ticket(
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{admin_list}");
+    assert_eq!(admin_list["can_start"], true, "{admin_list}");
+    assert_eq!(admin_list["can_sync_skills"], true, "{admin_list}");
     assert!(
         listed_workspace_ids(&admin_list)
             .iter()
@@ -398,6 +411,43 @@ async fn assert_manage_memberships_admin_can_list_and_ticket(
     assert_eq!(st, StatusCode::OK, "{policy}");
     assert_eq!(policy["can_manage"], true, "{policy}");
     assert_eq!(policy["can_sync_skills"], true, "{policy}");
+}
+
+async fn assert_grants_auditor_inventory_flags_match_cross_owner_authz(
+    router: &Router,
+    grants_auditor: &str,
+    alice_ws_id: &str,
+) {
+    let ctx = administration_context(router, grants_auditor).await;
+    let (st, list) = send_json(
+        router,
+        axum::http::Method::GET,
+        "/api/v1/human/persistent-workspaces",
+        grants_auditor,
+        Some(&ctx),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "grants+inventory list: {list}");
+    assert!(
+        listed_workspace_ids(&list)
+            .iter()
+            .any(|id| id == alice_ws_id),
+        "ManageGrants+ReadTenantMetadata must keep tenant inventory: {list}"
+    );
+    assert_eq!(list["can_start"], false, "no cross-owner start: {list}");
+    assert_eq!(
+        list["can_sync_skills"], false,
+        "no cross-owner sync_skills: {list}"
+    );
+    assert_six_cross_owner_routes_forbidden(
+        router,
+        "ManageGrants+ReadTenantMetadata",
+        grants_auditor,
+        &ctx,
+        alice_ws_id,
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -442,6 +492,12 @@ async fn persistent_workspaces_inventory_vs_cross_owner_split_enforces_least_pri
         &personas.auditor,
         &alice_ws_id,
         &alice_owner,
+    )
+    .await;
+    assert_grants_auditor_inventory_flags_match_cross_owner_authz(
+        &router,
+        &personas.grants_auditor,
+        &alice_ws_id,
     )
     .await;
     assert_manage_memberships_admin_can_list_and_ticket(
