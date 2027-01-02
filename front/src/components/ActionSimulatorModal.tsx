@@ -261,7 +261,12 @@ export function PolicySimulatorWorkspace({
     }
   }, [api, syncUrl]);
 
+  const prevInitialTargetRef = useRef(initialTarget);
   useEffect(() => {
+    if (prevInitialTargetRef.current !== initialTarget) {
+      prevInitialTargetRef.current = initialTarget;
+      invalidateFormState();
+    }
     if (initialTarget && initialTarget.trim()) {
       setActionKind("network_connect");
       setTarget(initialTarget.trim());
@@ -460,6 +465,7 @@ export function PolicySimulatorWorkspace({
     explainingRef.current = true;
     setExplaining(true);
     setExplainError(null);
+    setExplanation(null);
     try {
       const res = await api.explainPolicy({
         locale,
@@ -481,6 +487,7 @@ export function PolicySimulatorWorkspace({
       if (!mountedRef.current || explainSeqRef.current !== seq || formVersionRef.current !== snap.formVersion) {
         return;
       }
+      setExplanation(null);
       setExplainError(formatControlErrorForLocale(err, locale, t("unavailable")));
     } finally {
       if (mountedRef.current && explainSeqRef.current === seq) {

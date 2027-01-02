@@ -201,7 +201,7 @@ pub fn resolve_product_version_from(
 }
 
 fn normalize_candidate_version(raw: &str) -> Option<(String, String)> {
-    if raw.is_empty() || raw.len() > 64 || !raw.is_ascii() {
+    if raw.is_empty() || !raw.is_ascii() {
         return None;
     }
     if let Some(stripped) = raw.strip_prefix('v') {

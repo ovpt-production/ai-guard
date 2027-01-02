@@ -527,7 +527,8 @@ export function slugifyWorkspaceName(raw: string): string {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .replace(/--+/g, "-")
-    .slice(0, 62);
+    .slice(0, 62)
+    .replace(/-+$/g, "");
 }
 
 /** Check if an API error signals HTTP 428 `mfa_step_up_required` (LEV-21 / LEV-18). */

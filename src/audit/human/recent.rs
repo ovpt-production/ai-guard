@@ -208,6 +208,7 @@ impl Store {
                             .decision
                             .as_ref()
                             .map(|decision| decision.outcome.clone()),
+                        trace_id: event.trace_id,
                     },
                     content: None,
                 };
@@ -219,7 +220,9 @@ impl Store {
                         data: event.data,
                     });
                 }
-                let item = mask(transient, &item)?;
+                let raw_trace_id = item.metadata.trace_id.clone();
+                let mut item = mask(transient, &item)?;
+                item.metadata.trace_id = raw_trace_id.map(|t| transient.text(&t));
                 let size = serde_json::to_vec(&item)?.len();
                 if bytes
                     .checked_add(size)

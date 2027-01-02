@@ -336,29 +336,29 @@ test.describe("Approvals (real end-to-end decision), Sessions & Journal", () => 
       }
 
       const exportMenu = page.getByTestId("journal-export-menu");
-      if (await exportMenu.isEnabled().catch(() => false)) {
-        await exportMenu.click();
-        const csvDownloadPromise = page.waitForEvent("download");
-        await page.getByTestId("journal-export-csv").click();
-        const csvDownload = await csvDownloadPromise;
-        expect(csvDownload.suggestedFilename()).toMatch(/^ai-guard-journal-\d{4}-\d{2}-\d{2}\.csv$/);
-        const csvPath = await csvDownload.path();
-        expect(csvPath).toBeTruthy();
-        const csvContent = readFileSync(csvPath!, "utf8");
-        expect(csvContent).toContain('"Date (UTC)"');
-        expect(csvContent).not.toMatch(/GuardPort|Bearer\s+[A-Za-z0-9._-]{20,}/i);
+      await expect(exportMenu).toBeVisible();
+      await expect(exportMenu).toBeEnabled();
+      await exportMenu.click();
+      const csvDownloadPromise = page.waitForEvent("download");
+      await page.getByTestId("journal-export-csv").click();
+      const csvDownload = await csvDownloadPromise;
+      expect(csvDownload.suggestedFilename()).toMatch(/^ai-guard-journal-\d{4}-\d{2}-\d{2}\.csv$/);
+      const csvPath = await csvDownload.path();
+      expect(csvPath).toBeTruthy();
+      const csvContent = readFileSync(csvPath!, "utf8");
+      expect(csvContent).toContain('"Date (UTC)"');
+      expect(csvContent).not.toMatch(/GuardPort|Bearer\s+[A-Za-z0-9._-]{20,}/i);
 
-        await exportMenu.click();
-        const mdDownloadPromise = page.waitForEvent("download");
-        await page.getByTestId("journal-export-md").click();
-        const mdDownload = await mdDownloadPromise;
-        expect(mdDownload.suggestedFilename()).toMatch(/^ai-guard-journal-\d{4}-\d{2}-\d{2}\.md$/);
-        const mdPath = await mdDownload.path();
-        expect(mdPath).toBeTruthy();
-        const mdContent = readFileSync(mdPath!, "utf8");
-        expect(mdContent).toContain("# ");
-        expect(mdContent).not.toMatch(/GuardPort|Bearer\s+[A-Za-z0-9._-]{20,}/i);
-      }
+      await exportMenu.click();
+      const mdDownloadPromise = page.waitForEvent("download");
+      await page.getByTestId("journal-export-md").click();
+      const mdDownload = await mdDownloadPromise;
+      expect(mdDownload.suggestedFilename()).toMatch(/^ai-guard-journal-\d{4}-\d{2}-\d{2}\.md$/);
+      const mdPath = await mdDownload.path();
+      expect(mdPath).toBeTruthy();
+      const mdContent = readFileSync(mdPath!, "utf8");
+      expect(mdContent).toContain("# ");
+      expect(mdContent).not.toMatch(/GuardPort|Bearer\s+[A-Za-z0-9._-]{20,}/i);
 
       await watchdog.assertClean();
     } catch (err) {

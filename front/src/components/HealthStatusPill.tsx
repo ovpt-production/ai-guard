@@ -117,8 +117,11 @@ export function HealthStatusPill({
   };
 
   const handleCopyIdentity = async () => {
+    if (typeof navigator === "undefined" || typeof navigator.clipboard?.writeText !== "function") {
+      return;
+    }
     try {
-      await navigator.clipboard?.writeText(copyPayload);
+      await navigator.clipboard.writeText(copyPayload);
       setCopied(true);
       if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
       copyTimerRef.current = setTimeout(() => setCopied(false), 1800);

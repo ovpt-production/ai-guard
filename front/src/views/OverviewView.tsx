@@ -27,7 +27,7 @@ import {
   formatGroupedInteger,
   formatLatencyThresholdValue,
   formatPerSecond,
-  formatVcpuSeconds,
+  formatVcpuSecondsExact,
   humanAttentionKind,
   humanBrokerState,
   humanRuntimeLabel,
@@ -282,6 +282,7 @@ export function OverviewView({
       trendsRes: PromiseSettledResult<JournalTrends | null>,
       telemetryRes: PromiseSettledResult<GuardTelemetry | null>,
       approvalsRes: PromiseSettledResult<Awaited<ReturnType<HumanApiClient["pendingApprovals"]>> | null>,
+      applyApprovals = true,
     ) => {
       if (trendsRes.status === "fulfilled") {
         setTrends(trendsRes.value);
@@ -297,6 +298,7 @@ export function OverviewView({
         setTelemetry(null);
       }
 
+      if (!applyApprovals) return;
       if (approvalsRes.status === "fulfilled") {
         if (approvalsRes.value) {
           const pending = approvalsRes.value.items.filter((i) => i.status === "pending").length;
@@ -363,6 +365,7 @@ export function OverviewView({
     const controller = new AbortController();
     abortRef.current = controller;
     reading.current = true;
+    setOperatorRetrying(false);
     if (!hasLoadedRef.current) {
       setError(null);
       setTimedOut(false);
@@ -591,6 +594,13 @@ export function OverviewView({
     if (secondaryResult === OVERVIEW_TIMEOUT_SENTINEL || didTimeout) {
       if (abortRef.current !== controller) return;
       reading.current = false;
+      if (canSummary) {
+        setTelemetryUnavailable(true);
+        setTelemetry(null);
+      }
+      if (canTrends && canSummary) {
+        setTrends(null);
+      }
       setOperatorRetrying(false);
       setLoading(false);
       return;
@@ -598,7 +608,7 @@ export function OverviewView({
     if (controller.signal.aborted) return;
     reading.current = false;
     const [trendsRes, telemetryRes, approvalsRes] = secondaryResult;
-    applySecondaryResponses(trendsRes, telemetryRes, approvalsRes);
+    applySecondaryResponses(trendsRes, telemetryRes, approvalsRes, canApprovals && (canSummary || canTrends));
     setOperatorRetrying(false);
     setLoading(false);
   }, [
@@ -1545,7 +1555,7 @@ export function OverviewView({
                           en: ["allocation", "allocations"],
                         })}{" "}
                         · {t("durationColumn")} {formatPerSecond(usage.data.duration_ns, locale)} s ·{" "}
-                        {formatVcpuSeconds(usage.data.cpu_millicore_nanoseconds, locale)} ·{" "}
+                        {formatVcpuSecondsExact(usage.data.cpu_millicore_nanoseconds, locale)} ·{" "}
                         {formatGibSeconds(usage.data.memory_byte_nanoseconds, locale)}
                       </>
                     ) : (

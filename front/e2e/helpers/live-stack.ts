@@ -146,9 +146,9 @@ export async function attachPageWatchdog(page: Page): Promise<PageWatchdog> {
         return;
       }
     }
-    if (status === 404 || status >= 500) {
+    if (status >= 400) {
       // Ignore favicon 404 on IdP login page if Keycloak doesn't serve one
-      if (parsed.endsWith("/favicon.ico") && !url.startsWith(LIVE_BASE_URL)) return;
+      if (status === 404 && parsed.endsWith("/favicon.ico") && !url.startsWith(LIVE_BASE_URL)) return;
       unexpectedHttpErrors.push({ status, url: parsed });
     }
   });

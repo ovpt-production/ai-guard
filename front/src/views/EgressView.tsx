@@ -2554,7 +2554,7 @@ export function EgressView({
                                   })}
                                 </Badge>
                               </div>
-                              <p className="text-xs text-[var(--ink-secondary)]">
+                              <div className="text-xs text-[var(--ink-secondary)]">
                                 {humanEgressOwnerLabel(policy.owner_display_name, locale)} ·{" "}
                                 {formatRevision(policy.revision, locale)} · <RelativeTime iso={policy.updated_at} />
                                 {policy.expires_at ? (
@@ -2563,7 +2563,7 @@ export function EgressView({
                                     · {t("expiresAt")}: <RelativeTime iso={policy.expires_at} />
                                   </>
                                 ) : null}
-                              </p>
+                              </div>
                             </div>
 
                             <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -3068,7 +3068,7 @@ export function EgressView({
                       </Button>
                     </div>
                     {revokeTarget.lastReloadFailedAt ? (
-                      <p
+                      <div
                         role="status"
                         aria-live="polite"
                         data-testid="egress-revoke-reload-failed-status"
@@ -3077,7 +3077,7 @@ export function EgressView({
                         {t("EgressView.reload_retry_destinations_fo_14bb3c", { v0: revokeTarget.reloadAttemptCount ?? 1, v1: formatRevision(revokeTarget.refreshedInspection.revision, locale) })}
                         <RelativeTime iso={revokeTarget.lastReloadFailedAt} />
                         {")."}
-                      </p>
+                      </div>
                     ) : null}
                   </div>
                 ) : null}

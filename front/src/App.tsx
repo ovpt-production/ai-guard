@@ -784,7 +784,7 @@ function WorkspaceApp() {
     byApp: Partial<Record<OvptAppId, number>>;
   }>({ total: 0, byApp: {} });
   const [simulatorTarget, setSimulatorTarget] = useState<string | null>(null);
-  const [journalInboundQuery, setJournalInboundQuery] = useState<string | null>(null);
+  const [journalInboundQuery, setJournalInboundQuery] = useState<{ contextId: string; query: string } | null>(null);
   const [emergencyContainOpen, setEmergencyContainOpen] = useState(false);
   const [emergencyContainTarget, setEmergencyContainTarget] = useState<{
     kind: EmergencyContainInputV1["target_kind"];
@@ -893,7 +893,9 @@ function WorkspaceApp() {
           });
         }
       } catch {
-        // Non-blocking best-effort indicator
+        if (!controller.signal.aborted) {
+          setSuitePending({ total: 0, byApp: {} });
+        }
       }
     };
     void loadPending();
@@ -922,13 +924,17 @@ function WorkspaceApp() {
         workspaceId?: string;
         eventId?: string;
         search?: string;
+        unknownPath?: string;
       },
     ) => {
       const pushHistory = options?.pushHistory !== false;
-      const pathname = routeToPath(nextView, {
-        workspaceId: options?.workspaceId,
-        eventId: options?.eventId,
-      });
+      const pathname =
+        nextView === "not_found" && options?.unknownPath
+          ? options.unknownPath
+          : routeToPath(nextView, {
+              workspaceId: options?.workspaceId,
+              eventId: options?.eventId,
+            });
       const searchStr = options?.search ?? "";
       const nextUrl = `${pathname}${searchStr}`;
       if (pushHistory && (routeRef.current.pathname !== pathname || routeRef.current.view !== nextView)) {
@@ -939,6 +945,7 @@ function WorkspaceApp() {
         pathname,
         workspaceId: options?.workspaceId,
         eventId: options?.eventId,
+        unknownPath: nextView === "not_found" ? (options?.unknownPath ?? pathname) : undefined,
         query: searchStr ? Object.fromEntries(new URLSearchParams(searchStr.replace(/^\?/, ""))) : {},
         isLegacyRedirect: false,
       });
@@ -967,6 +974,7 @@ function WorkspaceApp() {
           workspaceId: parsed.workspaceId,
           eventId: parsed.eventId,
           search,
+          unknownPath: parsed.unknownPath,
         });
         return;
       }
@@ -1210,13 +1218,14 @@ function WorkspaceApp() {
           (!dest || offeredIds.has(dest));
         if (permitted) {
           if (directUnleash) {
-            navigateRoute("launch_unleash", { pushHistory });
+            navigateRoute("launch_unleash", { pushHistory, search });
           } else {
             navigateRoute(parsed.view, {
               pushHistory,
               workspaceId: parsed.workspaceId,
               eventId: parsed.eventId,
               search,
+              unknownPath: parsed.unknownPath ?? (parsed.view === "not_found" ? parsed.pathname : undefined),
             });
           }
           return;
@@ -1321,6 +1330,7 @@ function WorkspaceApp() {
           setRuntimeCaps(null);
           navigateRoute("contexts", { pushHistory: false });
           setApprovalsBadge(null);
+          setSuitePending({ total: 0, byApp: {} });
           setPaletteOpen(false);
           setSimulatorOpen(false);
           setHealthOpen(false);
@@ -1387,9 +1397,11 @@ function WorkspaceApp() {
             }
           }
         }
-        const pendingParsed = pendingReturnPathRef.current
-          ? parseRelativeUrl(pendingReturnPathRef.current).route
+        const pendingRelative = pendingReturnPathRef.current
+          ? parseRelativeUrl(pendingReturnPathRef.current)
           : null;
+        const pendingParsed = pendingRelative?.route ?? null;
+        const pendingSearch = pendingRelative?.search ?? "";
         const wantsDirectUnleash = Boolean(pendingParsed && isDirectUnleashLaunchRoute(pendingParsed));
         // Security invariant (docs/sso.md): after OIDC token renewal, require explicit confirmation.
         if (!isRenewal && wantsDirectUnleash) {
@@ -1401,7 +1413,7 @@ function WorkspaceApp() {
             saveSelectedContextId(id.principal, selected.id);
             contextRef.current = selected;
             setContext(selected);
-            navigateRoute("launch_unleash", { pushHistory: false });
+            navigateRoute("launch_unleash", { pushHistory: false, search: pendingSearch });
           } else if (id.contexts.length === 0) {
             try {
               const bootstrapped = await client.bootstrapPersonalContext();
@@ -1414,7 +1426,7 @@ function WorkspaceApp() {
                 saveSelectedContextId(bootstrapped.principal, selected.id);
                 contextRef.current = selected;
                 setContext(selected);
-                navigateRoute("launch_unleash", { pushHistory: false });
+                navigateRoute("launch_unleash", { pushHistory: false, search: pendingSearch });
               } else {
                 pendingReturnPathRef.current = null;
                 contextRef.current = null;
@@ -1690,6 +1702,7 @@ function WorkspaceApp() {
       // AUI-1520 / AUI-1666 / AUI-2658 / AUI-1567: Reset context-bound caches, modal & resume offer on voluntary switch.
       setRuntimeCaps(null);
       setApprovalsBadge(null);
+      setSuitePending({ total: 0, byApp: {} });
       setSimulatorOpen(false);
       setHealthOpen(false);
       setEmergencyContainOpen(false);
@@ -1768,11 +1781,23 @@ function WorkspaceApp() {
 
   const handleOpenJournalWithQuery = useCallback(
     (query?: string) => {
-      setJournalInboundQuery(query?.trim() || null);
+      const trimmed = query?.trim() || "";
+      const activeCtxId = contextRef.current?.id ?? "";
+      setJournalInboundQuery(trimmed && activeCtxId ? { contextId: activeCtxId, query: trimmed } : null);
       navigateRoute("journal", { pushHistory: true });
     },
     [navigateRoute],
   );
+
+  // M338-AIG-D015 / M338-AIG-D016: Clear transient simulator target and journal query when leaving their destination view or switching context.
+  useEffect(() => {
+    if (route.view !== "simulator") {
+      setSimulatorTarget(null);
+    }
+    if (route.view !== "journal" && route.view !== "journal_event") {
+      setJournalInboundQuery(null);
+    }
+  }, [route.view, context?.id]);
 
   // M311 Chantier E: 1-click direct Unleash handoff from a personal context card.
   const handleOpenUnleashDirect = useCallback(
@@ -1893,6 +1918,7 @@ function WorkspaceApp() {
       setIdentityError(null);
       if (!api.readBudgetStopped) setReadBudgetStopped(false);
     } catch (err) {
+      if (err instanceof HumanSuperseded) return;
       const msg = errorMessage(err, locale);
       setIdentityError(msg);
       toast.error(msg);
@@ -2779,19 +2805,49 @@ function WorkspaceApp() {
                     <p className="text-xs font-semibold text-[var(--ovpt-text-primary)]">{identity.display_name}</p>
                     {context ? <ContextTtlSummary context={context} locale={locale} /> : null}
                   </div>
-                  {identity.contexts.map((ctx) => (
-                    <DropdownMenu.Item
-                      key={ctx.id}
-                      onSelect={() => handleSelectContext(ctx)}
-                      data-testid={`switch-context-${ctx.mode}`}
-                      className="flex cursor-pointer items-center justify-between gap-3 rounded-lg px-3 py-2 text-xs text-[var(--ovpt-text-primary)] outline-none data-[highlighted]:bg-[var(--ovpt-accent-subtle)] data-[highlighted]:text-[var(--ovpt-accent-subtle-ink)] data-[highlighted]:ring-2 data-[highlighted]:ring-inset data-[highlighted]:ring-[var(--ovpt-focus)] focus:bg-[var(--ovpt-accent-subtle)] focus:text-[var(--ovpt-accent-subtle-ink)] focus:ring-2 focus:ring-inset focus:ring-[var(--ovpt-focus)] focus-visible:bg-[var(--ovpt-accent-subtle)] focus-visible:text-[var(--ovpt-accent-subtle-ink)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--ovpt-focus)]"
-                    >
-                      <span className="font-medium truncate">
-                        {humanTenantName(ctx, locale)} · {ctx.mode === "administration" ? t("adminMode") : t("personalMode")}
-                      </span>
-                      {context?.id === ctx.id ? <Badge data-testid={`app-badge-active-workspace-item-${ctx.id}`} tone="accent">{t("activeWorkspace")}</Badge> : null}
-                    </DropdownMenu.Item>
-                  ))}
+                  {identity.contexts.map((ctx, idx) => {
+                    const seenSameMode = identity.contexts
+                      .slice(0, idx)
+                      .filter((prev) => prev.mode === ctx.mode).length;
+                    const ctxSlug =
+                      ctx.id
+                        .replace(/[^a-z0-9-]+/gi, "-")
+                        .replace(/^-+|-+$/g, "")
+                        .toLowerCase()
+                        .slice(0, 16) || String(seenSameMode + 1);
+                    const itemClassName =
+                      "flex cursor-pointer items-center justify-between gap-3 rounded-lg px-3 py-2 text-xs text-[var(--ovpt-text-primary)] outline-none data-[highlighted]:bg-[var(--ovpt-accent-subtle)] data-[highlighted]:text-[var(--ovpt-accent-subtle-ink)] data-[highlighted]:ring-2 data-[highlighted]:ring-inset data-[highlighted]:ring-[var(--ovpt-focus)] focus:bg-[var(--ovpt-accent-subtle)] focus:text-[var(--ovpt-accent-subtle-ink)] focus:ring-2 focus:ring-inset focus:ring-[var(--ovpt-focus)] focus-visible:bg-[var(--ovpt-accent-subtle)] focus-visible:text-[var(--ovpt-accent-subtle-ink)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--ovpt-focus)]";
+                    const itemBody = (
+                      <>
+                        <span className="font-medium truncate">
+                          {humanTenantName(ctx, locale)} · {ctx.mode === "administration" ? t("adminMode") : t("personalMode")}
+                        </span>
+                        {context?.id === ctx.id ? <Badge data-testid={`app-badge-active-workspace-item-${ctx.id}`} tone="accent">{t("activeWorkspace")}</Badge> : null}
+                      </>
+                    );
+                    if (seenSameMode === 0) {
+                      return (
+                        <DropdownMenu.Item
+                          key={ctx.id}
+                          onSelect={() => handleSelectContext(ctx)}
+                          data-testid={`switch-context-${ctx.mode}`}
+                          className={itemClassName}
+                        >
+                          {itemBody}
+                        </DropdownMenu.Item>
+                      );
+                    }
+                    return (
+                      <DropdownMenu.Item
+                        key={ctx.id}
+                        onSelect={() => handleSelectContext(ctx)}
+                        data-testid={`switch-context-${ctx.mode}-${ctxSlug}`}
+                        className={itemClassName}
+                      >
+                        {itemBody}
+                      </DropdownMenu.Item>
+                    );
+                  })}
                   {identity.contexts.length > 1 ? (
                     <>
                       <DropdownMenu.Separator className="my-1 h-px bg-[var(--ovpt-border)]" />
@@ -3347,7 +3403,7 @@ function WorkspaceApp() {
               capabilities={runtimeCaps}
               syncUrl
               standalone
-              initialTarget={simulatorTarget ?? route.query.domain ?? inboundSuiteCtx?.domain ?? null}
+              initialTarget={route.query.domain ?? simulatorTarget ?? inboundSuiteCtx?.domain ?? null}
               onSimulated={() =>
                 setSimulatedContextIds((prev) => {
                   const next = new Set(prev);
@@ -3431,7 +3487,7 @@ function WorkspaceApp() {
               api={api}
               context={context}
               refreshSignal={refreshSignal}
-              inboundQuery={journalInboundQuery}
+              inboundQuery={journalInboundQuery?.contextId === context.id ? journalInboundQuery.query : null}
               onOpenSimulator={handleOpenFullSimulator}
               onNavigate={(v) => navigateByName(v)}
             />

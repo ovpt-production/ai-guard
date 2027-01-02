@@ -405,7 +405,7 @@ export function sanitizeReturnTo(raw: string | null | undefined): string | null 
   const trimmed = raw.trim();
   if (
     trimmed.length === 0 ||
-    trimmed.length > 512 ||
+    trimmed.length > 4096 ||
     !trimmed.startsWith("/") ||
     trimmed.startsWith("//") ||
     trimmed.startsWith("/\\") ||
@@ -415,6 +415,7 @@ export function sanitizeReturnTo(raw: string | null | undefined): string | null 
   }
   const pathOnly = trimmed.split(/[?#]/, 1)[0] ?? "";
   if (
+    pathOnly.length > 512 ||
     pathOnly === "/login" ||
     pathOnly.startsWith("/login/") ||
     pathOnly === "/auth/oidc/complete" ||

@@ -58,3 +58,10 @@ pub mod tls;
 pub mod workload;
 pub mod workload_cli;
 pub mod workspace;
+
+#[cfg(test)]
+mod m338_tests;
+#[cfg(test)]
+mod m338d_governance_tests;
+#[cfg(test)]
+mod m338d_tests;

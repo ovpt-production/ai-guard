@@ -666,7 +666,7 @@ impl MissionResumeRequestV1 {
         {
             return Err("invalid approval_id or approver_id");
         }
-        if self.approved_at <= 0 || self.expires_at <= 0 {
+        if self.approved_at <= 0 || self.expires_at <= 0 || self.expires_at <= self.approved_at {
             return Err("invalid approved_at or expires_at");
         }
         if !valid_sha256_prefixed(&self.checkpoint_sha256) {

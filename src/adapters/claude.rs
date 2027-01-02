@@ -133,9 +133,11 @@ fn blocks(record: &Value, role: &str, context: &AdapterContext) -> Mapping {
         return Mapping::Unrecognized;
     };
     let mut events = Vec::new();
+    let mut omitted = 0_u64;
     for block in blocks {
         if events.len() >= MAX_EVENTS_PER_LINE {
-            break;
+            omitted = omitted.saturating_add(projectable_block_events(block, role));
+            continue;
         }
         match block.get("type").and_then(Value::as_str) {
             Some("text") => {
@@ -184,11 +186,15 @@ fn blocks(record: &Value, role: &str, context: &AdapterContext) -> Mapping {
                     data["command_text"] = json!(command);
                 }
                 events.push(emit("tool.requested", data));
-                if DELEGATION_TOOLS.contains(&name.as_str()) && events.len() < MAX_EVENTS_PER_LINE {
-                    let mut data = metadata(record);
-                    data["provider_tool_use_id"] = json!(id);
-                    delegation_fields(&mut data, &name, input);
-                    events.push(emit("delegation.declared", data));
+                if DELEGATION_TOOLS.contains(&name.as_str()) {
+                    if events.len() < MAX_EVENTS_PER_LINE {
+                        let mut data = metadata(record);
+                        data["provider_tool_use_id"] = json!(id);
+                        delegation_fields(&mut data, &name, input);
+                        events.push(emit("delegation.declared", data));
+                    } else {
+                        omitted = omitted.saturating_add(1);
+                    }
                 }
             }
             Some("tool_result") if role == "user" => {
@@ -211,10 +217,46 @@ fn blocks(record: &Value, role: &str, context: &AdapterContext) -> Mapping {
             _ => {}
         }
     }
+    if omitted > 0
+        && let Some(last) = events.last_mut()
+        && let Some(data) = last.get_mut("data").and_then(Value::as_object_mut)
+    {
+        data.insert("adapter_payload_truncated".into(), json!(true));
+        data.insert("omitted_events".into(), json!(omitted));
+    }
     if events.is_empty() {
         Mapping::Ignored
     } else {
         Mapping::Events(events)
+    }
+}
+
+fn projectable_block_events(block: &Value, role: &str) -> u64 {
+    match block.get("type").and_then(Value::as_str) {
+        Some("text") => u64::from(
+            block
+                .get("text")
+                .and_then(Value::as_str)
+                .is_some_and(|t| !t.is_empty()),
+        ),
+        Some("thinking") if role == "assistant" => {
+            u64::from(block.get("thinking").and_then(Value::as_str).is_some())
+        }
+        Some("redacted_thinking") if role == "assistant" => 1,
+        Some("tool_use") if role == "assistant" => {
+            match (
+                text(block, "id"),
+                text(block, "name"),
+                block.get("input").filter(|v| v.is_object()),
+            ) {
+                (Some(_), Some(name), Some(_)) => {
+                    1 + u64::from(DELEGATION_TOOLS.contains(&name.as_str()))
+                }
+                _ => 0,
+            }
+        }
+        Some("tool_result") if role == "user" => u64::from(text(block, "tool_use_id").is_some()),
+        _ => 0,
     }
 }
 

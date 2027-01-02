@@ -15,6 +15,7 @@ export function TooltipProvider({ children }: { children: ReactNode }) {
 export function ToggleSwitch({
   checked,
   onCheckedChange,
+  onChange: _onChange,
   disabled,
   id,
   "aria-label": ariaLabel,
@@ -22,6 +23,7 @@ export function ToggleSwitch({
 }: {
   checked: boolean;
   onCheckedChange: (checked: boolean) => void;
+  onChange?: (e: { target?: { checked?: boolean } }) => void;
   disabled?: boolean;
   id?: string;
   "aria-label"?: string;

@@ -63,7 +63,7 @@ Tapez `make help` à tout moment pour voir la liste complète en 1 écran. Sur m
 | **Pile conteneurisée recommandée** | `make up` | [`local-sqlite.env.example`](examples/env/local-sqlite.env.example) | Docker SQLite Store15 + Gateway + Dashboard (`make help-advanced` pour Podman) |
 | **Équipe avec SSO OIDC** | `make up-sso` | [`keycloak-sso.env.example`](examples/env/keycloak-sso.env.example) | Auto-détecte Keycloak `ovtp-ops`, sinon démarre Keycloak DEMO local (PKCE `S256`) |
 | **Exécuter des agents confinés (Codex / Claude)** | `make up-broker` | [`providers.env.example`](examples/env/providers.env.example) | Broker `owned_execution` + workers `network=none` + Egress médié P1/G05. `XAI_API_KEY=` vide optionnelle documente le preset entreprise xAI (Grok) (`https://api.x.ai/v1`). |
-| **Juge IA local (Qwen2.5-0.5B)** | `make help-advanced` (`docker-local-ai-up`) | [`local-ai-qwen.env.example`](examples/env/local-ai-qwen.env.example) | Conteneur local Qwen2.5-0.5B + surcharges TLS/volumes optionnelles |
+| **Juge IA local (Qwen2.5-0.5B)** | `make docker-local-qwen` (`make help-advanced`) | [`local-ai-qwen.env.example`](examples/env/local-ai-qwen.env.example) | Conteneur local Qwen2.5-0.5B + surcharges TLS/volumes optionnelles |
 | **Piloter Unleash (GuardPort v1.1 mTLS)** | `make up-guardport` | [`.env.example`](.env.example) | Mode 3 GuardPort v1.1 + TLS 1.3 / mTLS + HMAC RFC 8785 JCS |
 | **Intégrer AIFM-023** | `make up-aifm` | [`.env.example`](.env.example) | Mode 2 `/api/v1/installations/*` + Dashboard |
 | **Base SQL entreprise MySQL 8.4** | `make up-mysql` (`MYSQL_MODE=tls\|mtls`) | [`local-mysql.env.example`](examples/env/local-mysql.env.example) · [`enterprise-tls.env.example`](examples/env/enterprise-tls.env.example) | Démarre la fixture MySQL 8.4 durcie TLSv1.3 / mTLS (préparation owned & ouverture gateway : [guide MySQL](tests/e2e/mysql/README.fr.md)) |
@@ -103,7 +103,7 @@ flowchart LR
 
 ## Ce que livre la V1 — et limites explicites
 
-La qualification pour la production reste ouverte (`v0.0.1`, `0` tag Git) ; voir le [bilan de livraison V1](docs/engineering/V1_DELIVERY.md), l’[état d’implémentation](docs/engineering/CURRENT_STATE.md), le [registre de validation](docs/engineering/VALIDATION.md) et les [gates G01–G12](docs/engineering/PRODUCTION_READINESS.md).
+La qualification pour la production reste ouverte (`v0.0.1`, `0` tag Git) ; voir le [bilan de livraison V1](docs/engineering/V1_DELIVERY.md), l’[état d’implémentation](docs/engineering/CURRENT_STATE.md), le [registre de validation](docs/validation.md) et les [gates G01–G12](docs/engineering/PRODUCTION_READINESS.md).
 
 | Axe | Livré en V1 | Limites explicites V1 (non revendiquées) |
 |---|---|---|

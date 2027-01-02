@@ -240,9 +240,13 @@ export function OvptGuidedTour({
     if (!isOpen || !currentStep?.reactiveTrigger) return;
     const trigger = currentStep.reactiveTrigger;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let triggered = false;
 
     const advanceWithFeedback = () => {
+      if (triggered) return;
+      triggered = true;
       setReactiveDone(true);
+      if (timer !== undefined) clearTimeout(timer);
       timer = setTimeout(() => {
         goNext();
       }, 220);

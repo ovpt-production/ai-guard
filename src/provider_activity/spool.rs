@@ -321,9 +321,10 @@ impl ActivitySpool {
             through <= self.events.len() as u64 && through >= self.delivered_through,
             "invalid provider activity delivery position"
         );
-        if through == self.delivered_through || self.failed {
+        if through == self.delivered_through {
             return Ok(());
         }
+        ensure!(!self.failed, "provider activity spool is unavailable");
         let mut line = serde_json::to_vec(&Line::Delivered { v: 1, through })?;
         line.push(b'\n');
         if let Err(error) = self.file.write_all(&line) {
@@ -380,6 +381,25 @@ impl ActivitySpool {
     }
     pub fn failed(&self) -> bool {
         self.failed
+    }
+}
+
+#[cfg(test)]
+impl ActivitySpool {
+    pub(crate) fn fixture_for_test(file: File, session: Uuid) -> Self {
+        Self {
+            session,
+            file,
+            events: Vec::new(),
+            head: GENESIS.into(),
+            delivered_through: 0,
+            bytes: 0,
+            failed: false,
+        }
+    }
+
+    pub(crate) fn replace_file_for_test(&mut self, file: File) {
+        self.file = file;
     }
 }
 

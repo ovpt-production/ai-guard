@@ -433,8 +433,8 @@ fn window_layout(window: TrendWindow) -> (i32, TimeDelta) {
 fn format_rfc3339_ms(ms: i64) -> String {
     Utc.timestamp_millis_opt(ms)
         .single()
-        .unwrap_or_else(Utc::now)
-        .to_rfc3339()
+        .map(|dt| dt.to_rfc3339())
+        .unwrap_or_else(|| "unavailable".to_owned())
 }
 
 fn percentile_ms(samples_us: &[u64], pct: f64) -> Option<f64> {
@@ -643,7 +643,6 @@ impl Store {
             };
             let window_start_ms = ceil_ms(window_start);
             let window_end_ms = ceil_ms(evaluated_at);
-            let window_start_rfc = window_start.to_rfc3339();
 
             struct BucketAcc {
                 start_at: DateTime<Utc>,
@@ -920,23 +919,25 @@ impl Store {
                 let mut stmt = tx.prepare(
                     "SELECT received_at, payload
                        FROM events
-                      WHERE kind = ?1 AND received_at >= ?2
-                      ORDER BY seq DESC
-                      LIMIT ?3",
+                      WHERE kind = ?1
+                      ORDER BY seq DESC",
                 )?;
-                let mut rows = stmt.query(params![
-                    crate::audit::egress_decisions::DECISION_KIND,
-                    &window_start_rfc,
-                    i64::try_from(MAX_TELEMETRY_EGRESS_EVENTS + 1)?
-                ])?;
+                let mut rows = stmt.query([crate::audit::egress_decisions::DECISION_KIND])?;
                 let mut egress_rows_seen: usize = 0;
                 while let Some(row) = rows.next()? {
+                    let received_at: String = row.get(0)?;
+                    let Ok(parsed_ts) = DateTime::parse_from_rfc3339(&received_at) else {
+                        continue;
+                    };
+                    let ts = parsed_ts.with_timezone(&Utc);
+                    if ts < window_start || ts >= evaluated_at {
+                        continue;
+                    }
                     egress_rows_seen += 1;
                     if egress_rows_seen > MAX_TELEMETRY_EGRESS_EVENTS {
                         egress_decisions_truncated = true;
                         break;
                     }
-                    let received_at: String = row.get(0)?;
                     let payload: String = row.get(1)?;
                     let Ok(event) = serde_json::from_str::<Event>(&payload) else {
                         continue;
@@ -967,12 +968,9 @@ impl Store {
                         egress_allowed += 1;
                     } else {
                         egress_blocked += 1;
-                        if let Ok(parsed) = DateTime::parse_from_rfc3339(&received_at) {
-                            let ts = parsed.with_timezone(&Utc);
-                            let idx = accs.partition_point(|b| b.end_at <= ts);
-                            if let Some(bucket) = accs.get_mut(idx).filter(|b| b.start_at <= ts) {
-                                bucket.egress_blocked += 1;
-                            }
+                        let idx = accs.partition_point(|b| b.end_at <= ts);
+                        if let Some(bucket) = accs.get_mut(idx).filter(|b| b.start_at <= ts) {
+                            bucket.egress_blocked += 1;
                         }
                         if recent_blocks.len() < MAX_RECENT_EGRESS_BLOCKS {
                             let destination = truncate_chars(
@@ -1246,14 +1244,25 @@ impl Store {
                             g.policy_version, g.target_scope, g.intent_digest, g.expires_at_ms,
                             g.observed_at_ms, g.audit_hash,
                             json_extract(e.payload,'$.data.data_workspace_id'),
-                            json_extract(e.payload,'$.data.data_workspace_slug')
+                            json_extract(e.payload,'$.data.data_workspace_slug'),
+                            COALESCE(
+                                json_extract(e.payload,'$.data.requester_display_name'),
+                                json_extract(e.payload,'$.data.actor_display_name'),
+                                json_extract(e.payload,'$.data.persistent_workspace_owner'),
+                                json_extract(e.payload,'$.data.owner_display_name'),
+                                json_extract(e.payload,'$.data.actor_id'),
+                                json_extract(e.payload,'$.data.requester_id'),
+                                json_extract(e.payload,'$.data.principal_id')
+                            )
                        FROM guard_v1_evaluations g
                        LEFT JOIN events e ON e.seq = g.audit_seq
                       WHERE g.decision = 'require_approval'
                       ORDER BY g.observed_at_ms DESC, g.audit_seq DESC
-                      LIMIT ?1",
+                      LIMIT CASE WHEN ?1 > 0 THEN -1 ELSE 0 END",
                 )?;
                 let mut rows = stmt.query([i64::try_from(MAX_APPROVAL_ITEMS)?])?;
+                let mut pending_items: Vec<HumanApprovalItemV1> = Vec::new();
+                let mut historical_items: Vec<HumanApprovalItemV1> = Vec::new();
                 while let Some(row) = rows.next()? {
                     let evaluation_id: String = row.get(0)?;
                     let action_id: String = row.get(1)?;
@@ -1267,6 +1276,7 @@ impl Store {
                     let audit_hash: String = row.get(9)?;
                     let data_workspace_id: Option<String> = row.get(10)?;
                     let data_workspace_slug: Option<String> = row.get(11)?;
+                    let requester_raw: Option<String> = row.get(12)?;
 
                     let status = match human_decisions.get(&evaluation_id).map(String::as_str) {
                         Some("approve") => "approved",
@@ -1294,11 +1304,15 @@ impl Store {
                     } else {
                         action_summary
                     };
-                    let requester_display_name =
-                        truncate_chars(&friendly_scope_label(&target_scope), 160);
+                    let requester_display_name = requester_raw
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(friendly_actor_label)
+                        .unwrap_or_else(|| "Unknown requester".to_owned());
                     let bounded_eval_id = truncate_chars(&evaluation_id, 128);
 
-                    items.push(HumanApprovalItemV1 {
+                    let item = HumanApprovalItemV1 {
                         approval_id: bounded_eval_id.clone(),
                         evaluation_id: bounded_eval_id,
                         action_label,
@@ -1316,8 +1330,16 @@ impl Store {
                         can_decide: can_decide && status == "pending",
                         data_workspace_id,
                         data_workspace_slug,
-                    });
+                    };
+                    if status == "pending" {
+                        pending_items.push(item);
+                    } else if historical_items.len() < MAX_APPROVAL_ITEMS {
+                        historical_items.push(item);
+                    }
                 }
+                let remaining = MAX_APPROVAL_ITEMS.saturating_sub(pending_items.len());
+                items = pending_items;
+                items.extend(historical_items.into_iter().take(remaining));
             }
 
             let read_receipt = self.record_human_read_checked(
@@ -3508,6 +3530,404 @@ mod m309_coverage_tests {
             grants_cov.truncated,
             "R2-V1-AUI-1741: truncated must be true when more than 4,096 grant events exist"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn m338_aig_r019_format_rfc3339_ms_never_invents_current_time() {
+        assert_eq!(format_rfc3339_ms(0), "1970-01-01T00:00:00+00:00");
+        assert_eq!(format_rfc3339_ms(i64::MAX), "unavailable");
+    }
+
+    #[test]
+    fn m338_aig_r017_r018_r021_egress_window_bounds_and_unreadable_time() -> anyhow::Result<()> {
+        let (_temp, bundle, source_id, scope, redactor) = setup_store(
+            BTreeSet::from([
+                HumanCapabilityV1::ReadMetadata,
+                HumanCapabilityV1::ReadTenantMetadata,
+            ]),
+            ContextModeV1::Administration,
+        )?;
+        let store = &bundle.stores[&source_id];
+        let token = bundle.owner.source_token(source_id)?;
+        let evaluated_at =
+            Utc.with_ymd_and_hms(2027, 1, 1, 12, 0, 0).unwrap() + TimeDelta::microseconds(123_456);
+        let window_start = evaluated_at - TimeDelta::hours(1);
+
+        {
+            let epoch = bundle.owner.try_write_epoch()?;
+            let access = HumanSourceAccess::write(&epoch, &token)?;
+            let mut db = store.db.lock().unwrap();
+            let tx = store.begin_checked_scoped(&mut db, &access, StoreOperationClass::Business)?;
+            let append_at = |at: DateTime<Utc>, outcome: &str| -> anyhow::Result<()> {
+                let mut event = Event::new(crate::audit::egress_decisions::DECISION_KIND);
+                event.timestamp = at.to_rfc3339();
+                event.source = "ai-guard-gateway".into();
+                event.provenance = "observed".into();
+                event.coverage = "native".into();
+                event.data = json!({
+                    "decision": { "outcome": outcome, "reason": "policy_denied" },
+                    "request": { "authority": "example.invalid:443" }
+                });
+                let payload = serde_json::to_string(&event)?;
+                store.append_with_capacity_class_at(
+                    &tx,
+                    event,
+                    payload,
+                    capacity::Class::ControlWrite,
+                    at,
+                )?;
+                Ok(())
+            };
+            // Preceding canonical millisecond (< window_start because of .123456 sub-ms) -> excluded (R018)
+            append_at(window_start, "deny")?;
+            // Inside window -> included
+            append_at(window_start + TimeDelta::milliseconds(1), "deny")?;
+            // Past end of window -> excluded (R017)
+            append_at(evaluated_at + TimeDelta::milliseconds(1), "allow")?;
+            store.commit_checked(tx)?;
+        }
+
+        let resp = {
+            let epoch = bundle.owner.try_read_epoch()?;
+            let access = HumanSourceAccess::read(&epoch, &token)?;
+            store.modern_guard_telemetry_at(
+                &access,
+                &scope,
+                TrendWindow::Hour,
+                &[],
+                None,
+                None,
+                &redactor,
+                evaluated_at,
+            )?
+        };
+        let chart_total: u64 = resp.buckets.iter().map(|b| b.egress_blocked).sum();
+        assert_eq!(chart_total, 1);
+        assert_eq!(resp.egress.blocked_count, 1);
+        assert_eq!(resp.egress.allowed_count, 0);
+        assert_eq!(resp.egress.recent_blocks.len(), 1);
+
+        // Exact end-of-window millisecond exclusivity (R017):
+        let exact_end = Utc.with_ymd_and_hms(2027, 1, 1, 13, 0, 0).unwrap();
+        {
+            let epoch = bundle.owner.try_write_epoch()?;
+            let access = HumanSourceAccess::write(&epoch, &token)?;
+            let mut db = store.db.lock().unwrap();
+            let tx = store.begin_checked_scoped(&mut db, &access, StoreOperationClass::Business)?;
+            for (at, outcome) in [
+                (exact_end - TimeDelta::milliseconds(1), "deny"),
+                (exact_end, "deny"),
+            ] {
+                let mut event = Event::new(crate::audit::egress_decisions::DECISION_KIND);
+                event.timestamp = at.to_rfc3339();
+                event.source = "ai-guard-gateway".into();
+                event.provenance = "observed".into();
+                event.coverage = "native".into();
+                event.data = json!({
+                    "decision": { "outcome": outcome, "reason": "policy_denied" },
+                    "request": { "authority": "end-bound.invalid:443" }
+                });
+                let payload = serde_json::to_string(&event)?;
+                store.append_with_capacity_class_at(
+                    &tx,
+                    event,
+                    payload,
+                    capacity::Class::ControlWrite,
+                    at,
+                )?;
+            }
+            store.commit_checked(tx)?;
+        }
+        let resp2 = {
+            let epoch2 = bundle.owner.try_read_epoch()?;
+            let access2 = HumanSourceAccess::read(&epoch2, &token)?;
+            store.modern_guard_telemetry_at(
+                &access2,
+                &scope,
+                TrendWindow::Hour,
+                &[],
+                None,
+                None,
+                &redactor,
+                exact_end,
+            )?
+        };
+        let chart2: u64 = resp2.buckets.iter().map(|b| b.egress_blocked).sum();
+        assert_eq!(chart2, 1);
+        assert_eq!(resp2.egress.blocked_count, 1);
+        Ok(())
+    }
+
+    fn m338_seed_approved_evals(
+        bundle: &HumanOwnedStartupBundle,
+        source_id: Uuid,
+        base_ms: i64,
+    ) -> anyhow::Result<()> {
+        let store = &bundle.stores[&source_id];
+        let token = bundle.owner.source_token(source_id)?;
+        crate::human_authority::native_fixture::with_test_startup_io_slot(
+            || -> anyhow::Result<()> {
+                let mut idx = 1usize;
+                while idx <= MAX_APPROVAL_ITEMS {
+                    let chunk_end = (idx + 32).min(MAX_APPROVAL_ITEMS + 1);
+                    let epoch = bundle.owner.try_write_epoch()?;
+                    let access = HumanSourceAccess::write(&epoch, &token)?;
+                    let mut db = store.db.lock().unwrap();
+                    let tx = store.begin_checked_scoped(
+                        &mut db,
+                        &access,
+                        StoreOperationClass::Business,
+                    )?;
+                    for i in idx..chunk_end {
+                        let req_id = format!("req-m338-eval-{i}");
+                        let eval_id = format!("m338-eval-{i}");
+                        let req_hash =
+                            format!("sha256:{}", hex::encode(Sha256::digest(eval_id.as_bytes())));
+                        let obs_ms = base_ms - (MAX_APPROVAL_ITEMS as i64) + (i as i64);
+                        let mut ev = Event::new(EVALUATE_KIND);
+                        ev.source = "ai-guard-gateway".into();
+                        ev.provenance = "observed".into();
+                        ev.coverage = "native".into();
+                        ev.data = json!({
+                            "request_id": &req_id,
+                            "evaluation_id": &eval_id,
+                            "decision": "require_approval",
+                            "persistent_workspace_owner": "benoit",
+                            "data_workspace_slug": "compta",
+                            "observed_at_ms": obs_ms,
+                        });
+                        let payload = serde_json::to_string(&ev)?;
+                        let stored = store.append_in_transaction(&tx, ev, payload)?;
+                        tx.execute(
+                            "INSERT INTO guard_v1_evaluations(
+                                request_id,evaluation_id,action_id,request_hash,decision,reason_code,
+                                reason_message,policy_version,expires_at_ms,response_json,intent_digest,
+                                target_scope,audit_seq,audit_hash,observed_at_ms
+                             ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+                            params![
+                                req_id,
+                                eval_id,
+                                "act-1",
+                                req_hash,
+                                "require_approval",
+                                "APPROVAL_REQUIRED",
+                                "Review benoit",
+                                "1",
+                                Option::<i64>::None,
+                                r#"{"decision":"require_approval"}"#,
+                                "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+                                "workspace",
+                                stored.seq,
+                                stored.hash,
+                                obs_ms,
+                            ],
+                        )?;
+                        let mut dec = Event::new(crate::audit::guard_v1::APPROVAL_DECISION_KIND);
+                        dec.source = "ai-guard-gateway".into();
+                        dec.provenance = "observed".into();
+                        dec.coverage = "native".into();
+                        dec.data = json!({ "evaluation_id": eval_id, "decision": "approve" });
+                        let dec_payload = serde_json::to_string(&dec)?;
+                        store.append_in_transaction(&tx, dec, dec_payload)?;
+                    }
+                    store.commit_checked(tx)?;
+                    idx = chunk_end;
+                }
+                Ok(())
+            },
+        )
+    }
+
+    #[test]
+    fn m338_aig_r020_and_b005_approvals_keep_older_pending_and_real_requester() -> anyhow::Result<()>
+    {
+        let (_temp, bundle, source_id, scope, redactor) = setup_store(
+            BTreeSet::from([
+                HumanCapabilityV1::ReadMetadata,
+                HumanCapabilityV1::ReadTenantMetadata,
+                HumanCapabilityV1::ApproveLaunch,
+            ]),
+            ContextModeV1::Administration,
+        )?;
+        let store = &bundle.stores[&source_id];
+        let token = bundle.owner.source_token(source_id)?;
+        let base_ms = Utc::now().timestamp_millis();
+
+        // Seed evaluation 0 (oldest, unanswered, owner="alice") via canonical API so
+        // guard_v1_evaluations schema is initialized cleanly.
+        {
+            let epoch = bundle.owner.try_write_epoch()?;
+            let access = HumanSourceAccess::write(&epoch, &token)?;
+            let eval_id = "m338-eval-0";
+            let req_hash = format!("sha256:{}", hex::encode(Sha256::digest(eval_id.as_bytes())));
+            store.guard_v1_record_evaluation(
+                Some(&access),
+                NewGuardEvaluation {
+                    request_id: "req-m338-eval-0",
+                    evaluation_id: eval_id,
+                    action_id: "act-0",
+                    request_hash: &req_hash,
+                    decision: WireGuardDecision::RequireApproval,
+                    reason_code: "APPROVAL_REQUIRED",
+                    reason_message: "Review alice",
+                    policy_version: "1",
+                    expires_at_ms: None,
+                    reasons: Vec::new(),
+                    subject_keys: &["agent:m338".to_owned()],
+                    approval_context_hash: None,
+                    consumed_approval_evaluation_id: None,
+                    require_local_human_approval: true,
+                    intent_digest:
+                        "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+                    target_scope: "workspace",
+                    project_id: Some("m338"),
+                    agent_id: Some("m338"),
+                    data_workspace_id: None,
+                    data_workspace_slug: Some("compta"),
+                    persistent_workspace_id: None,
+                    persistent_workspace_owner: Some("alice"),
+                    observed_at_ms: base_ms - (MAX_APPROVAL_ITEMS as i64) - 10,
+                    duration_us: None,
+                },
+                |_| {
+                    Ok(
+                        r#"{"decision":"require_approval","reason_code":"APPROVAL_REQUIRED"}"#
+                            .to_owned(),
+                    )
+                },
+                || Ok(()),
+            )?;
+        }
+
+        // Seed MAX_APPROVAL_ITEMS newer require_approval evaluations that are all approved.
+        m338_seed_approved_evals(&bundle, source_id, base_ms)?;
+
+        let epoch = bundle.owner.try_read_epoch()?;
+        let access = HumanSourceAccess::read(&epoch, &token)?;
+        let resp = store.modern_human_approvals(&access, &scope, &redactor)?;
+        let oldest = resp
+            .items
+            .iter()
+            .find(|item| item.evaluation_id == "m338-eval-0")
+            .expect(
+                "B005: oldest pending approval must remain reachable after 100 newer decisions",
+            );
+        assert_eq!(oldest.status, "pending");
+        assert_eq!(oldest.target_scope_label, "workspace");
+        assert_eq!(
+            oldest.requester_display_name, "alice",
+            "R020: requester label must reflect real requester, not target_scope"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn m338_sql_c001_r006_r007_027_m321_suite_store_queries_no_premature_limit()
+    -> anyhow::Result<()> {
+        let (_temp, bundle, source_id, scope, _redactor) = setup_store(
+            BTreeSet::from([
+                HumanCapabilityV1::ReadMetadata,
+                HumanCapabilityV1::ReadTenantMetadata,
+                HumanCapabilityV1::ApproveLaunch,
+                HumanCapabilityV1::ManageMemberships,
+            ]),
+            ContextModeV1::Administration,
+        )?;
+        let store = &bundle.stores[&source_id];
+        let token = bundle.owner.source_token(source_id)?;
+
+        crate::human_authority::native_fixture::with_test_startup_io_slot(
+            || -> anyhow::Result<()> {
+                // 1 open request for "local" followed by 200 newer requests from "other".
+                let mut n = 1usize;
+                while n <= 201 {
+                    let chunk_end = (n + 64).min(202);
+                    let epoch = bundle.owner.try_write_epoch()?;
+                    let access = HumanSourceAccess::write(&epoch, &token)?;
+                    let mut db = store.db.lock().unwrap();
+                    let tx = store.begin_checked_scoped(
+                        &mut db,
+                        &access,
+                        StoreOperationClass::Business,
+                    )?;
+                    for i in n..chunk_end {
+                        let owner = if i == 1 { "local" } else { "other" };
+                        let mut ev = Event::new(
+                            crate::audit::human::m321_suite::M321_PERSONAL_EGRESS_REQUEST_KIND,
+                        );
+                        ev.source = "ai-guard-gateway".into();
+                        ev.provenance = "observed".into();
+                        ev.coverage = "native".into();
+                        ev.data = json!({
+                            "request_id": format!("req-{i}"),
+                            "owner_principal_id": owner,
+                            "host": "example.invalid",
+                            "port": 443,
+                            "protocol": "https",
+                            "reason": "review"
+                        });
+                        let payload = serde_json::to_string(&ev)?;
+                        store.append_in_transaction(&tx, ev, payload)?;
+                    }
+                    store.commit_checked(tx)?;
+                    n = chunk_end;
+                }
+                // 501 workspace provisioning receipts: receipt #1 must remain discoverable by idempotency_key.
+                let mut p = 1usize;
+                while p <= 501 {
+                    let chunk_end = (p + 64).min(502);
+                    let epoch = bundle.owner.try_write_epoch()?;
+                    let access = HumanSourceAccess::write(&epoch, &token)?;
+                    let mut db = store.db.lock().unwrap();
+                    let tx = store.begin_checked_scoped(
+                        &mut db,
+                        &access,
+                        StoreOperationClass::Business,
+                    )?;
+                    for i in p..chunk_end {
+                        let mut ev = Event::new(
+                            crate::audit::human::m321_suite::M321_SUITE_PROVISION_WORKSPACE_KIND,
+                        );
+                        ev.source = "ai-guard-gateway".into();
+                        ev.provenance = "observed".into();
+                        ev.coverage = "native".into();
+                        ev.data = json!({
+                            "receipt_id": format!("rec-{i}"),
+                            "idempotency_key": format!("idem-{i}"),
+                            "slug": format!("office-{i}"),
+                            "display_name": format!("Office {i}"),
+                            "idp_group": "grp",
+                            "security_profile": "standard",
+                            "apps": ["ai-guard"],
+                            "results": [],
+                            "audited_at": "2027-01-01T00:00:00Z",
+                            "audit_event_id": "",
+                            "audit_hash": ""
+                        });
+                        let payload = serde_json::to_string(&ev)?;
+                        store.append_in_transaction(&tx, ev, payload)?;
+                    }
+                    store.commit_checked(tx)?;
+                    p = chunk_end;
+                }
+                Ok(())
+            },
+        )?;
+
+        let epoch = bundle.owner.try_read_epoch()?;
+        let access = HumanSourceAccess::read(&epoch, &token)?;
+        let pending_local =
+            store.m321_list_personal_pending_requests(Some(&access), &scope, Some("local"))?;
+        assert_eq!(pending_local.len(), 1);
+        assert_eq!(pending_local[0].request_id, "req-1");
+
+        let receipt1 = store
+            .m321_find_provisioned_workspace(Some(&access), &scope, "idem-1", "office-1")?
+            .expect(
+                "M338-AIG-027: first provisioning receipt must survive 500 subsequent creations",
+            );
+        assert_eq!(receipt1.receipt_id, "rec-1");
         Ok(())
     }
 }

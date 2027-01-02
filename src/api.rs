@@ -71,7 +71,7 @@ mod egress_policy;
 mod guard_v1;
 #[cfg(test)]
 mod held_policy_tests;
-mod human;
+pub(crate) mod human;
 pub use human::m321_suite::validate_suite_peer_url;
 mod human_sources;
 pub use human_sources::GatewayHumanRetirement;
