@@ -1300,7 +1300,7 @@ class TestOvptReleasePipeline(unittest.TestCase):
         self.assertTrue(resolver_path.is_file(), "Missing .github/scripts/resolve_oci_tags.py")
         self.assertEqual(
             _sha256(resolver_path),
-            "cc148924b130522c29f03e038a83156b6a3a1fe2ea194335c1476a85d6ef067e",
+            "d6088f78fb8205f61bf413c80dce9f00b7853ef58e6ebd5d51aa418ab1533c66",
         )
         spec = importlib.util.spec_from_file_location("aiguard_resolve_oci_tags", resolver_path)
         assert spec and spec.loader
