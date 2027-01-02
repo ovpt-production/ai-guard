@@ -1,20 +1,35 @@
 name: CI
 
 on:
-  push:
-    branches: [dev, main]
   pull_request:
     branches: [dev, main]
+  merge_group:
+  schedule:
+    - cron: '15 1 * * *'
+  workflow_dispatch:
   workflow_call:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch' }}
 
 permissions:
   contents: read
 
 jobs:
+  changes:
+    permissions:
+      contents: read
+    uses: ovpt-production/.github/.github/workflows/detect-changes.yml@3b1abf52c7714188c6d2541113bffff1e3752a48
+    with:
+      is_public: true
+      runs_on_github_hosted: true
+      force_all: ${{ github.event_name == 'workflow_call' }}
+
   secret-scan:
     permissions:
       contents: read
-    uses: ovpt-production/.github/.github/workflows/secret-scan.yml@76298a69a52578c6bc808f1e486e0495989f5cc6
+    uses: ovpt-production/.github/.github/workflows/secret-scan.yml@3b1abf52c7714188c6d2541113bffff1e3752a48
     with:
       is_public: true
       runs_on_github_hosted: true
@@ -26,7 +41,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-    uses: ovpt-production/.github/.github/workflows/dependency-diff-audit.yml@15b52f2817c05d4fae62159344afb1c50f60bf56
+    uses: ovpt-production/.github/.github/workflows/dependency-diff-audit.yml@3b1abf52c7714188c6d2541113bffff1e3752a48
     with:
       is_public: true
       runs_on_github_hosted: true
@@ -35,6 +50,8 @@ jobs:
       label_pr_on_review: true
 
   rust-check:
+    needs: [changes]
+    if: ${{ needs.changes.outputs.rust_changed == 'true' || needs.changes.outputs.sql_changed == 'true' || needs.changes.outputs.python_changed == 'true' || needs.changes.outputs.all_surfaces == 'true' }}
     runs-on: ${{ vars.CI_RUNS_ON && !github.event.pull_request.head.repo.fork && fromJSON(vars.CI_RUNS_ON) || 'ubuntu-24.04' }}
     timeout-minutes: 90
     env:
@@ -165,6 +182,8 @@ jobs:
     # CDX-GUARD-025: execute SQLite-only (--no-default-features) unit tests in parallel
     # with rust-check so the SQLite-only profile is verified at runtime without extending
     # rust-check's wall-clock duration.
+    needs: [changes]
+    if: ${{ needs.changes.outputs.rust_changed == 'true' || needs.changes.outputs.sql_changed == 'true' || needs.changes.outputs.all_surfaces == 'true' }}
     runs-on: ${{ vars.CI_RUNS_ON && !github.event.pull_request.head.repo.fork && fromJSON(vars.CI_RUNS_ON) || 'ubuntu-24.04' }}
     timeout-minutes: 90
     env:
@@ -196,8 +215,10 @@ jobs:
         run: cargo test --locked --offline --no-default-features --lib --no-fail-fast
 
   rust-cve-shield-coverage:
-    # M296 CVE-Shield: hermetic stable LLVM prod-only region (branch) & line coverage ratchet
-    # on CVE-sensitive Rust library surfaces (zero heavy infra, blocks PRs & sec/cve-watch).
+    # M296 CVE-Shield / M349 Lot 3: hermetic stable LLVM prod-only region (branch) & line coverage ratchet
+    # on CVE-sensitive Rust library surfaces (runs on PR -> main, merge_group, schedule, dispatch, workflow_call, or label run-cve-shield).
+    needs: [changes]
+    if: ${{ github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.event_name == 'workflow_call' || github.base_ref == 'main' || github.ref == 'refs/heads/main' || contains(github.event.pull_request.labels.*.name, 'run-cve-shield') }}
     runs-on: ${{ vars.CI_RUNS_ON && !github.event.pull_request.head.repo.fork && fromJSON(vars.CI_RUNS_ON) || 'ubuntu-24.04' }}
     timeout-minutes: 60
     env:
@@ -240,6 +261,8 @@ jobs:
   rust-integration-tests:
     # AUD-GUARD-004: execute 100% of integration test binaries under tests/*.rs on dev/main/PR
     # via deterministic 4-way sharding (no silent allowlist omissions).
+    needs: [changes]
+    if: ${{ needs.changes.outputs.rust_changed == 'true' || needs.changes.outputs.sql_changed == 'true' || needs.changes.outputs.all_surfaces == 'true' }}
     runs-on: ${{ vars.CI_RUNS_ON && !github.event.pull_request.head.repo.fork && fromJSON(vars.CI_RUNS_ON) || 'ubuntu-24.04' }}
     timeout-minutes: 120
     strategy:
@@ -301,6 +324,8 @@ jobs:
           cargo test --locked --offline --no-fail-fast "${shard_args[@]}"
 
   dependency-audit:
+    needs: [changes]
+    if: ${{ needs.changes.outputs.rust_changed == 'true' || needs.changes.outputs.all_surfaces == 'true' }}
     runs-on: ${{ vars.CI_RUNS_ON && !github.event.pull_request.head.repo.fork && fromJSON(vars.CI_RUNS_ON) || 'ubuntu-24.04' }}
     timeout-minutes: 20
     steps:
@@ -343,6 +368,8 @@ jobs:
           "$RUNNER_TEMP/tools/cargo-deny" --all-features check
 
   frontend-check:
+    needs: [changes]
+    if: ${{ needs.changes.outputs.web_changed == 'true' || needs.changes.outputs.sql_changed == 'true' || needs.changes.outputs.all_surfaces == 'true' }}
     runs-on: ${{ vars.CI_RUNS_ON && !github.event.pull_request.head.repo.fork && fromJSON(vars.CI_RUNS_ON) || 'ubuntu-24.04' }}
     timeout-minutes: 15
     defaults:
@@ -397,6 +424,8 @@ jobs:
 
   frontend-wire-and-e2e:
     # AUD-GUARD-004 & AUD-GUARD-008: verify Rust<->Frontend wire parity and real Playwright Approvals E2E
+    needs: [changes]
+    if: ${{ needs.changes.outputs.web_changed == 'true' || needs.changes.outputs.rust_changed == 'true' || needs.changes.outputs.all_surfaces == 'true' }}
     runs-on: ${{ vars.CI_RUNS_ON && !github.event.pull_request.head.repo.fork && fromJSON(vars.CI_RUNS_ON) || 'ubuntu-24.04' }}
     timeout-minutes: 45
     env:
@@ -470,3 +499,43 @@ jobs:
       - name: Run real Playwright Approvals E2E against live loopback gateway + GuardPort v1.1
         shell: bash
         run: bash front/e2e/run-approvals-ci-e2e.sh
+
+  ci-summary:
+    name: CI Summary Gate
+    needs:
+      - changes
+      - secret-scan
+      - dependency-diff-audit
+      - rust-check
+      - rust-sqlite-only-test
+      - rust-cve-shield-coverage
+      - rust-integration-tests
+      - dependency-audit
+      - frontend-check
+      - frontend-wire-and-e2e
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify all executed jobs succeeded (zero silent failure/cancel)
+        shell: bash
+        env:
+          RESULTS_JSON: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          python3 -B - <<'PY'
+          import json, os, sys
+          needs = json.loads(os.environ["RESULTS_JSON"])
+          failed = []
+          for name, info in sorted(needs.items()):
+              res = info.get("result", "")
+              print(f"- {name}: {res}")
+              if name in ("changes", "secret-scan"):
+                  if res != "success":
+                      failed.append(f"{name}={res}")
+              elif res not in ("success", "skipped"):
+                  failed.append(f"{name}={res}")
+          if failed:
+              print(f"::error::CI Summary Gate failed: {', '.join(failed)}", file=sys.stderr)
+              sys.exit(1)
+          PY
