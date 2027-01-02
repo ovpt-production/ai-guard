@@ -685,4 +685,7 @@ reset:
 # ---------------------------------------------------------------------------
 # Inclusion des 54 cibles avancées & rétrocompatibles
 # ---------------------------------------------------------------------------
+# Prérequis explicite de la cible Qwen documentée dans README*.md (recette dans mk/stacks.mk)
+docker-local-qwen: build-images-docker
+
 include mk/stacks.mk

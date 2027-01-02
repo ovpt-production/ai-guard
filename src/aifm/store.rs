@@ -7229,8 +7229,8 @@ impl AifmStore {
     }
 
     /// Accepted UI proxy traffic keeps the workspace awake: AIFM compares `last_active_at`
-    /// with `idle_sleep_secs`, so one write per `min(60, idle_sleep_secs / 2)` seconds
-    /// keeps it below the threshold.
+    /// with `idle_sleep_secs`, throttling writes to `max(30, min(60, idle_sleep_secs / 3))`
+    /// seconds so short thresholds keep >= 2/3 accuracy while preserving OPUS-035 write bounds.
     pub fn touch_persistent_workspace_activity(
         &self,
         session: &VerifiedUiProxySessionV1,
@@ -7243,7 +7243,7 @@ impl AifmStore {
         conn.execute(
             "UPDATE persistent_workspaces SET last_active_at = ?1
              WHERE workspace_id = ?2 AND installation_id = ?3 AND tenant_id = ?4
-               AND generation = ?5 AND state = 'RUNNING' AND last_active_at < ?1",
+               AND generation = ?5 AND state = 'RUNNING' AND last_active_at <= ?1 - MAX(30, MIN(60, idle_sleep_secs / 3))",
             params![
                 now_unix,
                 session.workspace_id.to_string(),
