@@ -5,7 +5,7 @@ version: 1
 
 triggers:
   drafts: true
-  frequency: everyPush
+  frequency: oncePerPr
 
 review:
   effort: high
@@ -16,4 +16,4 @@ prSummary:
   riskScore: true
 
 autofix:
-  mode: newBranch
+  mode: disabled
