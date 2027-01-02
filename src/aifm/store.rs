@@ -4947,7 +4947,7 @@ impl AifmStore {
                      WHERE installation_id = ?1
                        AND tenant_id = ?2
                        AND data_workspace_id = ?3
-                     ORDER BY quota_held DESC, created_at DESC, rowid DESC
+                     ORDER BY (quota_held = 1 OR terminal = 0 OR ((cancel_requested = 1 OR remove_requested = 1) AND cleanup_confirmed = 0)) DESC, created_at DESC, rowid DESC
                      LIMIT ?4",
                 )
                 .map_err(|_| {
@@ -4979,7 +4979,7 @@ impl AifmStore {
                     "SELECT operation_id FROM mission_operations
                      WHERE installation_id = ?1
                        AND tenant_id = ?2
-                     ORDER BY quota_held DESC, created_at DESC, rowid DESC
+                     ORDER BY (quota_held = 1 OR terminal = 0 OR ((cancel_requested = 1 OR remove_requested = 1) AND cleanup_confirmed = 0)) DESC, created_at DESC, rowid DESC
                      LIMIT ?3",
                 )
                 .map_err(|_| {
@@ -8553,6 +8553,23 @@ impl AifmStore {
                 created_at,
                 format!("job-{}", op_id.simple()),
             ],
+        )
+        .unwrap();
+    }
+
+    pub(crate) fn m338d_mark_suspended_for_approval_for_test(&self, op_id: Uuid) {
+        let conn = self.db.lock().unwrap();
+        conn.execute(
+            "UPDATE mission_operations
+             SET state = 'suspended_for_approval',
+                 accepted = 0,
+                 delete_accepted = 1,
+                 resources_absent = 1,
+                 cleanup_confirmed = 1,
+                 quota_held = 0,
+                 terminal = 0
+             WHERE operation_id = ?1",
+            params![op_id.to_string()],
         )
         .unwrap();
     }

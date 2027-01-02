@@ -1838,7 +1838,6 @@
   "WorkspacesView.permanently_delete_the_persi_77cceb": "Permanently delete the persistent storage volume for this workspace",
   "WorkspacesView.workspace_id_f64c89": "Workspace ID",
   "WorkspacesView.workspace_not_found_e5a6b3": "Workspace not found",
-  "WorkspacesView.inspectedWorkspaceUnavailable": "This workspace is no longer present in the latest confirmed list.",
   "WorkspacesView.the_requested_workspace_is_n_02a520": "The requested workspace ({{v0}}) is not available in this context. No other workspace was substituted.",
   "WorkspacesView.back_to_workspaces_fleet_4e6c1d": "Back to workspaces fleet",
   "WorkspacesView.back_to_my_spaces_3ae8c6": "Back to my spaces",

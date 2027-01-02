@@ -743,3 +743,97 @@ fn m338d_rd022_persistent_session_multiline_reason_preserved_and_ctrl_sanitized(
         Some("pause demandée\npar équipe")
     );
 }
+
+#[test]
+fn m338d_rd012_awaiting_approval_mission_survives_100_newer_terminal_missions() {
+    use crate::aifm::AifmAllowedImageV1;
+    use crate::aifm::auth::{AifmMachineCredentialConfig, AifmMachineRole};
+    use crate::aifm::model::MissionOperationStateV1;
+    use crate::aifm::service::{AifmService, AifmServiceRuntimeOptions, SystemClock};
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::{Arc, Mutex};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let state_dir = root.join("state");
+    std::fs::create_dir_all(&state_dir).unwrap();
+    std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let tok_path = root.join("read.tok");
+    std::fs::write(&tok_path, "m338d-rd012-token-00000000000000000001").unwrap();
+    std::fs::set_permissions(&tok_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let (inst, tenant) = (uid(81), uid(82));
+    let policy_bytes = serde_json::to_vec(&Policy::default_aifm()).unwrap();
+    let policy: Policy = serde_json::from_slice(&policy_bytes).unwrap();
+    let opts = AifmServiceRuntimeOptions {
+        tenant_id: tenant,
+        installation_id: inst,
+        max_active_missions: 32,
+        policy_freshness_window_seconds: 30,
+        watched_policy_file: None,
+        worker_service_account: "unleash-worker".into(),
+        workload_issuer: "https://kubernetes.default.svc".into(),
+        projected_token_audience: "ai-guard".into(),
+        projected_token_expiration_seconds: 600,
+        gvisor_runtime_class_name: Some("gvisor".into()),
+        gvisor_runtime_class_handler: Some("runsc".into()),
+        worker_mtls_secret_name: None,
+        allowed_images: vec![AifmAllowedImageV1 {
+            image_digest: format!("sha256:{}", "a".repeat(64)),
+            image_ref: format!("demo:v1@sha256:{}", "a".repeat(64)),
+        }],
+    };
+    let cred = AifmMachineCredentialConfig {
+        credential_id: "reader".into(),
+        principal_id: uid(83),
+        tenant_id: tenant,
+        installation_id: inst,
+        role: AifmMachineRole::Read,
+        token_file: tok_path,
+        mtls_allowed_identities: vec![],
+    };
+    let visits = Arc::new(Mutex::new(Vec::new()));
+    let (svc, _, _) = AifmService::new_with_allowed_tenants(
+        &state_dir,
+        opts,
+        &[],
+        &[cred],
+        policy,
+        &policy_bytes,
+        Arc::new(CountingBackend(Arc::clone(&visits))),
+        Arc::new(SystemClock),
+        &Redactor::new(vec![]),
+    )
+    .unwrap();
+    let suspended_op = uid(3001);
+    let store = svc.m338d_store_for_test();
+    store.m338d_insert_mission_op_for_test(suspended_op, inst, tenant, 1, true);
+    store.m338d_mark_suspended_for_approval_for_test(suspended_op);
+    for i in 2..=101_u128 {
+        store.m338d_insert_mission_op_for_test(uid(3000 + i), inst, tenant, i as i64, false);
+    }
+    let rows = store
+        .list_mission_operations_for_human_dashboard(inst, tenant, None, 100)
+        .unwrap();
+    assert_eq!(rows.len(), 100);
+    assert!(rows.iter().any(|r| {
+        r.operation_id == suspended_op
+            && !r.quota_held
+            && !r.terminal
+            && r.state == MissionOperationStateV1::SuspendedForApproval
+    }));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let page = rt.block_on(async {
+        svc.list_ephemeral_sandboxes_for_human_scoped(tenant, None)
+            .await
+            .unwrap()
+    });
+    assert_eq!(page.items.len(), 100);
+    assert_eq!(page.awaiting_approval_count, 1);
+    assert!(page.items.iter().any(|item| {
+        item.operation_id == suspended_op && item.display_status == "AWAITING_APPROVAL"
+    }));
+}

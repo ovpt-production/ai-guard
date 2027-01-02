@@ -384,7 +384,7 @@ impl AifmStore {
             .lock()
             .unwrap()
             .execute(
-                "INSERT INTO mission_operations VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                "INSERT INTO mission_operations VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
                 params![
                     row.operation_id.to_string(),
                     key(1).to_string(),
@@ -392,6 +392,10 @@ impl AifmStore {
                     row.data_workspace_id.map(|x| x.to_string()),
                     row.created_at,
                     row.quota_held,
+                    row.terminal,
+                    row.cancel_requested,
+                    row.remove_requested,
+                    row.cleanup_confirmed,
                     serde_json::to_string(row).unwrap()
                 ],
             )
@@ -479,7 +483,7 @@ struct Service {
 }
 impl Service {
     fn init(c: Connection) -> Self {
-        c.execute_batch("CREATE TABLE IF NOT EXISTS mission_operations(operation_id TEXT PRIMARY KEY,installation_id TEXT,tenant_id TEXT,data_workspace_id TEXT,created_at INTEGER,quota_held INTEGER,payload TEXT);
+        c.execute_batch("CREATE TABLE IF NOT EXISTS mission_operations(operation_id TEXT PRIMARY KEY,installation_id TEXT,tenant_id TEXT,data_workspace_id TEXT,created_at INTEGER,quota_held INTEGER,terminal INTEGER,cancel_requested INTEGER,remove_requested INTEGER,cleanup_confirmed INTEGER,payload TEXT);
  CREATE TABLE IF NOT EXISTS persistent_workspaces(workspace_id TEXT PRIMARY KEY,installation_id TEXT,tenant_id TEXT,data_workspace_id TEXT,generation INTEGER,state TEXT,last_active_at INTEGER,idle_sleep_secs INTEGER,expires_at INTEGER,resources_json TEXT)").unwrap();
         Self {
             installation_id: key(1),
