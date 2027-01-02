@@ -121,13 +121,24 @@ class Compactor:
 
     def __init__(self):
         self.escape = ""
+        self.csi_params = bytearray()
 
-    def feed(self, chunk):
-        visible = bytearray()
+    def feed_segments(self, chunk):
+        """Return visible glyph segments split on full-screen clear or alt-screen switches."""
+        segments = [bytearray()]
         for byte in chunk:
             if self.escape == "csi":
                 if 0x40 <= byte <= 0x7E:
+                    params = bytes(self.csi_params)
+                    self.csi_params.clear()
                     self.escape = ""
+                    if (
+                        (byte == ord("J") and params in (b"2", b"3"))
+                        or (byte in (ord("h"), ord("l")) and params in (b"?1049", b"?1047", b"?47"))
+                    ):
+                        segments.append(bytearray())
+                elif len(self.csi_params) < 64:
+                    self.csi_params.append(byte)
             elif self.escape in {"string", "string_escape"}:
                 if byte == 0x07 or (self.escape == "string_escape" and byte == 0x5C):
                     self.escape = ""
@@ -138,17 +149,23 @@ class Compactor:
             elif self.escape == "escape":
                 if byte == 0x5B:
                     self.escape = "csi"
+                    self.csi_params.clear()
                 elif byte in b"]PX^_":
                     self.escape = "string"
                 elif byte in b"()*+-./#%":
                     self.escape = "charset"
                 else:
                     self.escape = ""
+                    if byte == ord("c"):
+                        segments.append(bytearray())
             elif byte == 0x1B:
                 self.escape = "escape"
             elif byte > 0x20 and byte != 0x7F:
-                visible.append(byte)
-        return bytes(visible)
+                segments[-1].append(byte)
+        return [bytes(seg) for seg in segments]
+
+    def feed(self, chunk):
+        return b"".join(self.feed_segments(chunk))
 
 
 class Responder:
@@ -184,34 +201,49 @@ class Responder:
             self.window_started = now
 
     def observe(self, chunk, now, *, allow_answers):
+        if not allow_answers:
+            self.pending = None
         if chunk and not self.output_seen:
             self.output_seen = True
             self.note("output:first", now)
         self.window_bytes += len(chunk)
         self.total_bytes += len(chunk)
         self.activity(now)
-        visible = self.compactor.feed(chunk)
-        if not visible:
-            return
-        window = self.tail + visible
-        latest = None
-        for item in self.screens:
-            index = window.rfind(item.needle, max(0, len(self.tail) - len(item.needle) + 1))
-            if index < 0:
+        segments = self.compactor.feed_segments(chunk)
+        for seg_idx, visible in enumerate(segments):
+            if seg_idx > 0:
+                # A full-screen clear or alt-screen switch breaks continuity with prior text.
+                self.tail = b""
+            if not visible:
                 continue
-            if (not item.keys or not allow_answers) and item.name not in self.seen:
-                self.seen.add(item.name)
-                self.note(f"screen:{item.name}", now)
-            if (allow_answers and item.keys and self.answers.get(item.name, 0) < MAX_ANSWERS
-                    and now - self.answered_at.get(item.name, now - ANSWER_COOLDOWN) >= ANSWER_COOLDOWN
-                    and (latest is None or index > latest[0])):
-                latest = (index, item)
-        # A redrawn screen keeps its first sighting, so animation never postpones its answer.
-        if latest is not None and (self.pending is None or self.pending[0] is not latest[1]):
-            self.note(f"screen:{latest[1].name}", now)
-            self.seen.add(latest[1].name)
-            self.pending = (latest[1], now)
-        self.tail = window[-(self.width - 1):] if self.width > 1 else b""
+            window = self.tail + visible
+            latest_action = None
+            latest_passive_end = -1
+            for item in self.screens:
+                index = window.rfind(item.needle, max(0, len(self.tail) - len(item.needle) + 1))
+                if index < 0:
+                    continue
+                end = index + len(item.needle)
+                if (not item.keys or not allow_answers) and item.name not in self.seen:
+                    self.seen.add(item.name)
+                    self.note(f"screen:{item.name}", now)
+                if not item.keys:
+                    if end > latest_passive_end:
+                        latest_passive_end = end
+                elif (allow_answers and self.answers.get(item.name, 0) < MAX_ANSWERS
+                        and now - self.answered_at.get(item.name, now - ANSWER_COOLDOWN) >= ANSWER_COOLDOWN
+                        and (latest_action is None or end > latest_action[0])):
+                    latest_action = (end, item)
+            if latest_action is not None and latest_action[0] > latest_passive_end:
+                # A redrawn screen keeps its first sighting, so animation never postpones its answer.
+                if self.pending is None or self.pending[0] is not latest_action[1]:
+                    self.note(f"screen:{latest_action[1].name}", now)
+                    self.seen.add(latest_action[1].name)
+                    self.pending = (latest_action[1], now)
+            elif latest_passive_end >= 0:
+                # A non-interactive screen superseded any stale pending keyboard action.
+                self.pending = None
+            self.tail = window[-(self.width - 1):] if self.width > 1 else b""
 
     def due(self, now):
         return self.pending is not None and now - self.pending[1] >= SETTLE
@@ -377,7 +409,7 @@ class PtySession:
                 )
                 return chunk
             except BlockingIOError:
-                pass
+                return b""
         return b""
 
     def wait_receipt(self, receipt, deadline):
@@ -540,7 +572,7 @@ def drive(command, first_receipt, submission, second_receipt, *, timeout, env, c
                         parent.sendall(b"x")
                         session.wait_exit(monotonic() + 45)
                     except (OSError, PtyError):
-                        pass
+                        responder.note("diagnostic:stop_signal_failed")
             exit_status = session.exit_status
             if reason is not None and exit_status is not None and stage != "drain":
                 # The status can arrive before all the child's output. Observe its

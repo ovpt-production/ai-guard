@@ -65,3 +65,5 @@ mod m338_tests;
 mod m338d_governance_tests;
 #[cfg(test)]
 mod m338d_tests;
+#[cfg(test)]
+mod m338ef_tests;

@@ -147,6 +147,12 @@ export function describeCatalogSource(
     };
   }
   if (source === "xai_gateway_live") {
+    if (mixedWithBuiltin) {
+      return {
+        label: translateMessage(locale, "ProvidersAdminView.mixed_source_xai_grok_builtin"),
+        tone: "amber",
+      };
+    }
     return {
       label: translateMessage(locale, "ProvidersAdminView.live_discovery_xai_grok_d4e5f6"),
       tone: "emerald",
@@ -475,6 +481,14 @@ export function ProvidersAdminView({
     }
     return "";
   });
+  const prevInboundQueryRef = useRef<string>(inboundQuery?.trim() ?? "");
+  useEffect(() => {
+    const next = inboundQuery?.trim() ?? "";
+    if (next !== prevInboundQueryRef.current) {
+      prevInboundQueryRef.current = next;
+      setModelSearch(next);
+    }
+  }, [inboundQuery]);
   const [confirmDisableTarget, setConfirmDisableTarget] =
     useState<EnterpriseProviderRecordV1 | null>(null);
 
@@ -617,7 +631,12 @@ export function ProvidersAdminView({
         setModelsStale(true);
       }
     } finally {
-      if (!controller.signal.aborted && startEpoch === modelsMutationEpochRef.current) {
+      if (
+        modelsAbortRef.current === controller &&
+        !controller.signal.aborted &&
+        startEpoch === modelsMutationEpochRef.current
+      ) {
+        modelsAbortRef.current = null;
         setModelsLoading(false);
       }
     }
@@ -1009,7 +1028,11 @@ export function ProvidersAdminView({
           set_as_default: setAsDefault,
         });
         modelsMutationEpochRef.current += 1;
-        modelsAbortRef.current?.abort();
+        if (modelsAbortRef.current) {
+          modelsAbortRef.current.abort();
+          modelsAbortRef.current = null;
+        }
+        setModelsLoading(false);
         setModelsData((prev) =>
           prev
             ? {
@@ -1862,33 +1885,49 @@ export function ProvidersAdminView({
                 value={formValues.kind}
                 disabled={saving}
                 onValueChange={(v) => {
-                  setFormValues((prev) => {
-                    if (v === "xai") {
-                      return {
-                        ...prev,
-                        kind: v,
-                        endpoint: XAI_DEFAULT_ENDPOINT,
-                        placement: "cloud_external",
-                      };
-                    }
-                    const leavingXai = prev.kind === "xai";
-                    const staleXaiEndpoint =
-                      prev.endpoint.trim() === XAI_DEFAULT_ENDPOINT;
-                    return {
-                      ...prev,
-                      kind: v,
-                      endpoint:
-                        leavingXai && staleXaiEndpoint ? "" : prev.endpoint,
-                      placement:
-                        v === "local_openai"
-                          ? "internal_inference"
-                          : v === "aifm_c14_relay"
-                            ? "sovereign_c14"
-                            : leavingXai
-                              ? "cloud_external"
-                              : prev.placement,
-                    };
-                  });
+                  const prev = formValues;
+                  const leavingXai = prev.kind === "xai";
+                  const staleXaiEndpoint =
+                    prev.endpoint.trim() === XAI_DEFAULT_ENDPOINT;
+                  const nextValues: ProviderFormValues =
+                    v === "xai"
+                      ? {
+                          ...prev,
+                          kind: v,
+                          endpoint: XAI_DEFAULT_ENDPOINT,
+                          placement: "cloud_external",
+                        }
+                      : {
+                          ...prev,
+                          kind: v,
+                          endpoint:
+                            leavingXai && staleXaiEndpoint ? "" : prev.endpoint,
+                          placement:
+                            v === "local_openai"
+                              ? "internal_inference"
+                              : v === "aifm_c14_relay"
+                                ? "sovereign_c14"
+                                : leavingXai
+                                  ? "cloud_external"
+                                  : prev.placement,
+                        };
+                  setFormValues(nextValues);
+                  if (nextValues.endpoint !== prev.endpoint) {
+                    const endpointCheck = validateProviderFormFields(nextValues, {
+                      editing: Boolean(editing),
+                      locale: localeRef.current,
+                    }).errors.endpoint;
+                    setFieldErrors((errs) => {
+                      if (!endpointCheck) {
+                        if (!errs.endpoint) return errs;
+                        const next = { ...errs };
+                        delete next.endpoint;
+                        return next;
+                      }
+                      if (!errs.endpoint) return errs;
+                      return { ...errs, endpoint: endpointCheck };
+                    });
+                  }
                 }}
                 placeholder={
                   t("ProvidersAdminView.openai_compatible_api_d4dd92")

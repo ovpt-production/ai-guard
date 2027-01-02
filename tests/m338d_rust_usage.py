@@ -70,7 +70,7 @@ SPANS = {'src/model.rs': [(1, 2), (19, 61), (106, 205)],
  'src/broker_registry.rs': [(86, 92), (290, 299)],
  'src/broker_registry/owned_reservation.rs': [(371, 378)],
  'src/broker_registry/federation.rs': [(8, 41)],
- 'src/identity/access.rs': [(323, 371)],
+ 'src/identity/access.rs': [(327, 375)],
  'src/identity/summary.rs': [(50, 197), (226, 227)],
  'src/audit/human_workers.rs': [(424, 476), (482, 613)],
  'src/audit/human_summary.rs': [(18, 20), (55, 70), (250, 253), (281, 296), (347, 638)]}
@@ -167,7 +167,8 @@ def main():
             args.extend(["--extern",dep+"="+extern(dep)])
         subprocess.run(args,cwd=work,env=env,check=True)
         status=subprocess.run([binary,"--test-threads=1","--format","pretty"],cwd=work,env=env)
-        if LLVM: measure(work,binary,env)
+        if LLVM:
+            measure(work, binary, env)
         return status.returncode
 
 

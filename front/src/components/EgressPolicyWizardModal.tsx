@@ -81,12 +81,14 @@ function serializeDraftSnapshot(
   sessionId: string,
   ttlHours: number,
   destinations: readonly CatalogDestinationV1[],
+  bulkText = "",
 ): string {
   return JSON.stringify({
     selector,
     sessionId: selector === "session" ? sessionId.trim().toLowerCase() : "",
     ttlHours,
     destinations: destinations.map((d) => `${d.host.trim().toLowerCase()}:${d.port}:${d.protocol}`),
+    bulkText,
   });
 }
 
@@ -99,6 +101,7 @@ function serializeInitialDraftKey(draft: EgressWizardInitialDraft | null | undef
     intent: draft.intent ?? "policy_rule",
     presetId: draft.presetId ?? null,
     destinations: draft.destinations.map((d) => `${d.host.trim().toLowerCase()}:${d.port}:${d.protocol}`),
+    bulkText: draft.bulkText ?? "",
   });
 }
 
@@ -141,7 +144,14 @@ export interface EgressWizardInitialDraft {
   ttlHours: number;
   intent?: "policy_rule" | "temporary_grant";
   presetId?: string | null;
+  bulkText?: string;
 }
+
+type HostFieldErrorState =
+  | { kind: "target"; raw: string }
+  | { kind: "max_capacity" }
+  | { kind: "duplicate"; host: string; port: number }
+  | null;
 
 interface PresetUndoSnapshot {
   kind: "preset" | "clear_all";
@@ -242,8 +252,31 @@ export function EgressPolicyWizardModal({
   // UX-17 / AUI-1784: Field-scoped errors + inline modal error inside <dialog> (zero toast.error).
   const [modalError, setModalError] = useState<string | null>(null);
   const [sessionFieldError, setSessionFieldError] = useState<string | null>(null);
-  const [hostFieldError, setHostFieldError] = useState<string | null>(null);
-  const [portFieldError, setPortFieldError] = useState<string | null>(null);
+  const [hostFieldErrorState, setHostFieldErrorState] = useState<HostFieldErrorState>(null);
+  const [portFieldErrorRaw, setPortFieldErrorRaw] = useState<string | null>(null);
+
+  const hostFieldError = useMemo(() => {
+    if (!hostFieldErrorState) return null;
+    if (hostFieldErrorState.kind === "max_capacity") {
+      return translateMessage(locale, "EgressPolicyWizardModal.maximum_capacity_reached_a_d_f5c002", {
+        v0: MAX_DRAFT_DESTINATIONS,
+      });
+    }
+    if (hostFieldErrorState.kind === "duplicate") {
+      return translateMessage(locale, "EgressPolicyWizardModal.destination_is_already_in_th_415f2f", {
+        v0: hostFieldErrorState.host,
+        v1: hostFieldErrorState.port,
+      });
+    }
+    const check = validateEgressTargetInput(hostFieldErrorState.raw, locale);
+    return check.valid ? null : check.message;
+  }, [hostFieldErrorState, locale]);
+
+  const portFieldError = useMemo(() => {
+    if (portFieldErrorRaw === null) return null;
+    const check = validateEgressPortInput(portFieldErrorRaw, locale);
+    return check.valid ? null : check.message;
+  }, [portFieldErrorRaw, locale]);
 
   const openEpochRef = useRef(0);
   const draftVersionRef = useRef(0);
@@ -342,12 +375,10 @@ export function EgressPolicyWizardModal({
     setRevisionDriftNotice(null);
     setModalError(null);
     setSessionFieldError(null);
-    setHostFieldError(null);
-    setPortFieldError(null);
+    setHostFieldErrorState(null);
+    setPortFieldErrorRaw(null);
     setHostPick("");
     setPortPick("443");
-    setBulkOpen(false);
-    setBulkText("");
     setBulkPendingIssues([]);
     setDraftFilter("");
     setPresetUndo(null);
@@ -356,13 +387,16 @@ export function EgressPolicyWizardModal({
       const nextTtl = initialDraft.ttlHours > 0 ? initialDraft.ttlHours : 24;
       const nextSid = initialDraft.sessionId ?? "";
       const nextDests = initialDraft.destinations.map((d) => ({ ...d }));
+      const nextBulkText = initialDraft.bulkText ?? "";
       setWizardIntent(initialDraft.intent ?? "policy_rule");
       setSelectedPresetId(initialDraft.presetId ?? null);
       setTargetScope(initialDraft.selector);
       setSessionId(nextSid);
       setDestinations(nextDests);
       setTtlHours(nextTtl);
-      initialSnapshotRef.current = serializeDraftSnapshot(initialDraft.selector, nextSid, nextTtl, nextDests);
+      setBulkText(nextBulkText);
+      setBulkOpen(nextBulkText.trim().length > 0);
+      initialSnapshotRef.current = serializeDraftSnapshot(initialDraft.selector, nextSid, nextTtl, nextDests, nextBulkText);
     } else {
       setWizardIntent("policy_rule");
       setSelectedPresetId(null);
@@ -370,7 +404,9 @@ export function EgressPolicyWizardModal({
       setSessionId("");
       setDestinations([]);
       setTtlHours(24);
-      initialSnapshotRef.current = serializeDraftSnapshot("tenant", "", 24, []);
+      setBulkText("");
+      setBulkOpen(false);
+      initialSnapshotRef.current = serializeDraftSnapshot("tenant", "", 24, [], "");
     }
   }, [initialDraft, open]);
 
@@ -386,8 +422,8 @@ export function EgressPolicyWizardModal({
   }, []);
 
   const currentSnapshot = useMemo(
-    () => serializeDraftSnapshot(targetScope, sessionId, ttlHours, destinations),
-    [destinations, sessionId, targetScope, ttlHours],
+    () => serializeDraftSnapshot(targetScope, sessionId, ttlHours, destinations, bulkText),
+    [bulkText, destinations, sessionId, targetScope, ttlHours],
   );
   const isDirty =
     open &&
@@ -450,8 +486,8 @@ function compactSessionRef(id: string): string {
   const clearStep1Errors = () => {
     setModalError(null);
     setSessionFieldError(null);
-    setHostFieldError(null);
-    setPortFieldError(null);
+    setHostFieldErrorState(null);
+    setPortFieldErrorRaw(null);
     setSimError(null);
   };
 
@@ -513,23 +549,21 @@ function compactSessionRef(id: string): string {
     const hostCheck = validateEgressTargetInput(hostPick, locale);
     const portCheck = validateEgressPortInput(portPick, locale);
     if (!hostCheck.valid) {
-      setHostFieldError(hostCheck.message);
-      setPortFieldError(portCheck.valid ? null : portCheck.message);
+      setHostFieldErrorState({ kind: "target", raw: hostPick });
+      setPortFieldErrorRaw(portCheck.valid ? null : portPick);
       focusHostControl();
       return;
     }
-    setHostFieldError(null);
+    setHostFieldErrorState(null);
     if (!portCheck.valid) {
-      setPortFieldError(portCheck.message);
+      setPortFieldErrorRaw(portPick);
       portInputRef.current?.focus();
       return;
     }
-    setPortFieldError(null);
+    setPortFieldErrorRaw(null);
 
     if (destinations.length >= MAX_DRAFT_DESTINATIONS) {
-      const msg =
-        t("EgressPolicyWizardModal.maximum_capacity_reached_a_d_f5c002", { v0: MAX_DRAFT_DESTINATIONS });
-      setHostFieldError(msg);
+      setHostFieldErrorState({ kind: "max_capacity" });
       focusHostControl();
       return;
     }
@@ -538,9 +572,7 @@ function compactSessionRef(id: string): string {
       (d) => d.host.toLowerCase() === hostCheck.normalized.toLowerCase() && d.port === portCheck.port,
     );
     if (duplicate) {
-      const msg =
-        t("EgressPolicyWizardModal.destination_is_already_in_th_415f2f", { v0: hostCheck.normalized, v1: portCheck.port });
-      setHostFieldError(msg);
+      setHostFieldErrorState({ kind: "duplicate", host: hostCheck.normalized, port: portCheck.port });
       focusHostControl();
       return;
     }
@@ -570,8 +602,8 @@ function compactSessionRef(id: string): string {
 
   const applyBulkImport = () => {
     if (controlsLocked) return;
-    setHostFieldError(null);
-    setPortFieldError(null);
+    setHostFieldErrorState(null);
+    setPortFieldErrorRaw(null);
     // AUI-1774: Validate both hosts (anti-SSRF) and explicit ports (never silently coerce invalid ports to 443).
     const { valid: validated, rejected } = parseAndValidateBulkDestinations(bulkText, locale);
     if (validated.length === 0 && rejected.length === 0) {
@@ -687,8 +719,8 @@ function compactSessionRef(id: string): string {
     if (simulating || simulatingRef.current || committing || discardPromptOpen) return;
     // AUI-1783: Clear stale Step 1 destination errors before validating/simulating.
     setModalError(null);
-    setHostFieldError(null);
-    setPortFieldError(null);
+    setHostFieldErrorState(null);
+    setPortFieldErrorRaw(null);
 
     if (targetScope === "session" && (!UUID_RE.test(sessionId.trim()) || sessionId.trim() === NIL_UUID)) {
       const msg =
@@ -1216,8 +1248,8 @@ function compactSessionRef(id: string): string {
       return;
     }
     setModalError(null);
-    setHostFieldError(null);
-    setPortFieldError(null);
+    setHostFieldErrorState(null);
+    setPortFieldErrorRaw(null);
     if (targetScope === "session" && (!UUID_RE.test(sessionId.trim()) || sessionId.trim() === NIL_UUID)) {
       const msg = t("EgressPolicyWizardModal.select_a_valid_target_sessio_5b7804");
       setSessionFieldError(msg);
@@ -1413,6 +1445,7 @@ function compactSessionRef(id: string): string {
     ttlHours,
     intent: wizardIntent,
     presetId: selectedPresetId,
+    bulkText: bulkText.length > 0 ? bulkText : undefined,
   });
 
   // AUI-1782 / AUI-4417 / AUI-5182:
@@ -2135,11 +2168,11 @@ function compactSessionRef(id: string): string {
                     disabled={controlsLocked}
                     onChange={(val) => {
                       setHostPick(val);
-                      if (hostFieldError) setHostFieldError(null);
+                      if (hostFieldError) setHostFieldErrorState(null);
                       const matched = knownHosts.find((h) => h.host === val);
                       if (matched) {
                         setPortPick(String(matched.port));
-                        if (portFieldError) setPortFieldError(null);
+                        if (portFieldError) setPortFieldErrorRaw(null);
                       }
                     }}
                     options={hostOptions}
@@ -2178,7 +2211,7 @@ function compactSessionRef(id: string): string {
                     disabled={controlsLocked}
                     onChange={(e) => {
                       setPortPick(e.target.value);
-                      if (portFieldError) setPortFieldError(null);
+                      if (portFieldError) setPortFieldErrorRaw(null);
                     }}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" && !controlsLocked) {

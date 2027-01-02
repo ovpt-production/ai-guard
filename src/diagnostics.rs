@@ -1582,14 +1582,16 @@ impl<'a> Inspection<'a> {
 /// printed. Returns the kept entries and the number left out.
 fn bounded<T: Serialize>(entries: Vec<T>) -> (Vec<T>, u64) {
     let total = entries.len();
-    let mut bytes = 0_usize;
+    let mut bytes = 2_usize;
     let mut kept = Vec::new();
     for entry in entries {
         let size = serde_json::to_vec(&entry).map_or(usize::MAX, |encoded| encoded.len());
-        bytes = bytes.saturating_add(size).saturating_add(1);
-        if kept.len() == report::MAX_LISTED_ENTRIES || bytes > report::MAX_ENTRY_LIST_BYTES {
+        let sep = usize::from(!kept.is_empty());
+        let next = bytes.saturating_add(sep).saturating_add(size);
+        if kept.len() == report::MAX_LISTED_ENTRIES || next > report::MAX_ENTRY_LIST_BYTES {
             break;
         }
+        bytes = next;
         kept.push(entry);
     }
     let omitted = count(total - kept.len());

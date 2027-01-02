@@ -48,7 +48,7 @@ SUPPORT = ['src/redaction.rs']
 DEPS_NEEDED = ['anyhow', 'chrono', 'hex', 'regex', 'serde', 'serde_json', 'sha2', 'tempfile', 'uuid', 'tokio']
 SPANS = {'src/model.rs': [(1, 2), (19, 61), (106, 195)],
  'src/adapters.rs': [(1, 486)],
- 'src/adapters/claude.rs': [(1, 277)],
+ 'src/adapters/claude.rs': [(1, 304)],
  'src/adapters/codex.rs': [(1, 316)],
  'src/adapters/hooks.rs': [(1, 268)],
  'src/redaction.rs': [(1, 369)],
@@ -144,7 +144,8 @@ def main():
             args.extend(["--extern",dep+"="+extern(dep)])
         subprocess.run(args,cwd=work,env=env,check=True)
         status=subprocess.run([binary,"--test-threads=1","--format","pretty"],cwd=work,env=env)
-        if LLVM: measure(work,binary,env)
+        if LLVM:
+            measure(work, binary, env)
         return status.returncode
 
 

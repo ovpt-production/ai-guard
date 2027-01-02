@@ -46,7 +46,7 @@ def project(work, path, keep, inserts=None):
 def sources(work):
     project(work, "src/guard_v1/wire.rs", [(40,65)])
     project(work, "src/identity/types.rs", [(333,347)])
-    project(work, "src/identity/access.rs", [(153,195)])
+    project(work, "src/identity/access.rs", [(157,199)])
     project(work, "src/audit/guard_v1.rs", [(14,14),(17,17)])
     project(work, "src/audit/egress_decisions.rs", [(34,34),(36,37)])
     project(work, "src/audit/human/trends.rs", [(6,52),(85,105),(142,163)], {

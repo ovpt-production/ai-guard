@@ -56,7 +56,12 @@ SPANS = {'src/aifm/model.rs': [(19, 19), (21, 21), (344, 398), (686, 763), (790,
                                        (514, 519),
                                        (592, 604),
                                        (1151, 1161)],
- 'src/aifm/store.rs': [(4841, 5016), (5864, 5944), (6026, 6044), (6072, 6076), (7234, 7257), (7306, 7317)],
+ 'src/aifm/store.rs': [(4844, 5119),
+                       (5967, 6047),
+                       (6129, 6147),
+                       (6175, 6179),
+                       (7337, 7360),
+                       (7409, 7420)],
  'src/aifm/service.rs': [(951, 972),
                          (980, 986),
                          (1050, 1090),
@@ -72,28 +77,29 @@ SPANS = {'src/aifm/model.rs': [(19, 19), (21, 21), (344, 398), (686, 763), (790,
                          (3633, 3683),
                          (3874, 3946),
                          (3984, 3988),
-                         (4000, 4010),
-                         (4019, 4092),
-                         (8968, 8979)],
+                         (4000, 4012),
+                         (4021, 4121),
+                         (8997, 9008)],
  'src/aifm/service/ephemeral.rs': [(1, 9)]}
 ADAPTERS = {'src/aifm/persistent_workspaces.rs': {520: '}'},
- 'src/aifm/store.rs': {4840: 'impl AifmStore {',
-                       6025: 'fn check_new(&self, '
+ 'src/aifm/store.rs': {4843: 'impl AifmStore {',
+                       6128: 'fn check_new(&self, '
                              'record:&PersistentWorkspaceRecordV1,max_for_data_workspace:Option<u32>,max_total_storage_gib:u32)->Result<(),AifmStoreError>{let '
                              'mut c=self.db.lock().unwrap();let tx=c.transaction()?;let '
                              'dws_id=record.data_workspace_id.unwrap();',
-                       6045: 'return Err(AifmStoreError::QuotaExceeded); }}',
-                       6077: 'return Err(AifmStoreError::QuotaExceeded); } Ok(())}',
-                       7305: 'fn '
+                       6148: 'return Err(AifmStoreError::QuotaExceeded); }}',
+                       6180: 'return Err(AifmStoreError::QuotaExceeded); } Ok(())}',
+                       7408: 'fn '
                              'check_start(&self,record:&PersistentWorkspaceRecordV1,now_unix:i64,max_total_storage_gib:u32)->Result<(),AifmStoreError>{let '
                              'mut c=self.db.lock().unwrap();let tx=c.transaction()?;let '
-                             'workspace_id=record.workspace_id;let installation_id=record.installation_id;',
-                       7318: 'return Err(AifmStoreError::QuotaExceeded);} Ok(())}}'},
+                             'workspace_id=record.workspace_id;let '
+                             'installation_id=record.installation_id;',
+                       7421: 'return Err(AifmStoreError::QuotaExceeded);} Ok(())}}'},
  'src/aifm/service.rs': {1699: 'impl Service {',
                          3088: 'fn '
                                'readiness(&self,record:&PersistentWorkspaceRecordV1)->Result<PersistentWorkspaceReadinessV1,AifmServiceError>{',
-                         4018: 'let synthetic_reader=();',
-                         4093: '}'}}
+                         4020: 'let synthetic_reader=();',
+                         4122: '}'}}
 MODULES = {}
 
 def sources(work):
@@ -175,7 +181,8 @@ def main():
             args.extend(["--extern",dep+"="+extern(dep)])
         subprocess.run(args,cwd=work,env=env,check=True)
         status=subprocess.run([binary,"--test-threads=1","--format","pretty"],cwd=work,env=env)
-        if LLVM: measure(work,binary,env)
+        if LLVM:
+            measure(work, binary, env)
         return status.returncode
 
 

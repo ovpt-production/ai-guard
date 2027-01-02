@@ -262,13 +262,15 @@ doctor:
 	node_req=$${node_req:-">=22.12.0"}; \
 	if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then \
 	  node_ver=$$(node --version); \
-	  if node -e 'const [req,cur]=process.argv.slice(1); const p=s=>s.replace(/^[^0-9]*/,"").split(".").map(Number); const a=p(cur),b=p(req); for(let i=0;i<3;i++){if((a[i]||0)!==(b[i]||0))process.exit((a[i]||0)>(b[i]||0)?0:1);} process.exit(0);' "$$node_req" "$$node_ver" 2>/dev/null; then \
+	  if node -e 'const [req,cur]=process.argv.slice(1); const p=s=>{const m=s.trim().match(/^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?/); return m?[Number(m[1]),Number(m[2]||0),Number(m[3]||0)]:null;}; const a=p(cur),b=p(req.replace(/^[^0-9]*/,"")); if(!a||!b)process.exit(1); for(let i=0;i<3;i++){if(a[i]!==b[i])process.exit(a[i]>b[i]?0:1);} process.exit(0);' "$$node_req" "$$node_ver" 2>/dev/null; then \
 	    printf '  [OK]   Node/npm  : %s / npm %s (requis : %s)\n' "$$node_ver" "$$(npm --version)" "$$node_req"; \
 	  else \
 	    printf '  [WARN] Node/npm  : %s trop ancien (requis pour `front/` : Node %s)\n' "$$node_ver" "$$node_req"; \
+	    if [ "$(QUICKSTART_MODE)" = "native" ]; then issues=$$((issues + 1)); fi; \
 	  fi; \
 	else \
 	  printf '  [WARN] Node/npm  : absent (requis pour `make up-native` / `front/`; installez Node 22.12.0+ / %s)\n' "$$node_req"; \
+	  if [ "$(QUICKSTART_MODE)" = "native" ]; then issues=$$((issues + 1)); fi; \
 	fi; \
 	if [ -n "$(OPENSSL_BIN)" ] && [ -x "$(OPENSSL_BIN)" ]; then \
 	  ov=$$("$(OPENSSL_BIN)" version 2>/dev/null || true); \
@@ -339,6 +341,19 @@ doctor:
 
 check-ports:
 	@set -eu; \
+	for port_pair in "GATEWAY_PORT:$(GATEWAY_PORT)" "DASHBOARD_PORT:$(DASHBOARD_PORT)"; do \
+	  pname=$${port_pair%%:*}; pval=$${port_pair#*:}; \
+	  case "$$pval" in \
+	    ""|0*|*[!0-9]*|??????*) \
+	      printf '[ERREUR] %s="%s" invalide (attendu : entier entre 1 et 65535).\n' "$$pname" "$$pval" >&2; exit 1 ;; \
+	  esac; \
+	  if [ "$$pval" -lt 1 ] || [ "$$pval" -gt 65535 ]; then \
+	    printf '[ERREUR] %s="%s" hors plage (attendu : entier entre 1 et 65535).\n' "$$pname" "$$pval" >&2; exit 1; \
+	  fi; \
+	done; \
+	if [ "$(GATEWAY_PORT)" -eq "$(DASHBOARD_PORT)" ]; then \
+	  printf '[ERREUR] GATEWAY_PORT (%s) et DASHBOARD_PORT (%s) doivent être distincts.\n' "$(GATEWAY_PORT)" "$(DASHBOARD_PORT)" >&2; exit 1; \
+	fi; \
 	for port_pair in "Gateway:$(GATEWAY_PORT)" "Dashboard:$(DASHBOARD_PORT)"; do \
 	  label=$${port_pair%%:*}; port=$${port_pair##*:}; \
 	  busy=0; \
@@ -375,28 +390,45 @@ quickstart: doctor check-ports
 	    mode="native"; \
 	  fi; \
 	fi; \
-	printf '[quickstart] Mode retenu : %s (surchargeable via QUICKSTART_MODE=native|docker)\n' "$$mode"; \
+	printf '[quickstart] Mode retenu : %s (surchargeable via QUICKSTART_MODE=auto|native|docker|docker-cached)\n' "$$mode"; \
 	if [ "$$mode" = "docker-cached" ]; then \
 	  $(MAKE) --no-print-directory docker-local-sqlite PROFILE="$(QUICKSTART_PROFILE)" SKIP_IMAGE_BUILD=1 ALLOW_ROOTFUL="$(ALLOW_ROOTFUL)" GATEWAY_PORT="$(GATEWAY_PORT)" DASHBOARD_PORT="$(DASHBOARD_PORT)"; \
 	  cred="$(CFG_DOCKER_SQLITE)/native-local/credential"; \
 	elif [ "$$mode" = "docker" ]; then \
 	  $(MAKE) --no-print-directory docker-local-sqlite PROFILE="$(QUICKSTART_PROFILE)" ALLOW_ROOTFUL="$(ALLOW_ROOTFUL)" GATEWAY_PORT="$(GATEWAY_PORT)" DASHBOARD_PORT="$(DASHBOARD_PORT)"; \
 	  cred="$(CFG_DOCKER_SQLITE)/native-local/credential"; \
-	else \
+	elif [ "$$mode" = "native" ]; then \
 	  $(MAKE) --no-print-directory native-local-sqlite PROFILE="$(QUICKSTART_PROFILE)" GATEWAY_PORT="$(GATEWAY_PORT)" DASHBOARD_PORT="$(DASHBOARD_PORT)"; \
 	  cred="$(CFG_NATIVE_SQLITE)/native/closure/initial-operator/credential"; \
+	else \
+	  printf '[ERREUR] QUICKSTART_MODE="%s" invalide (attendu : auto, native, docker ou docker-cached).\n' "$$mode" >&2; exit 1; \
 	fi; \
 	printf '[quickstart] Attente /healthz sur Gateway (:%s) et Dashboard (:%s)...\n' "$(GATEWAY_PORT)" "$(DASHBOARD_PORT)"; \
+	for port_pair in "GATEWAY_PORT:$(GATEWAY_PORT)" "DASHBOARD_PORT:$(DASHBOARD_PORT)"; do \
+	  pname=$${port_pair%%:*}; pval=$${port_pair#*:}; \
+	  case "$$pval" in \
+	    ""|0*|*[!0-9]*|??????*) \
+	      printf '[ERREUR] %s="%s" invalide (attendu : entier entre 1 et 65535).\n' "$$pname" "$$pval" >&2; exit 1 ;; \
+	  esac; \
+	  if [ "$$pval" -lt 1 ] || [ "$$pval" -gt 65535 ]; then \
+	    printf '[ERREUR] %s="%s" hors plage (attendu : entier entre 1 et 65535).\n' "$$pname" "$$pval" >&2; exit 1; \
+	  fi; \
+	done; \
+	if [ "$(GATEWAY_PORT)" -eq "$(DASHBOARD_PORT)" ]; then \
+	  printf '[ERREUR] GATEWAY_PORT (%s) et DASHBOARD_PORT (%s) doivent être distincts.\n' "$(GATEWAY_PORT)" "$(DASHBOARD_PORT)" >&2; exit 1; \
+	fi; \
 	ok=0; \
-	for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do \
+	for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do \
 	  if curl -sf --max-time 2 "http://127.0.0.1:$(GATEWAY_PORT)/healthz" >/dev/null 2>&1 \
 	     && curl -sf --max-time 2 "http://127.0.0.1:$(DASHBOARD_PORT)/healthz" >/dev/null 2>&1; then \
 	    ok=1; break; \
 	  fi; \
-	  sleep 1; \
+	  if [ "$$attempt" -lt 15 ]; then \
+	    sleep 1; \
+	  fi; \
 	done; \
 	if [ "$$ok" -ne 1 ]; then \
-	  printf '[ERREUR] /healthz indisponible après 15s. Consultez `make logs`.\n' >&2; exit 1; \
+	  printf '[ERREUR] /healthz indisponible après 15 tentatives (délai max 2s par contrôle, pause 1s entre essais). Consultez `make logs`.\n' >&2; exit 1; \
 	fi; \
 	printf '[quickstart] Smoke test cryptographique (verify-audit)...\n'; \
 	"$(CARGO_TARGET_DIR)/$(QUICKSTART_PROFILE)/agentsandbox" verify-audit \
@@ -479,6 +511,19 @@ demo:
 test-quick:
 	@set -eu; \
 	printf '\n=== ai-guard test-quick ===\n'; \
+	for port_pair in "GATEWAY_PORT:$(GATEWAY_PORT)" "DASHBOARD_PORT:$(DASHBOARD_PORT)"; do \
+	  pname=$${port_pair%%:*}; pval=$${port_pair#*:}; \
+	  case "$$pval" in \
+	    ""|0*|*[!0-9]*|??????*) \
+	      printf '[ERREUR] %s="%s" invalide (attendu : entier entre 1 et 65535).\n' "$$pname" "$$pval" >&2; exit 1 ;; \
+	  esac; \
+	  if [ "$$pval" -lt 1 ] || [ "$$pval" -gt 65535 ]; then \
+	    printf '[ERREUR] %s="%s" hors plage (attendu : entier entre 1 et 65535).\n' "$$pname" "$$pval" >&2; exit 1; \
+	  fi; \
+	done; \
+	if [ "$(GATEWAY_PORT)" -eq "$(DASHBOARD_PORT)" ]; then \
+	  printf '[ERREUR] GATEWAY_PORT (%s) et DASHBOARD_PORT (%s) doivent être distincts.\n' "$(GATEWAY_PORT)" "$(DASHBOARD_PORT)" >&2; exit 1; \
+	fi; \
 	if ! curl -sf --max-time 2 "http://127.0.0.1:$(GATEWAY_PORT)/healthz" >/dev/null 2>&1; then \
 	  printf '[NOT_RUN] Gateway indisponible sur le port %s.\n' "$(GATEWAY_PORT)" >&2; exit 1; \
 	fi; \

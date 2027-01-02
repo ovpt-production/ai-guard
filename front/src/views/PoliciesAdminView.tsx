@@ -370,7 +370,12 @@ export function PoliciesAdminView({
           setPolicyStale(true);
         }
       } finally {
-        if (!controller.signal.aborted && startEpoch === policyMutationEpochRef.current) {
+        if (
+          policyAbortRef.current === controller &&
+          !controller.signal.aborted &&
+          startEpoch === policyMutationEpochRef.current
+        ) {
+          policyAbortRef.current = null;
           setPolicyLoading(false);
         }
       }
@@ -654,7 +659,11 @@ export function PoliciesAdminView({
         aifm_skills_auto_sync: draft.autoSyncSkills,
       });
       policyMutationEpochRef.current += 1;
-      policyAbortRef.current?.abort();
+      if (policyAbortRef.current) {
+        policyAbortRef.current.abort();
+        policyAbortRef.current = null;
+      }
+      setPolicyLoading(false);
       prevServerPolicyRef.current = res.policy;
       setPolicyResp((prev) =>
         prev

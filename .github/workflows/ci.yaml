@@ -75,7 +75,7 @@ jobs:
           python3 -B tests/e2e/test_run_provider_broker.py BrokerRecipeTests
       - name: Rust unit tests and provider matrix regressions
         run: cargo test --locked --offline --lib --bins --example provider-matrix --example third_party_notices --no-fail-fast
-      - name: M338 SQL, Python & Rust business/observation contract regressions (Editions C & D)
+      - name: M338 SQL, Python, Quick Start & Rust contract regressions (Editions C, D, E, F & G)
         shell: bash
         run: |
           set -euo pipefail
@@ -89,6 +89,29 @@ jobs:
           python3 -B tests/m338d_rust_workspaces.py
           python3 -B tests/m338d_rust_usage.py
           python3 -B tests/m338d_rust_history.py
+          python3 -B tests/m338e_metrage_arret.py
+          python3 -B tests/m338e_metrage_compteurs.py
+          python3 -B tests/m338e_metrage_dialogue.py
+          python3 -B tests/m338e_metrage_format.py
+          python3 -B tests/m338e_metrage_mesures.py
+          python3 -B tests/m338e_metrage_modeles.py
+          python3 -B tests/m338e_metrage_retour.py
+          python3 -B tests/m338f_metrage_activite.py
+          python3 -B tests/m338f_metrage_catalogue.py
+          python3 -B tests/m338f_metrage_compteurs.py
+          python3 -B tests/m338f_metrage_heures.py
+          python3 -B tests/m338f_metrage_missions.py
+          python3 -B tests/m338f_metrage_modeles.py
+          python3 -B tests/m338f_metrage_pool.py
+          python3 -B tests/m338f_metrage_retour.py
+          python3 -B -m unittest tests/m338g_aig_dates.py -v
+          python3 -B -m unittest tests/m338g_aig_grammaire.py -v
+          python3 -B -m unittest tests/m338g_aig_histogramme.py -v
+          python3 -B -m unittest tests/m338g_aig_journal.py -v
+          python3 -B -m unittest tests/m338g_aig_libelles.py -v
+          python3 -B -m unittest tests/m338g_aig_listes.py -v
+          python3 -B -m unittest tests/m338g_aig_veille.py -v
+          python3 -B -m unittest tests/test_m338f_ossa_guides.py tests/test_m338f_ossa_startup.py -v
           if python3 -B -m pytest --version >/dev/null 2>&1; then
             PYTEST_PY="python3"
           else
@@ -98,7 +121,11 @@ jobs:
           fi
           PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 "$PYTEST_PY" -B -m pytest --assert=plain --disable-warnings -p no:cacheprovider --tb=short -q \
             tests/test_m338d_py_recettes.py \
-            tests/test_m338d_py_versions.py
+            tests/test_m338d_py_versions.py \
+            tests/test_m338e_py_demarrage_terminal.py \
+            tests/test_m338e_py_livraison.py \
+            tests/test_m338f_py_bilans.py \
+            tests/test_m338f_py_canaux.py
       - name: Check release archives with the operator CLI
         run: cargo test --locked --offline --test release_workflow_guard
       - name: OVPT release pipeline zero-AI contract unit tests
@@ -346,11 +373,25 @@ jobs:
         run: |
           flock -w 600 "${RUNNER_TOOL_CACHE:-$RUNNER_TEMP}/.aiguard-rustup.lock" rustc --version
           printf 'RUSTC=%s\n' "$(rustup which rustc)" >> "$GITHUB_ENV"
-      - name: Test with V8 branch and line coverage ratchet
-        run: npm run test:coverage
-      - name: M338 locale parity and SQL expression/domain/combination contracts
+      - name: Install jsdom in isolated RUNNER_TEMP for M338 E+F frontend unit tests (ignore-scripts)
         working-directory: .
         run: |
+          mkdir -p "$RUNNER_TEMP/m338-jsdom"
+          npm --prefix "$RUNNER_TEMP/m338-jsdom" install --no-save --ignore-scripts --no-audit --no-fund jsdom@26.1.0
+          printf 'NODE_PATH=%s\n' "$RUNNER_TEMP/m338-jsdom/node_modules" >> "$GITHUB_ENV"
+      - name: Test with V8 branch and line coverage ratchet
+        run: npm run test:coverage
+      - name: M338 locale parity, E+F frontend inventory and SQL expression/domain/combination contracts
+        working-directory: .
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          m338_ef_front=(front/tests/m338e-aig-*.test.mjs front/tests/m338f-aig-*.test.mjs)
+          if (( ${#m338_ef_front[@]} != 26 )); then
+            echo "Expected 26 M338 E+F frontend test files (covered by npm run test:coverage), found ${#m338_ef_front[@]}" >&2
+            exit 1
+          fi
           python3 -B -m unittest tests/m338b_locale_parity.py -v
           node --test tests/m338c_sql_domains.test.mjs tests/m338c_sql_expressions.test.mjs tests/m338c_sql_combinations.test.mjs
 

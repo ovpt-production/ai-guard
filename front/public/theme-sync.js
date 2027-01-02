@@ -35,6 +35,7 @@
 
   var listeners = [];
   var initialized = false;
+  var notifyGeneration = 0;
   var currentPreference = DEFAULT_PREFERENCE;
   var currentTheme = "light";
   var mediaQueryList = null;
@@ -183,9 +184,14 @@
   }
 
   function notifySubscribers() {
+    notifyGeneration += 1;
+    var generation = notifyGeneration;
     var snapshot = { theme: currentTheme, preference: currentPreference };
     var activeListeners = listeners.slice();
     for (var i = 0; i < activeListeners.length; i += 1) {
+      if (generation !== notifyGeneration) {
+        return;
+      }
       try {
         activeListeners[i](snapshot);
       } catch (_err) {

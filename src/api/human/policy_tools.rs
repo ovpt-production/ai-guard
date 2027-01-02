@@ -2759,7 +2759,7 @@ fn deterministic_explain(
 // Handler 3 — POST /api/v1/human/policy/explain (Opt-In, Zero-Secret, Re-Validated)
 // ============================================================================
 
-const MAX_EXPLAIN_RECOMMENDED_TTL_HOURS: u32 = 720;
+const MAX_EXPLAIN_RECOMMENDED_TTL_HOURS: u32 = 168;
 
 fn build_proposed_patch_from_diff(
     mode: &str,

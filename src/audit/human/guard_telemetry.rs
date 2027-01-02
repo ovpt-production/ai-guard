@@ -1246,13 +1246,13 @@ impl Store {
                             json_extract(e.payload,'$.data.data_workspace_id'),
                             json_extract(e.payload,'$.data.data_workspace_slug'),
                             COALESCE(
-                                json_extract(e.payload,'$.data.requester_display_name'),
-                                json_extract(e.payload,'$.data.actor_display_name'),
-                                json_extract(e.payload,'$.data.persistent_workspace_owner'),
-                                json_extract(e.payload,'$.data.owner_display_name'),
-                                json_extract(e.payload,'$.data.actor_id'),
-                                json_extract(e.payload,'$.data.requester_id'),
-                                json_extract(e.payload,'$.data.principal_id')
+                                NULLIF(TRIM(json_extract(e.payload,'$.data.requester_display_name'), char(9, 10, 13, 32)), ''),
+                                NULLIF(TRIM(json_extract(e.payload,'$.data.actor_display_name'), char(9, 10, 13, 32)), ''),
+                                NULLIF(TRIM(json_extract(e.payload,'$.data.persistent_workspace_owner'), char(9, 10, 13, 32)), ''),
+                                NULLIF(TRIM(json_extract(e.payload,'$.data.owner_display_name'), char(9, 10, 13, 32)), ''),
+                                NULLIF(TRIM(json_extract(e.payload,'$.data.actor_id'), char(9, 10, 13, 32)), ''),
+                                NULLIF(TRIM(json_extract(e.payload,'$.data.requester_id'), char(9, 10, 13, 32)), ''),
+                                NULLIF(TRIM(json_extract(e.payload,'$.data.principal_id'), char(9, 10, 13, 32)), '')
                             )
                        FROM guard_v1_evaluations g
                        LEFT JOIN events e ON e.seq = g.audit_seq
