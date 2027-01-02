@@ -224,9 +224,6 @@ def resolve_oci_tags(
                 reason="pull_request builds never push remote OCI tags",
             )
 
-        chan = (explicit_channel or "").strip().lower()
-        if chan and chan not in ("dev", "qa"):
-            raise ValueError(f"Invalid publish channel {chan!r}: only 'dev' and 'qa' are permitted in publish workflows")
         if rname not in ("dev", "main"):
             return TagResolution(
                 channel="non-protected-branch",
@@ -238,8 +235,13 @@ def resolve_oci_tags(
                 source_candidates=[],
                 reason=f"branch {rname!r} is neither 'dev' nor 'main' — push disabled",
             )
+
+        chan = (explicit_channel or "").strip().lower()
         if not chan:
             chan = "qa" if rname == "main" else "dev"
+
+        if chan not in ("dev", "qa"):
+            raise ValueError(f"Invalid publish channel {chan!r}: only 'dev' and 'qa' are permitted in publish workflows")
 
         exp_tag = (explicit_tag or "").strip()
         if exp_tag:
@@ -247,7 +249,7 @@ def resolve_oci_tags(
                 raise ValueError("Tag 'latest' is strictly forbidden in non-PROD publish workflows")
             parsed_exp = parse_calver(exp_tag)
             if not parsed_exp or parsed_exp[4] != chan:
-                raise ValueError(f"Explicit publish tag {explicit_tag!r} must match vYY.MM.DD.FIX-{chan}")
+                raise ValueError(f"Explicit publish tag {exp_tag!r} must match vYY.MM.DD.FIX-{chan}")
             base = f"v{parsed_exp[0]:02d}.{parsed_exp[1]:02d}.{parsed_exp[2]:02d}.{parsed_exp[3]}"
             primary = exp_tag
         else:
@@ -278,8 +280,6 @@ def resolve_oci_tags(
     base = f"v{parsed[0]:02d}.{parsed[1]:02d}.{parsed[2]:02d}.{parsed[3]}"
     suffix = parsed[4]
     pm = (prerelease_mode or "auto").strip().lower()
-    if suffix and pm == "false":
-        raise ValueError(f"Pre-release tag {target!r} cannot be published as stable with prerelease_mode='false'")
     is_prerelease = (pm == "true") or bool(suffix)
 
     candidates = compute_release_source_candidates(

@@ -219,10 +219,37 @@ fn blocks(record: &Value, role: &str, context: &AdapterContext) -> Mapping {
     }
     if omitted > 0
         && let Some(last) = events.last_mut()
-        && let Some(data) = last.get_mut("data").and_then(Value::as_object_mut)
+        && let Some(data) = last.get_mut("data")
     {
-        data.insert("adapter_payload_truncated".into(), json!(true));
-        data.insert("omitted_events".into(), json!(omitted));
+        if let Some(fields) = data.as_object_mut() {
+            fields.insert("adapter_payload_truncated".into(), json!(true));
+            fields.insert("omitted_events".into(), json!(omitted));
+        }
+        if data.to_string().len() > super::MAX_DATA_BYTES {
+            let mut base = data.clone();
+            if let Some(fields) = base.as_object_mut() {
+                fields.remove("adapter_payload_truncated");
+                fields.remove("omitted_events");
+            }
+            let notice_len =
+                format!(",\"adapter_payload_truncated\":true,\"omitted_events\":{omitted}").len();
+            let mut trimmed = super::bounded_value_within(
+                &base,
+                super::MAX_DATA_BYTES.saturating_sub(notice_len),
+            );
+            if let Some(fields) = trimmed.as_object_mut() {
+                fields.insert("adapter_payload_truncated".into(), json!(true));
+                fields.insert("omitted_events".into(), json!(omitted));
+            }
+            *data = if trimmed.to_string().len() <= super::MAX_DATA_BYTES {
+                trimmed
+            } else {
+                json!({
+                    "adapter_payload_truncated": true,
+                    "omitted_events": omitted,
+                })
+            };
+        }
     }
     if events.is_empty() {
         Mapping::Ignored

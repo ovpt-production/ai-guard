@@ -72,13 +72,20 @@ impl TerminalProof {
         }
     }
     fn same_direct(&self, expected: &Arc<DirectScope>, now: &super::RuntimeState) -> bool {
+        let same_instant = |left: &str, right: &str| match (
+            chrono::DateTime::parse_from_rfc3339(left),
+            chrono::DateTime::parse_from_rfc3339(right),
+        ) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => left == right,
+        };
         match self {
             Self::Direct { scope, observed } => {
                 Arc::ptr_eq(scope, expected)
                     && observed.status == now.status
                     && observed.running == now.running
-                    && observed.started_at == now.started_at
-                    && observed.finished_at == now.finished_at
+                    && same_instant(&observed.started_at, &now.started_at)
+                    && same_instant(&observed.finished_at, &now.finished_at)
                     && observed.exit_code == now.exit_code
                     && observed.oom_killed == now.oom_killed
             }

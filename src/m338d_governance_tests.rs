@@ -156,6 +156,8 @@ fn m338d_rd016_rd017_rd018_journal_filters_and_period_validation() {
             data_workspace_slug: Some(slug.into()),
             decision: Some(Outcome::Allow),
             trace_id: Some(trace.into()),
+            reason: None,
+            host: None,
         },
         content: None,
     };

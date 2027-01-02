@@ -17,7 +17,9 @@ import {
   humanResourceKind,
   humanResourceLabel,
   humanTenantName,
+  isOpaqueMachineId,
   relativeTimeFormats,
+  stripBidiControls,
 } from "../human-display.ts";
 import {
   eventActorLabel,
@@ -195,6 +197,43 @@ function writeJournalUrlState(state: {
   } catch {
     // Ignore in opaque-origin test harnesses
   }
+}
+
+function clearJournalTraceUrlParam(): void {
+  if (typeof window === "undefined" || window.location.protocol === "about:") return;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (!params.has("trace")) return;
+    params.delete("trace");
+    const qs = params.toString();
+    const nextUrl = `${window.location.pathname}${qs ? `?${qs}` : ""}`;
+    window.history.replaceState(window.history.state, "", nextUrl);
+  } catch {
+    // Ignore in opaque-origin test harnesses
+  }
+}
+
+function mergeUniqueEventsById(existing: HumanEvent[], incoming: HumanEvent[]): HumanEvent[] {
+  const indexById = new Map<string, number>();
+  const merged: HumanEvent[] = [];
+  for (const item of existing) {
+    const id = item.metadata.id;
+    if (!indexById.has(id)) {
+      indexById.set(id, merged.length);
+      merged.push(item);
+    }
+  }
+  for (const item of incoming) {
+    const id = item.metadata.id;
+    const existingIdx = indexById.get(id);
+    if (existingIdx !== undefined) {
+      merged[existingIdx] = item;
+    } else {
+      indexById.set(id, merged.length);
+      merged.push(item);
+    }
+  }
+  return merged;
 }
 
 function formatTrendBucketRange(startIso: string, endIso: string, locale: "fr" | "en"): string {
@@ -435,6 +474,15 @@ export function JournalView({
   const [serverLoadingMore, setServerLoadingMore] = useState(false);
   const serverSearchSeqRef = useRef(0);
   const serverSearchAbortRef = useRef<AbortController | null>(null);
+  const appliedServerQueryRef = useRef<{
+    view: "metadata";
+    limit: number;
+    resource: JournalScope["resource"] | undefined;
+    q: string | undefined;
+    trace: string | undefined;
+    ws: string | undefined;
+    decision: Exclude<JournalDecisionFilter, "all"> | undefined;
+  } | null>(null);
   const [integrityChecking, setIntegrityChecking] = useState(false);
   const [integrityBanner, setIntegrityBanner] = useState<{ valid: boolean; text: string } | null>(null);
   const [decisionFilter, setDecisionFilter] = useState<JournalDecisionFilter>(initialUrl.decision);
@@ -1188,6 +1236,12 @@ export function JournalView({
       (p) => !p.indeterminate && p.allow === 0 && p.deny === 0 && p.review === 0 && (p.unspecified ?? 0) === 0,
     );
 
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const exportMenuOpenRef = useRef(false);
+  const handleExportMenuOpenChange = useCallback((nextOpen: boolean) => {
+    exportMenuOpenRef.current = nextOpen;
+    setExportMenuOpen(nextOpen);
+  }, []);
   const handleExportCsv = () => {
     const dateStamp = new Date().toISOString().slice(0, 10);
     const csv = formatAuditEventsCsv(filtered, locale, resourceIndex, workspaceLabel);
@@ -1236,6 +1290,7 @@ export function JournalView({
     serverSearchSeqRef.current += 1;
     serverSearchAbortRef.current?.abort();
     serverSearchAbortRef.current = null;
+    appliedServerQueryRef.current = null;
     setServerSearching(false);
     setServerLoadingMore(false);
     setServerSearchResults(null);
@@ -1419,7 +1474,7 @@ export function JournalView({
         </span>
         {/* Clean CSV & Markdown Export Dropdown (formula-injection safe, zero secrets) */}
         <div className="flex flex-col items-start sm:items-end gap-1">
-          <DropdownMenu.Root modal={false}>
+          <DropdownMenu.Root modal={false} open={exportMenuOpen} onOpenChange={handleExportMenuOpenChange}>
             <DropdownMenu.Trigger asChild>
               <Button
                 variant="secondary"
@@ -1436,6 +1491,11 @@ export function JournalView({
               <DropdownMenu.Content data-testid="journal-menu-item-export-scope"
                 align="end"
                 sideOffset={6}
+                onCloseAutoFocus={(event) => {
+                  if (exportMenuOpenRef.current) {
+                    event.preventDefault();
+                  }
+                }}
                 className="z-50 min-w-[240px] max-w-[320px] rounded-xl border border-[var(--border-strong)] bg-[var(--surface-raised)] p-1.5 shadow-[var(--shadow-md)]"
               >
                 <p
@@ -1874,18 +1934,22 @@ export function JournalView({
               const controller = new AbortController();
               serverSearchAbortRef.current = controller;
               const seq = ++serverSearchSeqRef.current;
+              setServerLoadingMore(false);
               setServerSearching(true);
               try {
+                const trimmedTrace = serverTrace.trim() || undefined;
+                if (!trimmedTrace) clearJournalTraceUrlParam();
                 const baseQuery = {
                   view: "metadata" as const,
                   limit: 50,
                   resource: scope?.resource,
                   q: serverQ.trim() || undefined,
-                  trace: serverTrace.trim() || undefined,
+                  trace: trimmedTrace,
                   ws: serverWs.trim() || undefined,
                   decision: decisionFilter !== "all" ? decisionFilter : undefined,
                 };
-                const collected: HumanEvent[] = [];
+                appliedServerQueryRef.current = baseQuery;
+                let collected: HumanEvent[] = [];
                 let cursor: string | null = null;
                 let hasMore = false;
                 for (let pageIdx = 0; pageIdx < 5; pageIdx += 1) {
@@ -1894,7 +1958,7 @@ export function JournalView({
                     controller.signal,
                   );
                   if (seq !== serverSearchSeqRef.current || controller.signal.aborted) return;
-                  collected.push(...page.items);
+                  collected = mergeUniqueEventsById(collected, page.items);
                   cursor = page.has_more && page.next_cursor ? page.next_cursor : null;
                   hasMore = Boolean(cursor);
                   if (collected.length > 0 || !hasMore) break;
@@ -1923,6 +1987,8 @@ export function JournalView({
                 serverSearchSeqRef.current += 1;
                 serverSearchAbortRef.current?.abort();
                 serverSearchAbortRef.current = null;
+                appliedServerQueryRef.current = null;
+                clearJournalTraceUrlParam();
                 setServerSearching(false);
                 setServerLoadingMore(false);
                 setServerQ("");
@@ -2000,14 +2066,24 @@ export function JournalView({
                       <span className="font-semibold text-[var(--ovpt-text-primary)]">
                         {humanEventKind(ev.metadata.kind, locale)}
                       </span>{" "}
-                      <span className="font-mono text-[11px] text-[var(--ovpt-text-secondary)]">
-                        {ev.metadata.resource.resource_id}
+                      <span className="text-[11px] text-[var(--ovpt-text-secondary)]">
+                        {(() => {
+                          const resLabel = humanResourceLabel(
+                            { resource: ev.metadata.resource, display_name: ev.metadata.resource_display_name },
+                            resourceIndex(ev, itemIdx),
+                            locale,
+                          );
+                          const cleanId = stripBidiControls(ev.metadata.resource.resource_id);
+                          return cleanId && !isOpaqueMachineId(cleanId) && cleanId !== resLabel
+                            ? `${resLabel} · ${cleanId}`
+                            : resLabel;
+                        })()}
                       </span>
                     </div>
                     <Button data-testid={`journal-btn-inspect-item-${itemIdx}`}
                       size="sm"
                       variant="ghost"
-                      onClick={() => setSelectedEvent({ event: ev, index: 0 })}
+                      onClick={() => setSelectedEvent({ event: ev, index: resourceIndex(ev, itemIdx) })}
                     >
                       {t("inspect")}
                     </Button>
@@ -2024,21 +2100,24 @@ export function JournalView({
                   data-testid="m321-journal-server-more"
                   onClick={async () => {
                     if (typeof api.events !== "function" || !serverNextCursor || serverLoadingMore) return;
+                    const appliedQuery = appliedServerQueryRef.current ?? {
+                      view: "metadata" as const,
+                      limit: 50,
+                      resource: scope?.resource,
+                      q: serverQ.trim() || undefined,
+                      trace: serverTrace.trim() || undefined,
+                      ws: serverWs.trim() || undefined,
+                      decision: decisionFilter !== "all" ? decisionFilter : undefined,
+                    };
                     const seq = serverSearchSeqRef.current;
                     setServerLoadingMore(true);
                     try {
                       const page = await api.events({
-                        view: "metadata",
-                        limit: 50,
+                        ...appliedQuery,
                         cursor: serverNextCursor,
-                        resource: scope?.resource,
-                        q: serverQ.trim() || undefined,
-                        trace: serverTrace.trim() || undefined,
-                        ws: serverWs.trim() || undefined,
-                        decision: decisionFilter !== "all" ? decisionFilter : undefined,
                       });
                       if (seq !== serverSearchSeqRef.current) return;
-                      setServerSearchResults((prev) => [...(prev ?? []), ...page.items]);
+                      setServerSearchResults((prev) => mergeUniqueEventsById(prev ?? [], page.items));
                       setServerNextCursor(page.has_more && page.next_cursor ? page.next_cursor : null);
                     } catch (err) {
                       if (seq !== serverSearchSeqRef.current || err instanceof HumanSuperseded) return;

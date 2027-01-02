@@ -3997,16 +3997,18 @@ impl AifmService {
                 items: Vec::new(),
             });
         }
-        let initial_rows = self.store.list_mission_operations_for_human_dashboard(
-            self.installation_id,
-            tenant_id,
-            data_workspace_filter,
-            100,
-        )?;
-        // Reconcile active missions (up to 16, rotating across refreshes so older active
-        // operations are never starved) and any operation with pending delete/cancel
-        // against K8s so live `RUNNING`/`AWAITING_APPROVAL`/`DESTROYED` states and
-        // `residual_pods == 0` reflect confirmed cluster observation, never guesses.
+        let reconcile_rows = self
+            .store
+            .list_active_mission_operations_for_human_reconcile(
+                self.installation_id,
+                tenant_id,
+                data_workspace_filter,
+                1000,
+            )?;
+        // Reconcile active missions (up to 16 per scope, rotating independently per
+        // tenant/workspace filter across all active operations up to 1000 so neither
+        // alternating dashboards nor operations past row 100 are starved) and any
+        // operation with pending delete/cancel against K8s.
         let mut reconciled_any = false;
         let synthetic_reader = AifmMachineIdentity {
             credential_id: "human_dashboard:reconcile".to_owned(),
@@ -4016,10 +4018,11 @@ impl AifmService {
             role: AifmMachineRole::Read,
             mtls_allowed_identities: Vec::new(),
         };
-        static ACTIVE_RECONCILE_CURSOR: std::sync::atomic::AtomicUsize =
-            std::sync::atomic::AtomicUsize::new(0);
+        type ReconcileCursorMap = std::collections::HashMap<(Uuid, Uuid, Option<Uuid>), usize>;
+        static ACTIVE_RECONCILE_CURSORS: std::sync::OnceLock<std::sync::Mutex<ReconcileCursorMap>> =
+            std::sync::OnceLock::new();
         let mut active_indices = Vec::new();
-        for (idx, row) in initial_rows.iter().enumerate() {
+        for (idx, row) in reconcile_rows.iter().enumerate() {
             let needs_cleanup_reconcile =
                 (row.cancel_requested || row.remove_requested) && !row.cleanup_confirmed;
             if needs_cleanup_reconcile {
@@ -4039,13 +4042,22 @@ impl AifmService {
         if active_len > 0 {
             let budget = active_len.min(16);
             let start = if active_len > 16 {
-                ACTIVE_RECONCILE_CURSOR.fetch_add(budget, std::sync::atomic::Ordering::Relaxed)
-                    % active_len
+                let map = ACTIVE_RECONCILE_CURSORS
+                    .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+                let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+                if guard.len() >= 4096 {
+                    guard.clear();
+                }
+                let scope_key = (self.installation_id, tenant_id, data_workspace_filter);
+                let entry = guard.entry(scope_key).or_insert(0);
+                let current = *entry % active_len;
+                *entry = (current + budget) % active_len;
+                current
             } else {
                 0
             };
             for offset in 0..budget {
-                let row = &initial_rows[active_indices[(start + offset) % active_len]];
+                let row = &reconcile_rows[active_indices[(start + offset) % active_len]];
                 let _ = self
                     .get_mission_operation(
                         &synthetic_reader,
@@ -4056,22 +4068,39 @@ impl AifmService {
                 reconciled_any = true;
             }
         }
-        let rows = if reconciled_any {
-            self.store.list_mission_operations_for_human_dashboard(
-                self.installation_id,
-                tenant_id,
-                data_workspace_filter,
-                100,
-            )?
-        } else {
-            initial_rows
-        };
+        let rows = self.store.list_mission_operations_for_human_dashboard(
+            self.installation_id,
+            tenant_id,
+            data_workspace_filter,
+            100,
+        )?;
         let items: Vec<EphemeralSandboxViewV1> = rows
             .iter()
             .map(|r| self.ephemeral_sandbox_view_from_row(r))
             .collect();
-        let active_count = items.iter().filter(|item| item.is_active()).count();
-        let awaiting_approval_count = items
+        let count_items_storage: Vec<EphemeralSandboxViewV1>;
+        let count_items: &[EphemeralSandboxViewV1] = if reconcile_rows.len() > 100 {
+            let all_active_rows = if reconciled_any {
+                self.store
+                    .list_active_mission_operations_for_human_reconcile(
+                        self.installation_id,
+                        tenant_id,
+                        data_workspace_filter,
+                        1000,
+                    )?
+            } else {
+                reconcile_rows
+            };
+            count_items_storage = all_active_rows
+                .iter()
+                .map(|r| self.ephemeral_sandbox_view_from_row(r))
+                .collect();
+            &count_items_storage
+        } else {
+            &items
+        };
+        let active_count = count_items.iter().filter(|item| item.is_active()).count();
+        let awaiting_approval_count = count_items
             .iter()
             .filter(|i| i.display_status == "AWAITING_APPROVAL")
             .count();
@@ -4079,7 +4108,7 @@ impl AifmService {
             .iter()
             .filter(|i| i.display_status == "DESTROYED")
             .count();
-        let residual_pods_total = items.iter().map(|i| i.residual_pods).sum();
+        let residual_pods_total = count_items.iter().map(|i| i.residual_pods).sum();
         Ok(EphemeralSandboxListResponseV1 {
             schema_version: EPHEMERAL_SANDBOX_LIST_V1.to_owned(),
             enabled: true,

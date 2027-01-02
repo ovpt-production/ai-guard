@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { RefreshCw, Send, ShieldAlert, Unlock } from "lucide-react";
 import { Card, CardHeader } from "../ui/Card.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { useI18n } from "../i18n/index.tsx";
+import { formatRelativeTime } from "../human-display.ts";
 import type { HumanApiClient } from "../human-api.ts";
 import type {
   PersonalBlockItemV1,
@@ -17,7 +18,7 @@ export function PersonalBlocksPanel({
   api: HumanApiClient;
   onNotify?: (message: string) => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [data, setData] = useState<PersonalRequestsAndBlocksResponseV1 | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -30,22 +31,31 @@ export function PersonalBlocksPanel({
   const [manualHost, setManualHost] = useState("");
   const [reason, setReason] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const loadSeqRef = useRef(0);
 
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError(null);
     try {
       const res = await api.meRequestsAndBlocks();
+      if (loadSeqRef.current !== seq) return;
       setData(res);
     } catch (err) {
+      if (loadSeqRef.current !== seq) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (loadSeqRef.current === seq) {
+        setLoading(false);
+      }
     }
   }, [api]);
 
   useEffect(() => {
     void load();
+    return () => {
+      loadSeqRef.current += 1;
+    };
   }, [load]);
 
   function startRequestFromBlock(block: PersonalBlockItemV1) {
@@ -179,7 +189,19 @@ export function PersonalBlocksPanel({
                     <Badge data-testid={`personal-blocks-badge-item-${block.id}`} tone="rose">{block.reason_code}</Badge>
                   </div>
                   <div className="text-[var(--ovpt-text-secondary)]">
-                    {block.workspace_label || block.workspace_id || block.kind} · {block.observed_at}
+                    {block.workspace_label || block.workspace_id || block.kind} ·{" "}
+                    {(() => {
+                      const formatted = formatRelativeTime(block.observed_at, locale);
+                      return (
+                        <time
+                          dateTime={block.observed_at}
+                          title={formatted.exact}
+                          className="tabular-nums"
+                        >
+                          {formatted.exact}
+                        </time>
+                      );
+                    })()}
                   </div>
                 </div>
                 {block.can_request_open ? (

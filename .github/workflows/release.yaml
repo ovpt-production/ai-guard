@@ -824,7 +824,7 @@ jobs:
       VERIFIED_ASSETS_SHA256: ${{ needs.archive_checks.outputs.assets_sha256 }}
       LICENSE_SHA256: ${{ needs.verify.outputs.license_sha256 }}
       NOTICE_SHA256: ${{ needs.verify.outputs.notice_sha256 }}
-      RENDER_SCRIPT_SHA256: 8f9239478c7499820b6b592ffe96314603a70bb247bec29c4c4a447a81c6d3ab
+      RENDER_SCRIPT_SHA256: 8748081b236865cf1d58a8366c2239ce17fb6ee6f5f36d39ad6c77c024dd84eb
     steps:
       - name: Harden Runner (audit egress & supply-chain telemetry)
         if: runner.environment == 'github-hosted' && runner.os == 'Linux'
@@ -840,11 +840,11 @@ jobs:
           fetch-tags: true
           persist-credentials: false
 
-      - name: Checkout canonical OVPT OCI CalVer tag resolver (ovpt-production/.github@cd449c3e)
+      - name: Checkout canonical OVPT OCI CalVer tag resolver (ovpt-production/.github@c50cdd96)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ovpt-production/.github
-          ref: cd449c3e71d67086abc4f2a4c79dd528fbec1427
+          ref: c50cdd96a401bcbefa29c44e14a4067869df3484
           path: .ovpt-oci-tags
           sparse-checkout: scripts/resolve_oci_tags.py
           sparse-checkout-cone-mode: false
@@ -855,7 +855,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          printf 'cc148924b130522c29f03e038a83156b6a3a1fe2ea194335c1476a85d6ef067e  .ovpt-oci-tags/scripts/resolve_oci_tags.py\n' | sha256sum --strict -c -
+          printf '31d39c4d1971279b733d6f2934eaed15a6e57ee25343a370032c0599002edfeb  .ovpt-oci-tags/scripts/resolve_oci_tags.py\n' | sha256sum --strict -c -
           install -m 0644 .ovpt-oci-tags/scripts/resolve_oci_tags.py "$RUNNER_TEMP/resolve_oci_tags.py"
           rm -rf .ovpt-oci-tags
 

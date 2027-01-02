@@ -147,6 +147,10 @@ pub struct HumanEventMetadataV1 {
     pub decision: Option<crate::model::Outcome>,
     #[serde(skip)]
     pub trace_id: Option<String>,
+    #[serde(skip)]
+    pub reason: Option<String>,
+    #[serde(skip)]
+    pub host: Option<String>,
 }
 
 /// Produce a bounded human-friendly display label for a tenant identifier (UUIDs stay intact).

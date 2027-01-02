@@ -2925,17 +2925,21 @@ async fn opus_035_minimum_idle_sleep_is_touched_before_the_threshold() {
     };
     assert_eq!(last_active(), BASE_NOW);
 
-    gw.clock.advance(30);
+    gw.clock.advance(20);
     assert_eq!(browse().await.unwrap().status(), StatusCode::OK);
     assert_eq!(
         last_active(),
-        BASE_NOW + 30,
-        "idle_sleep_secs = 60 needs a touch every 30 s"
+        BASE_NOW + 20,
+        "idle_sleep_secs = 60 needs a touch at most every 20 s (idle_sleep_secs / 3)"
     );
 
-    gw.clock.advance(29);
+    gw.clock.advance(19);
     assert_eq!(browse().await.unwrap().status(), StatusCode::OK);
-    assert_eq!(last_active(), BASE_NOW + 30);
+    assert_eq!(last_active(), BASE_NOW + 20);
+
+    gw.clock.advance(1);
+    assert_eq!(browse().await.unwrap().status(), StatusCode::OK);
+    assert_eq!(last_active(), BASE_NOW + 40);
 }
 
 /// OPUS-038: a start that fails after the runtime launched the workload destroys it, keeps the

@@ -48,52 +48,129 @@ export function OvptGuidedTour({
     [steps, activeRole],
   );
 
-  const [stepIndex, setStepIndex] = useState(0);
+  const [stepState, setStepState] = useState<{ id: string | null; index: number }>(() => ({
+    id: activeSteps[0]?.id ?? null,
+    index: 0,
+  }));
   const [reactiveDone, setReactiveDone] = useState(false);
   const [hasTarget, setHasTarget] = useState(false);
   const [placement, setPlacement] = useState<ResolvedPlacement>("center");
 
+  const activeStepsRef = useRef(activeSteps);
+  activeStepsRef.current = activeSteps;
+  const prevOpenRef = useRef(isOpen);
+  const prevRoleRef = useRef(activeRole);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const wasOpenForFocusRef = useRef(false);
   const spotlightRef = useRef<HTMLDivElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const titleId = useId();
   const bodyId = useId();
 
-  const currentStep = activeSteps[stepIndex] ?? activeSteps[0];
-  const isFirst = stepIndex <= 0;
-  const isLast = stepIndex >= activeSteps.length - 1;
-
-  // Reset step index when reopened or activeRole changes
-  useEffect(() => {
-    if (isOpen) {
-      setStepIndex(0);
-      setReactiveDone(false);
+  const restorePreviousFocus = useCallback(() => {
+    const target = previousFocusRef.current;
+    previousFocusRef.current = null;
+    if (target && target.isConnected && typeof target.focus === "function") {
+      target.focus();
     }
-  }, [isOpen, activeRole]);
+  }, []);
+
+  // Capture the triggering control when the tour opens and restore focus on close (WCAG/RGAA).
+  useLayoutEffect(() => {
+    if (isOpen) {
+      if (!wasOpenForFocusRef.current) {
+        wasOpenForFocusRef.current = true;
+        const active =
+          typeof document !== "undefined" &&
+          typeof HTMLElement !== "undefined" &&
+          document.activeElement instanceof HTMLElement
+            ? document.activeElement
+            : null;
+        previousFocusRef.current = active && !popoverRef.current?.contains(active) ? active : null;
+      }
+      return;
+    }
+    if (wasOpenForFocusRef.current) {
+      wasOpenForFocusRef.current = false;
+      restorePreviousFocus();
+    }
+  }, [isOpen, restorePreviousFocus]);
+
+  useEffect(
+    () => () => {
+      if (wasOpenForFocusRef.current) {
+        wasOpenForFocusRef.current = false;
+        restorePreviousFocus();
+      }
+    },
+    [restorePreviousFocus],
+  );
+
+  const isReopenOrRoleChange =
+    isOpen && (!prevOpenRef.current || activeRole !== prevRoleRef.current);
+  const matchedIndex =
+    !isReopenOrRoleChange && stepState.id !== null
+      ? activeSteps.findIndex((s) => s.id === stepState.id)
+      : -1;
+  const resolvedIndex =
+    activeSteps.length === 0 || isReopenOrRoleChange
+      ? 0
+      : matchedIndex >= 0
+        ? matchedIndex
+        : Math.min(Math.max(stepState.index, 0), activeSteps.length - 1);
+  const currentStep = activeSteps[resolvedIndex];
+  const isFirst = resolvedIndex <= 0;
+  const isLast = resolvedIndex >= activeSteps.length - 1;
+
+  // Reset step state on close, reopen, or activeRole change; otherwise keep synchronized with dynamic step list.
+  useEffect(() => {
+    if (!isOpen) {
+      prevOpenRef.current = false;
+      prevRoleRef.current = activeRole;
+      setStepState({ id: null, index: 0 });
+      setReactiveDone(false);
+      return;
+    }
+    if (!prevOpenRef.current || prevRoleRef.current !== activeRole) {
+      prevOpenRef.current = true;
+      prevRoleRef.current = activeRole;
+      setStepState({ id: activeStepsRef.current[0]?.id ?? null, index: 0 });
+      setReactiveDone(false);
+      return;
+    }
+    if (currentStep && (stepState.id !== currentStep.id || stepState.index !== resolvedIndex)) {
+      setStepState({ id: currentStep.id, index: resolvedIndex });
+    }
+  }, [isOpen, activeRole, currentStep, resolvedIndex, stepState.id, stepState.index]);
 
   const finishTour = useCallback(() => {
     setTourCompleted(productKey, true, activeRole);
     onComplete?.();
     onClose();
-  }, [productKey, activeRole, onComplete, onClose]);
+    restorePreviousFocus();
+  }, [productKey, activeRole, onComplete, onClose, restorePreviousFocus]);
 
   const skipTour = useCallback(() => {
     setTourCompleted(productKey, true, activeRole);
     onClose();
-  }, [productKey, activeRole, onClose]);
+    restorePreviousFocus();
+  }, [productKey, activeRole, onClose, restorePreviousFocus]);
 
   const goNext = useCallback(() => {
     setReactiveDone(false);
-    if (stepIndex >= activeSteps.length - 1) {
+    if (resolvedIndex >= activeSteps.length - 1) {
       finishTour();
     } else {
-      setStepIndex((i) => Math.min(i + 1, activeSteps.length - 1));
+      const nextIdx = Math.min(resolvedIndex + 1, activeSteps.length - 1);
+      setStepState({ id: activeSteps[nextIdx]?.id ?? null, index: nextIdx });
     }
-  }, [stepIndex, activeSteps.length, finishTour]);
+  }, [resolvedIndex, activeSteps, finishTour]);
 
   const goPrev = useCallback(() => {
     setReactiveDone(false);
-    setStepIndex((i) => Math.max(i - 1, 0));
-  }, []);
+    const prevIdx = Math.max(resolvedIndex - 1, 0);
+    setStepState({ id: activeSteps[prevIdx]?.id ?? null, index: prevIdx });
+  }, [resolvedIndex, activeSteps]);
 
   // Optional onEnter hook
   useEffect(() => {
@@ -210,7 +287,7 @@ export function OvptGuidedTour({
       window.removeEventListener("resize", updatePosition);
       window.removeEventListener("scroll", updatePosition, true);
     };
-  }, [isOpen, currentStep, stepIndex, currentRoute, updatePosition]);
+  }, [isOpen, currentStep, resolvedIndex, currentRoute, updatePosition]);
 
   // Keyboard shortcuts (Esc, ArrowLeft, ArrowRight)
   useEffect(() => {
@@ -300,7 +377,7 @@ export function OvptGuidedTour({
       return;
     }
     initialRouteRef.current = currentRoute;
-  }, [isOpen, stepIndex]);
+  }, [isOpen, resolvedIndex]);
 
   useEffect(() => {
     if (!isOpen || !currentStep?.reactiveTrigger || currentStep.reactiveTrigger.type !== "route") return;
@@ -340,7 +417,7 @@ export function OvptGuidedTour({
       >
         <div className="ovpt-tour-header">
           <span className="ovpt-tour-step-badge" data-testid="ovpt-tour-step-badge">
-            {t("tour.stepCounter", { current: stepIndex + 1, total: activeSteps.length })}
+            {t("tour.stepCounter", { current: resolvedIndex + 1, total: activeSteps.length })}
           </span>
           <button
             type="button"

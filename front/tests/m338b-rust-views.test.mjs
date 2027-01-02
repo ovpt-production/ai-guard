@@ -17,7 +17,7 @@ function extract(src,start,end) {
   return src.slice(a,b);
 }
 const sort=extract(suite,"all_items.sort_by(|a, b|","let total_pending:");
-const query=extract(journal,"let q_lower = key.search_q","let trace_lower =");
+const query=extract(journal,"let normalize_text =","let trace_lower =");
 const match=extract(journal,"if let Some(q) = &q_lower","\n    });");
 const outcome=extract(read("src/model.rs"),"pub enum Outcome","#[derive(");
 const temp=mkdtempSync(join(tmpdir(),"m338b-ai-guard-"));
@@ -33,6 +33,7 @@ struct Metadata {
     kind:String, source:String, id:String, resource:Resource,
     decision:Option<model::Outcome>, data_workspace_slug:Option<String>,
     actor_display_name:Option<String>, resource_display_name:Option<String>,
+    reason:Option<String>, host:Option<String>,
 }
 struct Item { metadata:Metadata, content:Option<()> }
 mod model { ${outcome} }
@@ -50,7 +51,8 @@ fn main() {
         let item=Item{content:None,metadata:Metadata{
            kind:"command.completed".into(), source:"fixture".into(),id:args[2].clone(),
            resource:Resource{resource_id:args[3].clone()},decision:Some(model::Outcome::Allow),
-           data_workspace_slug:None,actor_display_name:Some(args[4].clone()),resource_display_name:None
+           data_workspace_slug:None,actor_display_name:Some(args[4].clone()),resource_display_name:None,
+           reason:None,host:None
         }};
         let m=&item.metadata;
         ${query}

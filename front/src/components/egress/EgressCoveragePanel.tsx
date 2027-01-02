@@ -208,14 +208,14 @@ export function EgressSummaryKpiStrip({
           onClick={canDeniedTab ? () => onJumpTab("denied") : undefined}
         />
       </div>
-      <p
+      <div
         data-testid="egress-summary-scope-note"
         className="text-[11px] text-[var(--ink-secondary)]"
       >
         {t("egress.EgressCoveragePanel.summary_bounded_to_the_4_096_d47037")}
         <RelativeTime iso={summary.evaluated_at} />
         {t("egress.EgressCoveragePanel.potentially_truncated_and_no_2e41f6")}
-      </p>
+      </div>
     </div>
   );
 }

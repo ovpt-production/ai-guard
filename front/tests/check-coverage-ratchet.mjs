@@ -43,7 +43,10 @@ function parseLcovSrcOnly(lcovText) {
       const normalized = line.slice(3).replaceAll("\\", "/");
       const idx = normalized.indexOf("src/");
       const rel = idx >= 0 ? normalized.slice(idx) : normalized;
-      if (rel.startsWith("src/")) {
+      if (rel.startsWith("src/") && rel.endsWith(".ts")) {
+        // Measure src/**/*.ts production logic modules only; transpiled .tsx views
+        // (compiled in-memory via vm.compileFunction without source maps) are excluded
+        // per ci-cve-shield-coverage.json and covered by browser/Playwright E2E suites.
         cur = rel;
         if (!files.has(cur)) files.set(cur, { lf: 0, lh: 0, brf: 0, brh: 0, fnf: 0, fnh: 0 });
       } else {

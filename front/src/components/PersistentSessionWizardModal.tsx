@@ -108,20 +108,40 @@ export function PersistentSessionWizardModal({
 
   const imageRefRef = useRef(imageRef);
   imageRefRef.current = imageRef;
+  const createdRef = useRef(created);
+  createdRef.current = created;
+  const openEpochRef = useRef(0);
+  const mountedRef = useRef(true);
   const prevCatalogValuesRef = useRef<Set<string>>(new Set());
   const wasOpenRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      openEpochRef.current += 1;
+    };
+  }, []);
+
   useEffect(() => {
     if (!open) {
+      if (wasOpenRef.current) {
+        openEpochRef.current += 1;
+      }
       wasOpenRef.current = false;
       prevCatalogValuesRef.current = new Set();
       prevStepRef.current = 1;
+      launchingRef.current = false;
+      setLaunching(false);
       return;
     }
     const availableValues = new Set(imageOptions.map((option) => option.value));
     if (!wasOpenRef.current) {
       wasOpenRef.current = true;
+      openEpochRef.current += 1;
       prevCatalogValuesRef.current = availableValues;
       launchingRef.current = false;
+      setLaunching(false);
       prevStepRef.current = 1;
       setStep(1);
       setCreated(null);
@@ -133,6 +153,11 @@ export function PersistentSessionWizardModal({
       setMemoryMb("512");
       setCpuMillis("1000");
       setPidsLimit("128");
+      return;
+    }
+    // Keep confirmed creation receipts immutable when the image catalog updates afterward.
+    if (createdRef.current !== null) {
+      prevCatalogValuesRef.current = availableValues;
       return;
     }
     // M338-AIG-D018 + FIAB-716: Keep draft when adding/reordering catalog options if current choice remains valid;
@@ -173,6 +198,7 @@ export function PersistentSessionWizardModal({
 
   const handleLaunch = async () => {
     if (launchingRef.current || launching || imageProblem !== null) return;
+    const launchEpoch = openEpochRef.current;
     launchingRef.current = true;
     setLaunching(true);
     setError(null);
@@ -191,6 +217,13 @@ export function PersistentSessionWizardModal({
         absolute_ttl_secs: ttl,
         idle_timeout_secs: idle,
       });
+      if (openEpochRef.current !== launchEpoch) {
+        toast.success(
+          t("PersistentSessionWizardModal.isolated_session_launched_an_f938a3"),
+        );
+        onLaunched(record);
+        return;
+      }
       setCreated(record);
       setStep(3);
       toast.success(
@@ -198,13 +231,16 @@ export function PersistentSessionWizardModal({
       );
       onLaunched(record);
     } catch (err) {
+      if (openEpochRef.current !== launchEpoch || !mountedRef.current) return;
       const msg =
         formatControlErrorForLocale(err, locale, t("unavailable"));
       // UX-17/UX-18: Surface localized modal errors inline via role="alert" inside <dialog>.
       setError(msg);
     } finally {
-      launchingRef.current = false;
-      setLaunching(false);
+      if (openEpochRef.current === launchEpoch && mountedRef.current) {
+        launchingRef.current = false;
+        setLaunching(false);
+      }
     }
   };
 

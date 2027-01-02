@@ -817,6 +817,20 @@ impl Store {
                     .get("data_workspace_slug")
                     .and_then(|v| v.as_str())
                     .map(str::to_owned);
+                let reason = event
+                    .data
+                    .get("reason")
+                    .or_else(|| event.data.get("reason_message"))
+                    .or_else(|| event.data.get("reason_code"))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned);
+                let host = event
+                    .data
+                    .get("host")
+                    .or_else(|| event.data.get("destination_host"))
+                    .or_else(|| event.data.get("target_host"))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned);
                 let mut item = HumanEventItemV1 {
                     metadata: HumanEventMetadataV1 {
                         id: event.id,
@@ -833,6 +847,8 @@ impl Store {
                         data_workspace_slug,
                         decision: event.decision.as_ref().map(|d| d.outcome.clone()),
                         trace_id: event.trace_id,
+                        reason,
+                        host,
                     },
                     content: None,
                 };
@@ -845,8 +861,12 @@ impl Store {
                     });
                 }
                 let raw_trace_id = item.metadata.trace_id.clone();
+                let raw_reason = item.metadata.reason.clone();
+                let raw_host = item.metadata.host.clone();
                 let mut item = mask(&redactor, &item)?;
                 item.metadata.trace_id = raw_trace_id.map(|t| redactor.text(&t));
+                item.metadata.reason = raw_reason.map(|r| redactor.text(&r));
+                item.metadata.host = raw_host.map(|h| redactor.text(&h));
                 let size = serde_json::to_vec(&item)?.len();
                 if bytes
                     .checked_add(size)
