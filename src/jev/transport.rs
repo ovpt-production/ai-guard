@@ -169,6 +169,7 @@ impl JsonTransport {
         timeout_seconds: u64,
     ) -> Result<Self, JevError> {
         let endpoint = validate_endpoint(endpoint, local_http, &trust)?;
+        crate::tls::ensure_crypto_provider();
         let client = trust
             .apply_to_client(
                 reqwest::Client::builder()

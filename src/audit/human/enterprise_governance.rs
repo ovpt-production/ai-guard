@@ -4,8 +4,11 @@
 //!
 //! Security invariants:
 //! - ZERO plaintext API key or secret material ever enters SQLite events, JSON, or logs.
-//! - Every read revalidates the caller's live `Administration` scope inside a checked
-//!   transaction and records a durable `control.identity.access` read receipt.
+//! - Every read revalidates the caller's live `Administration` scope and a tenant
+//!   inventory read (or governance write) capability inside a checked transaction
+//!   and records a durable `control.identity.access` read receipt. `ApproveLaunch`,
+//!   `ApproveEgress`, or `SettleExecution` alone open a scoped `Administration`
+//!   context and must not list providers or workspace policy.
 //! - Every mutation revalidates `Administration` + org-admin write capability inside a
 //!   checked business transaction and commits hash-chained audit BEFORE any effect.
 
@@ -134,9 +137,17 @@ pub(crate) struct StoredEnterpriseWorkspacePolicyWriteV1 {
 pub(crate) fn has_enterprise_governance_write(scope: &AuthorizedScopeV1) -> bool {
     scope.mode() == ContextModeV1::Administration
         && (scope.has_capability(HumanCapabilityV1::ManageMemberships)
-            || scope.has_capability(HumanCapabilityV1::ManageGrants)
-            || scope.has_capability(HumanCapabilityV1::ApproveEgress)
-            || scope.has_capability(HumanCapabilityV1::SettleExecution))
+            || scope.has_capability(HumanCapabilityV1::ManageGrants))
+}
+
+/// Tenant inventory read for enterprise providers, models, and workspace policy.
+/// `Administration` mode alone is insufficient: scoped openers (`ApproveLaunch`,
+/// `ApproveEgress`, `SettleExecution`) do not confer tenant inventory read rights.
+pub(crate) fn has_enterprise_governance_read(scope: &AuthorizedScopeV1) -> bool {
+    scope.mode() == ContextModeV1::Administration
+        && (scope.has_capability(HumanCapabilityV1::ReadConfiguration)
+            || scope.has_capability(HumanCapabilityV1::ReadTenantMetadata)
+            || has_enterprise_governance_write(scope))
 }
 
 fn prepare_enterprise_event(redactor: &Redactor, event: Event) -> anyhow::Result<(Event, String)> {
@@ -195,7 +206,7 @@ impl Store {
         self.with_modern_read(access, |tx| {
             identity::require_human_read(tx)?;
             let current = identity::revalidate_scope_checked(tx, scope, &self.tenant_id)?;
-            if current.mode() != ContextModeV1::Administration {
+            if !has_enterprise_governance_read(&current) {
                 return Err(IdentityFailureV1::PermissionDenied.into());
             }
             let items: Vec<EnterpriseProviderRecordV1> =
@@ -226,7 +237,7 @@ impl Store {
         self.with_modern_read(access, |tx| {
             identity::require_human_read(tx)?;
             let current = identity::revalidate_scope_checked(tx, scope, &self.tenant_id)?;
-            if current.mode() != ContextModeV1::Administration {
+            if !has_enterprise_governance_read(&current) {
                 return Err(IdentityFailureV1::PermissionDenied.into());
             }
             let (policy, updated_at, updated_by) = match load_latest_workspace_policy(tx)? {

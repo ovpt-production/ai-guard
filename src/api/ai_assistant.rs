@@ -313,6 +313,7 @@ impl AiAssistantClient {
             );
         }
         let timeout = Duration::from_secs(config.timeout_seconds);
+        crate::tls::ensure_crypto_provider();
         let client = config
             .trust
             .apply_to_client(

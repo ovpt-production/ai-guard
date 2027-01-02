@@ -115,6 +115,7 @@ pub(crate) fn connect_options(
     endpoint: &MysqlEndpoint<'_>,
     credentials: MysqlCredentials<'_>,
 ) -> Result<(OptsBuilder, MysqlAuthentication), MysqlProbeError> {
+    crate::tls::ensure_crypto_provider();
     if endpoint.port == 0
         || ServerName::try_from(endpoint.host).is_err()
         || endpoint.username.is_empty()
@@ -189,6 +190,7 @@ pub(crate) async fn open_verified(
     database: &str,
     username: &str,
 ) -> Result<(Conn, String), MysqlProbeError> {
+    crate::tls::ensure_crypto_provider();
     let mut connection = Conn::new(options).await.map_err(driver_error)?;
     let Some(session) = connection
         .query_first::<Row, _>("SELECT DATABASE(), CURRENT_USER()")

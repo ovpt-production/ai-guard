@@ -23,6 +23,7 @@ fn mysql_url() -> Option<String> {
 }
 
 fn mysql_opts(url: &str) -> Opts {
+    agentsandbox::tls::ensure_crypto_provider();
     let base = Opts::from_url(url).unwrap();
     if let Ok(ca_path) = std::env::var("AIGUARD_FIAB046_MYSQL_CA_FILE")
         && !ca_path.trim().is_empty()

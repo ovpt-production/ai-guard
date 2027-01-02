@@ -102,6 +102,7 @@ async fn maintenance_connection(
     endpoint: MysqlEndpoint<'_>,
     credentials: MysqlCredentials<'_>,
 ) -> anyhow::Result<Conn> {
+    agentsandbox::tls::ensure_crypto_provider();
     let identity = credentials.client_identity.map(|identity| {
         ClientIdentity::new(
             identity.certificate_chain_pem.to_vec().into(),

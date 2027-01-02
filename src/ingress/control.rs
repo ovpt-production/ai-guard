@@ -113,6 +113,7 @@ pub(super) fn router(upstream: &str) -> anyhow::Result<Router> {
 }
 
 fn router_with_timeouts(upstream: &str, timeouts: Timeouts) -> anyhow::Result<Router> {
+    crate::tls::ensure_crypto_provider();
     let state = ControlRelay {
         origin: upstream_origin(upstream)?,
         client: reqwest::Client::builder()

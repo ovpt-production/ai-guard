@@ -138,6 +138,14 @@ pub(crate) struct LocalSessions {
     /// `stop_session` and an administration capability
     /// (`read_tenant_metadata`), with a `metadata` share on the session.
     pub(crate) a_administrator: LocalHuman,
+    /// `approve_launch` + `stop_session`: opens Administration without tenant-admin rights.
+    pub(crate) a_approver_stopper: LocalHuman,
+    /// `settle_execution` + `stop_session`: opens Administration without tenant-admin rights.
+    pub(crate) a_settler_stopper: LocalHuman,
+    /// `manage_memberships` without `stop_session`: cannot invoke tenant-wide kill controls.
+    pub(crate) a_membership_admin_no_stop: LocalHuman,
+    /// Tenant administrator: `manage_memberships` + `stop_session`.
+    pub(crate) a_membership_admin: LocalHuman,
     pub(crate) a_launch: SessionLaunchReceiptV1,
     pub(crate) b_launcher: LocalHuman,
     /// `stop_session` in tenant B, without access to tenant A.
@@ -783,6 +791,30 @@ fn catalogue(
                 HumanCapabilityV1::ReadTenantMetadata,
             ],
         )?;
+        let a_approver_stopper = a.provision_local(
+            "tenant A approver stopper",
+            &[StopSession, ReadMetadata, HumanCapabilityV1::ApproveLaunch],
+        )?;
+        let a_settler_stopper = a.provision_local(
+            "tenant A settler stopper",
+            &[
+                StopSession,
+                ReadMetadata,
+                HumanCapabilityV1::SettleExecution,
+            ],
+        )?;
+        let a_membership_admin_no_stop = a.provision_local(
+            "tenant A membership admin without stop",
+            &[ReadMetadata, HumanCapabilityV1::ManageMemberships],
+        )?;
+        let a_membership_admin = a.provision_local(
+            "tenant A membership admin",
+            &[
+                StopSession,
+                ReadMetadata,
+                HumanCapabilityV1::ManageMemberships,
+            ],
+        )?;
         let a_settler = if follow_up == FollowUp::ExecutionLifecycle {
             Some(a.provision_local(
                 "tenant A settler",
@@ -835,6 +867,10 @@ fn catalogue(
             a_unshared_stopper,
             a_reader,
             a_administrator,
+            a_approver_stopper,
+            a_settler_stopper,
+            a_membership_admin_no_stop,
+            a_membership_admin,
             a_launch,
             b_launcher,
             b_stopper,

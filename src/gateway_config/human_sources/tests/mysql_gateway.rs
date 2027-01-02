@@ -148,6 +148,7 @@ impl Config {
     }
 
     async fn fixture(&self, username: &str, material: &Material) -> Result<Conn> {
+        agentsandbox::tls::ensure_crypto_provider();
         let mut tls = SslOpts::default()
             .with_disable_built_in_roots(true)
             .with_root_certs(vec![material.ca.clone().into()]);

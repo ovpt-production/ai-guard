@@ -133,7 +133,7 @@ pub(crate) fn validate_packet(packet: &PacketV1) -> Result<AckV1> {
         crate::tls::certificates(packet.cert_pem.as_bytes()).map_err(|_| Failure::InvalidInput)?;
     let leaf = chain.first().ok_or(Failure::InvalidInput)?;
     let parsed = ParsedCertificate::try_from(leaf).map_err(|_| Failure::InvalidInput)?;
-    let provider = rustls::crypto::ring::default_provider();
+    let provider = crate::tls::crypto_provider();
     let key = PrivateKeyDer::from_pem_slice(packet.key_pem.as_bytes())
         .map_err(|_| Failure::InvalidInput)?;
     rustls::sign::CertifiedKey::from_der(chain.clone(), key, &provider)

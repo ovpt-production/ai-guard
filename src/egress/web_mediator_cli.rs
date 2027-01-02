@@ -228,6 +228,7 @@ impl GatewayMediatedConnectEvaluator {
         let identity =
             reqwest::Identity::from_pem(&pem).context("failed to load mTLS client identity")?;
 
+        crate::tls::ensure_crypto_provider();
         let mut builder = reqwest::Client::builder()
             .https_only(true)
             .tls_built_in_root_certs(false)

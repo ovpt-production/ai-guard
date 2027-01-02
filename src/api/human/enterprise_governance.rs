@@ -1,14 +1,17 @@
 //! Enterprise Governance Admin API routes (UX-26):
-//! - `GET   /api/v1/human/admin/providers` (Administration read: auditor & org-admin; 403 for user)
+//! - `GET   /api/v1/human/admin/providers` (Administration inventory read: auditor & org-admin; 403 for user and scoped openers)
 //! - `POST  /api/v1/human/admin/providers` (Administration write: org-admin, audited before effect)
 //! - `PATCH /api/v1/human/admin/providers/{provider_id}` (Administration write: org-admin, audited before effect)
-//! - `GET   /api/v1/human/admin/models` (Administration read: dynamic c14-gateway discovery + Astra 6.3 + policy)
-//! - `GET   /api/v1/human/admin/workspace-policy` (Administration read: auditor & org-admin)
+//! - `GET   /api/v1/human/admin/models` (Administration inventory read: dynamic c14-gateway discovery + Astra 6.3 + policy)
+//! - `GET   /api/v1/human/admin/workspace-policy` (Administration inventory read: auditor & org-admin)
 //! - `PUT   /api/v1/human/admin/workspace-policy` (Administration write: org-admin, audited before effect)
 //!
 //! Security guarantees:
 //! - Strict RBAC separation: `user` / `Personal` always receives `403 Forbidden`;
+//!   scoped `Administration` contexts (`ApproveLaunch`, `ApproveEgress`, `SettleExecution`
+//!   alone) also receive `403` on inventory reads;
 //!   read-only `auditor` can read (`can_manage: false`) and receives `403` on all writes.
+//!   List responses omit `secret_ref` and `secret_fingerprint` unless the caller can manage.
 //! - Write-only secret handling: `api_key_write_only` is zeroized after vault write (`0600`,
 //!   `O_NOFOLLOW`), NEVER persisted in SQLite events, NEVER logged, and verified absent
 //!   from every serialized JSON response via `Redactor`.
@@ -19,7 +22,8 @@ use super::*;
 use crate::audit::human::enterprise_governance::{
     DEFAULT_ENTERPRISE_MODEL_ID, EnterpriseProviderRecordV1, EnterpriseWorkspacePolicyV1,
     MAX_POLICY_IDLE_SLEEP_SECS, MAX_POLICY_STORAGE_MIB, MIN_POLICY_IDLE_SLEEP_SECS,
-    MIN_POLICY_STORAGE_MIB, accepted_enterprise_provider_kind, has_enterprise_governance_write,
+    MIN_POLICY_STORAGE_MIB, accepted_enterprise_provider_kind, has_enterprise_governance_read,
+    has_enterprise_governance_write,
 };
 use crate::guard_v1::wire::{check_no_sensitive_text, is_forbidden_bidi_char};
 use crate::local_pro::egress::is_forbidden_external_llm_host;
@@ -110,11 +114,11 @@ pub(in crate::api) fn invalid_enterprise_governance_request() -> (StatusCode, Js
 }
 
 fn require_admin_read(scope: &AuthorizedScopeV1) -> ApiResult<()> {
-    if scope.mode() != ContextModeV1::Administration {
+    if !has_enterprise_governance_read(scope) {
         return Err(failure(
             StatusCode::FORBIDDEN,
             "permission_denied",
-            "An Administration context is required to view enterprise governance settings.",
+            "An Administration context with tenant inventory read authority is required to view enterprise governance settings.",
             "review_permissions",
         ));
     }
@@ -451,6 +455,13 @@ fn merge_with_builtin_providers(
     persisted
 }
 
+fn strip_provider_secret_metadata(items: &mut [EnterpriseProviderRecordV1]) {
+    for item in items {
+        item.secret_ref = None;
+        item.secret_fingerprint = None;
+    }
+}
+
 fn compute_provider_health(enabled: bool, secret_status: &str, source: &str) -> String {
     if !enabled {
         return "disabled".to_owned();
@@ -642,12 +653,17 @@ async fn list_providers(
             return Err(context_failure("context_revoked"));
         }
         current.ensure_valid().map_err(state_failure)?;
+        let can_manage = snapshot.can_manage;
+        let mut items = merge_with_builtin_providers(snapshot.items);
+        if !can_manage {
+            strip_provider_secret_metadata(&mut items);
+        }
         let body = EnterpriseProvidersListResponseV1 {
             version: 1,
             tenant_id: snapshot.tenant_id,
-            can_manage: snapshot.can_manage,
+            can_manage,
             evaluated_at: Utc::now().to_rfc3339(),
-            items: merge_with_builtin_providers(snapshot.items),
+            items,
             read_receipt: snapshot.read_receipt,
         };
         let value =
@@ -1086,6 +1102,7 @@ fn sovereign_active_models_catalog() -> Vec<DiscoveredModelEntry> {
 }
 
 fn build_models_http_client() -> Option<reqwest::Client> {
+    crate::tls::ensure_crypto_provider();
     let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(3))
@@ -1461,11 +1478,7 @@ async fn get_workspace_policy(
             return Err(context_failure("context_revoked"));
         }
         current.ensure_valid().map_err(state_failure)?;
-        let can_sync_skills = scope.mode() == ContextModeV1::Administration
-            && (scope.has_capability(HumanCapabilityV1::ManageMemberships)
-                || scope.has_capability(HumanCapabilityV1::ManageGrants)
-                || scope.has_capability(HumanCapabilityV1::StopSession)
-                || scope.has_capability(HumanCapabilityV1::SettleExecution));
+        let can_sync_skills = has_enterprise_governance_write(&scope);
         let body = EnterpriseWorkspacePolicyGetResponseV1 {
             version: 1,
             tenant_id: snapshot.tenant_id,

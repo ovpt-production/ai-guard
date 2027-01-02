@@ -917,6 +917,7 @@ mod pass5_mysql_ha_fixture {
         .await
         .expect("publish_owned_fresh_source must succeed");
 
+        agentsandbox::tls::ensure_crypto_provider();
         let tls = SslOpts::default()
             .with_disable_built_in_roots(true)
             .with_root_certs(vec![ca_pem.clone().into()]);

@@ -43,6 +43,7 @@ fn router(origin: &str, timeout_seconds: u64) -> anyhow::Result<Router> {
     );
     let timeout = Duration::from_secs(timeout_seconds);
     let origin = reqwest::Url::parse(origin)?;
+    crate::tls::ensure_crypto_provider();
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(2))
         .timeout(timeout)

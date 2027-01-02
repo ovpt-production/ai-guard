@@ -358,6 +358,7 @@ impl AuditClient {
             trust.digest().is_none() || base.scheme() == "https",
             "explicit gateway CA requires HTTPS"
         );
+        crate::tls::ensure_crypto_provider();
         let builder = reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
             .connect_timeout(Duration::from_secs(3))

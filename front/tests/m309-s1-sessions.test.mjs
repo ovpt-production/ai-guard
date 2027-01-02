@@ -583,7 +583,7 @@ test("P1 AUI-1589: collective data-workspace kill distinguishes cleanup_confirme
         cleanup_confirmed: cleanupConfirmed,
       }),
     },
-    { mode: "administration" },
+    { mode: "administration", capabilitiesExtra: ["stop_session", "manage_memberships"] },
   );
   try {
     ui.get("pw-ws-filter-finance").onClick();

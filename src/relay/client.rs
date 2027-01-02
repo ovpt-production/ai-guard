@@ -192,6 +192,7 @@ impl WorkerRelayClient {
             header::HeaderValue::from_str(&format!("Bearer {workload_credential}"))
                 .map_err(|_| RelayClientError::InvalidConfiguration)?;
         authorization.set_sensitive(true);
+        crate::tls::ensure_crypto_provider();
         let builder = reqwest::Client::builder()
             .https_only(origin.scheme() == "https")
             .http1_only()
