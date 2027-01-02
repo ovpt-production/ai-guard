@@ -150,3 +150,4 @@ Browse the full [setup manual index](docs/setup/README.md) and [executable scena
 - **Automated CVE-Watch:** [`.github/workflows/cve-watch.yml`](.github/workflows/cve-watch.yml) runs via the isolated `CI_RELEASE_RUNS_ON` pool (dedicated `self-hosted`/`nas-release` worker, fallback `ubuntu-24.04`, `CLD-066`) every 6 h (`20 0,6,12,18 * * *` UTC) from [`.github/cve-watch.json`](.github/cve-watch.json). Fork PRs are excluded and never receive secrets (`CVE_BOT_TOKEN`, `DOCKERHUB_*`). [`.github/workflows/cve-auto-tag.yml`](.github/workflows/cve-auto-tag.yml) computes the aligned CalVer `vYY.MM.DD.FIX` candidate and cleans up `sec/cve-watch` without pushing solitary tags.
 
 <!-- m349-proof-1 -->
+<!-- m349-proof-2 -->
