@@ -75,7 +75,7 @@ agentsandbox gateway \
   --mtls-ca-cert /etc/ai-guard/pki/ca.crt
 ```
 
-- `--tls-cert` and `--tls-key` enable TLS 1.3 / TLS 1.2 on the public listener.
+- `--tls-cert` and `--tls-key` enable TLS 1.3 / TLS 1.2 on the public listener. TLS 1.3 prefers the hybrid group `X25519MLKEM768`; classical X25519, P-256 and P-384 remain available for peers that do not offer the hybrid group.
 - `--mtls-ca-cert` enforces `WebPkiClientVerifier` at the TLS handshake: clients without a valid certificate chained to this CA are rejected at transport level.
 - When `mtls_allowed_identities` is configured for a tenant in `--guard-v1-config`, the gateway matches the presented client certificate against SAN DNS, SAN URI, CN, or SHA-256 fingerprint (`sha256:<64hex>`); mismatches return `403 MTLS_IDENTITY_MISMATCH`.
 

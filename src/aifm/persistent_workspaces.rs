@@ -5316,7 +5316,7 @@ mod p1_01_orphan_reconciler_tests {
         KubernetesPersistentWorkspaceBackend,
         std::thread::JoinHandle<()>,
     ) {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::tls::ensure_crypto_provider();
         let dir_canon = std::fs::canonicalize(dir).unwrap();
         let dir = dir_canon.as_path();
         let (ca_path, srv_crt, srv_key, ca_sha256) = generate_loopback_tls(dir);

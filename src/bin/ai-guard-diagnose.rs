@@ -22,6 +22,7 @@ fn main() {
     if let Some(code) = early_exit(Component::Diagnose) {
         std::process::exit(code);
     }
+    agentsandbox::tls::ensure_crypto_provider();
     run();
 }
 

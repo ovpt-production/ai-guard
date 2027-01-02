@@ -182,9 +182,11 @@ struct M321Fixture {
     admin_token: String,
     alice_token: String,
     bob_token: String,
+    approver_token: String,
     _admin_principal: PrincipalRefV1,
     _alice_principal: PrincipalRefV1,
     _bob_principal: PrincipalRefV1,
+    _approver_principal: PrincipalRefV1,
 }
 
 impl M321Fixture {
@@ -195,10 +197,12 @@ impl M321Fixture {
         let admin_token = generate_local_credential().unwrap();
         let alice_token = generate_local_credential().unwrap();
         let bob_token = generate_local_credential().unwrap();
+        let approver_token = generate_local_credential().unwrap();
 
         let admin_principal = principal("11111111-1111-4111-8111-111111111111");
         let alice_principal = principal("22222222-2222-4222-8222-222222222222");
         let bob_principal = principal("33333333-3333-4333-8333-333333333333");
+        let approver_principal = principal("44444444-4444-4444-8444-444444444444");
 
         let admin_caps: BTreeSet<HumanCapabilityV1> = HumanCapabilityV1::ALL.into_iter().collect();
         let personal_caps = BTreeSet::from([
@@ -206,6 +210,12 @@ impl M321Fixture {
             HumanCapabilityV1::LaunchSession,
             HumanCapabilityV1::SendSessionMessage,
             HumanCapabilityV1::StopSession,
+        ]);
+        // Documented approver-only persona: ApproveLaunch opens Administration
+        // without tenant administration or ApproveEgress.
+        let approver_caps = BTreeSet::from([
+            HumanCapabilityV1::ReadMetadata,
+            HumanCapabilityV1::ApproveLaunch,
         ]);
 
         store
@@ -233,6 +243,15 @@ impl M321Fixture {
                 "tenant-m321",
                 &bob_token,
                 personal_caps,
+            ))
+            .unwrap();
+        store
+            .provision_local_human(&provision_human(
+                approver_principal.clone(),
+                "Launch Approver",
+                "tenant-m321",
+                &approver_token,
+                approver_caps,
             ))
             .unwrap();
 
@@ -288,9 +307,11 @@ impl M321Fixture {
             admin_token,
             alice_token,
             bob_token,
+            approver_token,
             _admin_principal: admin_principal,
             _alice_principal: alice_principal,
             _bob_principal: bob_principal,
+            _approver_principal: approver_principal,
         }
     }
 
@@ -1146,6 +1167,153 @@ async fn m321_suite_pending_summary_and_approvals_feed_ssrf_allowlist() {
     assert_eq!(st, StatusCode::OK, "approvals-feed failed: {feed}");
     assert_eq!(feed["total_pending"], 1);
     assert_eq!(feed["items"].as_array().unwrap().len(), 1);
+}
+
+fn pending_egress_titles(body: &Value) -> Vec<String> {
+    body["items"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|item| item["kind"] == "egress_request")
+        .filter_map(|item| item["title"].as_str().map(str::to_owned))
+        .collect()
+}
+
+fn pending_egress_actors(body: &Value) -> Vec<String> {
+    body["items"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|item| item["kind"] == "egress_request")
+        .filter_map(|item| item["actor"].as_str().map(str::to_owned))
+        .collect()
+}
+
+async fn assert_approver_and_admin_pending_egress_visibility(
+    f: &M321Fixture,
+    approver_admin_ctx: &str,
+    admin_ctx: &str,
+) {
+    for path in [
+        "/api/v1/human/suite/pending-summary",
+        "/api/v1/human/suite/approvals-feed",
+    ] {
+        let (st, body) = f
+            .call(
+                Method::GET,
+                path,
+                &f.approver_token,
+                Some(approver_admin_ctx),
+                None,
+                None,
+            )
+            .await;
+        assert_eq!(st, StatusCode::OK, "{path} approve-launch: {body}");
+        let titles = pending_egress_titles(&body);
+        let actors = pending_egress_actors(&body);
+        assert!(
+            titles.iter().any(|title| title.contains("docs.rs")),
+            "{path} must keep the ApproveLaunch caller's own pending request: {body}"
+        );
+        assert!(
+            !titles.iter().any(|title| title.contains("crates.io")),
+            "{path} leaked another principal's pending egress destination: {body}"
+        );
+        assert!(
+            !actors.iter().any(|actor| actor.contains("Alice")),
+            "{path} leaked another principal's owner identity: {body}"
+        );
+        assert!(
+            !body
+                .to_string()
+                .contains("22222222-2222-4222-8222-222222222222"),
+            "{path} leaked another principal's account id: {body}"
+        );
+        assert!(
+            !body.to_string().contains("ws-alice-001"),
+            "{path} leaked another principal's workspace id: {body}"
+        );
+
+        let (st_admin, admin_body) = f
+            .call(
+                Method::GET,
+                path,
+                &f.admin_token,
+                Some(admin_ctx),
+                None,
+                None,
+            )
+            .await;
+        assert_eq!(st_admin, StatusCode::OK, "{path} admin: {admin_body}");
+        assert!(
+            pending_egress_titles(&admin_body)
+                .iter()
+                .any(|title| title.contains("crates.io")),
+            "{path} tenant reviewer must still see Alice's pending request: {admin_body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn m321_approve_launch_only_cannot_read_other_principals_pending_egress() {
+    let _env_lock = SUITE_ENV_LOCK.lock().await;
+    let _env_guard = EnvGuard::set(&[
+        ("OVPT_SUITE_AIFM_URL", None),
+        ("OVPT_SUITE_DAM_URL", None),
+        ("OVPT_SUITE_HECTOR_URL", None),
+        ("OVPT_SUITE_UNLEASH_URL", None),
+    ]);
+    let f = M321Fixture::new();
+    let alice_ctx = f.context_for(&f.alice_token, "personal").await;
+    let approver_admin_ctx = f.context_for(&f.approver_token, "administration").await;
+    let admin_ctx = f.context_for(&f.admin_token, "administration").await;
+
+    let (st_req, created) = f
+        .call(
+            Method::POST,
+            "/api/v1/human/me/egress-request",
+            &f.alice_token,
+            Some(&alice_ctx),
+            None,
+            Some(json!({
+                "host": "crates.io",
+                "port": 443,
+                "protocol": "https",
+                "workspace_id": "ws-alice-001",
+                "reason": "Fetch crate metadata"
+            })),
+        )
+        .await;
+    assert_eq!(
+        st_req,
+        StatusCode::CREATED,
+        "alice egress request: {created}"
+    );
+
+    let (st_own, own_created) = f
+        .call(
+            Method::POST,
+            "/api/v1/human/me/egress-request",
+            &f.approver_token,
+            Some(&approver_admin_ctx),
+            None,
+            Some(json!({
+                "host": "docs.rs",
+                "port": 443,
+                "protocol": "https",
+                "reason": "Read crate documentation"
+            })),
+        )
+        .await;
+    assert_eq!(
+        st_own,
+        StatusCode::CREATED,
+        "approver own egress request: {own_created}"
+    );
+
+    assert_approver_and_admin_pending_egress_visibility(&f, &approver_admin_ctx, &admin_ctx).await;
 }
 
 // ============================================================================

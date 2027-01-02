@@ -27,6 +27,7 @@ impl MySqlPersistentSessionStore {
     /// Connect to a MySQL 8.4 server and initialize the `persistent_sessions` table and
     /// composite descending keyset indexes (`idx_ps_tenant_created_id`, `idx_ps_tenant_state_created_id`).
     pub async fn connect_and_init(opts: Opts) -> Result<Self, PersistentSessionError> {
+        crate::tls::ensure_crypto_provider();
         let pool = Pool::new(opts);
         let store = Self { pool };
         store.init_schema().await?;
@@ -35,6 +36,7 @@ impl MySqlPersistentSessionStore {
 
     /// Connect to an existing MySQL 8.4 database (reopen path) without dropping rows.
     pub async fn connect_existing(opts: Opts) -> Result<Self, PersistentSessionError> {
+        crate::tls::ensure_crypto_provider();
         let pool = Pool::new(opts);
         let store = Self { pool };
         store.init_schema().await?;

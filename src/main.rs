@@ -1487,6 +1487,7 @@ fn main() -> Result<()> {
     ) {
         std::process::exit(code);
     }
+    agentsandbox::tls::ensure_crypto_provider();
     let matches = Cli::command().get_matches();
     let daemon_service = daemon_service_for_subcommand(&matches);
     let runtime = tokio::runtime::Builder::new_multi_thread()

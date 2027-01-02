@@ -9,6 +9,7 @@ import {
 } from "../src/egress-input-validation.ts";
 import {
   workspaceStopAvailable,
+  ephemeralSandboxStopAvailable,
   dataWorkspaceKillSwitchAvailable,
 } from "../src/delegation-model.ts";
 
@@ -81,17 +82,34 @@ test("AUD-P5-AIGUARD-022: RBAC helpers hide stop/kill-switch controls for read-o
     capabilities: ["read_metadata", "stop_session"],
     operations: [],
   };
+  const tenantAdminCtx = {
+    mode: "administration",
+    capabilities: ["read_metadata", "manage_memberships"],
+    operations: [],
+  };
+  const tenantAdminStopCtx = {
+    mode: "administration",
+    capabilities: ["read_metadata", "manage_memberships", "stop_session"],
+    operations: [],
+  };
   const operatorPersonalCtx = {
     mode: "personal",
     capabilities: ["read_metadata", "stop_session"],
     operations: [],
   };
   assert.equal(workspaceStopAvailable(viewerCtx), false);
+  assert.equal(ephemeralSandboxStopAvailable(viewerCtx), false);
   assert.equal(dataWorkspaceKillSwitchAvailable(viewerCtx), false);
   assert.equal(workspaceStopAvailable(operatorPersonalCtx), true);
+  assert.equal(ephemeralSandboxStopAvailable(operatorPersonalCtx), false);
   assert.equal(dataWorkspaceKillSwitchAvailable(operatorPersonalCtx), false);
   assert.equal(workspaceStopAvailable(adminCtx), true);
-  assert.equal(dataWorkspaceKillSwitchAvailable(adminCtx), true);
+  assert.equal(ephemeralSandboxStopAvailable(adminCtx), false);
+  assert.equal(dataWorkspaceKillSwitchAvailable(adminCtx), false);
+  assert.equal(ephemeralSandboxStopAvailable(tenantAdminCtx), false);
+  assert.equal(dataWorkspaceKillSwitchAvailable(tenantAdminCtx), false);
+  assert.equal(ephemeralSandboxStopAvailable(tenantAdminStopCtx), true);
+  assert.equal(dataWorkspaceKillSwitchAvailable(tenantAdminStopCtx), true);
 });
 
 test("AUD-P5-AIGUARD-015/016/021/026/028: structural guards for context keying, zero fake toast, useRef locks, hash locale, and mobile SVG guard", () => {

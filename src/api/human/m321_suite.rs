@@ -436,6 +436,7 @@ fn load_suite_peer_allowlist() -> (String, bool, Vec<String>) {
 }
 
 fn build_suite_peer_client() -> Option<reqwest::Client> {
+    crate::tls::ensure_crypto_provider();
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_millis(800))
@@ -999,6 +1000,33 @@ fn compute_priority(expires_at: Option<&str>, now: DateTime<Utc>) -> &'static st
     "normal"
 }
 
+/// Check whether a personal egress unlock request's `workspace_id` field (which
+/// callers may submit either as a canonical UUID or as a normalized workspace
+/// slug such as `"ws-alice-001"`) is permitted by an OIDC-scoped
+/// `AuthorizedDataWorkspacesV1` allowlist. Fails closed on nil UUIDs, malformed
+/// strings, or missing `"public"` slug for unscoped requests.
+fn personal_request_workspace_allowed(
+    allowed: &crate::api::oidc::AuthorizedDataWorkspacesV1,
+    workspace_ref: Option<&str>,
+) -> bool {
+    let Some(raw) = workspace_ref else {
+        return allowed.allows(None, None);
+    };
+    if raw.chars().any(char::is_control) {
+        return false;
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return allowed.allows(None, None);
+    }
+    if let Ok(id) = Uuid::parse_str(trimmed) {
+        !id.is_nil() && allowed.allows(Some(id), None)
+    } else {
+        crate::aifm::normalize_data_workspace_slug(trimmed)
+            .is_some_and(|slug| allowed.allowed_slugs.contains(&slug))
+    }
+}
+
 fn build_local_pending_summary(
     state: &GatewayState,
     proof: &VerifiedHuman,
@@ -1098,18 +1126,32 @@ fn build_local_pending_summary(
                 }
             }
         }
-        // Personal unlock requests submitted by users for Admin review
+        // Personal unlock requests: tenant-wide review requires ApproveEgress or
+        // ReadTenantMetadata. ApproveLaunch-only Administration sees only the caller.
+        let can_review_tenant_egress =
+            crate::audit::human::m321_suite::m321_can_review_tenant_personal_egress(scope);
+        let caller_id = canonical_principal_id(scope.principal())?;
+        let owner_filter = if can_review_tenant_egress {
+            None
+        } else {
+            Some(caller_id.as_str())
+        };
         let personal_reqs = if let Some(owned) = &state.owned_human {
             let index = owned_context_source(state, proof, tenant)?;
             owned
-                .m321_list_personal_pending_requests(index, store, scope, None)
+                .m321_list_personal_pending_requests(index, store, scope, owner_filter)
                 .unwrap_or_default()
         } else {
             store
-                .m321_list_personal_pending_requests(None, scope, None)
+                .m321_list_personal_pending_requests(None, scope, owner_filter)
                 .unwrap_or_default()
         };
         for req in personal_reqs {
+            if let Some(allowed) = proof.authorized_data_workspaces()
+                && !personal_request_workspace_allowed(allowed, req.workspace_id.as_deref())
+            {
+                continue;
+            }
             egress_count += 1;
             items.push(SuitePendingItemV1 {
                 id: req.request_id.clone(),
@@ -1142,6 +1184,11 @@ fn build_local_pending_summary(
                 .unwrap_or_default()
         };
         for req in personal_reqs {
+            if let Some(allowed) = proof.authorized_data_workspaces()
+                && !personal_request_workspace_allowed(allowed, req.workspace_id.as_deref())
+            {
+                continue;
+            }
             egress_count += 1;
             items.push(SuitePendingItemV1 {
                 id: req.request_id.clone(),
@@ -3778,3 +3825,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "m321_suite_workspace_scope_tests.rs"]
+mod m321_suite_workspace_scope_tests;
